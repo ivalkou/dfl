@@ -32,6 +32,7 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 (dfl 1 :workspace "sub" :log-dir "logs")
 
 (agent writer
+  :instructions "Ты аккуратный исполнитель."
   :prompt "..."
   :workspace "agent-sub"
   :reads ("in.md" (artifact "plan.md"))
@@ -43,8 +44,9 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 
 - Агенты и шаги (`run`, `generate`, `run-file`, `log`, `seq`, `parallel`,
   `if`, `until`) объявляются на верхнем уровне файла.
-- `agent` обязателен `:prompt`; `:reads`, `:writes`, `:tools`, `:workspace`
-  опциональны.
+- `agent` обязателен `:prompt`; `:instructions` (роль/системные инструкции),
+  `:reads`, `:writes`, `:tools`, `:workspace` опциональны. `:instructions`
+  передаётся как `DFL_AGENT_INSTRUCTIONS`, не раскрывает `{{prompt}}`.
 - `generate` создаёт `.dfl` файл через мета-агента; целевой путь
   относительный, без `..`, оканчивается на `.dfl`. Сгенерированный файл
   обязательно парсится и валидируется.
@@ -102,7 +104,7 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   `PI_BIN` переопределяет бинарник pi. Режим выбирается по `DFL_MODE=meta`.
 - Мета-агент получает `DFL_MODE=meta`, `DFL_META_TARGET`,
   `DFL_META_PROMPT`, `DFL_WORKSPACE`; обычный агент — `DFL_MODE=agent`,
-  `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`,
+  `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`, `DFL_AGENT_INSTRUCTIONS`,
   `DFL_AGENT_READS`, `DFL_AGENT_WRITES` (разрешённые абсолютные пути),
   `DFL_AGENT_TOOLS`, `DFL_WORKSPACE`, `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`,
   `DFL_TMP_DIR`, а также лог-переменные.

@@ -87,6 +87,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         .ok_or_else(|| Error::parse("agent: name is required", Some(span)))?;
     let name = as_symbol(name_sexp, "agent: name")?.to_string();
     let mut prompt: Option<String> = None;
+    let mut instructions: Option<String> = None;
     let mut workspace: Option<String> = None;
     let mut reads = Vec::new();
     let mut writes = Vec::new();
@@ -97,7 +98,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         let kw_sexp = &items[i];
         let kw = kw_sexp.keyword().ok_or_else(|| {
             Error::parse(
-                "agent: expected key :prompt, :workspace, :reads, :writes, or :tools",
+                "agent: expected key :prompt, :instructions, :workspace, :reads, :writes, or :tools",
                 Some(kw_sexp.span),
             )
         })?;
@@ -106,6 +107,9 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         })?;
         match kw {
             "prompt" => prompt = Some(as_string(value, "agent :prompt")?.to_string()),
+            "instructions" => {
+                instructions = Some(as_string(value, "agent :instructions")?.to_string())
+            }
             "workspace" => workspace = Some(as_string(value, "agent :workspace")?.to_string()),
             "reads" => reads = parse_path_list(value, "agent :reads")?,
             "writes" => writes = parse_path_list(value, "agent :writes")?,
@@ -125,6 +129,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
     Ok(AgentSpec {
         name,
         prompt,
+        instructions,
         workspace,
         reads,
         writes,

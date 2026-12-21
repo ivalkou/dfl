@@ -16,4 +16,4 @@
 ;; с --prompt (здесь плейсхолдер не используется).
 
 (generate "run.dfl"
-  "Создай DFL-файл с агентами planner, coder и reviewer.\n\nHandoff-файлы plan.md, task.md и review.md объяви через (artifact \"...\"), а src/ — обычным путём.\nplanner пишет (artifact \"plan.md\");\ncoder читает (artifact \"plan.md\"), пишет (artifact \"task.md\") и src/;\nreviewer читает (artifact \"plan.md\"), (artifact \"task.md\") и src/, пишет (artifact \"review.md\").\nДобавь (run planner) и (until (approved? (artifact \"review.md\")) :max 5 (run coder) (run reviewer)).")
+  "Создай DFL-файл с агентами planner, coder и reviewer.\n\nДля каждого агента задай :instructions с ролью и :prompt с задачей. Handoff-файлы plan.md, task.md и review.md объяви через (artifact \"...\"), а src/ — обычным путём.\nplanner пишет (artifact \"plan.md\");\ncoder читает (artifact \"plan.md\"), пишет (artifact \"task.md\") и src/;\nreviewer читает (artifact \"plan.md\"), (artifact \"task.md\") и src/, пишет (artifact \"review.md\").\nДобавь (run planner) и (until (approved? (artifact \"review.md\")) :max 5 (run coder) (run reviewer)).")

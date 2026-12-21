@@ -301,18 +301,19 @@ fn default_logs_live_inside_run_dir() {
     let source = r#"
         (dfl 1)
         (agent a
+          :instructions "Follow the rules."
           :prompt "x"
-          :writes ("out.md" "logdir.txt"))
+          :writes ("out.md" "logdir.txt" "mode.txt" "instructions.txt"))
         (run a)
     "#;
     let program = parse_program(source).unwrap();
-    let mut runner = SubprocessRunner::new(
-        Some(
-            "printf ok > out.md; printf '%s\n' \"$DFL_LOG_DIR\" > logdir.txt; printf '%s\n' \"$DFL_MODE\" > mode.txt"
-                .into(),
-        ),
-        None,
+    let command = concat!(
+        "printf ok > out.md; ",
+        "printf '%s\\n' \"$DFL_LOG_DIR\" > logdir.txt; ",
+        "printf '%s\\n' \"$DFL_MODE\" > mode.txt; ",
+        "printf '%s\\n' \"$DFL_AGENT_INSTRUCTIONS\" > instructions.txt"
     );
+    let mut runner = SubprocessRunner::new(Some(command.into()), None);
     run_program(&program, &temp.path, &mut runner).unwrap();
     let run_dir = fs::read_dir(temp.path.join(".dfl/runs"))
         .unwrap()
@@ -331,6 +332,26 @@ fn default_logs_live_inside_run_dir() {
             .trim(),
         "agent"
     );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("instructions.txt"))
+            .unwrap()
+            .trim(),
+        "Follow the rules."
+    );
+    let run_json = fs::read_to_string(logs_dir.join("run.jsonl")).unwrap();
+    assert!(run_json.contains("\"instructions\":\"Follow the rules.\""));
+}
+
+#[test]
+fn instructions_are_validated() {
+    let empty = "(dfl 1)\n(agent a :prompt \"x\" :instructions \" \")\n(run a)\n";
+    assert!(dfl::check_source(empty).is_err());
+    let wrong_type = "(dfl 1)\n(agent a :prompt \"x\" :instructions #t)\n(run a)\n";
+    assert!(parse_program(wrong_type).is_err());
+    let program =
+        parse_program("(dfl 1)\n(agent a :prompt \"x\" :instructions \"Role\")\n(run a)\n")
+            .unwrap();
+    assert_eq!(program.agents[0].instructions.as_deref(), Some("Role"));
 }
 
 #[test]

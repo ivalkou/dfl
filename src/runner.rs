@@ -34,6 +34,12 @@ impl AgentRunner for DryRunRunner {
                     .join(", ")
             );
         }
+        if let Some(instructions) = &agent.instructions {
+            println!(
+                "  instructions: {}",
+                instructions.lines().next().unwrap_or("")
+            );
+        }
         if !agent.writes.is_empty() {
             println!(
                 "  writes: {}",
@@ -262,13 +268,14 @@ impl AgentRunner for SubprocessRunner {
         let run_dir = self.run_dir();
         let step_log_text = step_log.display().to_string();
         let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"workspace\":{},\"prompt\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"workspace\":{},\"prompt\":{},\"instructions\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
             unix_millis(),
             json_string(&self.run_id),
             step,
             json_string(&agent.name),
             json_string(&workspace.display().to_string()),
             json_string(&agent.prompt),
+            json_string(agent.instructions.as_deref().unwrap_or("")),
             json_string(&reads.join("\n")),
             json_string(&writes.join("\n")),
             json_string(&step_log_text)
@@ -279,6 +286,10 @@ impl AgentRunner for SubprocessRunner {
             ("DFL_MODE".into(), "agent".into()),
             ("DFL_AGENT_NAME".into(), agent.name.clone()),
             ("DFL_AGENT_PROMPT".into(), agent.prompt.clone()),
+            (
+                "DFL_AGENT_INSTRUCTIONS".into(),
+                agent.instructions.clone().unwrap_or_default(),
+            ),
             ("DFL_AGENT_READS".into(), reads.join("\n")),
             ("DFL_AGENT_WRITES".into(), writes.join("\n")),
             ("DFL_AGENT_TOOLS".into(), agent.tools.join(",")),

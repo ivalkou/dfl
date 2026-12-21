@@ -36,7 +36,8 @@ cargo run -- run examples/build.dfl --dry-run
 | -------------------- | ----------------------------------------- |
 | `DFL_MODE`           | `agent` (у `generate` — `meta`)           |
 | `DFL_AGENT_NAME`     | имя агента                                |
-| `DFL_AGENT_PROMPT`   | промпт агента                             |
+| `DFL_AGENT_PROMPT`   | промпт агента (задача шага)               |
+| `DFL_AGENT_INSTRUCTIONS` | роль/системные инструкции из `:instructions` (может быть пусто) |
 | `DFL_AGENT_READS`    | разрешённые абсолютные входные пути, по одному на строку |
 | `DFL_AGENT_WRITES`   | разрешённые абсолютные выходные пути, по одному на строку |
 | `DFL_AGENT_TOOLS`    | инструменты через запятую                 |
@@ -97,7 +98,7 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 
 | Файл | Что показывает |
 | ---- | -------------- |
-| [hello.dfl](examples/hello.dfl) | минимальный агент и `:writes` в workspace |
+| [hello.dfl](examples/hello.dfl) | минимальный агент, `:instructions` и `:writes` в workspace |
 | [file-options.dfl](examples/file-options.dfl) | файловые `:workspace` и `:log-dir` |
 | [feature-with-review.dfl](examples/feature-with-review.dfl) | `(artifact ...)`, `:reads`/`:writes`, `until`, `approved?`, `:on-limit` |
 | [external-prompt.dfl](examples/external-prompt.dfl) | `{{prompt}}` и `--prompt` |
@@ -163,7 +164,8 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 
 - `DFL_MODE=agent` — запускает `pi --mode json --no-session` при включённом
   логировании (иначе `pi --print --no-session`), добавляя в промпт имена
-  входных/выходных файлов и передавая `:tools` в `--tools`;
+  входных/выходных файлов, передавая `:instructions` как
+  `--append-system-prompt` и `:tools` в `--tools`;
 - `DFL_MODE=meta` — запускает pi как мета-агента с инструкцией
   `docs/meta-agent-system.md` и спецификацией `docs/language.md`.
 

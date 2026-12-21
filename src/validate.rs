@@ -62,6 +62,14 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
             Some(agent.span),
         ));
     }
+    if let Some(instructions) = &agent.instructions {
+        if instructions.trim().is_empty() {
+            return Err(Error::validate(
+                format!("agent '{}': :instructions must not be empty", agent.name),
+                Some(agent.span),
+            ));
+        }
+    }
     if let Some(workspace) = &agent.workspace {
         validate_workspace_path(
             workspace,

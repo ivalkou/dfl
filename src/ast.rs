@@ -44,6 +44,8 @@ impl fmt::Display for AgentPath {
 pub struct AgentSpec {
     pub name: String,
     pub prompt: String,
+    /// Persistent role/system instructions for the agent.
+    pub instructions: Option<String>,
     /// Agent working directory relative to the program working directory.
     pub workspace: Option<String>,
     pub reads: Vec<AgentPath>,

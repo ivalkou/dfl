@@ -2,9 +2,9 @@
 # DFL -> pi adapter for regular agents and the meta-agent (generate).
 #
 # DFL sets DFL_MODE=agent or meta.
-# Agent mode env: DFL_AGENT_PROMPT, DFL_AGENT_READS, DFL_AGENT_WRITES,
-#   DFL_AGENT_TOOLS, DFL_AGENT_NAME, DFL_WORKSPACE, DFL_RUN_DIR,
-#   DFL_ARTIFACTS_DIR, DFL_TMP_DIR
+# Agent mode env: DFL_AGENT_PROMPT, DFL_AGENT_INSTRUCTIONS, DFL_AGENT_READS,
+#   DFL_AGENT_WRITES, DFL_AGENT_TOOLS, DFL_AGENT_NAME, DFL_WORKSPACE,
+#   DFL_RUN_DIR, DFL_ARTIFACTS_DIR, DFL_TMP_DIR
 # Meta mode env: DFL_META_TARGET, DFL_META_PROMPT, DFL_WORKSPACE
 # When DFL_STEP_LOG is set, runs pi in JSON mode and writes the JSONL event
 # stream to that file. Otherwise runs pi in plain print mode without a session.
@@ -55,8 +55,11 @@ if [ "$mode" = "meta" ]; then
     --append-system-prompt "$repo_dir/docs/language.md"
 else
   set --
+  if [ -n "${DFL_AGENT_INSTRUCTIONS:-}" ]; then
+    set -- --append-system-prompt "$DFL_AGENT_INSTRUCTIONS"
+  fi
   if [ -n "${DFL_AGENT_TOOLS:-}" ]; then
-    set -- --tools "$DFL_AGENT_TOOLS"
+    set -- "$@" --tools "$DFL_AGENT_TOOLS"
   fi
 fi
 

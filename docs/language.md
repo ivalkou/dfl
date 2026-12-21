@@ -12,6 +12,7 @@ program-opt = ":workspace" string | ":log-dir" string ;
 top         = agent | stmt ;
 agent       = "(" "agent" symbol agent-opt* ")" ;
 agent-opt   = ":prompt" string
+            | ":instructions" string
             | ":workspace" string
             | ":reads"  "(" path* ")"
             | ":writes" "(" path* ")"
@@ -23,7 +24,13 @@ path        = string | "(" "artifact" string ")" ;
 - Первая форма файла обязана быть `(dfl 1)` — версия языка; опционально
   можно указать `:workspace` и `:log-dir` для всего файла.
 - Агенты объявляются на верхнем уровне файла и видны всем его шагам.
-- `:prompt` обязателен; `:reads`, `:writes`, `:tools` по умолчанию пустые.
+- `:prompt` обязателен; `:instructions` опционален; `:reads`, `:writes`,
+  `:tools` по умолчанию пустые.
+- `:instructions` — постоянная роль/системные инструкции агента; `:prompt` —
+  задача конкретного шага. Инструкции передаются через
+  `DFL_AGENT_INSTRUCTIONS` (pi-адаптер добавляет их как
+  `--append-system-prompt`). В отличие от промптов, `:instructions` не
+  раскрывает `{{prompt}}`.
 - Пути артефактов — относительные, без `..` и без абсолютных путей.
   Обычная строка — путь относительно директории агента; `(artifact "имя")` —
   путь относительно `artifacts/` текущего запуска (см. «Артефакты и
@@ -108,7 +115,9 @@ dfl run file.dfl --prompt "Добавь поддержку X"
 ```
 
 Например, `dfl run examples/external-prompt.dfl --prompt "фича X"`
-подставит «фича X» во все агентские промпты с `{{prompt}}`.
+подставит «фича X» во все агентские промпты с `{{prompt}}`. Поле
+`:instructions` не шаблонизируется: это стабильная роль агента, а не текст
+задачи.
 
 ## Формы-действия (statements)
 

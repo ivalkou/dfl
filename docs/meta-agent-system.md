@@ -11,7 +11,9 @@ create or overwrite the DFL file at the path specified in the user's message.
 - The file is one workflow: declare `(agent ...)` forms and steps directly at
   top level. There is no `(process ...)` wrapper.
 - Agent declarations:
-  `(agent name :prompt "..." :reads ("...") :writes ("..."))`.
+  `(agent name :instructions "role" :prompt "task" :reads ("...") :writes ("..."))`.
+  `:instructions` is optional persistent role/system guidance; `:prompt` is the
+  task for each run.
 - Every `(run name)` must reference a declared agent.
 - `until` must have `:max N` with a positive number and at least one
   statement in its body.
@@ -36,6 +38,7 @@ create or overwrite the DFL file at the path specified in the user's message.
 (dfl 1)
 
 (agent worker
+  :instructions "You are a careful worker who creates only requested files."
   :prompt "What the agent should do."
   :reads ()
   :writes ((artifact "result.md")))
