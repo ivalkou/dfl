@@ -76,7 +76,7 @@ const LOOP_PROGRAM: &str = r#"
   :writes ("plan.md"))
 (agent coder
   :prompt "code"
-  :reads ("plan.md" "review.md")
+  :reads ("plan.md")
   :writes ("task.md" "src/"))
 (agent reviewer
   :prompt "review"
@@ -161,6 +161,21 @@ fn missing_declared_output_is_an_error() {
     let mut runner = EmptyRunner;
     let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("out.md"));
+}
+
+#[test]
+fn missing_declared_input_is_an_error() {
+    let temp = TempDir::new("missing-input");
+    let source = r#"
+        (dfl 1)
+        (agent a :prompt "x" :reads ("missing.md") :writes ("out.md"))
+        (run a)
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("declared input"));
+    assert!(err.message.contains("missing.md"));
 }
 
 const BUILD_PROGRAM: &str = r#"

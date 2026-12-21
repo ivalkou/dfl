@@ -7,7 +7,7 @@
 
 (agent coder
   :prompt "Прочитай plan.md. Напиши код и запиши шаги в task.md. Если есть review.md со статусом changes-requested, учти замечания."
-  :reads ("plan.md" "review.md")
+  :reads ("plan.md")
   :writes ("task.md" "src/"))
 
 (agent reviewer

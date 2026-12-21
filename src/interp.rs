@@ -104,6 +104,18 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     Some(stmt.span),
                 ));
             }
+            for path in &spec.reads {
+                let full = resolve_in_workspace(&agent_workspace, path, Some(stmt.span))?;
+                if !full.exists() {
+                    return Err(Error::runtime(
+                        format!(
+                            "agent '{}': declared input '{}' does not exist",
+                            spec.name, path
+                        ),
+                        Some(stmt.span),
+                    ));
+                }
+            }
             ctx.runner.run(&spec, &agent_workspace)?;
 
             if !ctx.runner.is_dry_run() {
