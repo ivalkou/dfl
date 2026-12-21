@@ -3,7 +3,7 @@
 ; DFL forms and declarations.
 ((symbol) @keyword
   (#any-of? @keyword
-    "dfl" "process" "agent" "run" "generate" "until" "seq"
+    "dfl" "agent" "run" "generate" "until" "seq"
     "parallel" "if" "log" "set"))
 
 ; Built-in pure predicates and functions.

@@ -21,9 +21,6 @@
 ;; DFL_META_AGENT_CMD или флаг --meta-agent-command.
 ;; (set :meta-agent-command "my-meta-agent")
 
-;; Процесс по умолчанию для `dfl run` без --process.
-;; (set :process "feature-with-review")
-
 ;; Принудительный dry-run по умолчанию.
 ;; (set :dry-run #f)
 

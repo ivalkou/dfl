@@ -30,7 +30,6 @@ cargo run -- run examples/build.dfl --dry-run
 
 | Переменная           | Значение                                  |
 | -------------------- | ----------------------------------------- |
-| `DFL_PROCESS`        | имя процесса                              |
 | `DFL_AGENT_NAME`     | имя агента                                |
 | `DFL_AGENT_PROMPT`   | промпт агента                             |
 | `DFL_AGENT_READS`    | входные пути, по одному на строку         |
@@ -64,33 +63,30 @@ DFL_AGENT_CMD='my-agent "$DFL_AGENT_PROMPT"' \
      :log-dir "~/.local/state/dfl/logs"
      :agent-command "my-agent --prompt \"$DFL_AGENT_PROMPT\""
      :meta-agent-command "my-meta-agent"
-     :process "feature-with-review"
      :dry-run #f)
 
 (log "DFL config loaded")
 ```
 
 Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:agent-command`,
-`:meta-agent-command`, `:process`, `:dry-run`) и `log`. Формы исполняются
+`:meta-agent-command`, `:dry-run`) и `log`. Формы исполняются
 сверху вниз; повторный `set` переопределяет значение. Приоритет настроек:
 аргументы CLI → переменные окружения (`DFL_AGENT_CMD`,
 `DFL_META_AGENT_CMD`) → конфиг → значения по умолчанию. Рабочая директория
 по умолчанию — cwd, из которой запущен `dfl`; `:workspace` в конфиге и
-`--workspace` переопределяют её глобально, а `:workspace` у процесса и
-агента — вложенно (см. [docs/language.md](docs/language.md#рабочие-директории)).
+`--workspace` переопределяют её глобально, `(dfl 1 :workspace ...)` — для
+файла, а `:workspace` агента — вложенно (см. [docs/language.md](docs/language.md#рабочие-директории)).
 Пример лежит в [examples/init.dfl](examples/init.dfl), полное описание — в
 [docs/language.md](docs/language.md#конфигурация).
 
 ### Мета-агент и форма `generate`
 
-Мета-агент пишет DFL сам. В процессе его вызывает форма
-`(generate "run.dfl" "промпт")`:
+Мета-агент пишет DFL сам. Его вызывает форма `(generate "run.dfl" "промпт")`:
 
 ```scheme
 (dfl 1)
-(process "build"
-  (generate "run.dfl"
-    "Создай процесс из planner, coder и reviewer с until :max 5..."))
+(generate "run.dfl"
+  "Создай файл с planner, coder и reviewer и until :max 5...")
 ```
 
 Мета-агент запускается через `:meta-agent-command` (или
@@ -103,7 +99,7 @@ DFL_AGENT_CMD='my-agent "$DFL_AGENT_PROMPT"' \
 
 В репозитории есть готовые адаптеры:
 
-- `scripts/pi-agent.sh` — запускает `pi --print --no-session` для обычного агента,
+- `scripts/pi-agent.sh` — запускает `pi --mode json --no-session` при включённом логировании (иначе `pi --print --no-session`),
   добавляя в промпт имена входных/выходных файлов и передавая `:tools` в `--tools`;
 - `scripts/pi-meta-agent.sh` — запускает pi как мета-агента с инструкцией
   `docs/meta-agent-system.md` и спецификацией `docs/language.md`.
@@ -132,12 +128,11 @@ cat /tmp/dfl-hello/hello.txt
 
 При реальном запуске (не `--dry-run`) каждое выполнение получает `run_id` и
 пишет логи в `<workspace>/.dfl/logs/<run_id>/` (переопределяется `--log-dir`,
-`DFL_LOG_DIR`, `:log-dir` процесса, `(dfl 1 :log-dir ...)` в файле или
-`:log-dir` в `init.dfl`; приоритет: `--log-dir` > `$DFL_LOG_DIR` > процесс >
-файл > конфиг > значение по умолчанию):
+`$DFL_LOG_DIR`, `(dfl 1 :log-dir ...)` в файле или `:log-dir` в `init.dfl`;
+приоритет: `--log-dir` > `$DFL_LOG_DIR` > файл > конфиг > значение по умолчанию):
 
 - `run.jsonl` — события самого DFL: `run_start`, `step_start`, `step_end` с
-  процессом, агентом, рабочей директорией, промптом, `reads`/`writes`, временем
+  агентом, рабочей директорией, промптом, `reads`/`writes`, временем
   выполнения и ошибкой;
 - `001-agent.jsonl` / `001-meta.jsonl` — полный JSONL-поток `pi --mode json` для
   каждого шага;
@@ -159,13 +154,13 @@ jq -rs '[.[] | select(.type=="message_end" and .message.role=="assistant") | .me
 ```
 src/sexp.rs      парсер S-выражений с позициями
 src/parser.rs    преобразование S-выражений в AST
-src/ast.rs       типы Program / Process / AgentSpec / Stmt / Expr
+src/ast.rs       типы Program / AgentSpec / Stmt / Expr
 src/validate.rs  статическая проверка (агенты, лимиты, типы условий, пути)
 src/interp.rs    интерпретатор AST и вычисление предикатов
 src/config.rs    парсер и исполнитель init.dfl
 src/runner.rs    реализации AgentRunner: dry-run и внешний процесс
 scripts/         адаптеры для pi (обычный и мета-агент)
-examples/        примеры процессов и конфигов
+examples/        примеры DFL-файлов и конфигов
 docs/            черновик дизайна, спецификация, промпт мета-агента
 editors/         минимальная поддержка .dfl в Emacs и Neovim
 tests/           интеграционные тесты

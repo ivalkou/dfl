@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::ast::{AgentSpec, Expr, ExprKind, Process, Program, Stmt, StmtKind};
+use crate::ast::{AgentSpec, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::error::{Error, Result};
 use crate::sexp::Span;
 
@@ -19,84 +19,40 @@ pub fn validate(program: &Program) -> Result<()> {
             Some(program.span),
         ));
     }
-    if program.processes.is_empty() {
+    if program.body.is_empty() {
         return Err(Error::validate(
-            "the file must contain at least one (process ...)",
+            "the file must contain at least one statement",
             Some(program.span),
         ));
+    }
+    if let Some(workspace) = &program.workspace {
+        validate_workspace_path(workspace, "dfl :workspace", program.span)?;
     }
     if let Some(log_dir) = &program.log_dir {
         validate_workspace_path(log_dir, "dfl :log-dir", program.span)?;
     }
 
-    let mut process_names = HashSet::new();
-    for process in &program.processes {
-        if process.name.trim().is_empty() {
-            return Err(Error::validate(
-                "process name must not be empty",
-                Some(process.span),
-            ));
-        }
-        if !process_names.insert(process.name.as_str()) {
-            return Err(Error::validate(
-                format!("process '{}' is declared more than once", process.name),
-                Some(process.span),
-            ));
-        }
-        validate_process(process)?;
-    }
-    Ok(())
-}
-
-fn validate_process(process: &Process) -> Result<()> {
-    if process.body.is_empty() {
-        return Err(Error::validate(
-            format!(
-                "process '{}': at least one statement is required",
-                process.name
-            ),
-            Some(process.span),
-        ));
-    }
-    if let Some(workspace) = &process.workspace {
-        validate_workspace_path(
-            workspace,
-            &format!("process '{}': :workspace", process.name),
-            process.span,
-        )?;
-    }
-    if let Some(log_dir) = &process.log_dir {
-        validate_workspace_path(
-            log_dir,
-            &format!("process '{}': :log-dir", process.name),
-            process.span,
-        )?;
-    }
-
     let mut agent_names = HashSet::new();
-    for agent in &process.agents {
-        validate_agent(process, agent)?;
+    for agent in &program.agents {
+        validate_agent(agent)?;
         if !agent_names.insert(agent.name.as_str()) {
             return Err(Error::validate(
-                format!(
-                    "process '{}': agent '{}' is declared more than once",
-                    process.name, agent.name
-                ),
+                format!("agent '{}' is declared more than once", agent.name),
                 Some(agent.span),
             ));
         }
     }
 
-    for stmt in &process.body {
+    for stmt in &program.body {
         validate_stmt(stmt, &agent_names)?;
     }
     Ok(())
 }
 
-fn validate_agent(process: &Process, agent: &AgentSpec) -> Result<()> {
+fn validate_agent(agent: &AgentSpec) -> Result<()> {
     if agent.name.trim().is_empty() {
         return Err(Error::validate(
-            format!("process '{}': agent name must not be empty", process.name),
+            "agent name must not be empty",
             Some(agent.span),
         ));
     }
@@ -186,7 +142,7 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
         StmtKind::Run { agent } => {
             if !agents.contains(agent.as_str()) {
                 return Err(Error::validate(
-                    format!("run: agent '{agent}' is not declared in this process"),
+                    format!("run: agent '{agent}' is not declared in this file"),
                     Some(stmt.span),
                 ));
             }
@@ -414,9 +370,8 @@ mod tests {
     fn missing_max_is_rejected() {
         let source = r#"
             (dfl 1)
-            (process "p"
-              (agent a :prompt "x" :writes ("o.md"))
-              (until (exists? "o.md") (run a)))
+            (agent a :prompt "x" :writes ("o.md"))
+            (until (exists? "o.md") (run a))
         "#;
         let err = validate_source(source).unwrap_err();
         assert!(err.message.contains(":max"));
@@ -426,9 +381,8 @@ mod tests {
     fn unknown_agent_is_rejected() {
         let source = r#"
             (dfl 1)
-            (process "p"
-              (agent a :prompt "x" :writes ("o.md"))
-              (run b))
+            (agent a :prompt "x" :writes ("o.md"))
+            (run b)
         "#;
         let err = validate_source(source).unwrap_err();
         assert!(err.message.contains("not declared"));
@@ -438,9 +392,8 @@ mod tests {
     fn condition_must_be_bool() {
         let source = r#"
             (dfl 1)
-            (process "p"
-              (agent a :prompt "x" :writes ("o.md"))
-              (if "nope" (run a)))
+            (agent a :prompt "x" :writes ("o.md"))
+            (if "nope" (run a))
         "#;
         let err = validate_source(source).unwrap_err();
         assert!(err.message.contains("boolean"));
@@ -450,9 +403,8 @@ mod tests {
     fn path_escape_is_rejected() {
         let source = r#"
             (dfl 1)
-            (process "p"
-              (agent a :prompt "x" :writes ("../evil.txt"))
-              (run a))
+            (agent a :prompt "x" :writes ("../evil.txt"))
+            (run a)
         "#;
         let err = validate_source(source).unwrap_err();
         assert!(err.message.contains(".."));

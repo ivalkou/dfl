@@ -6,8 +6,8 @@
 ;; или без реального агента:
 ;;   dfl run examples/hello.dfl --dry-run
 
-(process "hello"
-  (agent writer
-    :prompt "Создай в текущей директории файл hello.txt с текстом: Привет из DFL!"
-    :writes ("hello.txt"))
-  (run writer))
+(agent writer
+  :prompt "Создай в текущей директории файл hello.txt с текстом: Привет из DFL!"
+  :writes ("hello.txt"))
+
+(run writer)

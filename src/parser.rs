@@ -1,6 +1,6 @@
 //! Converts S-expressions into a typed DFL AST.
 
-use crate::ast::{AgentSpec, Expr, ExprKind, Process, Program, Stmt, StmtKind};
+use crate::ast::{AgentSpec, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
 
@@ -30,6 +30,7 @@ pub fn parse_program(source: &str) -> Result<Program> {
             Some(version_form[1].span),
         ));
     }
+    let mut workspace: Option<String> = None;
     let mut log_dir: Option<String> = None;
     let mut i = 2;
     while i < version_form.len() {
@@ -44,67 +45,12 @@ pub fn parse_program(source: &str) -> Result<Program> {
             Error::parse(format!("dfl: key :{kw} has no value"), Some(kw_sexp.span))
         })?;
         match kw {
+            "workspace" => workspace = Some(as_string(value, "dfl :workspace")?.to_string()),
             "log-dir" => log_dir = Some(as_string(value, "dfl :log-dir")?.to_string()),
             other => {
                 return Err(Error::parse(
-                    format!("dfl: unknown key :{other}; only :log-dir is supported"),
-                    Some(kw_sexp.span),
-                ))
-            }
-        }
-        i += 2;
-    }
-
-    let mut processes = Vec::new();
-    for form in &forms[1..] {
-        let items = as_list(form, "top-level form")?;
-        let head = head_symbol(items, "top-level form", form.span)?;
-        if head != "process" {
-            return Err(Error::parse(
-                "expected a (process ...) form",
-                Some(form.span),
-            ));
-        }
-        processes.push(parse_process(items, form.span)?);
-    }
-
-    Ok(Program {
-        version: version as u32,
-        log_dir,
-        processes,
-        span: first.span,
-    })
-}
-
-fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
-    if items.len() < 3 {
-        return Err(Error::parse(
-            "process: name and at least one form are required",
-            Some(span),
-        ));
-    }
-    let name = parse_name(&items[1], "process: name")?;
-    let mut workspace: Option<String> = None;
-    let mut log_dir: Option<String> = None;
-    let mut i = 2;
-    while i < items.len() {
-        let kw_sexp = &items[i];
-        let Some(kw) = kw_sexp.keyword() else {
-            break;
-        };
-        let value = items.get(i + 1).ok_or_else(|| {
-            Error::parse(
-                format!("process: key :{kw} has no value"),
-                Some(kw_sexp.span),
-            )
-        })?;
-        match kw {
-            "workspace" => workspace = Some(as_string(value, "process :workspace")?.to_string()),
-            "log-dir" => log_dir = Some(as_string(value, "process :log-dir")?.to_string()),
-            other => {
-                return Err(Error::parse(
                     format!(
-                        "process: unknown key :{other}; only :workspace and :log-dir are supported"
+                        "dfl: unknown key :{other}; only :workspace and :log-dir are supported"
                     ),
                     Some(kw_sexp.span),
                 ))
@@ -112,36 +58,26 @@ fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
         }
         i += 2;
     }
-    if i >= items.len() {
-        return Err(Error::parse(
-            "process: at least one form (agent or statement) is required",
-            Some(span),
-        ));
-    }
+
     let mut agents = Vec::new();
     let mut body = Vec::new();
-    for item in &items[i..] {
-        if let Some(kw) = item.keyword() {
-            return Err(Error::parse(
-                format!("process: key :{kw} must come before forms"),
-                Some(item.span),
-            ));
-        }
-        let inner = as_list(item, "process body")?;
-        let head = head_symbol(inner, "process form", item.span)?;
+    for form in &forms[1..] {
+        let items = as_list(form, "top-level form")?;
+        let head = head_symbol(items, "top-level form", form.span)?;
         if head == "agent" {
-            agents.push(parse_agent(inner, item.span)?);
+            agents.push(parse_agent(items, form.span)?);
         } else {
-            body.push(parse_stmt_items(inner, item.span)?);
+            body.push(parse_stmt_items(items, form.span)?);
         }
     }
-    Ok(Process {
-        name,
+
+    Ok(Program {
+        version: version as u32,
         workspace,
         log_dir,
         agents,
         body,
-        span,
+        span: first.span,
     })
 }
 
@@ -198,12 +134,12 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
 }
 
 fn parse_stmt_node(sexp: &Sexp) -> Result<Stmt> {
-    let items = as_list(sexp, "process statement")?;
+    let items = as_list(sexp, "statement")?;
     parse_stmt_items(items, sexp.span)
 }
 
 fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
-    let head = head_symbol(items, "process statement", span)?;
+    let head = head_symbol(items, "statement", span)?;
     match head {
         "run" => {
             if items.len() != 2 {
@@ -385,16 +321,6 @@ fn parse_expr(sexp: &Sexp) -> Result<Expr> {
     }
 }
 
-fn parse_name(sexp: &Sexp, what: &str) -> Result<String> {
-    match &sexp.kind {
-        SexpKind::String(s) | SexpKind::Symbol(s) => Ok(s.clone()),
-        _ => Err(Error::parse(
-            format!("{what}: expected string or symbol"),
-            Some(sexp.span),
-        )),
-    }
-}
-
 fn as_list<'a>(sexp: &'a Sexp, what: &str) -> Result<&'a [Sexp]> {
     match &sexp.kind {
         SexpKind::List(items) => Ok(items),
@@ -477,11 +403,8 @@ mod tests {
         let source = include_str!("../examples/feature-with-review.dfl");
         let program = parse_program(source).unwrap();
         assert_eq!(program.version, 1);
-        assert_eq!(program.processes.len(), 1);
-        let p = &program.processes[0];
-        assert_eq!(p.name, "feature-with-review");
-        assert_eq!(p.agents.len(), 3);
-        assert_eq!(p.body.len(), 2);
+        assert_eq!(program.agents.len(), 3);
+        assert_eq!(program.body.len(), 2);
     }
 
     #[test]
@@ -500,15 +423,14 @@ mod tests {
     fn parses_until_options() {
         let source = r#"
             (dfl 1)
-            (process "p"
-              (agent a :prompt "x" :writes ("out.md"))
-              (until (exists? "out.md")
-                :max 3
-                :on-limit (log "limit")
-                (run a)))
+            (agent a :prompt "x" :writes ("out.md"))
+            (until (exists? "out.md")
+              :max 3
+              :on-limit (log "limit")
+              (run a))
         "#;
         let program = parse_program(source).unwrap();
-        match &program.processes[0].body[0].kind {
+        match &program.body[0].kind {
             StmtKind::Until {
                 max,
                 on_limit,

@@ -8,7 +8,6 @@
 //! (set :workspace "~/code/project"
 //!      :agent-command "my-agent --prompt \"$DFL_AGENT_PROMPT\""
 //!      :meta-agent-command "my-meta-agent"
-//!      :process "feature-with-review"
 //!      :dry-run #f)
 //! (log "DFL config loaded")
 //! ```
@@ -30,7 +29,6 @@ pub struct Config {
     pub meta_agent_command: Option<String>,
     pub workspace: Option<PathBuf>,
     pub log_dir: Option<PathBuf>,
-    pub process: Option<String>,
     pub dry_run: bool,
 }
 
@@ -40,7 +38,6 @@ pub enum ConfigKey {
     MetaAgentCommand,
     Workspace,
     LogDir,
-    Process,
     DryRun,
 }
 
@@ -51,7 +48,6 @@ impl ConfigKey {
             "meta-agent-command" => Some(ConfigKey::MetaAgentCommand),
             "workspace" => Some(ConfigKey::Workspace),
             "log-dir" => Some(ConfigKey::LogDir),
-            "process" => Some(ConfigKey::Process),
             "dry-run" => Some(ConfigKey::DryRun),
             _ => None,
         }
@@ -62,8 +58,7 @@ impl ConfigKey {
             ConfigKey::AgentCommand
             | ConfigKey::MetaAgentCommand
             | ConfigKey::Workspace
-            | ConfigKey::LogDir
-            | ConfigKey::Process => "string",
+            | ConfigKey::LogDir => "string",
             ConfigKey::DryRun => "#t or #f",
         }
     }
@@ -177,7 +172,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :agent-command, :meta-agent-command, :workspace, :log-dir, :process, :dry-run"
+                    "unknown key :{key_name}; available keys: :agent-command, :meta-agent-command, :workspace, :log-dir, :dry-run"
                 ),
                 Some(kw_sexp.span),
             )
@@ -188,8 +183,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
             (ConfigKey::AgentCommand, SexpKind::String(s))
             | (ConfigKey::MetaAgentCommand, SexpKind::String(s))
             | (ConfigKey::Workspace, SexpKind::String(s))
-            | (ConfigKey::LogDir, SexpKind::String(s))
-            | (ConfigKey::Process, SexpKind::String(s)) => ConfigValue::Str(s.clone()),
+            | (ConfigKey::LogDir, SexpKind::String(s)) => ConfigValue::Str(s.clone()),
             _ => {
                 return Err(Error::config(
                     format!("key :{key_name} expects {}", key.expected_type()),
@@ -233,9 +227,6 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
                     config.workspace = Some(expand_tilde(s))
                 }
                 (ConfigKey::LogDir, ConfigValue::Str(s)) => config.log_dir = Some(expand_tilde(s)),
-                (ConfigKey::Process, ConfigValue::Str(s)) => {
-                    config.process = Some(s.trim().to_string())
-                }
                 (ConfigKey::DryRun, ConfigValue::Bool(b)) => config.dry_run = *b,
                 _ => {
                     return Err(Error::config(
@@ -256,7 +247,6 @@ fn key_name(key: ConfigKey) -> &'static str {
         ConfigKey::MetaAgentCommand => "meta-agent-command",
         ConfigKey::Workspace => "workspace",
         ConfigKey::LogDir => "log-dir",
-        ConfigKey::Process => "process",
         ConfigKey::DryRun => "dry-run",
     }
 }
@@ -329,7 +319,7 @@ mod tests {
             (dfl 1)
             (set :workspace "~/proj" :dry-run #t)
             (log "hello")
-            (set :agent-command "my-agent" :meta-agent-command "meta-agent" :log-dir "/tmp/dfl-logs" :process "p")
+            (set :agent-command "my-agent" :meta-agent-command "meta-agent" :log-dir "/tmp/dfl-logs")
         "#;
         let actions = parse_config(source).unwrap();
         let (config, logs) = evaluate(&actions).unwrap();
@@ -340,7 +330,6 @@ mod tests {
             config.log_dir.as_deref(),
             Some(std::path::Path::new("/tmp/dfl-logs"))
         );
-        assert_eq!(config.process.as_deref(), Some("p"));
         assert_eq!(logs, vec!["hello".to_string()]);
         if let Some(home) = env::var_os("HOME") {
             assert_eq!(config.workspace, Some(PathBuf::from(home).join("proj")));
@@ -367,8 +356,12 @@ mod tests {
 
     #[test]
     fn sequential_set_overrides_previous() {
-        let actions = parse_config("(dfl 1)\n(set :process \"a\")\n(set :process \"b\")").unwrap();
+        let actions =
+            parse_config("(dfl 1)\n(set :log-dir \"/tmp/a\")\n(set :log-dir \"/tmp/b\")").unwrap();
         let (config, _) = evaluate(&actions).unwrap();
-        assert_eq!(config.process.as_deref(), Some("b"));
+        assert_eq!(
+            config.log_dir.as_deref(),
+            Some(std::path::Path::new("/tmp/b"))
+        );
     }
 }

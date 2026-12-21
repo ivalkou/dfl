@@ -5,7 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{AgentSpec, Expr, ExprKind, Process, Program, Stmt, StmtKind};
+use crate::ast::{AgentSpec, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::error::{Error, Result};
 use crate::parser::parse_program;
 use crate::sexp::Span;
@@ -17,7 +17,7 @@ pub trait AgentRunner {
         false
     }
 
-    fn run(&mut self, process: &str, agent: &AgentSpec, workspace: &Path) -> Result<()>;
+    fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()>;
 
     /// Runs the meta-agent for the `generate` form.
     fn run_meta(&mut self, _target: &str, _prompt: &str, _workspace: &Path) -> Result<()> {
@@ -28,77 +28,37 @@ pub trait AgentRunner {
     }
 }
 
-pub fn select_process<'a>(program: &'a Program, name: Option<&str>) -> Result<&'a Process> {
-    match name {
-        Some(name) => program
-            .processes
-            .iter()
-            .find(|p| p.name == name)
-            .ok_or_else(|| {
-                Error::runtime(format!("process '{name}' was not found in the file"), None)
-            }),
-        None => {
-            if program.processes.len() == 1 {
-                Ok(&program.processes[0])
-            } else {
-                let names = program
-                    .processes
-                    .iter()
-                    .map(|p| p.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                Err(Error::runtime(
-                    format!(
-                        "the file contains multiple processes ({names}); specify --process <name>"
-                    ),
-                    None,
-                ))
-            }
-        }
-    }
-}
-
-pub fn run_process(
+pub fn run_program(
     program: &Program,
-    process_name: Option<&str>,
     workspace: &Path,
     runner: &mut dyn AgentRunner,
 ) -> Result<()> {
     validate(program)?;
-    let process = select_process(program, process_name)?;
-    let process_workspace = match process.workspace.as_deref() {
-        Some(rel) => resolve_workspace(
-            workspace,
-            rel,
-            Some(process.span),
-            &format!("process '{}'", process.name),
-        )?,
+    let program_workspace = match program.workspace.as_deref() {
+        Some(rel) => resolve_workspace(workspace, rel, Some(program.span), "program")?,
         None => workspace.to_path_buf(),
     };
-    if !process_workspace.is_dir() {
+    if !program_workspace.is_dir() {
         return Err(Error::runtime(
             format!(
-                "process '{}': working directory '{}' does not exist or is not a directory",
-                process.name,
-                process_workspace.display()
+                "working directory '{}' does not exist or is not a directory",
+                program_workspace.display()
             ),
-            Some(process.span),
+            Some(program.span),
         ));
     }
     let mut ctx = ExecCtx {
-        process_name: &process.name,
-        agents: &process.agents,
-        workspace: &process_workspace,
+        agents: &program.agents,
+        workspace: &program_workspace,
         runner,
     };
-    for stmt in &process.body {
+    for stmt in &program.body {
         exec_stmt(stmt, &mut ctx)?;
     }
     Ok(())
 }
 
 struct ExecCtx<'a> {
-    process_name: &'a str,
     agents: &'a [AgentSpec],
     workspace: &'a Path,
     runner: &'a mut dyn AgentRunner,
@@ -121,11 +81,10 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 .cloned()
                 .ok_or_else(|| {
                     Error::runtime(
-                        format!("agent '{agent}' is not declared in the process"),
+                        format!("agent '{agent}' is not declared in the file"),
                         Some(stmt.span),
                     )
                 })?;
-            let process_name = ctx.process_name;
             let agent_workspace = match spec.workspace.as_deref() {
                 Some(rel) => resolve_workspace(
                     ctx.workspace,
@@ -145,7 +104,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     Some(stmt.span),
                 ));
             }
-            ctx.runner.run(process_name, &spec, &agent_workspace)?;
+            ctx.runner.run(&spec, &agent_workspace)?;
 
             if !ctx.runner.is_dry_run() {
                 for path in &spec.writes {
@@ -394,7 +353,7 @@ fn resolve_in_workspace(workspace: &Path, rel: &str, span: Option<Span>) -> Resu
 pub struct NoopRunner;
 
 impl AgentRunner for NoopRunner {
-    fn run(&mut self, _process: &str, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&mut self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
         Ok(())
     }
 }
@@ -410,7 +369,7 @@ impl AgentRunner for CountingRunner {
         true
     }
 
-    fn run(&mut self, _process: &str, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&mut self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
         *self.counts.entry(agent.name.clone()).or_insert(0) += 1;
         Ok(())
     }

@@ -7,16 +7,17 @@ create or overwrite the DFL file at the path specified in the user's message.
 
 - Create the file with the `write` tool (or modify it with `edit`); do not
   just print the file in your reply.
-- The file must start with `(dfl 1)`.
-- The file must contain at least one `(process "name" ...)`.
-- Agents are declared inside a process:
+- The file starts with `(dfl 1)`; optional keys are `:workspace` and `:log-dir`.
+- The file is one workflow: declare `(agent ...)` forms and steps directly at
+  top level. There is no `(process ...)` wrapper.
+- Agent declarations:
   `(agent name :prompt "..." :reads ("...") :writes ("..."))`.
 - Every `(run name)` must reference a declared agent.
 - `until` must have `:max N` with a positive number and at least one
   statement in its body.
 - Artifact paths are relative and must not contain `..`; the `generate`
   target path must end with `.dfl`.
-- Do not use `ask-human`: the form no longer exists.
+- Do not use `ask-human`: the form does not exist.
 - Do not use `define`, `lambda`, `eval`, or arbitrary functions.
 
 ## Minimal template
@@ -24,12 +25,12 @@ create or overwrite the DFL file at the path specified in the user's message.
 ```scheme
 (dfl 1)
 
-(process "example"
-  (agent worker
-    :prompt "What the agent should do."
-    :reads ()
-    :writes ("result.md"))
-  (run worker))
+(agent worker
+  :prompt "What the agent should do."
+  :reads ()
+  :writes ("result.md"))
+
+(run worker)
 ```
 
 After writing the file, briefly confirm that it was created. DFL will

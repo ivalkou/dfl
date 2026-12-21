@@ -17,8 +17,12 @@ impl AgentRunner for DryRunRunner {
         true
     }
 
-    fn run(&mut self, process: &str, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
-        println!("[dry-run] process={process} agent={}", agent.name);
+    fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+        println!(
+            "[dry-run] agent={} workspace={}",
+            agent.name,
+            workspace.display()
+        );
         if !agent.reads.is_empty() {
             println!("  reads:  {}", agent.reads.join(", "));
         }
@@ -193,7 +197,7 @@ impl SubprocessRunner {
 }
 
 impl AgentRunner for SubprocessRunner {
-    fn run(&mut self, process: &str, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+    fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
         let command = self.command.clone().ok_or_else(|| {
             Error::runtime(
                 "agent command is not configured: set --agent-command, DFL_AGENT_CMD, or :agent-command in init.dfl",
@@ -204,11 +208,10 @@ impl AgentRunner for SubprocessRunner {
         let run_dir = self.run_dir();
         let step_log_text = step_log.display().to_string();
         let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"process\":{},\"agent\":{},\"workspace\":{},\"prompt\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"workspace\":{},\"prompt\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
             unix_millis(),
             json_string(&self.run_id),
             step,
-            json_string(process),
             json_string(&agent.name),
             json_string(&workspace.display().to_string()),
             json_string(&agent.prompt),
@@ -219,7 +222,6 @@ impl AgentRunner for SubprocessRunner {
         Self::append_line(&run_log, &start_line)?;
 
         let mut envs = vec![
-            ("DFL_PROCESS".into(), process.to_string()),
             ("DFL_AGENT_NAME".into(), agent.name.clone()),
             ("DFL_AGENT_PROMPT".into(), agent.prompt.clone()),
             ("DFL_AGENT_READS".into(), agent.reads.join("\n")),

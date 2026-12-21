@@ -3,7 +3,7 @@
 #
 # Expects the environment variables set by DFL:
 #   DFL_AGENT_PROMPT, DFL_AGENT_READS, DFL_AGENT_WRITES, DFL_AGENT_TOOLS,
-#   DFL_AGENT_NAME, DFL_PROCESS, DFL_WORKSPACE
+#   DFL_AGENT_NAME, DFL_WORKSPACE
 # When DFL_STEP_LOG is set, runs pi in JSON mode and writes the JSONL event
 # stream to that file. Otherwise runs pi in plain print mode without a session.
 set -eu

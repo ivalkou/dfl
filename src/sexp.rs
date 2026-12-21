@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn parses_basic_forms() {
-        let forms = parse("(dfl 1) ; comment\n(process \"p\" (run a))").unwrap();
+        let forms = parse("(dfl 1) ; comment\n(run a)").unwrap();
         assert_eq!(forms.len(), 2);
         assert_eq!(
             forms[0].kind,

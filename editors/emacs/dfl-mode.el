@@ -9,13 +9,13 @@
 (require 'lisp-mode)
 
 (defconst dfl-keywords
-  '("dfl" "process" "agent" "run" "until" "seq" "parallel" "if"
+  '("dfl" "agent" "run" "generate" "until" "seq" "parallel" "if"
     "log" "set"
     "approved?" "exists?" "contains?" "not" "and" "or" "string-append"))
 
 (defconst dfl-keyword-args
   '(":prompt" ":reads" ":writes" ":tools" ":max" ":on-limit"
-    ":workspace" ":agent-command" ":process" ":dry-run"))
+    ":workspace" ":log-dir" ":agent-command" ":meta-agent-command" ":dry-run"))
 
 (defun dfl--match-keyword-args (limit)
   (re-search-forward

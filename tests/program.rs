@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dfl::ast::AgentSpec;
-use dfl::interp::{run_process, AgentRunner};
+use dfl::interp::{run_program, AgentRunner};
 use dfl::{parse_program, Result};
 
 struct TempDir {
@@ -39,7 +39,7 @@ impl MockRunner {
 }
 
 impl AgentRunner for MockRunner {
-    fn run(&mut self, _process: &str, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+    fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
         match agent.name.as_str() {
             "planner" => {
                 fs::write(workspace.join("plan.md"), "# plan\n").expect("write plan");
@@ -68,38 +68,39 @@ impl AgentRunner for MockRunner {
     }
 }
 
-const LOOP_PROCESS: &str = r#"
+const LOOP_PROGRAM: &str = r#"
 (dfl 1)
 
-(process "loop"
-  (agent planner
-    :prompt "plan"
-    :writes ("plan.md"))
-  (agent coder
-    :prompt "code"
-    :reads ("plan.md" "review.md")
-    :writes ("task.md" "src/"))
-  (agent reviewer
-    :prompt "review"
-    :reads ("plan.md" "task.md" "src/")
-    :writes ("review.md"))
+(agent planner
+  :prompt "plan"
+  :writes ("plan.md"))
+(agent coder
+  :prompt "code"
+  :reads ("plan.md" "review.md")
+  :writes ("task.md" "src/"))
+(agent reviewer
+  :prompt "review"
+  :reads ("plan.md" "task.md" "src/")
+  :writes ("review.md"))
 
-  (run planner)
-  (until (approved? "review.md")
-    :max 5
-    (run coder)
-    (run reviewer)))
+(run planner)
+(until (approved? "review.md")
+  :max 5
+  (run coder)
+  (run reviewer))
 "#;
 
 #[test]
 fn example_is_valid() {
     let source = include_str!("../examples/feature-with-review.dfl");
     let program = dfl::check_source(source).expect("example must validate");
-    assert_eq!(program.processes.len(), 1);
+    assert_eq!(program.agents.len(), 3);
     let build = include_str!("../examples/build.dfl");
     dfl::check_source(build).expect("build example must validate");
     let hello = include_str!("../examples/hello.dfl");
     dfl::check_source(hello).expect("hello example must validate");
+    let simple = include_str!("../examples/simple-generate.dfl");
+    dfl::check_source(simple).expect("simple generate example must validate");
     let init = include_str!("../examples/init.dfl");
     let actions = dfl::config::parse_config(init).expect("init example must parse");
     dfl::config::evaluate(&actions).expect("init example must evaluate");
@@ -111,19 +112,19 @@ fn example_is_valid() {
 #[test]
 fn until_stops_when_approved() {
     let temp = TempDir::new("approved");
-    let program = parse_program(LOOP_PROCESS).unwrap();
+    let program = parse_program(LOOP_PROGRAM).unwrap();
     let mut runner = MockRunner::new(Some(2));
-    run_process(&program, None, &temp.path, &mut runner).unwrap();
+    run_program(&program, &temp.path, &mut runner).unwrap();
     assert_eq!(runner.reviewer_calls, 2);
 }
 
 #[test]
 fn until_fails_when_limit_exhausted() {
     let temp = TempDir::new("limit");
-    let source = LOOP_PROCESS.replace(":max 5", ":max 2");
+    let source = LOOP_PROGRAM.replace(":max 5", ":max 2");
     let program = parse_program(&source).unwrap();
     let mut runner = MockRunner::new(None);
-    let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("limit"));
     assert_eq!(runner.reviewer_calls, 2);
 }
@@ -131,17 +132,17 @@ fn until_fails_when_limit_exhausted() {
 #[test]
 fn on_limit_runs_instead_of_error() {
     let temp = TempDir::new("on-limit");
-    let source = LOOP_PROCESS.replace(":max 5", ":max 2\n    :on-limit (log \"continue?\")");
+    let source = LOOP_PROGRAM.replace(":max 5", ":max 2\n  :on-limit (log \"continue?\")");
     let program = parse_program(&source).unwrap();
     let mut runner = MockRunner::new(None);
-    run_process(&program, None, &temp.path, &mut runner).unwrap();
+    run_program(&program, &temp.path, &mut runner).unwrap();
     assert_eq!(runner.reviewer_calls, 2);
 }
 
 struct EmptyRunner;
 
 impl AgentRunner for EmptyRunner {
-    fn run(&mut self, _process: &str, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&mut self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
         Ok(())
     }
 }
@@ -151,21 +152,19 @@ fn missing_declared_output_is_an_error() {
     let temp = TempDir::new("missing-output");
     let source = r#"
         (dfl 1)
-        (process "p"
-          (agent a :prompt "x" :writes ("out.md"))
-          (run a))
+        (agent a :prompt "x" :writes ("out.md"))
+        (run a)
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = EmptyRunner;
-    let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("out.md"));
 }
 
-const BUILD_PROCESS: &str = r#"
+const BUILD_PROGRAM: &str = r#"
 (dfl 1)
 
-(process "build"
-  (generate "run.dfl" "generate a process"))
+(generate "run.dfl" "generate a process")
 "#;
 
 struct MetaRunner {
@@ -173,7 +172,7 @@ struct MetaRunner {
 }
 
 impl AgentRunner for MetaRunner {
-    fn run(&mut self, _process: &str, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&mut self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
         Err(dfl::Error::runtime("unexpected regular agent", None))
     }
 
@@ -191,39 +190,38 @@ impl AgentRunner for MetaRunner {
 
 const GENERATED_VALID: &str = r#"
 (dfl 1)
-(process "generated"
-  (agent planner :prompt "plan" :writes ("plan.md"))
-  (run planner))
+(agent planner :prompt "plan" :writes ("plan.md"))
+(run planner)
 "#;
 
 #[test]
 fn generate_writes_and_validates_dfl() {
     let temp = TempDir::new("generate-ok");
-    let program = parse_program(BUILD_PROCESS).unwrap();
+    let program = parse_program(BUILD_PROGRAM).unwrap();
     let mut runner = MetaRunner {
         content: Some(GENERATED_VALID),
     };
-    run_process(&program, None, &temp.path, &mut runner).unwrap();
+    run_program(&program, &temp.path, &mut runner).unwrap();
     assert!(temp.path.join("run.dfl").exists());
 }
 
 #[test]
 fn generate_rejects_invalid_dfl() {
     let temp = TempDir::new("generate-invalid");
-    let program = parse_program(BUILD_PROCESS).unwrap();
+    let program = parse_program(BUILD_PROGRAM).unwrap();
     let mut runner = MetaRunner {
-        content: Some("(dfl 1)\n(process \"x\" (run missing))\n"),
+        content: Some("(dfl 1)\n(run missing)\n"),
     };
-    let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("validation"));
 }
 
 #[test]
 fn generate_requires_output_file() {
     let temp = TempDir::new("generate-missing");
-    let program = parse_program(BUILD_PROCESS).unwrap();
+    let program = parse_program(BUILD_PROGRAM).unwrap();
     let mut runner = MetaRunner { content: None };
-    let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("did not create"));
 }
 
@@ -231,8 +229,7 @@ fn generate_requires_output_file() {
 fn ask_human_is_rejected() {
     let source = r#"
         (dfl 1)
-        (process "p"
-          (ask-human "continue?"))
+        (ask-human "continue?")
     "#;
     let err = parse_program(source).unwrap_err();
     assert!(err.message.contains("unknown form"));
@@ -243,7 +240,7 @@ struct WorkspaceRunner {
 }
 
 impl AgentRunner for WorkspaceRunner {
-    fn run(&mut self, _process: &str, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+    fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
         self.seen.push(workspace.to_path_buf());
         let filename = if agent.name == "a" {
             "out.txt"
@@ -256,26 +253,24 @@ impl AgentRunner for WorkspaceRunner {
 }
 
 #[test]
-fn workspaces_can_be_overridden_for_process_and_agent() {
+fn workspaces_can_be_overridden_for_file_and_agent() {
     let temp = TempDir::new("workspaces");
     fs::create_dir_all(temp.path.join("work").join("agent")).unwrap();
     let source = r#"
-        (dfl 1)
-        (process "p"
-          :workspace "work"
-          (agent a
-            :prompt "x"
-            :workspace "agent"
-            :writes ("out.txt"))
-          (agent b
-            :prompt "y"
-            :writes ("other.txt"))
-          (run a)
-          (run b))
+        (dfl 1 :workspace "work")
+        (agent a
+          :prompt "x"
+          :workspace "agent"
+          :writes ("out.txt"))
+        (agent b
+          :prompt "y"
+          :writes ("other.txt"))
+        (run a)
+        (run b)
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = WorkspaceRunner { seen: Vec::new() };
-    run_process(&program, None, &temp.path, &mut runner).unwrap();
+    run_program(&program, &temp.path, &mut runner).unwrap();
     assert_eq!(runner.seen.len(), 2);
     assert_eq!(runner.seen[0], temp.path.join("work").join("agent"));
     assert_eq!(runner.seen[1], temp.path.join("work"));
@@ -293,35 +288,30 @@ fn missing_agent_workspace_is_an_error() {
     let temp = TempDir::new("workspace-missing");
     fs::create_dir_all(temp.path.join("work")).unwrap();
     let source = r#"
-        (dfl 1)
-        (process "p"
-          :workspace "work"
-          (agent a
-            :prompt "x"
-            :workspace "missing"
-            :writes ("out.txt"))
-          (run a))
+        (dfl 1 :workspace "work")
+        (agent a
+          :prompt "x"
+          :workspace "missing"
+          :writes ("out.txt"))
+        (run a)
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = WorkspaceRunner { seen: Vec::new() };
-    let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("working directory"));
 }
 
 #[test]
 fn workspace_paths_must_stay_inside_base() {
-    let bad_process = r#"
-        (dfl 1)
-        (process "p"
-          :workspace "../escape"
-          (log "x"))
+    let bad_file = r#"
+        (dfl 1 :workspace "../escape")
+        (log "x")
     "#;
-    assert!(dfl::check_source(bad_process).is_err());
+    assert!(dfl::check_source(bad_file).is_err());
     let bad_agent = r#"
         (dfl 1)
-        (process "p"
-          (agent a :prompt "x" :workspace "/tmp" :writes ("o.txt"))
-          (run a))
+        (agent a :prompt "x" :workspace "/tmp" :writes ("o.txt"))
+        (run a)
     "#;
     assert!(dfl::check_source(bad_agent).is_err());
 }
@@ -330,33 +320,24 @@ fn workspace_paths_must_stay_inside_base() {
 fn log_dir_overrides_parse_and_validate() {
     let source = r#"
         (dfl 1 :log-dir "file-logs")
-        (process "p" :log-dir "proc-logs"
-          (log "x"))
+        (log "x")
     "#;
     let program = parse_program(source).unwrap();
     assert_eq!(program.log_dir.as_deref(), Some("file-logs"));
-    assert_eq!(program.processes[0].log_dir.as_deref(), Some("proc-logs"));
     dfl::check_source(source).unwrap();
 
     let bad_file = r#"
         (dfl 1 :log-dir "../logs")
-        (process "p" (log "x"))
+        (log "x")
     "#;
     assert!(dfl::check_source(bad_file).is_err());
-
-    let bad_process = r#"
-        (dfl 1)
-        (process "p" :log-dir "/tmp/logs" (log "x"))
-    "#;
-    assert!(dfl::check_source(bad_process).is_err());
 }
 
 #[test]
 fn generate_rejects_non_dfl_target() {
     let source = r#"
         (dfl 1)
-        (process "build"
-          (generate "run.txt" "prompt"))
+        (generate "run.txt" "prompt")
     "#;
     assert!(dfl::check_source(source).is_err());
 }

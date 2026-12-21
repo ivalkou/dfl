@@ -1,51 +1,50 @@
 # DFL Language Specification (draft, v1)
 
-DFL — диалект S-выражений с закрытым набором форм. Файлы процессов имеют
+DFL — диалект S-выражений с закрытым набором форм. Файлы программ имеют
 расширение `.dfl` и кодируются в UTF-8. Комментарии — от `;` до конца строки.
+Один файл — одна программа (один workflow).
 
 ## Программа
 
 ```ebnf
-program  = "(dfl" "1" program-opt* ")" process+ ;
-program-opt = ":log-dir" string ;
-process  = "(" "process" name process-opt* agent* stmt+ ")" ;
-process-opt = ":workspace" string | ":log-dir" string ;
-agent    = "(" "agent" symbol agent-opt* ")" ;
-agent-opt = ":prompt" string
-          | ":workspace" string
-          | ":reads"  "(" string* ")"
-          | ":writes" "(" string* ")"
-          | ":tools"  "(" symbol* ")" ;
-name     = string | symbol ;
+program     = "(dfl" "1" program-opt* ")" top* ;
+program-opt = ":workspace" string | ":log-dir" string ;
+top         = agent | stmt ;
+agent       = "(" "agent" symbol agent-opt* ")" ;
+agent-opt   = ":prompt" string
+            | ":workspace" string
+            | ":reads"  "(" string* ")"
+            | ":writes" "(" string* ")"
+            | ":tools"  "(" symbol* ")" ;
 ```
 
-- Первая форма файла обязана быть `(dfl 1)` — версия языка.
-- В файле может быть несколько процессов; CLI запускает выбранный `--process`
-  или единственный.
-- Агенты объявляются внутри процесса и видны только ему.
+- Первая форма файла обязана быть `(dfl 1)` — версия языка; опционально
+  можно указать `:workspace` и `:log-dir` для всего файла.
+- Агенты объявляются на верхнем уровне файла и видны всем его шагам.
 - `:prompt` обязателен; `:reads`, `:writes`, `:tools` по умолчанию пустые.
 - Пути артефактов — относительные, без `..` и без абсолютных путей.
+- Обёртки `(process ...)` больше нет: файл сам является процессом.
 
 ### Рабочие директории
 
 - Базовая директория по умолчанию — та, из которой запущен `dfl` (cwd).
   Переопределить её можно `--workspace <dir>` или `:workspace` в `init.dfl`;
   относительный путь считается от cwd.
-- `(process "имя" :workspace "sub" ...)` задаёт директорию процесса
-  относительно базовой. Если `:workspace` не указан — используется базовая.
+- `(dfl 1 :workspace "sub")` задаёт директорию файла относительно базовой.
+  Если `:workspace` не указан — используется базовая.
 - `(agent имя :workspace "sub" ...)` задаёт директорию агента
-  относительно директории процесса. Если не указан — используется
-  директория процесса.
+  относительно директории файла. Если не указан — используется
+  директория файла.
 - `:reads`/`:writes` агента считаются относительно его директории;
   путь в `generate` и пути в предикатах (`approved?`, `exists?`,
-  `contains?`) — относительно директории процесса.
-- Директории процесса и агента должны существовать до запуска; их пути
+  `contains?`) — относительно директории файла.
+- Директории файла и агента должны существовать до запуска; их пути
   задаются только относительными, без `..` и `~`.
 - Директория логов задаётся цепочкой: `--log-dir` → `$DFL_LOG_DIR` →
-  `(process ... :log-dir "dir")` → `(dfl 1 :log-dir "dir")` →
-  `(set :log-dir "dir")` в `init.dfl` → `<workspace>/.dfl/logs`. В процессе
-  и файле путь относительный, без `..` и `~` (считается от базовой
-  workspace); в конфиге/CLI/переменной допускаются абсолютные пути и `~`.
+  `(dfl 1 :log-dir "dir")` → `(set :log-dir "dir")` в `init.dfl` →
+  `<workspace>/.dfl/logs`. В файле путь относительный, без `..` и `~`
+  (считается от базовой workspace); в конфиге/CLI/переменной допускаются
+  абсолютные пути и `~`.
 
 ## Формы-действия (statements)
 
@@ -78,7 +77,7 @@ until-opt  = ":max" integer | ":on-limit" stmt ;
   после чего процесс продолжается; без `:on-limit` это ошибка исполнения.
 - `log` печатает сообщение.
 
-В текущей версии нет формы `ask-human`: процесс не останавливается на
+В текущей версии нет формы `ask-human`: выполнение не останавливается на
 подтверждении человека, а лимиты `:max` ограничивают циклы.
 
 ## Выражения и предикаты
@@ -107,27 +106,26 @@ expr = string | "#t" | "#f" | "(" symbol expr* ")" ;
 ```scheme
 (dfl 1)
 
-(process "feature-with-review"
-  (agent planner
-    :prompt "Составь план и запиши его в plan.md."
-    :writes ("plan.md"))
+(agent planner
+  :prompt "Составь план и запиши его в plan.md."
+  :writes ("plan.md"))
 
-  (agent coder
-    :prompt "Реализуй plan.md, учти review.md, если он есть."
-    :reads ("plan.md" "review.md")
-    :writes ("task.md" "src/"))
+(agent coder
+  :prompt "Реализуй plan.md, учти review.md, если он есть."
+  :reads ("plan.md" "review.md")
+  :writes ("task.md" "src/"))
 
-  (agent reviewer
-    :prompt "Проверь код. В review.md первой строкой: STATUS: approved или STATUS: changes-requested."
-    :reads ("plan.md" "task.md" "src/")
-    :writes ("review.md"))
+(agent reviewer
+  :prompt "Проверь код. В review.md первой строкой: STATUS: approved или STATUS: changes-requested."
+  :reads ("plan.md" "task.md" "src/")
+  :writes ("review.md"))
 
-  (run planner)
-  (until (approved? "review.md")
-    :max 5
-    :on-limit (log "Ревью не прошло за 5 итераций")
-    (run coder)
-    (run reviewer)))
+(run planner)
+(until (approved? "review.md")
+  :max 5
+  :on-limit (log "Ревью не прошло за 5 итераций")
+  (run coder)
+  (run reviewer))
 ```
 
 ## Конфигурация
@@ -141,9 +139,9 @@ expr = string | "#t" | "#f" | "(" symbol expr* ")" ;
 (dfl 1)
 
 (set :workspace "~/code/project"
+     :log-dir "~/.local/state/dfl/logs"
      :agent-command "my-agent --prompt \"$DFL_AGENT_PROMPT\""
      :meta-agent-command "my-meta-agent"
-     :process "feature-with-review"
      :dry-run #f)
 (log "DFL config loaded")
 ```
@@ -154,7 +152,6 @@ expr = string | "#t" | "#f" | "(" symbol expr* ")" ;
 | `:log-dir`             | строка  | директория логов по умолчанию; `~/` → `$HOME`               |
 | `:agent-command`       | строка  | команда запуска обычного агента через `sh -c`                 |
 | `:meta-agent-command`  | строка  | команда запуска мета-агента для `generate`                    |
-| `:process`             | строка  | процесс по умолчанию для `run` без `--process`                |
 | `:dry-run`             | `#t/#f` | включать dry-run по умолчанию                                 |
 
 `(log "...")` печатает сообщение при загрузке конфига. Неизвестные формы,
@@ -174,7 +171,7 @@ expr = string | "#t" | "#f" | "(" symbol expr* ")" ;
 | `DFL_META_PROMPT`  | промпт из формы `generate`                |
 | `DFL_WORKSPACE`    | абсолютный путь рабочей директории        |
 
-Команда должна записать валидный DFL-процесс в `$DFL_META_TARGET`.
+Команда должна записать валидный DFL-файл в `$DFL_META_TARGET`.
 Интерпретатор проверяет наличие файла и прогоняет его через парсер и
 валидатор. Целевой путь обязан быть относительным, без `..`, и
 оканчиваться на `.dfl`.

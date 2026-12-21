@@ -7,6 +7,5 @@
 ;;   dfl run generated.dfl
 ;;   cat hello.txt
 
-(process "make-simple"
-  (generate "generated.dfl"
-    "Create a DFL process with one agent named writer. The agent must write hello.txt with the text: Hello from DFL!"))
+(generate "generated.dfl"
+  "Create a DFL file with one agent named writer. The agent must write hello.txt with the text: Hello from DFL!")

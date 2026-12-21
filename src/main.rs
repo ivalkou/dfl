@@ -30,7 +30,6 @@ fn run_cli() -> Result<()> {
     }
 
     let mut file: Option<PathBuf> = None;
-    let mut process_arg: Option<String> = None;
     let mut workspace_arg: Option<PathBuf> = None;
     let mut config_arg: Option<PathBuf> = None;
     let mut agent_command_arg: Option<String> = None;
@@ -41,10 +40,6 @@ fn run_cli() -> Result<()> {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--process" => {
-                i += 1;
-                process_arg = Some(take_arg(&args, i, "--process")?);
-            }
             "--workspace" => {
                 i += 1;
                 workspace_arg = Some(config::expand_tilde(&take_arg(&args, i, "--workspace")?));
@@ -83,7 +78,7 @@ fn run_cli() -> Result<()> {
         i += 1;
     }
 
-    let file = file.ok_or_else(|| Error::parse("process file (.dfl) was not specified", None))?;
+    let file = file.ok_or_else(|| Error::parse("DFL file (.dfl) was not specified", None))?;
 
     // The config is executed at startup for any command.
     let (config, config_logs) = load_startup_config(config_arg.as_deref())?;
@@ -103,7 +98,6 @@ fn run_cli() -> Result<()> {
     let effective_meta_agent_command = meta_agent_command_arg
         .or(env_meta_agent_command)
         .or(config.meta_agent_command);
-    let effective_process = process_arg.or(config.process);
     let config_log_dir = config.log_dir;
     let launch_dir = env::current_dir().map_err(|err| {
         Error::runtime(
@@ -135,14 +129,12 @@ fn run_cli() -> Result<()> {
 
     match command {
         "check" => {
-            for process in &program.processes {
-                println!(
-                    "{}: agents {}, statements {}",
-                    process.name,
-                    process.agents.len(),
-                    process.body.len()
-                );
-            }
+            println!(
+                "{}: agents {}, statements {}",
+                file.display(),
+                program.agents.len(),
+                program.body.len()
+            );
             println!("OK: {}", file.display());
             Ok(())
         }
@@ -158,25 +150,14 @@ fn run_cli() -> Result<()> {
             }
             if effective_dry_run {
                 let mut runner = DryRunRunner;
-                interp::run_process(
-                    &program,
-                    effective_process.as_deref(),
-                    &effective_workspace,
-                    &mut runner,
-                )
+                interp::run_program(&program, &effective_workspace, &mut runner)
             } else {
-                let process_log_dir =
-                    interp::select_process(&program, effective_process.as_deref())?
-                        .log_dir
-                        .clone();
                 let effective_log_dir = if let Some(path) = cli_or_env_log_dir {
                     if path.is_absolute() {
                         path
                     } else {
                         launch_dir.join(path)
                     }
-                } else if let Some(rel) = process_log_dir.as_deref() {
-                    effective_workspace.join(rel)
                 } else if let Some(rel) = program.log_dir.as_deref() {
                     effective_workspace.join(rel)
                 } else if let Some(path) = config_log_dir {
@@ -193,12 +174,7 @@ fn run_cli() -> Result<()> {
                     effective_meta_agent_command,
                     effective_log_dir,
                 );
-                interp::run_process(
-                    &program,
-                    effective_process.as_deref(),
-                    &effective_workspace,
-                    &mut runner,
-                )
+                interp::run_program(&program, &effective_workspace, &mut runner)
             }
         }
         _ => unreachable!(),
@@ -229,19 +205,20 @@ DFL — Dark Factory Language
 
 Usage:
   dfl check <file.dfl> [--config <path>]
-  dfl run <file.dfl> [--process <name>] [--workspace <dir>]
+  dfl run <file.dfl> [--workspace <dir>]
                      [--config <path>] [--agent-command <cmd>]
                      [--meta-agent-command <cmd>] [--log-dir <dir>]
                      [--dry-run]
 
 Commands:
-  check  parse and validate a process
-  run    execute a process
+  check  parse and validate a DFL file
+  run    execute a DFL file
 
 Working directory:
   defaults to the cwd where dfl was launched;
   --workspace <dir> or (set :workspace ...) in the config overrides it globally;
-  process :workspace \"sub\" and agent :workspace \"sub\" override it per scope.
+  (dfl 1 :workspace \"sub\") overrides it for the file;
+  agent :workspace \"sub\" overrides it for that agent.
 
 Config:
   --config <path> or $DFL_CONFIG, otherwise
@@ -255,8 +232,8 @@ Environment:
 
 Logs:
   default: <workspace>/.dfl/logs/<run_id>/
-  precedence: --log-dir > $DFL_LOG_DIR > process :log-dir >
-              file (dfl 1 :log-dir ...) > config :log-dir > default
+  precedence: --log-dir > $DFL_LOG_DIR > file (dfl 1 :log-dir ...) >
+              config :log-dir > default
   run.jsonl is the DFL step log; pi JSON streams go to <step>-agent.jsonl / <step>-meta.jsonl
 "
     );
