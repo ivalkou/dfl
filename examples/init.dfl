@@ -14,9 +14,8 @@
 ;; Профили моделей: имя -> конкретная модель. Workflow ссылается только на
 ;; имя профиля в :model ("имя" "thinking"), поэтому смена модели не трогает
 ;; сценарии.
-;; (set :models
-;;   (default "provider/model"
-;;    review  "provider/reviewer"))
+;; (set :models (default "provider/model" "medium"))
+;; (set :models (review "provider/reviewer" "high"))
 
 ;; Значения по умолчанию для всех агентов (имя профиля и thinking).
 ;; Агентский :model переопределяет их:

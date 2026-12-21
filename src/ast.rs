@@ -69,8 +69,32 @@ impl AgentVars {
     }
 }
 
-/// Model profiles configured in `init.dfl`: abstract name -> concrete model.
-pub type ModelProfiles = BTreeMap<String, String>;
+/// A named model profile configured in `init.dfl`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelProfile {
+    pub model: String,
+    pub thinking: Option<String>,
+}
+
+impl ModelProfile {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.model.trim().is_empty() {
+            return Err("model profile must not be empty".to_string());
+        }
+        if let Some(thinking) = &self.thinking {
+            if !THINKING_LEVELS.contains(&thinking.as_str()) {
+                return Err(format!(
+                    "model profile thinking must be one of {}",
+                    THINKING_LEVELS.join(", ")
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Model profiles configured in `init.dfl`: abstract name -> model + thinking.
+pub type ModelProfiles = BTreeMap<String, ModelProfile>;
 
 /// Reference to a model profile with an optional per-agent thinking override.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -336,15 +336,16 @@ struct ExecCtx<'a> {
 fn resolve_vars(
     owner: &str,
     requested_model: Option<&str>,
-    requested_thinking: Option<&str>,
+    explicit_thinking: Option<&str>,
+    default_thinking: Option<&str>,
     profiles: &ModelProfiles,
     span: Span,
 ) -> Result<AgentVars> {
-    let model = match requested_model {
-        None => None,
+    let (model, profile_thinking) = match requested_model {
+        None => (None, None),
         Some(name) => match profiles.get(name) {
-            Some(actual) => Some(actual.clone()),
-            None if profiles.is_empty() => Some(name.to_string()),
+            Some(profile) => (Some(profile.model.clone()), profile.thinking.as_deref()),
+            None if profiles.is_empty() => (Some(name.to_string()), None),
             None => {
                 let available = profiles.keys().cloned().collect::<Vec<_>>().join(", ");
                 return Err(Error::runtime(
@@ -356,10 +357,13 @@ fn resolve_vars(
             }
         },
     };
-    let vars = AgentVars {
-        model,
-        thinking: requested_thinking.map(str::to_string),
-    };
+    // Explicit per-agent/reference thinking wins, then the profile's own
+    // thinking default, then the global :agent-vars thinking default.
+    let thinking = explicit_thinking
+        .or(profile_thinking)
+        .or(default_thinking)
+        .map(str::to_string);
+    let vars = AgentVars { model, thinking };
     vars.validate()
         .map_err(|message| Error::runtime(format!("{owner}: {message}"), Some(span)))?;
     Ok(vars)
@@ -409,8 +413,8 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     .or(ctx.default_vars.model.as_deref()),
                 spec.model
                     .as_ref()
-                    .and_then(|model| model.thinking.as_deref())
-                    .or(ctx.default_vars.thinking.as_deref()),
+                    .and_then(|model| model.thinking.as_deref()),
+                ctx.default_vars.thinking.as_deref(),
                 ctx.models,
                 stmt.span,
             )?;
@@ -484,6 +488,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 "meta-agent",
                 ctx.meta_vars.model.as_deref(),
                 ctx.meta_vars.thinking.as_deref(),
+                None,
                 ctx.models,
                 stmt.span,
             )?;

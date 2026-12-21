@@ -10,9 +10,8 @@
 ;; (set :log-dir "~/.local/state/dfl/logs")
 
 ;; Профили моделей: имена, на которые ссылаются workflow через :model.
-;; (set :models
-;;   (default "provider/model"
-;;    review  "provider/reviewer"))
+;; (set :models (default "provider/model" "medium"))
+;; (set :models (review "provider/reviewer" "high"))
 
 ;; Значения по умолчанию для всех агентов и для мета-агента:
 ;; (set :agent-vars (model "default" thinking "medium"))

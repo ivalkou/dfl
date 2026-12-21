@@ -1231,6 +1231,7 @@ printf '%s' "$*" | tr '\n' ' ' >> "__ARGS__"
 printf '\n' >> "__ARGS__"
 printf ok > a.md
 printf ok > b.md
+printf ok > c.md
 "#
     .replace("__ARGS__", &args_file.display().to_string());
     write_executable(&stub, &script);
@@ -1238,7 +1239,7 @@ printf ok > b.md
     fs::write(
         &config,
         format!(
-            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\" :models (global \"global/model\" large \"provider/large\") :agent-vars (model \"global\" thinking \"low\") :meta-vars (model \"large\" thinking \"high\"))\n",
+            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\")\n(set :models (global \"global/model\"))\n(set :models (large \"provider/large\" \"high\"))\n(set :agent-vars (model \"global\" thinking \"low\"))\n(set :meta-vars (model \"large\"))\n",
             stub.display()
         ),
     )
@@ -1249,8 +1250,10 @@ printf ok > b.md
             (dfl 1)
             (agent a :prompt "x" :writes ("a.md"))
             (agent b :prompt "y" :model ("large" "max") :writes ("b.md"))
+            (agent c :prompt "z" :model "large" :writes ("c.md"))
             (run a)
             (run b)
+            (run c)
         "#,
     )
     .unwrap();
@@ -1284,21 +1287,25 @@ printf ok > b.md
     );
     let args = fs::read_to_string(&args_file).unwrap();
     let lines: Vec<&str> = args.lines().collect();
-    assert_eq!(lines.len(), 3, "args: {args}");
+    assert_eq!(lines.len(), 4, "args: {args}");
     assert!(lines[0].starts_with("a|"));
     assert!(lines[0].contains("--model global/model"));
     assert!(lines[0].contains("--thinking low"));
     assert!(lines[1].starts_with("b|"));
     assert!(lines[1].contains("--model provider/large"));
     assert!(lines[1].contains("--thinking max"));
-    assert!(lines[2].starts_with("meta|"));
+    assert!(lines[2].starts_with("c|"));
     assert!(lines[2].contains("--model provider/large"));
     assert!(lines[2].contains("--thinking high"));
+    assert!(lines[3].starts_with("meta|"));
+    assert!(lines[3].contains("--model provider/large"));
+    assert!(lines[3].contains("--thinking high"));
     assert!(temp.path.join("meta.dfl").is_file());
 
     assert!(
         dfl::config::parse_config("(dfl 1)\n(set :agent-vars (thinking \"ultra\"))\n").is_err()
     );
+    assert!(dfl::config::parse_config("(dfl 1)\n(set :models (bad \"m\" \"ultra\"))\n").is_err());
     let actions = dfl::config::parse_config(
         "(dfl 1)\n(set :models (default \"m\") :agent-vars (model \"missing\"))\n",
     )

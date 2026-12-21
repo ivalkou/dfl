@@ -129,29 +129,33 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 
 (set :workspace "~/code/project"
      :log-dir "~/.local/state/dfl/logs"
-     :models (default "provider/model"
-              review  "provider/reviewer")
-     :agent-vars (model "default" thinking "medium")
-     :meta-vars (model "review" thinking "high")
+     :agent-vars (model "default")
+     :meta-vars (model "review")
      :adapter "pi"
      :dry-run #f)
 
+(set :models (default "provider/model" "medium"))
+(set :models (review "provider/reviewer" "high"))
 (log "DFL config loaded")
 ```
 
 Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:models`,
 `:agent-vars`, `:meta-vars`, `:adapter`, `:pi-command`, `:agent-command`,
 `:dry-run`) и `log`. Формы исполняются сверху вниз; повторный `set`
-переопределяет значение.
+переопределяет значение (а `set :models` добавляет или заменяет профиль по
+имени).
 
-- `:models` задаёт именованные профили моделей: пары `имя "конкретная-модель"`:
+- `:models` задаёт профиль модели: `(set :models (имя "конкретная-модель"
+  ["thinking"]))`; повторный `set :models` добавляет ещё один профиль:
   ```scheme
-  (set :models
-    (default "provider/model"
-     review  "provider/reviewer"))
+  (set :models (default "provider/model" "medium"))
+  (set :models (review "provider/reviewer" "high"))
   ```
-  Workflow ссылается только на имя профиля: `(agent reviewer :model
-  ("review" "high") ...)`; конкретные модели остаются в `init.dfl`.
+  Thinking в профиле опционален. Workflow ссылается только на имя профиля:
+  `(agent reviewer :model "review" ...)` или переопределяет thinking:
+  `(agent reviewer :model ("review" "max") ...)`; конкретные модели остаются
+  в `init.dfl`. Приоритет thinking: `:model ("профиль" "уровень")` → thinking
+  профиля → thinking из `:agent-vars`/`:meta-vars`.
 - `:agent-vars` задаёт значения по умолчанию для всех агентов одним списком:
   ```scheme
   (set :agent-vars (model "default" thinking "medium"))

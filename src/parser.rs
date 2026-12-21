@@ -1,8 +1,8 @@
 //! Converts S-expressions into a typed DFL AST.
 
 use crate::ast::{
-    AgentPath, AgentSpec, AgentVars, Expr, ExprKind, ModelProfiles, ModelRef, Program, Stmt,
-    StmtKind,
+    AgentPath, AgentSpec, AgentVars, Expr, ExprKind, ModelProfile, ModelProfiles, ModelRef,
+    Program, Stmt, StmtKind,
 };
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
@@ -451,39 +451,52 @@ pub(crate) fn parse_model_ref(sexp: &Sexp, what: &str) -> Result<ModelRef> {
 
 pub(crate) fn parse_model_profiles(sexp: &Sexp, what: &str) -> Result<ModelProfiles> {
     let items = as_list(sexp, what)?;
-    if items.len() % 2 != 0 {
+    if items.is_empty() {
         return Err(Error::parse(
-            format!("{what}: expected (name \"model\" ...) pairs"),
+            format!("{what}: expected (name \"model\" [\"thinking\"])"),
             Some(sexp.span),
         ));
     }
+    // One `set :models` defines one profile `(name "model" ["thinking"])`;
+    // a list of such entries is also accepted.
+    let entries: Vec<&Sexp> = if matches!(&items[0].kind, SexpKind::List(_)) {
+        items.iter().collect()
+    } else {
+        vec![sexp]
+    };
     let mut profiles = ModelProfiles::new();
-    let mut i = 0;
-    while i < items.len() {
-        let alias_sexp = &items[i];
-        let alias = as_name(alias_sexp, what)?;
+    for entry in entries {
+        let parts = as_list(entry, what)?;
+        if !(2..=3).contains(&parts.len()) {
+            return Err(Error::parse(
+                format!("{what}: expected (name \"model\" [\"thinking\"])"),
+                Some(entry.span),
+            ));
+        }
+        let alias = as_name(&parts[0], what)?;
         if alias.trim().is_empty() {
             return Err(Error::parse(
                 format!("{what}: model profile name must not be empty"),
-                Some(alias_sexp.span),
+                Some(parts[0].span),
             ));
         }
         if profiles.contains_key(&alias) {
             return Err(Error::parse(
                 format!("{what}: duplicate model profile '{alias}'"),
-                Some(alias_sexp.span),
+                Some(parts[0].span),
             ));
         }
-        let model_sexp = &items[i + 1];
-        let model = as_string(model_sexp, &format!("{what} model for '{alias}'"))?;
-        if model.trim().is_empty() {
-            return Err(Error::parse(
-                format!("{what}: model for profile '{alias}' must not be empty"),
-                Some(model_sexp.span),
-            ));
-        }
-        profiles.insert(alias, model.to_string());
-        i += 2;
+        let model = as_string(&parts[1], &format!("{what} model for '{alias}'"))?.to_string();
+        let thinking = if parts.len() == 3 {
+            Some(as_string(&parts[2], &format!("{what} thinking for '{alias}'"))?.to_string())
+        } else {
+            None
+        };
+        let profile = ModelProfile { model, thinking };
+        profile.validate().map_err(|message| {
+            Error::parse(format!("{what} '{alias}': {message}"), Some(entry.span))
+        })?;
+        profiles.insert(alias, profile);
     }
     Ok(profiles)
 }

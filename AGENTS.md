@@ -104,9 +104,12 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 
 - Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` и `log`. Ключи `set`:
   `:workspace`, `:log-dir`, `:models`, `:agent-vars`, `:meta-vars`,
-  `:adapter`, `:pi-command`, `:agent-command`, `:dry-run`. `:models` — пары
-  `имя "конкретная-модель"`; конкретные модели держатся в `init.dfl`, а
-  workflow ссылается на имена профилей.
+  `:adapter`, `:pi-command`, `:agent-command`, `:dry-run`. `:models` — запись
+  профиля `(имя "конкретная-модель" ["thinking"])`; повторный `set :models`
+  добавляет профиль. Конкретные модели и thinking по умолчанию держатся в
+  `init.dfl`, а workflow ссылается на имена профилей.
+  Приоритет thinking: явный `:model ("имя" "уровень")` → thinking профиля →
+  thinking из `:agent-vars`/`:meta-vars`.
 - Встроенные адаптеры пишутся на Rust (`src/adapters/<name>.rs`), без
   bash/jq и внешних crates; сейчас есть `pi`. `:agent-command` — внешний
   адаптер через `sh -c`, используется только если `:adapter` не выбран.

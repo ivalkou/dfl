@@ -38,11 +38,14 @@ model-ref   = symbol | string | "(" (symbol | string) string? ")" ;
   модели во workflow. Форматы: `:model "review"`, `:model review` или
   `:model ("review" "high")`; во втором варианте второй элемент задаёт
   thinking (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
-  Профили объявляются в `init.dfl`: `(set :models (review "provider/model"
-  fast "provider/fast"))`. Значения по умолчанию для всех агентов задаются
-  через `(set :agent-vars (model "review" thinking "medium"))`, для
-  мета-агента — через `(set :meta-vars ...)`. Агентский `:model` переопределяет
-  defaults; thinking без явного указания берётся из `:agent-vars`.
+  Профили объявляются в `init.dfl`:
+  `(set :models (default "provider/model" "medium"))`, затем
+  `(set :models (review "provider/reviewer" "high"))`. Каждый `set :models`
+  добавляет один профиль; у профиля модель обязательна, thinking опционален. Значения по умолчанию для
+  всех агентов задаются через `(set :agent-vars (model "review" thinking "medium"))`,
+  для мета-агента — через `(set :meta-vars ...)`. Приоритет thinking:
+  явный второй элемент `:model ("профиль" "уровень")` → thinking профиля →
+  thinking из `:agent-vars` (для мета-агента — из `:meta-vars`).
   В агент передаются разрешённые значения как `DFL_AGENT_MODEL` /
   `DFL_AGENT_THINKING`, а встроенный адаптер `pi` добавляет
   `--model` / `--thinking`. Если `:models` не задан, имя используется как
@@ -259,12 +262,12 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 
 (set :workspace "~/code/project"
      :log-dir "~/.local/state/dfl/logs"
-     :models (default "provider/model"
-              review  "provider/reviewer")
-     :agent-vars (model "default" thinking "medium")
-     :meta-vars (model "review" thinking "high")
+     :agent-vars (model "default")
+     :meta-vars (model "review")
      :adapter "pi"
      :dry-run #f)
+(set :models (default "provider/model" "medium"))
+(set :models (review "provider/reviewer" "high"))
 (log "DFL config loaded")
 ```
 
@@ -272,7 +275,7 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 | ---------------------- | ------- | ------------------------------------------------------------- |
 | `:workspace`           | строка  | базовая рабочая директория; по умолчанию cwd, `~/` → `$HOME`  |
 | `:log-dir`             | строка  | директория логов по умолчанию; `~/` → `$HOME`               |
-| `:models`              | список  | профили моделей: пары `имя "конкретная-модель"`              |
+| `:models`              | профиль | профиль модели: `(имя "конкретная-модель" ["thinking"])`; можно вызывать несколько раз |
 | `:agent-vars`          | список  | значения по умолчанию для агентов: `(model "..." thinking "...")` |
 | `:meta-vars`           | список  | значения по умолчанию для мета-агента в той же форме         |
 | `:adapter`             | строка  | встроенный адаптер (сейчас `"pi"`)                             |
@@ -283,10 +286,11 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 `(log "...")` печатает сообщение при загрузке конфига. Неизвестные формы,
 ключи и неверные типы значений отклоняются на этапе загрузки.
 
-- `:models`: именованные профили моделей. Workflow ссылается на имя профиля
-  в `:model`; конкретные имена моделей живут в `init.dfl`. При заданных
-  `:models` ссылка на неизвестный профиль в `:agent-vars`/`:meta-vars` —
-  ошибка конфигурации, в агенте — ошибка исполнения.
+- `:models`: именованный профиль `(имя "модель" ["thinking"])`; повторные
+  `set :models` добавляют профили. Workflow ссылается на имя профиля в `:model`;
+  конкретные имена моделей и thinking по умолчанию живут в `init.dfl`. При заданных `:models` ссылка на
+  неизвестный профиль в `:agent-vars`/`:meta-vars` — ошибка конфигурации, в
+  агенте — ошибка исполнения.
 - `:agent-vars`: значения по умолчанию для `model`/`thinking` всех агентов,
   включая агентов из `run-file`; агентский `:model` переопределяет имя
   профиля и thinking.

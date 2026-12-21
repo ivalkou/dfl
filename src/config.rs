@@ -6,7 +6,8 @@
 //! (dfl 1)
 //!
 //! (set :workspace "~/code/project"
-//!      :models (default "provider/model" smart "provider/smart")
+//!      :models (default "provider/model" "medium")
+//! (set :models (smart "provider/smart" "high"))
 //!      :agent-vars (model "default" thinking "high")
 //!      :meta-vars (model "smart" thinking "high")
 //!      :adapter "pi"
@@ -70,7 +71,7 @@ impl ConfigKey {
 
     pub fn expected_type(self) -> &'static str {
         match self {
-            ConfigKey::Models => "list (profile \"model\" ...)",
+            ConfigKey::Models => "(profile \"model\" [\"thinking\"])",
             ConfigKey::AgentVars | ConfigKey::MetaVars => {
                 "list (model \"profile-or-name\" thinking \"level\")"
             }
@@ -253,7 +254,7 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
         match action {
             ConfigAction::Set { key, value, span } => match (key, value) {
                 (ConfigKey::Models, ConfigValue::Profiles(profiles)) => {
-                    config.models = profiles.clone()
+                    config.models.extend(profiles.clone())
                 }
                 (ConfigKey::AgentVars, ConfigValue::Vars(vars)) => config.agent_vars = vars.clone(),
                 (ConfigKey::MetaVars, ConfigValue::Vars(vars)) => config.meta_vars = vars.clone(),
@@ -383,8 +384,9 @@ mod tests {
             (dfl 1)
             (set :workspace "~/proj" :dry-run #t)
             (log "hello")
-            (set :models (default "provider/model" smart "provider/smart")
-                 :agent-vars (model "default" thinking "high")
+            (set :models (default "provider/model" "medium"))
+            (set :models (smart "provider/smart" "high"))
+            (set :agent-vars (model "default" thinking "high")
                  :meta-vars (model "smart" thinking "medium")
                  :adapter "pi" :pi-command "pi --model fast"
                  :agent-command "my-agent" :log-dir "/tmp/dfl-logs")
@@ -393,12 +395,18 @@ mod tests {
         let (config, logs) = evaluate(&actions).unwrap();
         assert!(config.dry_run);
         assert_eq!(
-            config.models.get("default").map(String::as_str),
-            Some("provider/model")
+            config
+                .models
+                .get("default")
+                .map(|profile| (profile.model.as_str(), profile.thinking.as_deref())),
+            Some(("provider/model", Some("medium")))
         );
         assert_eq!(
-            config.models.get("smart").map(String::as_str),
-            Some("provider/smart")
+            config
+                .models
+                .get("smart")
+                .map(|profile| (profile.model.as_str(), profile.thinking.as_deref())),
+            Some(("provider/smart", Some("high")))
         );
         assert_eq!(config.agent_vars.model.as_deref(), Some("default"));
         assert_eq!(config.agent_vars.thinking.as_deref(), Some("high"));
