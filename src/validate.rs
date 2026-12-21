@@ -25,6 +25,9 @@ pub fn validate(program: &Program) -> Result<()> {
             Some(program.span),
         ));
     }
+    if let Some(log_dir) = &program.log_dir {
+        validate_workspace_path(log_dir, "dfl :log-dir", program.span)?;
+    }
 
     let mut process_names = HashSet::new();
     for process in &program.processes {
@@ -59,6 +62,13 @@ fn validate_process(process: &Process) -> Result<()> {
         validate_workspace_path(
             workspace,
             &format!("process '{}': :workspace", process.name),
+            process.span,
+        )?;
+    }
+    if let Some(log_dir) = &process.log_dir {
+        validate_workspace_path(
+            log_dir,
+            &format!("process '{}': :log-dir", process.name),
             process.span,
         )?;
     }

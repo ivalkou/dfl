@@ -6,9 +6,10 @@ DFL — диалект S-выражений с закрытым набором �
 ## Программа
 
 ```ebnf
-program  = "(dfl" "1" ")" process+ ;
+program  = "(dfl" "1" program-opt* ")" process+ ;
+program-opt = ":log-dir" string ;
 process  = "(" "process" name process-opt* agent* stmt+ ")" ;
-process-opt = ":workspace" string ;
+process-opt = ":workspace" string | ":log-dir" string ;
 agent    = "(" "agent" symbol agent-opt* ")" ;
 agent-opt = ":prompt" string
           | ":workspace" string
@@ -40,6 +41,11 @@ name     = string | symbol ;
   `contains?`) — относительно директории процесса.
 - Директории процесса и агента должны существовать до запуска; их пути
   задаются только относительными, без `..` и `~`.
+- Директория логов задаётся цепочкой: `--log-dir` → `$DFL_LOG_DIR` →
+  `(process ... :log-dir "dir")` → `(dfl 1 :log-dir "dir")` →
+  `(set :log-dir "dir")` в `init.dfl` → `<workspace>/.dfl/logs`. В процессе
+  и файле путь относительный, без `..` и `~` (считается от базовой
+  workspace); в конфиге/CLI/переменной допускаются абсолютные пути и `~`.
 
 ## Формы-действия (statements)
 
@@ -145,6 +151,7 @@ expr = string | "#t" | "#f" | "(" symbol expr* ")" ;
 | Ключ                   | Тип     | Назначение                                                    |
 | ---------------------- | ------- | ------------------------------------------------------------- |
 | `:workspace`           | строка  | базовая рабочая директория; по умолчанию cwd, `~/` → `$HOME`  |
+| `:log-dir`             | строка  | директория логов по умолчанию; `~/` → `$HOME`               |
 | `:agent-command`       | строка  | команда запуска обычного агента через `sh -c`                 |
 | `:meta-agent-command`  | строка  | команда запуска мета-агента для `generate`                    |
 | `:process`             | строка  | процесс по умолчанию для `run` без `--process`                |

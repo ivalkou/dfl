@@ -104,6 +104,7 @@ fn run_cli() -> Result<()> {
         .or(env_meta_agent_command)
         .or(config.meta_agent_command);
     let effective_process = process_arg.or(config.process);
+    let config_log_dir = config.log_dir;
     let launch_dir = env::current_dir().map_err(|err| {
         Error::runtime(
             format!("failed to determine current directory: {err}"),
@@ -120,19 +121,11 @@ fn run_cli() -> Result<()> {
             }
         })
         .unwrap_or_else(|| launch_dir.clone());
-    let env_log_dir = env::var_os("DFL_LOG_DIR")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    let effective_log_dir = match log_dir_arg.or(env_log_dir) {
-        Some(path) => {
-            if path.is_absolute() {
-                path
-            } else {
-                launch_dir.join(path)
-            }
-        }
-        None => effective_workspace.join(".dfl").join("logs"),
-    };
+    let env_log_dir = env::var("DFL_LOG_DIR")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| config::expand_tilde(&value));
+    let cli_or_env_log_dir = log_dir_arg.or(env_log_dir);
     let effective_dry_run = dry_run_arg || config.dry_run;
 
     let source = fs::read_to_string(&file).map_err(|err| {
@@ -172,6 +165,29 @@ fn run_cli() -> Result<()> {
                     &mut runner,
                 )
             } else {
+                let process_log_dir =
+                    interp::select_process(&program, effective_process.as_deref())?
+                        .log_dir
+                        .clone();
+                let effective_log_dir = if let Some(path) = cli_or_env_log_dir {
+                    if path.is_absolute() {
+                        path
+                    } else {
+                        launch_dir.join(path)
+                    }
+                } else if let Some(rel) = process_log_dir.as_deref() {
+                    effective_workspace.join(rel)
+                } else if let Some(rel) = program.log_dir.as_deref() {
+                    effective_workspace.join(rel)
+                } else if let Some(path) = config_log_dir {
+                    if path.is_absolute() {
+                        path
+                    } else {
+                        effective_workspace.join(path)
+                    }
+                } else {
+                    effective_workspace.join(".dfl").join("logs")
+                };
                 let mut runner = SubprocessRunner::new(
                     effective_agent_command,
                     effective_meta_agent_command,
@@ -239,6 +255,8 @@ Environment:
 
 Logs:
   default: <workspace>/.dfl/logs/<run_id>/
+  precedence: --log-dir > $DFL_LOG_DIR > process :log-dir >
+              file (dfl 1 :log-dir ...) > config :log-dir > default
   run.jsonl is the DFL step log; pi JSON streams go to <step>-agent.jsonl / <step>-meta.jsonl
 "
     );

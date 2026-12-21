@@ -327,6 +327,31 @@ fn workspace_paths_must_stay_inside_base() {
 }
 
 #[test]
+fn log_dir_overrides_parse_and_validate() {
+    let source = r#"
+        (dfl 1 :log-dir "file-logs")
+        (process "p" :log-dir "proc-logs"
+          (log "x"))
+    "#;
+    let program = parse_program(source).unwrap();
+    assert_eq!(program.log_dir.as_deref(), Some("file-logs"));
+    assert_eq!(program.processes[0].log_dir.as_deref(), Some("proc-logs"));
+    dfl::check_source(source).unwrap();
+
+    let bad_file = r#"
+        (dfl 1 :log-dir "../logs")
+        (process "p" (log "x"))
+    "#;
+    assert!(dfl::check_source(bad_file).is_err());
+
+    let bad_process = r#"
+        (dfl 1)
+        (process "p" :log-dir "/tmp/logs" (log "x"))
+    "#;
+    assert!(dfl::check_source(bad_process).is_err());
+}
+
+#[test]
 fn generate_rejects_non_dfl_target() {
     let source = r#"
         (dfl 1)

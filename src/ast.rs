@@ -3,6 +3,8 @@ use crate::sexp::Span;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     pub version: u32,
+    /// Log directory override from `(dfl 1 :log-dir "...")`.
+    pub log_dir: Option<String>,
     pub processes: Vec<Process>,
     pub span: Span,
 }
@@ -12,6 +14,8 @@ pub struct Process {
     pub name: String,
     /// Process working directory relative to the base (defaults to cwd).
     pub workspace: Option<String>,
+    /// Log directory override for this process, relative to the base workspace.
+    pub log_dir: Option<String>,
     pub agents: Vec<AgentSpec>,
     pub body: Vec<Stmt>,
     pub span: Span,

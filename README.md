@@ -61,6 +61,7 @@ DFL_AGENT_CMD='my-agent "$DFL_AGENT_PROMPT"' \
 (dfl 1)
 
 (set :workspace "~/code/project"
+     :log-dir "~/.local/state/dfl/logs"
      :agent-command "my-agent --prompt \"$DFL_AGENT_PROMPT\""
      :meta-agent-command "my-meta-agent"
      :process "feature-with-review"
@@ -69,7 +70,7 @@ DFL_AGENT_CMD='my-agent "$DFL_AGENT_PROMPT"' \
 (log "DFL config loaded")
 ```
 
-Формы конфига закрыты: `set` (ключи `:workspace`, `:agent-command`,
+Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:agent-command`,
 `:meta-agent-command`, `:process`, `:dry-run`) и `log`. Формы исполняются
 сверху вниз; повторный `set` переопределяет значение. Приоритет настроек:
 аргументы CLI → переменные окружения (`DFL_AGENT_CMD`,
@@ -130,8 +131,10 @@ cat /tmp/dfl-hello/hello.txt
 ## Наблюдаемость
 
 При реальном запуске (не `--dry-run`) каждое выполнение получает `run_id` и
-пишет логи в `<workspace>/.dfl/logs/<run_id>/` (переопределяется `--log-dir` или
-`DFL_LOG_DIR`):
+пишет логи в `<workspace>/.dfl/logs/<run_id>/` (переопределяется `--log-dir`,
+`DFL_LOG_DIR`, `:log-dir` процесса, `(dfl 1 :log-dir ...)` в файле или
+`:log-dir` в `init.dfl`; приоритет: `--log-dir` > `$DFL_LOG_DIR` > процесс >
+файл > конфиг > значение по умолчанию):
 
 - `run.jsonl` — события самого DFL: `run_start`, `step_start`, `step_end` с
   процессом, агентом, рабочей директорией, промптом, `reads`/`writes`, временем

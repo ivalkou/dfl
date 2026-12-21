@@ -17,9 +17,9 @@ pub fn parse_program(source: &str) -> Result<Program> {
     if head != "dfl" {
         return Err(Error::parse("first form must be (dfl 1)", Some(first.span)));
     }
-    if version_form.len() != 2 {
+    if version_form.len() < 2 {
         return Err(Error::parse(
-            "version form must be exactly (dfl 1)",
+            "version form must be (dfl 1)",
             Some(first.span),
         ));
     }
@@ -29,6 +29,30 @@ pub fn parse_program(source: &str) -> Result<Program> {
             format!("unsupported DFL version: {version}; expected (dfl 1)"),
             Some(version_form[1].span),
         ));
+    }
+    let mut log_dir: Option<String> = None;
+    let mut i = 2;
+    while i < version_form.len() {
+        let kw_sexp = &version_form[i];
+        let kw = kw_sexp.keyword().ok_or_else(|| {
+            Error::parse(
+                "dfl: expected a keyword option after the version",
+                Some(kw_sexp.span),
+            )
+        })?;
+        let value = version_form.get(i + 1).ok_or_else(|| {
+            Error::parse(format!("dfl: key :{kw} has no value"), Some(kw_sexp.span))
+        })?;
+        match kw {
+            "log-dir" => log_dir = Some(as_string(value, "dfl :log-dir")?.to_string()),
+            other => {
+                return Err(Error::parse(
+                    format!("dfl: unknown key :{other}; only :log-dir is supported"),
+                    Some(kw_sexp.span),
+                ))
+            }
+        }
+        i += 2;
     }
 
     let mut processes = Vec::new();
@@ -46,6 +70,7 @@ pub fn parse_program(source: &str) -> Result<Program> {
 
     Ok(Program {
         version: version as u32,
+        log_dir,
         processes,
         span: first.span,
     })
@@ -60,6 +85,7 @@ fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
     }
     let name = parse_name(&items[1], "process: name")?;
     let mut workspace: Option<String> = None;
+    let mut log_dir: Option<String> = None;
     let mut i = 2;
     while i < items.len() {
         let kw_sexp = &items[i];
@@ -74,9 +100,12 @@ fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
         })?;
         match kw {
             "workspace" => workspace = Some(as_string(value, "process :workspace")?.to_string()),
+            "log-dir" => log_dir = Some(as_string(value, "process :log-dir")?.to_string()),
             other => {
                 return Err(Error::parse(
-                    format!("process: unknown key :{other}; only :workspace is supported"),
+                    format!(
+                        "process: unknown key :{other}; only :workspace and :log-dir are supported"
+                    ),
                     Some(kw_sexp.span),
                 ))
             }
@@ -109,6 +138,7 @@ fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
     Ok(Process {
         name,
         workspace,
+        log_dir,
         agents,
         body,
         span,
