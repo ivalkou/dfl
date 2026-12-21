@@ -144,36 +144,53 @@ fn run_cli() -> Result<()> {
             }
             if effective_dry_run {
                 let mut runner = DryRunRunner;
-                interp::run_program_with_prompt(
+                interp::run_program_from_file(
                     &program,
                     &effective_workspace,
                     &mut runner,
                     prompt_arg.as_deref(),
+                    &file,
                 )
             } else {
-                let effective_log_dir = if let Some(path) = cli_or_env_log_dir {
-                    Some(if path.is_absolute() {
-                        path
-                    } else {
-                        launch_dir.join(path)
-                    })
-                } else if let Some(rel) = program.log_dir.as_deref() {
-                    Some(effective_workspace.join(rel))
-                } else {
-                    config_log_dir.map(|path| {
-                        if path.is_absolute() {
+                let (effective_log_dir, effective_log_base) = if let Some(path) = cli_or_env_log_dir
+                {
+                    (
+                        Some(if path.is_absolute() {
                             path
                         } else {
-                            effective_workspace.join(path)
-                        }
-                    })
+                            launch_dir.join(path)
+                        }),
+                        None,
+                    )
+                } else if let Some(rel) = program.log_dir.as_deref() {
+                    let root = interp::resolve_in_workspace(&effective_workspace, rel, None)
+                        .map_err(|mut err| {
+                            err.message = format!("dfl :log-dir: {}", err.message);
+                            err
+                        })?;
+                    (Some(root), Some(effective_workspace.clone()))
+                } else {
+                    (
+                        config_log_dir.map(|path| {
+                            if path.is_absolute() {
+                                path
+                            } else {
+                                effective_workspace.join(path)
+                            }
+                        }),
+                        None,
+                    )
                 };
                 let mut runner = SubprocessRunner::new(effective_agent_command, effective_log_dir);
-                interp::run_program_with_prompt(
+                if let Some(base) = effective_log_base {
+                    runner = runner.confine_log_to(base);
+                }
+                interp::run_program_from_file(
                     &program,
                     &effective_workspace,
                     &mut runner,
                     prompt_arg.as_deref(),
+                    &file,
                 )
             }
         }

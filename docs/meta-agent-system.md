@@ -19,16 +19,17 @@ create or overwrite the DFL file at the path specified in the user's message.
   statement in its body.
 - Paths in `:reads`/`:writes` are either relative strings (agent workspace)
   or `(artifact "name")` (run-scoped artifacts directory); they must be
-  relative and must not contain `..`. The `generate` target path must end
-  with `.dfl`.
+  relative and must not contain `..` or `~`. The `generate` target path must
+  end with `.dfl`.
 - Use `(artifact "name")` for handoff files between steps; use ordinary
   workspace paths for project files and final outputs. `artifacts/` is
   fresh for every run. `(artifact "name")` is also valid in predicates such
   as `(approved? (artifact "review.md"))`.
 - `(run-file "other.dfl" "prompt")` may run another relative `.dfl` file
-  with an optional external prompt; paths must not contain `..`. Prompts may
-  use `{{prompt}}` for the external prompt passed by CLI `--prompt` or
-  `run-file`.
+  with an optional external prompt; paths must be relative, must not contain
+  `..` or `~`, and must not resolve through symlinks outside the workspace.
+  Prompts may use `{{prompt}}` for the external prompt passed by CLI
+  `--prompt` or `run-file`.
 - Do not use `ask-human`: the form does not exist.
 - Do not use `define`, `lambda`, `eval`, or arbitrary functions.
 

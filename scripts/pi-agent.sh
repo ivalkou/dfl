@@ -17,7 +17,7 @@ mode="${DFL_MODE:-agent}"
 
 if [ "$mode" = "meta" ]; then
   : "${DFL_META_TARGET:?DFL_META_TARGET is not set}"
-  : "${DFL_META_PROMPT:?DFL_META_PROMPT is not set}"
+  : "${DFL_META_PROMPT?DFL_META_PROMPT is not set}"
   full_prompt="$(printf 'Create the DFL file %s in the current directory.\n\nTask:\n%s\n' \
     "$DFL_META_TARGET" "$DFL_META_PROMPT")"
 else

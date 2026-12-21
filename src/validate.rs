@@ -134,7 +134,7 @@ fn validate_agent_path(path: &str, field: &str, agent: &str, span: Span) -> Resu
 }
 
 fn validate_artifact_path(path: &str, what: &str, span: Span) -> Result<()> {
-    if path.starts_with('/') || path.starts_with('\\') {
+    if path.starts_with('/') || path.starts_with('\\') || path.starts_with('~') {
         return Err(Error::validate(
             format!("{what} '{path}' must be relative"),
             Some(span),

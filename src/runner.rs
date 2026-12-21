@@ -77,6 +77,7 @@ impl AgentRunner for DryRunRunner {
 pub struct SubprocessRunner {
     pub command: Option<String>,
     pub log_dir: Option<PathBuf>,
+    log_base: Option<PathBuf>,
     run_id: String,
     run_dirs: Option<RunDirs>,
     next_step: usize,
@@ -88,11 +89,18 @@ impl SubprocessRunner {
         Self {
             command,
             log_dir,
+            log_base: None,
             run_id: new_run_id(),
             run_dirs: None,
             next_step: 0,
             run_log: None,
         }
+    }
+
+    /// Confines the log root (and its per-run subdirectory) to `base`.
+    pub fn confine_log_to(mut self, base: PathBuf) -> Self {
+        self.log_base = Some(base);
+        self
     }
 
     fn configured_command(&self) -> Result<String> {
@@ -104,51 +112,99 @@ impl SubprocessRunner {
         })
     }
 
-    fn run_dir(&self) -> PathBuf {
+    fn run_dir(&self) -> Result<PathBuf> {
         if let Some(log_dir) = &self.log_dir {
-            return log_dir.join(&self.run_id);
+            let dir = log_dir.join(&self.run_id);
+            if let Some(base) = &self.log_base {
+                return crate::interp::ensure_confined_path(base, &dir, None, "log directory");
+            }
+            return Ok(dir);
         }
-        match &self.run_dirs {
-            Some(dirs) => dirs.run_dir.join("logs"),
-            None => PathBuf::from(".dfl")
-                .join("runs")
-                .join(&self.run_id)
-                .join("logs"),
-        }
+        let dirs = self.run_dirs.as_ref().ok_or_else(|| {
+            Error::runtime(
+                "run directories are not configured for the agent runner",
+                None,
+            )
+        })?;
+        crate::interp::resolve_in_workspace(&dirs.run_dir, "logs", None)
     }
 
-    fn prepare_step(&mut self, kind: &str) -> Result<(usize, PathBuf, PathBuf)> {
-        let dir = self.run_dir();
-        if self.run_log.is_none() {
-            fs::create_dir_all(&dir).map_err(|err| {
+    fn prepare_run(&mut self) -> Result<()> {
+        if self.run_log.is_some() {
+            return Ok(());
+        }
+        let dir = self.run_dir()?;
+        fs::create_dir_all(&dir).map_err(|err| {
+            Error::runtime(
+                format!("failed to create log directory '{}': {err}", dir.display()),
+                None,
+            )
+        })?;
+        let run_log = dir.join("run.jsonl");
+        let line = format!(
+            "{{\"type\":\"run_start\",\"ts\":{},\"run_id\":{},\"pid\":{},\"log_dir\":{}}}",
+            unix_millis(),
+            json_string(&self.run_id),
+            std::process::id(),
+            json_string(&dir.display().to_string())
+        );
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&run_log)
+            .map_err(|err| {
                 Error::runtime(
-                    format!("failed to create log directory '{}': {err}", dir.display()),
+                    format!("failed to create log '{}': {err}", run_log.display()),
                     None,
                 )
             })?;
-            let run_log = dir.join("run.jsonl");
-            let line = format!(
-                "{{\"type\":\"run_start\",\"ts\":{},\"run_id\":{},\"pid\":{},\"log_dir\":{}}}",
-                unix_millis(),
-                json_string(&self.run_id),
-                std::process::id(),
-                json_string(&dir.display().to_string())
-            );
-            Self::append_line(&run_log, &line)?;
-            self.run_log = Some(run_log);
-            println!("[dfl] run_id={} logs={}", self.run_id, dir.display());
-        }
+        writeln!(file, "{line}").map_err(|err| {
+            Error::runtime(
+                format!("failed to write log '{}': {err}", run_log.display()),
+                None,
+            )
+        })?;
+        self.run_log = Some(run_log);
+        println!("[dfl] run_id={} logs={}", self.run_id, dir.display());
+        Ok(())
+    }
 
+    fn prepare_step(&mut self, kind: &str) -> Result<(usize, PathBuf, PathBuf)> {
+        self.prepare_run()?;
+        let dir = self.run_dir()?;
         self.next_step += 1;
         let step = self.next_step;
         let run_log = self.run_log.clone().expect("run_log is initialized above");
         let step_log = dir.join(format!("{step:03}-{kind}.jsonl"));
+        Self::create_step_logs(&step_log)?;
         Ok((step, run_log, step_log))
+    }
+
+    fn create_log_file(path: &Path) -> Result<()> {
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .map(|_| ())
+            .map_err(|err| {
+                Error::runtime(
+                    format!("failed to create log '{}': {err}", path.display()),
+                    None,
+                )
+            })
+    }
+
+    fn create_step_logs(step_log: &Path) -> Result<()> {
+        let step_text = step_log.to_string_lossy();
+        let base = step_text.strip_suffix(".jsonl").unwrap_or(&step_text);
+        let stderr_log = PathBuf::from(format!("{base}.stderr.log"));
+        Self::create_log_file(step_log)?;
+        Self::create_log_file(&stderr_log)
     }
 
     fn append_line(path: &Path, line: &str) -> Result<()> {
         let mut file = OpenOptions::new()
-            .create(true)
+            .create(false)
             .append(true)
             .open(path)
             .map_err(|err| {
@@ -254,6 +310,10 @@ impl AgentRunner for SubprocessRunner {
         self.run_dirs = Some(dirs.clone());
     }
 
+    fn start_run(&mut self) -> Result<()> {
+        self.prepare_run()
+    }
+
     fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
         let command = self.configured_command()?;
         let run_dirs = self.run_dirs.clone().ok_or_else(|| {
@@ -265,7 +325,7 @@ impl AgentRunner for SubprocessRunner {
         let reads = Self::resolve_paths(&agent.reads, workspace, &run_dirs)?;
         let writes = Self::resolve_paths(&agent.writes, workspace, &run_dirs)?;
         let (step, run_log, step_log) = self.prepare_step("agent")?;
-        let run_dir = self.run_dir();
+        let run_dir = self.run_dir()?;
         let step_log_text = step_log.display().to_string();
         let start_line = format!(
             "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"workspace\":{},\"prompt\":{},\"instructions\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
@@ -326,7 +386,7 @@ impl AgentRunner for SubprocessRunner {
     fn run_meta(&mut self, target: &str, prompt: &str, workspace: &Path) -> Result<()> {
         let command = self.configured_command()?;
         let (step, run_log, step_log) = self.prepare_step("meta")?;
-        let run_dir = self.run_dir();
+        let run_dir = self.run_dir()?;
         let step_log_text = step_log.display().to_string();
         let start_line = format!(
             "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"meta\",\"target\":{},\"workspace\":{},\"prompt\":{},\"step_log\":{}}}",

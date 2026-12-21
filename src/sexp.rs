@@ -243,16 +243,8 @@ impl Parser {
 }
 
 fn is_integer(raw: &str) -> bool {
-    let mut chars = raw.chars();
-    match chars.next() {
-        Some('-') => chars
-            .clone()
-            .next()
-            .map(|c| c.is_ascii_digit())
-            .unwrap_or(false),
-        Some(c) => c.is_ascii_digit(),
-        None => false,
-    }
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -301,5 +293,14 @@ mod tests {
     #[test]
     fn rejects_quote() {
         assert!(parse("'foo").is_err());
+    }
+
+    #[test]
+    fn digit_prefixed_symbols_are_symbols() {
+        let forms = parse("123abc -1worker 42 -7").unwrap();
+        assert_eq!(forms[0].kind, SexpKind::Symbol("123abc".into()));
+        assert_eq!(forms[1].kind, SexpKind::Symbol("-1worker".into()));
+        assert_eq!(forms[2].kind, SexpKind::Int(42));
+        assert_eq!(forms[3].kind, SexpKind::Int(-7));
     }
 }

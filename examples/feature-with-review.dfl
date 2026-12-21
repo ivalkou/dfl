@@ -5,7 +5,9 @@
 ;; Handoff-файлы plan.md, task.md и review.md живут в artifacts/ текущего
 ;; запуска (см. (artifact ...)); исходники пишутся в обычную директорию src/.
 ;; coder не объявляет review.md во :reads, потому что на первой итерации
-;; review.md ещё нет; замечания ревью передаются через его промпт.
+;; review.md ещё нет. Начиная со второй итерации reviewer создаёт review.md
+;; в artifacts/, а coder может прочитать его из Artifacts directory
+;; (передаётся адаптером) и учесть замечания.
 ;;
 ;; Запуск из корня репозитория:
 ;;   dfl run examples/feature-with-review.dfl --workspace /tmp/dfl-feature

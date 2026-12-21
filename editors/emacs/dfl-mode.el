@@ -1,8 +1,8 @@
 ;;; dfl-mode.el --- Major mode for DFL (Dark Factory Language)  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; Минимальный режим для файлов .dfl на основе lisp-data-mode.
-;; Требует Emacs 28+ (или любую версию с lisp-data-mode).
+;; Minimal mode for .dfl files based on lisp-data-mode.
+;; Requires Emacs 28+ (or any version with lisp-data-mode).
 
 ;;; Code:
 

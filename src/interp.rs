@@ -1,6 +1,7 @@
 //! DFL interpreter: AST traversal, agent execution, and predicate evaluation.
 
 use std::collections::HashMap;
+use std::env;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -50,6 +51,11 @@ pub trait AgentRunner {
     /// Called once before program statements are executed.
     fn configure_run(&mut self, _dirs: &RunDirs) {}
 
+    /// Called after `configure_run` and before the first statement.
+    fn start_run(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()>;
 
     /// Runs the meta-agent for the `generate` form.
@@ -61,6 +67,8 @@ pub trait AgentRunner {
     }
 }
 
+/// Runs a program without a known source file; root-file cycle detection is
+/// only complete when called through [`run_program_from_file`].
 pub fn run_program(
     program: &Program,
     workspace: &Path,
@@ -75,8 +83,72 @@ pub fn run_program_with_prompt(
     runner: &mut dyn AgentRunner,
     external_prompt: Option<&str>,
 ) -> Result<()> {
+    run_program_with_source(program, workspace, runner, external_prompt, None)
+}
+
+/// Runs a program loaded from `source_file`; the source file is included in
+/// the active-file stack so direct and indirect self-includes are rejected
+/// before any child body executes.
+pub fn run_program_from_file(
+    program: &Program,
+    workspace: &Path,
+    runner: &mut dyn AgentRunner,
+    external_prompt: Option<&str>,
+    source_file: &Path,
+) -> Result<()> {
+    run_program_with_source(
+        program,
+        workspace,
+        runner,
+        external_prompt,
+        Some(source_file),
+    )
+}
+
+fn normalize_base_workspace(workspace: &Path) -> Result<PathBuf> {
+    let absolute = if workspace.is_absolute() {
+        workspace.to_path_buf()
+    } else {
+        env::current_dir()
+            .map_err(|err| {
+                Error::runtime(
+                    format!("failed to determine current directory: {err}"),
+                    None,
+                )
+            })?
+            .join(workspace)
+    };
+    let canonical = fs::canonicalize(&absolute).map_err(|err| {
+        Error::runtime(
+            format!(
+                "working directory '{}' does not exist or is not a directory: {err}",
+                absolute.display()
+            ),
+            None,
+        )
+    })?;
+    if !canonical.is_dir() {
+        return Err(Error::runtime(
+            format!(
+                "working directory '{}' does not exist or is not a directory",
+                absolute.display()
+            ),
+            None,
+        ));
+    }
+    Ok(canonical)
+}
+
+fn run_program_with_source(
+    program: &Program,
+    workspace: &Path,
+    runner: &mut dyn AgentRunner,
+    external_prompt: Option<&str>,
+    source_file: Option<&Path>,
+) -> Result<()> {
     validate(program)?;
-    let program_workspace = resolve_program_workspace(program, workspace)?;
+    let base_workspace = normalize_base_workspace(workspace)?;
+    let program_workspace = resolve_program_workspace(program, &base_workspace)?;
     let run_id = runner
         .run_id()
         .map(str::to_owned)
@@ -85,6 +157,16 @@ pub fn run_program_with_prompt(
     let run_dir = program_workspace.join(&run_rel);
     let artifacts_dir = run_dir.join("artifacts");
     let tmp_dir = run_dir.join("tmp");
+    let rel_text = run_rel.to_string_lossy().into_owned();
+    for dir in [&run_dir, &artifacts_dir, &tmp_dir] {
+        ensure_confined(
+            &program_workspace,
+            dir,
+            &rel_text,
+            Some(program.span),
+            "run directory",
+        )?;
+    }
     for dir in [&run_dir, &artifacts_dir, &tmp_dir] {
         fs::create_dir_all(dir).map_err(|err| {
             Error::runtime(
@@ -99,7 +181,20 @@ pub fn run_program_with_prompt(
         tmp_dir,
     };
     runner.configure_run(&run_dirs);
+    runner.start_run()?;
     let mut stack = Vec::new();
+    if let Some(source) = source_file {
+        let canonical = fs::canonicalize(source).map_err(|err| {
+            Error::runtime(
+                format!(
+                    "failed to resolve source file '{}': {err}",
+                    source.display()
+                ),
+                None,
+            )
+        })?;
+        stack.push(canonical);
+    }
     exec_program(
         program,
         &program_workspace,
@@ -273,6 +368,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             }
             ctx.runner.run_meta(target, &expanded_prompt, workspace)?;
             if !ctx.runner.is_dry_run() {
+                let full = resolve_in_workspace(ctx.workspace, target, Some(stmt.span))?;
                 if !full.exists() {
                     return Err(Error::runtime(
                         format!("meta-agent finished but did not create file '{target}'"),
@@ -323,12 +419,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 Some(template) => Some(expand_prompt(template, ctx.external_prompt, stmt.span)?),
                 None => None,
             };
-            let canonical = fs::canonicalize(&full).map_err(|err| {
-                Error::runtime(
-                    format!("run-file: failed to resolve '{target}': {err}"),
-                    Some(stmt.span),
-                )
-            })?;
+            let canonical = full;
             if ctx.stack.contains(&canonical) {
                 return Err(Error::runtime(
                     format!("run-file: recursive inclusion of '{target}'"),
@@ -523,7 +614,96 @@ fn resolve_workspace(base: &Path, rel: &str, span: Option<Span>, what: &str) -> 
             span,
         ));
     }
-    Ok(base.join(path))
+    let candidate = base.join(path);
+    ensure_confined(base, &candidate, rel, span, what)
+}
+
+fn ensure_confined(
+    base: &Path,
+    candidate: &Path,
+    rel: &str,
+    span: Option<Span>,
+    what: &str,
+) -> Result<PathBuf> {
+    let canonical_base = fs::canonicalize(base).map_err(|err| {
+        Error::runtime(
+            format!(
+                "{what}: failed to resolve base directory '{}': {err}",
+                base.display()
+            ),
+            span,
+        )
+    })?;
+    let mut probe = candidate.to_path_buf();
+    loop {
+        match fs::symlink_metadata(&probe) {
+            Ok(_) => {
+                let canonical_probe = fs::canonicalize(&probe).map_err(|err| {
+                    Error::runtime(format!("{what}: cannot resolve path '{rel}': {err}"), span)
+                })?;
+                if !canonical_probe.starts_with(&canonical_base) {
+                    return Err(Error::runtime(
+                        format!("{what}: path '{rel}' resolves outside the allowed directory"),
+                        span,
+                    ));
+                }
+                break;
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                if !probe.pop() {
+                    return Err(Error::runtime(
+                        format!("{what}: path '{rel}' has no existing parent directory"),
+                        span,
+                    ));
+                }
+            }
+            Err(err) => {
+                return Err(Error::runtime(
+                    format!("{what}: cannot inspect path '{rel}': {err}"),
+                    span,
+                ))
+            }
+        }
+    }
+    match fs::symlink_metadata(candidate) {
+        Ok(_) => {
+            if !candidate.exists() {
+                return Err(Error::runtime(
+                    format!("{what}: path '{rel}' is a dangling symlink"),
+                    span,
+                ));
+            }
+            let canonical = fs::canonicalize(candidate).map_err(|err| {
+                Error::runtime(format!("{what}: cannot resolve path '{rel}': {err}"), span)
+            })?;
+            if !canonical.starts_with(&canonical_base) {
+                return Err(Error::runtime(
+                    format!("{what}: path '{rel}' resolves outside the allowed directory"),
+                    span,
+                ));
+            }
+            Ok(canonical)
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(candidate.to_path_buf()),
+        Err(err) => Err(Error::runtime(
+            format!("{what}: cannot inspect path '{rel}': {err}"),
+            span,
+        )),
+    }
+}
+
+/// Ensures `candidate` stays within `base` even through existing symlinks.
+pub fn ensure_confined_path(
+    base: &Path,
+    candidate: &Path,
+    span: Option<Span>,
+    what: &str,
+) -> Result<PathBuf> {
+    let rel = candidate
+        .strip_prefix(base)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| candidate.to_string_lossy().into_owned());
+    ensure_confined(base, candidate, &rel, span, what)
 }
 
 fn resolve_predicate_path(
@@ -541,7 +721,7 @@ fn resolve_predicate_path(
     let path = Path::new(rel);
     if path.is_absolute() {
         if path.starts_with(artifacts_dir) {
-            return Ok(path.to_path_buf());
+            return ensure_confined(artifacts_dir, path, rel, Some(span), "path");
         }
         return Err(Error::runtime(
             format!("path '{rel}' must be relative"),
@@ -563,13 +743,11 @@ pub(crate) fn resolve_agent_path(
     }
 }
 
-pub(crate) fn resolve_in_workspace(
-    workspace: &Path,
-    rel: &str,
-    span: Option<Span>,
-) -> Result<PathBuf> {
+/// Resolves a relative path inside `workspace` and rejects lexical or
+/// symlink-based escapes from that base directory.
+pub fn resolve_in_workspace(workspace: &Path, rel: &str, span: Option<Span>) -> Result<PathBuf> {
     let path = Path::new(rel);
-    if path.is_absolute() || rel.starts_with('/') || rel.starts_with('\\') {
+    if path.is_absolute() || rel.starts_with('/') || rel.starts_with('\\') || rel.starts_with('~') {
         return Err(Error::runtime(
             format!("path '{rel}' must be relative"),
             span,
@@ -581,7 +759,8 @@ pub(crate) fn resolve_in_workspace(
             span,
         ));
     }
-    Ok(workspace.join(path))
+    let candidate = workspace.join(path);
+    ensure_confined(workspace, &candidate, rel, span, "path")
 }
 
 /// A no-op runner convenient for tests and simple embeddings.
