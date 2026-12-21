@@ -39,12 +39,16 @@ cargo run -- run examples/build.dfl --dry-run
 | `DFL_MODE`           | `agent` (у `generate` — `meta`)           |
 | `DFL_AGENT_NAME`     | имя агента                                |
 | `DFL_AGENT_PROMPT`   | промпт агента (задача шага)               |
+| `DFL_AGENT_SYSTEM_PROMPT` | системный промпт из `:system-prompt` (может быть пусто) |
 | `DFL_AGENT_INSTRUCTIONS` | роль/системные инструкции из `:instructions` (может быть пусто) |
 | `DFL_AGENT_MODEL`    | разрешённая модель профиля из `:model` / `:agent-vars` (может быть пусто) |
 | `DFL_AGENT_THINKING` | уровень thinking из `:model` / `:agent-vars` (может быть пусто) |
 | `DFL_AGENT_READS`    | разрешённые абсолютные входные пути, по одному на строку |
 | `DFL_AGENT_WRITES`   | разрешённые абсолютные выходные пути, по одному на строку |
-| `DFL_AGENT_TOOLS`    | инструменты через запятую                 |
+| `DFL_AGENT_TOOLS`    | allowlist инструментов через запятую (пусто, если ключ не задан) |
+| `DFL_AGENT_EXCLUDE_TOOLS` | исключаемые инструменты через запятую |
+| `DFL_AGENT_MCP`      | MCP-серверы через запятую (пусто, если MCP отключён/не задан) |
+| `DFL_AGENT_SKILLS`   | абсолютные пути skills, по одному на строку |
 | `DFL_WORKSPACE`      | абсолютный путь рабочей директории (шага)  |
 | `DFL_RUN_DIR`        | `.dfl/runs/<run_id>` текущего запуска      |
 | `DFL_ARTIFACTS_DIR`  | `.dfl/runs/<run_id>/artifacts`             |
@@ -132,6 +136,7 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
      :agent-vars (model "default")
      :meta-vars (model "review")
      :adapter "pi"
+     :pi-flags ("--no-approve")
      :dry-run #f)
 
 (set :models (default "provider/model" "medium"))
@@ -140,8 +145,8 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 ```
 
 Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:models`,
-`:agent-vars`, `:meta-vars`, `:adapter`, `:pi-command`, `:agent-command`,
-`:dry-run`) и `log`. Формы исполняются сверху вниз; повторный `set`
+`:agent-vars`, `:meta-vars`, `:adapter`, `:pi-command`, `:pi-flags`,
+`:agent-command`, `:dry-run`) и `log`. Формы исполняются сверху вниз; повторный `set`
 переопределяет значение (а `set :models` добавляет или заменяет профиль по
 имени).
 
@@ -166,6 +171,10 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
   ```scheme
   (set :meta-vars (model "review" thinking "high"))
   ```
+- `:pi-flags` задаёт редкие дополнительные флаги pi глобально для агентов и
+  мета-агента одним списком, например
+  `(set :pi-flags ("--no-context-files" "--no-extensions" "--offline"))`.
+  Зарезервированные флаги, ломающие JSONL-протокол, отклоняются.
 - `:adapter` выбирает встроенный адаптер (сейчас `"pi"`); CLI-флаг
   `--adapter` и `$DFL_ADAPTER` переопределяют его.
 - Команда вызова pi для адаптера `pi`: `--pi-command` → `$DFL_PI_CMD` →
@@ -216,11 +225,15 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 
 - обычный агент — `pi --mode json --no-session`, заголовок с именами
   входных/выходных файлов и каталогов artifacts/scratch, `:instructions`
-  через `--append-system-prompt`, `:tools` через `--tools`, `:model`
+  через `--append-system-prompt` (или полная замена через `:system-prompt`),
+  `:tools`/`:exclude-tools` через `--tools`/`--exclude-tools`, `:mcp` через
+  паттерны `mcp__<server>__*` (по умолчанию `--no-mcp`), `:skills` через
+  `--no-skills`/`--skill`, `:pi-flags` как дополнительные аргументы, `:model`
   (разрешённые через `:models` модель и thinking) через `--model`/`--thinking`;
 - `generate` — `DFL_MODE=meta`, системные промпты мета-агента и спецификации
-  языка, ограниченный набор инструментов, `:meta-vars` через
-  `--model`/`--thinking`.
+  языка, ограниченный набор инструментов, `--no-mcp` и `--no-skills`,
+  `:meta-vars` через `--model`/`--thinking`; глобальные `:pi-flags` также
+  применяются.
 
 JSONL-поток и stderr пишутся в логи, в терминал выводится краткая сводка
 средствами Rust.

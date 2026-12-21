@@ -42,20 +42,29 @@ impl PiAdapter {
     ) -> Result<()> {
         let mut args = Vec::new();
         args.extend_from_slice(&self.tokens[1..]);
+        args.extend(agent.pi_flags.iter().cloned());
         args.extend([
             "--mode".to_string(),
             "json".to_string(),
             "--no-session".to_string(),
         ]);
+        if let Some(system_prompt) = &agent.system_prompt {
+            args.push("--system-prompt".to_string());
+            args.push(system_prompt.clone());
+        }
         if let Some(instructions) = &agent.instructions {
             if !instructions.is_empty() {
                 args.push("--append-system-prompt".to_string());
                 args.push(instructions.clone());
             }
         }
-        if !agent.tools.is_empty() {
-            args.push("--tools".to_string());
-            args.push(agent.tools.join(","));
+        append_tool_args(&mut args, agent);
+        if let Some(_skills) = &agent.skills {
+            args.push("--no-skills".to_string());
+            for skill in &agent.resolved_skills {
+                args.push("--skill".to_string());
+                args.push(skill.clone());
+            }
         }
         if let Some(model) = &agent.vars.model {
             args.push("--model".to_string());
@@ -96,6 +105,8 @@ impl PiAdapter {
             "--no-session".to_string(),
             "--tools".to_string(),
             "read,write,edit,grep,find,ls".to_string(),
+            "--no-mcp".to_string(),
+            "--no-skills".to_string(),
             "--append-system-prompt".to_string(),
             PI_META_SYSTEM.to_string(),
             "--append-system-prompt".to_string(),
@@ -161,6 +172,44 @@ impl PiAdapter {
             ));
         }
         Ok(())
+    }
+}
+
+fn append_tool_args(args: &mut Vec<String>, agent: &AgentSpec) {
+    let mut allowlist = agent.tools.clone();
+    let mut mcp_disabled = false;
+    if let Some(mcp) = &agent.mcp {
+        if mcp.is_empty() {
+            mcp_disabled = true;
+        } else {
+            let list = allowlist.get_or_insert_with(|| {
+                ["read", "bash", "edit", "write"]
+                    .iter()
+                    .map(|tool| (*tool).to_string())
+                    .collect()
+            });
+            for server in mcp {
+                list.push(format!("mcp__{server}__*"));
+            }
+        }
+    }
+    let has_mcp_pattern = allowlist
+        .as_ref()
+        .is_some_and(|list| list.iter().any(|tool| tool.starts_with("mcp__")));
+    if let Some(list) = &allowlist {
+        if list.is_empty() {
+            args.push("--no-tools".to_string());
+        } else {
+            args.push("--tools".to_string());
+            args.push(list.join(","));
+        }
+    }
+    if !agent.exclude_tools.is_empty() {
+        args.push("--exclude-tools".to_string());
+        args.push(agent.exclude_tools.join(","));
+    }
+    if mcp_disabled || !has_mcp_pattern {
+        args.push("--no-mcp".to_string());
     }
 }
 

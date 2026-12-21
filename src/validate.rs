@@ -62,6 +62,14 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
             Some(agent.span),
         ));
     }
+    if let Some(system_prompt) = &agent.system_prompt {
+        if system_prompt.trim().is_empty() {
+            return Err(Error::validate(
+                format!("agent '{}': :system-prompt must not be empty", agent.name),
+                Some(agent.span),
+            ));
+        }
+    }
     if let Some(instructions) = &agent.instructions {
         if instructions.trim().is_empty() {
             return Err(Error::validate(
@@ -91,14 +99,56 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
     for path in &agent.writes {
         validate_agent_path(path.path(), "writes", &agent.name, agent.span)?;
     }
-    for tool in &agent.tools {
+    if let Some(tools) = &agent.tools {
+        for tool in tools {
+            if tool.trim().is_empty() {
+                return Err(Error::validate(
+                    format!("agent '{}': empty tool name in :tools", agent.name),
+                    Some(agent.span),
+                ));
+            }
+        }
+    }
+    for tool in &agent.exclude_tools {
         if tool.trim().is_empty() {
             return Err(Error::validate(
-                format!("agent '{}': empty tool name in :tools", agent.name),
+                format!("agent '{}': empty tool name in :exclude-tools", agent.name),
                 Some(agent.span),
             ));
         }
     }
+    if let Some(mcp) = &agent.mcp {
+        for server in mcp {
+            if server.is_empty()
+                || !server
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+            {
+                return Err(Error::validate(
+                    format!(
+                        "agent '{}': invalid MCP server name '{server}' in :mcp",
+                        agent.name
+                    ),
+                    Some(agent.span),
+                ));
+            }
+        }
+    }
+    if let Some(skills) = &agent.skills {
+        for skill in skills {
+            validate_workspace_path(
+                skill,
+                &format!("agent '{}': :skills", agent.name),
+                agent.span,
+            )?;
+        }
+    }
+    crate::ast::validate_pi_flags(&agent.pi_flags).map_err(|message| {
+        Error::validate(
+            format!("agent '{}': {message}", agent.name),
+            Some(agent.span),
+        )
+    })?;
     Ok(())
 }
 

@@ -123,6 +123,7 @@ fn run_cli() -> Result<()> {
     let config_models = config.models.clone();
     let config_agent_vars = config.agent_vars.clone();
     let config_meta_vars = config.meta_vars.clone();
+    let config_pi_flags = config.pi_flags.clone();
     let config_log_dir = config.log_dir;
     let launch_dir = env::current_dir().map_err(|err| {
         Error::runtime(
@@ -216,13 +217,14 @@ fn run_cli() -> Result<()> {
                     )
                 };
                 let mut runner = if effective_adapter.is_some() {
-                    let tokens = if let Some(raw) = effective_pi_command.as_deref() {
+                    let mut tokens = if let Some(raw) = effective_pi_command.as_deref() {
                         parse_command_line(raw)?
                     } else if let Some(pi_bin) = pi_bin.as_deref() {
                         vec![pi_bin.to_string()]
                     } else {
                         vec!["pi".to_string()]
                     };
+                    tokens.extend(config_pi_flags.iter().cloned());
                     SubprocessRunner::pi(tokens, effective_log_dir)?
                 } else {
                     SubprocessRunner::new(effective_agent_command, effective_log_dir)

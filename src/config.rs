@@ -23,7 +23,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{AgentVars, ModelProfiles};
+use crate::ast::{validate_pi_flags, AgentVars, ModelProfiles};
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
 
@@ -38,10 +38,12 @@ pub struct Config {
     pub workspace: Option<PathBuf>,
     pub log_dir: Option<PathBuf>,
     pub dry_run: bool,
+    pub pi_flags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigKey {
+    PiFlags,
     Models,
     AgentVars,
     MetaVars,
@@ -56,6 +58,7 @@ pub enum ConfigKey {
 impl ConfigKey {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
+            "pi-flags" => Some(ConfigKey::PiFlags),
             "models" => Some(ConfigKey::Models),
             "agent-vars" => Some(ConfigKey::AgentVars),
             "meta-vars" => Some(ConfigKey::MetaVars),
@@ -71,6 +74,7 @@ impl ConfigKey {
 
     pub fn expected_type(self) -> &'static str {
         match self {
+            ConfigKey::PiFlags => "list of strings",
             ConfigKey::Models => "(profile \"model\" [\"thinking\"])",
             ConfigKey::AgentVars | ConfigKey::MetaVars => {
                 "list (model \"profile-or-name\" thinking \"level\")"
@@ -89,6 +93,7 @@ impl ConfigKey {
 pub enum ConfigValue {
     Str(String),
     Bool(bool),
+    Strings(Vec<String>),
     Vars(AgentVars),
     Profiles(ModelProfiles),
 }
@@ -195,7 +200,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :models, :agent-vars, :meta-vars, :adapter, :pi-command, :agent-command, :workspace, :log-dir, :dry-run"
+                    "unknown key :{key_name}; available keys: :models, :agent-vars, :meta-vars, :adapter, :pi-command, :pi-flags, :agent-command, :workspace, :log-dir, :dry-run"
                 ),
                 Some(kw_sexp.span),
             )
@@ -203,6 +208,12 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let value_sexp = &items[i + 1];
         let value = match (key, &value_sexp.kind) {
             (ConfigKey::DryRun, SexpKind::Bool(b)) => ConfigValue::Bool(*b),
+            (ConfigKey::PiFlags, SexpKind::List(_)) => {
+                let flags = crate::parser::parse_string_list(value_sexp, "set :pi-flags")?;
+                validate_pi_flags(&flags)
+                    .map_err(|message| Error::config(message, Some(value_sexp.span)))?;
+                ConfigValue::Strings(flags)
+            }
             (ConfigKey::Models, SexpKind::List(_)) => {
                 let profiles = crate::parser::parse_model_profiles(value_sexp, "set :models")?;
                 ConfigValue::Profiles(profiles)
@@ -268,6 +279,9 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
                 }
                 (ConfigKey::LogDir, ConfigValue::Str(s)) => config.log_dir = Some(expand_tilde(s)),
                 (ConfigKey::DryRun, ConfigValue::Bool(b)) => config.dry_run = *b,
+                (ConfigKey::PiFlags, ConfigValue::Strings(flags)) => {
+                    config.pi_flags = flags.clone()
+                }
                 _ => {
                     return Err(Error::config(
                         format!(
@@ -304,6 +318,7 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
 
 fn config_key_name(key: ConfigKey) -> &'static str {
     match key {
+        ConfigKey::PiFlags => "pi-flags",
         ConfigKey::Models => "models",
         ConfigKey::AgentVars => "agent-vars",
         ConfigKey::MetaVars => "meta-vars",
@@ -386,6 +401,7 @@ mod tests {
             (log "hello")
             (set :models (default "provider/model" "medium"))
             (set :models (smart "provider/smart" "high"))
+            (set :pi-flags ("--no-approve" "--offline"))
             (set :agent-vars (model "default" thinking "high")
                  :meta-vars (model "smart" thinking "medium")
                  :adapter "pi" :pi-command "pi --model fast"
@@ -408,6 +424,7 @@ mod tests {
                 .map(|profile| (profile.model.as_str(), profile.thinking.as_deref())),
             Some(("provider/smart", Some("high")))
         );
+        assert_eq!(config.pi_flags, vec!["--no-approve", "--offline"]);
         assert_eq!(config.agent_vars.model.as_deref(), Some("default"));
         assert_eq!(config.agent_vars.thinking.as_deref(), Some("high"));
         assert_eq!(config.meta_vars.model.as_deref(), Some("smart"));

@@ -32,29 +32,50 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 (dfl 1 :workspace "sub" :log-dir "logs")
 
 (agent writer
+  :system-prompt "Базовые правила."
   :instructions "Ты аккуратный исполнитель."
   :model ("review" "high")
   :prompt "..."
   :workspace "agent-sub"
   :reads ("in.md" (artifact "plan.md"))
   :writes ("out.md" (artifact "review.md"))
-  :tools ("read" "write"))
+  :tools ("read" "write")
+  :exclude-tools ("bash")
+  :mcp ("docs")
+  :skills ("skills/writer")
+  :pi-flags ("--no-context-files"))
 
 (run writer)
 ```
 
 - Агенты и шаги (`run`, `generate`, `run-file`, `log`, `seq`, `parallel`,
   `if`, `until`) объявляются на верхнем уровне файла.
-- `agent` обязателен `:prompt`; `:instructions` (роль/системные инструкции),
-  `:model`, `:reads`, `:writes`, `:tools`, `:workspace` опциональны.
-  `:instructions` передаётся как `DFL_AGENT_INSTRUCTIONS`, не раскрывает
-  `{{prompt}}`. `:model` ссылается на профиль из `:models` в `init.dfl`, а не
-  на конкретную модель: `:model review` или `:model ("review" "high")` (второй
-  элемент — thinking из `off|minimal|low|medium|high|xhigh|max`). Разрешённые
-  значения передаются как `DFL_AGENT_MODEL`/`DFL_AGENT_THINKING`.
-  Глобальные defaults — `(set :agent-vars (model "profile" thinking "level"))`,
-  для мета-агента — `(set :meta-vars ...)`; при заданных `:models` неизвестный
-  профиль — ошибка. Defaults наследуются и агентами из `run-file`.
+- `agent` обязателен `:prompt`; остальные опции опциональны:
+  - `:system-prompt` заменяет системный промпт pi (`--system-prompt`), не
+    раскрывает `{{prompt}}`; `:instructions` добавляется через
+    `--append-system-prompt` (`DFL_AGENT_INSTRUCTIONS`);
+  - `:model` ссылается на профиль из `:models` в `init.dfl`, а не на конкретную
+    модель: `:model review` или `:model ("review" "high")` (второй элемент —
+    thinking из `off|minimal|low|medium|high|xhigh|max`). Разрешённые значения
+    передаются как `DFL_AGENT_MODEL`/`DFL_AGENT_THINKING`. Глобальные defaults —
+    `(set :agent-vars (model "profile" thinking "level"))`, для мета-агента —
+    `(set :meta-vars ...)`; при заданных `:models` неизвестный профиль — ошибка.
+    Defaults наследуются и агентами из `run-file`;
+  - `:tools` — allowlist инструментов; не указан — дефолт pi; `:tools ()` —
+    `--no-tools`; `:exclude-tools` — `--exclude-tools`;
+  - `:mcp` — allowlist MCP-серверов по именам (`mcp__<server>__*` в `--tools`);
+    `:mcp ()` или отсутствие `:mcp` без `mcp__`-паттернов в `:tools` даёт
+    `--no-mcp`. Без `:tools` при непустом `:mcp` используются стандартные
+    `read,bash,edit,write` + MCP. MCP-серверы/креды остаются в `mcp.json` pi;
+  - `:skills` — точный список путей: `()` → `--no-skills`; непустой список →
+    `--no-skills` + `--skill <abs>`; не указан — discovery pi. Пути
+    относительные, без `..`/`~`, существуют, считаются от директории агента,
+    канонически ограничены;
+  - `:pi-flags` — редкие дополнительные флаги pi списком строк (например
+    `--no-context-files`, `--no-extensions`, `--no-prompt-templates`,
+    `--no-approve`, `--offline`, `--provider`); зарезервированные
+    `--`, `--mode`, `--print`/`-p`, `--export`, `--help`, `--version`
+    запрещены; для внешнего `:agent-command` не применяются.
 - `generate` создаёт `.dfl` файл через мета-агента; целевой путь
   относительный, без `..`, оканчивается на `.dfl`. Сгенерированный файл
   обязательно парсится и валидируется.
@@ -104,7 +125,9 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 
 - Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` и `log`. Ключи `set`:
   `:workspace`, `:log-dir`, `:models`, `:agent-vars`, `:meta-vars`,
-  `:adapter`, `:pi-command`, `:agent-command`, `:dry-run`. `:models` — запись
+  `:adapter`, `:pi-command`, `:pi-flags`, `:agent-command`, `:dry-run`.
+  `:pi-flags` — глобальные редкие флаги pi для агентов и мета-агента.
+  `:models` — запись
   профиля `(имя "конкретная-модель" ["thinking"])`; повторный `set :models`
   добавляет профиль. Конкретные модели и thinking по умолчанию держатся в
   `init.dfl`, а workflow ссылается на имена профилей.
@@ -120,6 +143,7 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   адаптер/команду, передавая `DFL_MODE=meta` (у обычных агентов
   `DFL_MODE=agent`), `DFL_META_TARGET`/`DFL_META_PROMPT`, а также
   `DFL_META_MODEL`/`DFL_META_THINKING` из `(set :meta-vars ...)`.
+  Мета-агент всегда получает `--no-mcp --no-skills`.
 - Конфиг исполняется при старте `dfl`; путь: `--config` → `$DFL_CONFIG` →
   `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
 - Приоритет настроек: CLI → переменные окружения (`DFL_ADAPTER`,
@@ -129,9 +153,10 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   пишет JSONL и stderr в логи и печатает сводку без jq. Мета-агент получает
   `DFL_MODE=meta`, `DFL_META_TARGET`, `DFL_META_PROMPT`, `DFL_WORKSPACE`;
   обычный агент — `DFL_MODE=agent`, `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`,
-  `DFL_AGENT_INSTRUCTIONS`, `DFL_AGENT_MODEL`, `DFL_AGENT_THINKING`,
-  `DFL_AGENT_READS`, `DFL_AGENT_WRITES` (разрешённые абсолютные пути),
-  `DFL_AGENT_TOOLS`, `DFL_WORKSPACE`,
+  `DFL_AGENT_SYSTEM_PROMPT`, `DFL_AGENT_INSTRUCTIONS`, `DFL_AGENT_MODEL`,
+  `DFL_AGENT_THINKING`, `DFL_AGENT_READS`, `DFL_AGENT_WRITES` (разрешённые
+  абсолютные пути), `DFL_AGENT_TOOLS`, `DFL_AGENT_EXCLUDE_TOOLS`,
+  `DFL_AGENT_MCP`, `DFL_AGENT_SKILLS` (абсолютные пути), `DFL_WORKSPACE`,
   `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR`, а также лог-переменные.
 
 ## Правила разработки

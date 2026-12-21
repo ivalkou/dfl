@@ -17,6 +17,9 @@
 ;; (set :agent-vars (model "default" thinking "medium"))
 ;; (set :meta-vars (model "review" thinking "high"))
 
+;; Редкие дополнительные флаги pi (глобально для агентов и мета-агента):
+;; (set :pi-flags ("--no-approve" "--offline"))
+
 ;; Встроенный нативный адаптер pi (без bash/jq).
 (set :adapter "pi")
 

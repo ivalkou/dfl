@@ -43,6 +43,36 @@ impl fmt::Display for AgentPath {
 
 pub const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+/// Rejects raw pi flags that would break DFL's JSONL invocation/logging.
+pub fn validate_pi_flags(flags: &[String]) -> std::result::Result<(), String> {
+    const RESERVED: &[&str] = &[
+        "--",
+        "-h",
+        "--help",
+        "-v",
+        "--version",
+        "-p",
+        "--print",
+        "--mode",
+        "--export",
+    ];
+    for flag in flags {
+        let trimmed = flag.trim();
+        if trimmed.is_empty() {
+            return Err(":pi-flags entries must not be empty".to_string());
+        }
+        if RESERVED.contains(&trimmed)
+            || trimmed.starts_with("--mode=")
+            || trimmed.starts_with("--export=")
+        {
+            return Err(format!(
+                ":pi-flags must not contain reserved flag '{trimmed}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Runtime variables for an agent (currently model and thinking level).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentVars {
@@ -124,7 +154,9 @@ impl ModelRef {
 pub struct AgentSpec {
     pub name: String,
     pub prompt: String,
-    /// Persistent role/system instructions for the agent.
+    /// Replaces pi's base system prompt.
+    pub system_prompt: Option<String>,
+    /// Persistent role/system instructions appended to the system prompt.
     pub instructions: Option<String>,
     /// Authored model reference (profile name and optional thinking override).
     pub model: Option<ModelRef>,
@@ -134,7 +166,17 @@ pub struct AgentSpec {
     pub workspace: Option<String>,
     pub reads: Vec<AgentPath>,
     pub writes: Vec<AgentPath>,
-    pub tools: Vec<String>,
+    /// Tool allowlist; `None` means pi defaults, `Some([])` means no tools.
+    pub tools: Option<Vec<String>>,
+    pub exclude_tools: Vec<String>,
+    /// MCP server allowlist; `Some([])` disables MCP.
+    pub mcp: Option<Vec<String>>,
+    /// Skill paths; `None` means pi discovery, `Some([])` means no skills.
+    pub skills: Option<Vec<String>>,
+    /// Absolute resolved skill paths, filled by the interpreter.
+    pub resolved_skills: Vec<String>,
+    /// Extra raw flags passed to pi (for rare options).
+    pub pi_flags: Vec<String>,
     pub span: Span,
 }
 

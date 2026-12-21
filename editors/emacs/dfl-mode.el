@@ -14,7 +14,8 @@
     "approved?" "exists?" "contains?" "not" "and" "or" "string-append" "artifact"))
 
 (defconst dfl-keyword-args
-  '(":prompt" ":instructions" ":model" ":reads" ":writes" ":tools" ":max"
+  '(":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"
+    ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":max"
     ":on-limit" ":workspace" ":log-dir" ":models" ":agent-vars" ":meta-vars"
     ":adapter" ":pi-command" ":agent-command" ":dry-run"))
 

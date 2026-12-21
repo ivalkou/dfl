@@ -11,12 +11,21 @@ create or overwrite the DFL file at the path specified in the user's message.
 - The file is one workflow: declare `(agent ...)` forms and steps directly at
   top level. There is no `(process ...)` wrapper.
 - Agent declarations:
-  `(agent name :instructions "role" :prompt "task" :model ("profile" "thinking") :reads ("...") :writes ("..."))`.
-  `:instructions` is optional persistent role/system guidance; `:prompt` is the
-  task for each run. `:model` is optional and references a model profile from
-  `init.dfl` (never hardcode a concrete model id in the workflow): either
-  `:model profile`, `:model "profile"`, or `:model ("profile" "thinking")`.
-  `thinking` is one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
+  `(agent name :system-prompt "base" :instructions "role" :prompt "task" :model ("profile" "thinking") :reads ("...") :writes ("...") :tools (...) :exclude-tools (...) :mcp (...) :skills (...) :pi-flags (...))`.
+  `:system-prompt` replaces pi's base system prompt; `:instructions` is
+  optional persistent appended guidance; `:prompt` is the task for each run.
+  `:model` is optional and references a model profile from `init.dfl` (never
+  hardcode a concrete model id in the workflow): either `:model profile`,
+  `:model "profile"`, or `:model ("profile" "thinking")`. A profile may define
+  its own default thinking; the second element overrides it. `thinking` is
+  one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
+  `:tools` is an optional tool allowlist (`:tools ()` disables all tools);
+  `:exclude-tools` excludes tools/patterns; `:mcp` lists allowed MCP server
+  names (`:mcp ()` disables MCP); `:skills` lists exact skill paths relative
+  to the agent workspace (`:skills ()` disables skills); `:pi-flags` is an
+  optional list of rare extra pi flags such as `"--no-context-files"`.
+  Do not use reserved pi flags `--`, `--mode`, `--print`, `--export`,
+  `--help`, or `--version`.
 - Every `(run name)` must reference a declared agent.
 - `until` must have `:max N` with a positive number and at least one
   statement in its body.

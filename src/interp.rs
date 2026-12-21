@@ -438,6 +438,26 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     Some(stmt.span),
                 ));
             }
+            spec.resolved_skills = match &spec.skills {
+                Some(skills) => {
+                    let mut resolved = Vec::with_capacity(skills.len());
+                    for skill in skills {
+                        let full = resolve_in_workspace(&agent_workspace, skill, Some(stmt.span))?;
+                        if !full.exists() {
+                            return Err(Error::runtime(
+                                format!(
+                                    "agent '{}': skill path '{skill}' does not exist",
+                                    spec.name
+                                ),
+                                Some(stmt.span),
+                            ));
+                        }
+                        resolved.push(full.display().to_string());
+                    }
+                    resolved
+                }
+                None => Vec::new(),
+            };
             for path in &spec.reads {
                 let full =
                     resolve_agent_path(path, &agent_workspace, ctx.run_dirs, Some(stmt.span))?;

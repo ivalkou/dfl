@@ -90,19 +90,24 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         .ok_or_else(|| Error::parse("agent: name is required", Some(span)))?;
     let name = as_symbol(name_sexp, "agent: name")?.to_string();
     let mut prompt: Option<String> = None;
+    let mut system_prompt: Option<String> = None;
     let mut instructions: Option<String> = None;
     let mut model: Option<ModelRef> = None;
     let mut workspace: Option<String> = None;
     let mut reads = Vec::new();
     let mut writes = Vec::new();
-    let mut tools = Vec::new();
+    let mut tools: Option<Vec<String>> = None;
+    let mut exclude_tools = Vec::new();
+    let mut mcp: Option<Vec<String>> = None;
+    let mut skills: Option<Vec<String>> = None;
+    let mut pi_flags = Vec::new();
 
     let mut i = 2;
     while i < items.len() {
         let kw_sexp = &items[i];
         let kw = kw_sexp.keyword().ok_or_else(|| {
             Error::parse(
-                "agent: expected key :prompt, :instructions, :model, :workspace, :reads, :writes, or :tools",
+                "agent: expected key :prompt, :system-prompt, :instructions, :model, :workspace, :reads, :writes, :tools, :exclude-tools, :mcp, :skills, or :pi-flags",
                 Some(kw_sexp.span),
             )
         })?;
@@ -111,6 +116,9 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         })?;
         match kw {
             "prompt" => prompt = Some(as_string(value, "agent :prompt")?.to_string()),
+            "system-prompt" => {
+                system_prompt = Some(as_string(value, "agent :system-prompt")?.to_string())
+            }
             "instructions" => {
                 instructions = Some(as_string(value, "agent :instructions")?.to_string())
             }
@@ -118,7 +126,11 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
             "workspace" => workspace = Some(as_string(value, "agent :workspace")?.to_string()),
             "reads" => reads = parse_path_list(value, "agent :reads")?,
             "writes" => writes = parse_path_list(value, "agent :writes")?,
-            "tools" => tools = parse_tool_list(value, "agent :tools")?,
+            "tools" => tools = Some(parse_tool_list(value, "agent :tools")?),
+            "exclude-tools" => exclude_tools = parse_tool_list(value, "agent :exclude-tools")?,
+            "mcp" => mcp = Some(parse_tool_list(value, "agent :mcp")?),
+            "skills" => skills = Some(parse_string_list(value, "agent :skills")?),
+            "pi-flags" => pi_flags = parse_string_list(value, "agent :pi-flags")?,
             other => {
                 return Err(Error::parse(
                     format!("agent: unknown key :{other}"),
@@ -134,6 +146,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
     Ok(AgentSpec {
         name,
         prompt,
+        system_prompt,
         instructions,
         model,
         vars: AgentVars::default(),
@@ -141,6 +154,11 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         reads,
         writes,
         tools,
+        exclude_tools,
+        mcp,
+        skills,
+        resolved_skills: Vec::new(),
+        pi_flags,
         span,
     })
 }
@@ -576,6 +594,15 @@ fn parse_path_list(sexp: &Sexp, what: &str) -> Result<Vec<AgentPath>> {
                 ))
             }
         }
+    }
+    Ok(out)
+}
+
+pub(crate) fn parse_string_list(sexp: &Sexp, what: &str) -> Result<Vec<String>> {
+    let items = as_list(sexp, what)?;
+    let mut out = Vec::new();
+    for item in items {
+        out.push(as_string(item, what)?.to_string());
     }
     Ok(out)
 }

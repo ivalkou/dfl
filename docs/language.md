@@ -12,28 +12,61 @@ program-opt = ":workspace" string | ":log-dir" string ;
 top         = agent | stmt ;
 agent       = "(" "agent" symbol agent-opt* ")" ;
 agent-opt   = ":prompt" string
+            | ":system-prompt" string
             | ":instructions" string
             | ":model" model-ref
             | ":workspace" string
             | ":reads"  "(" path* ")"
             | ":writes" "(" path* ")"
-            | ":tools"  "(" tool* ")" ;
+            | ":tools"  "(" tool* ")"
+            | ":exclude-tools" "(" tool* ")"
+            | ":mcp" "(" server* ")"
+            | ":skills" "(" string* ")"
+            | ":pi-flags" "(" string* ")" ;
 
 path        = string | "(" "artifact" string ")" ;
 tool        = symbol | string ;
+server      = symbol | string ;
 model-ref   = symbol | string | "(" (symbol | string) string? ")" ;
 ```
 
 - Первая форма файла обязана быть `(dfl 1)` — версия языка; опционально
   можно указать `:workspace` и `:log-dir` для всего файла.
 - Агенты объявляются на верхнем уровне файла и видны всем его шагам.
-- `:prompt` обязателен; `:instructions` опционален; `:reads`, `:writes`,
-  `:tools` по умолчанию пустые.
-- `:instructions` — постоянная роль/системные инструкции агента; `:prompt` —
-  задача конкретного шага. Инструкции передаются через
-  `DFL_AGENT_INSTRUCTIONS` (pi-адаптер добавляет их как
-  `--append-system-prompt`). В отличие от промптов, `:instructions` не
-  раскрывает `{{prompt}}`.
+- `:prompt` обязателен; `:system-prompt`, `:instructions`, `:reads`,
+  `:writes`, `:tools`, `:exclude-tools`, `:mcp`, `:skills`, `:pi-flags`
+  опциональны.
+- `:system-prompt` заменяет базовый системный промпт pi (`--system-prompt`);
+  `:instructions` — постоянная роль/системные инструкции агента, которые
+  добавляются к нему (`--append-system-prompt`, env
+  `DFL_AGENT_SYSTEM_PROMPT` / `DFL_AGENT_INSTRUCTIONS`). `:prompt` — задача
+  конкретного шага. Ни `:system-prompt`, ни `:instructions` не раскрывают
+  `{{prompt}}`.
+- `:tools` — allowlist инструментов (`--tools`). Если ключ не указан,
+  действуют инструменты pi по умолчанию; `:tools ()` отключает все
+  инструменты (`--no-tools`). `:exclude-tools` передаётся в
+  `--exclude-tools` (исключения применяются после allowlist).
+- `:mcp` — allowlist MCP-серверов по именам: для каждого добавляется
+  `mcp__<server>__*` в allowlist инструментов. `:mcp ()` или отсутствие
+  `:mcp` (если в `:tools` нет `mcp__`-паттернов) передаёт `--no-mcp`.
+  Если `:mcp` указан без `:tools`, к MCP добавляются стандартные встроенные
+  инструменты pi (`read,bash,edit,write`); при нестандартном `defaultTools`
+  перечисли инструменты в `:tools` явно. MCP-серверы и их креды остаются в
+  `mcp.json` pi; DFL фильтрует инструменты, а не подключения серверов.
+  Явный паттерн `"mcp__..."` в `:tools` включает MCP-фильтрацию pi без
+  `:mcp`.
+- `:skills` — список путей skills. Если ключ не указан, работает discovery
+  pi; `:skills ()` передаёт `--no-skills`; непустой список передаёт
+  `--no-skills` и повторяемый `--skill <абсолютный путь>`. Пути считаются
+  относительно директории агента, должны существовать, быть
+  относительными, без `..`/`~`, и проходят каноническую проверку
+  confine. Фактические пути передаются как `DFL_AGENT_SKILLS`.
+- `:pi-flags` — редкие дополнительные флаги pi отдельными аргументами,
+  например `:pi-flags ("--no-context-files" "--no-extensions" "--offline")`.
+  Зарезервированные флаги, ломающие JSONL-протокол (`--`, `--mode`,
+  `--print`/`-p`, `--export`, `--help`, `--version`), запрещены. Флаги
+  агента идут после глобальной команды pi и до управляемых адаптером
+  флагов. Для внешнего `:agent-command` не используются.
 - `:model` — ссылка на профиль модели из `init.dfl`, а не конкретное имя
   модели во workflow. Форматы: `:model "review"`, `:model review` или
   `:model ("review" "high")`; во втором варианте второй элемент задаёт
@@ -265,6 +298,7 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
      :agent-vars (model "default")
      :meta-vars (model "review")
      :adapter "pi"
+     :pi-flags ("--no-approve")
      :dry-run #f)
 (set :models (default "provider/model" "medium"))
 (set :models (review "provider/reviewer" "high"))
@@ -280,6 +314,7 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 | `:meta-vars`           | список  | значения по умолчанию для мета-агента в той же форме         |
 | `:adapter`             | строка  | встроенный адаптер (сейчас `"pi"`)                             |
 | `:pi-command`          | строка  | команда вызова pi для адаптера `pi` (по умолчанию `"pi"`)     |
+| `:pi-flags`            | список  | редкие дополнительные флаги pi (глобально для агентов и meta) |
 | `:agent-command`       | строка  | внешний адаптер (через `sh -c`), если `:adapter` не задан     |
 | `:dry-run`             | `#t/#f` | включать dry-run по умолчанию                                 |
 
@@ -301,6 +336,11 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 - Команда pi: CLI `--pi-command` → `$DFL_PI_CMD` → `:pi-command` → `$PI_BIN`
   → `"pi"`. Строка разбирается на аргументы без shell (поддерживаются
   кавычки и экранирование).
+- `:pi-flags`: список дополнительных аргументов pi для встроенного адаптера,
+  глобально для обычных агентов и мета-агента; редкие флаги вроде
+  `--no-context-files`, `--no-extensions`, `--no-prompt-templates`,
+  `--no-approve`, `--offline`, `--provider`. Зарезервированные флаги
+  отклоняются при загрузке.
 - Внешний `:agent-command`: CLI `--agent-command` → `$DFL_AGENT_CMD` → конфиг;
   используется только если `:adapter` не выбран. Он запускается через
   `sh -c` и получает `DFL_MODE` (`agent` или `meta`) и остальные env.

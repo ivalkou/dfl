@@ -35,6 +35,12 @@ impl AgentRunner for DryRunRunner {
                     .join(", ")
             );
         }
+        if let Some(system_prompt) = &agent.system_prompt {
+            println!(
+                "  system prompt: {}",
+                system_prompt.lines().next().unwrap_or("")
+            );
+        }
         if let Some(instructions) = &agent.instructions {
             println!(
                 "  instructions: {}",
@@ -58,8 +64,32 @@ impl AgentRunner for DryRunRunner {
                     .join(", ")
             );
         }
-        if !agent.tools.is_empty() {
-            println!("  tools:  {}", agent.tools.join(", "));
+        if let Some(tools) = &agent.tools {
+            if tools.is_empty() {
+                println!("  tools:  (none)");
+            } else {
+                println!("  tools:  {}", tools.join(", "));
+            }
+        }
+        if !agent.exclude_tools.is_empty() {
+            println!("  exclude tools: {}", agent.exclude_tools.join(", "));
+        }
+        if let Some(mcp) = &agent.mcp {
+            if mcp.is_empty() {
+                println!("  mcp:    (none)");
+            } else {
+                println!("  mcp:    {}", mcp.join(", "));
+            }
+        }
+        if let Some(skills) = &agent.skills {
+            if skills.is_empty() {
+                println!("  skills: (none)");
+            } else {
+                println!("  skills: {}", agent.resolved_skills.join(", "));
+            }
+        }
+        if !agent.pi_flags.is_empty() {
+            println!("  pi flags: {}", agent.pi_flags.join(" "));
         }
         println!("  prompt: {}", agent.prompt.lines().next().unwrap_or(""));
         Ok(())
@@ -370,17 +400,27 @@ impl AgentRunner for SubprocessRunner {
         let (step, run_log, step_log) = self.prepare_step("agent")?;
         let run_dir = self.run_dir()?;
         let step_log_text = step_log.display().to_string();
+        let tools_text = agent
+            .tools
+            .as_ref()
+            .map(|tools| tools.join(","))
+            .unwrap_or_default();
         let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"workspace\":{},\"prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"workspace\":{},\"prompt\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
             unix_millis(),
             json_string(&self.run_id),
             step,
             json_string(&agent.name),
             json_string(&workspace.display().to_string()),
             json_string(&agent.prompt),
+            json_string(agent.system_prompt.as_deref().unwrap_or("")),
             json_string(agent.instructions.as_deref().unwrap_or("")),
             json_string(agent.vars.model.as_deref().unwrap_or("")),
             json_string(agent.vars.thinking.as_deref().unwrap_or("")),
+            json_string(&tools_text),
+            json_string(&agent.exclude_tools.join(",")),
+            json_string(&agent.mcp.as_ref().map(|list| list.join(",")).unwrap_or_default()),
+            json_string(&agent.resolved_skills.join("\n")),
             json_string(&reads.join("\n")),
             json_string(&writes.join("\n")),
             json_string(&step_log_text)
@@ -391,6 +431,10 @@ impl AgentRunner for SubprocessRunner {
             ("DFL_MODE".into(), "agent".into()),
             ("DFL_AGENT_NAME".into(), agent.name.clone()),
             ("DFL_AGENT_PROMPT".into(), agent.prompt.clone()),
+            (
+                "DFL_AGENT_SYSTEM_PROMPT".into(),
+                agent.system_prompt.clone().unwrap_or_default(),
+            ),
             (
                 "DFL_AGENT_INSTRUCTIONS".into(),
                 agent.instructions.clone().unwrap_or_default(),
@@ -405,7 +449,27 @@ impl AgentRunner for SubprocessRunner {
             ),
             ("DFL_AGENT_READS".into(), reads.join("\n")),
             ("DFL_AGENT_WRITES".into(), writes.join("\n")),
-            ("DFL_AGENT_TOOLS".into(), agent.tools.join(",")),
+            (
+                "DFL_AGENT_TOOLS".into(),
+                agent
+                    .tools
+                    .as_ref()
+                    .map(|tools| tools.join(","))
+                    .unwrap_or_default(),
+            ),
+            (
+                "DFL_AGENT_EXCLUDE_TOOLS".into(),
+                agent.exclude_tools.join(","),
+            ),
+            (
+                "DFL_AGENT_MCP".into(),
+                agent
+                    .mcp
+                    .as_ref()
+                    .map(|servers| servers.join(","))
+                    .unwrap_or_default(),
+            ),
+            ("DFL_AGENT_SKILLS".into(), agent.resolved_skills.join("\n")),
             ("DFL_WORKSPACE".into(), workspace.display().to_string()),
             ("DFL_RUN_DIR".into(), run_dirs.run_dir.display().to_string()),
             (

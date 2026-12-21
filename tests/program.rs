@@ -1051,6 +1051,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     assert!(args.contains("--append-system-prompt"));
     assert!(args.contains("You are a careful worker."));
     assert!(args.contains("--tools read,write"));
+    assert!(args.contains("--no-mcp"));
     assert!(args.contains("--model provider/model"));
     assert!(args.contains("--thinking high"));
     assert!(args.contains("do task"));
@@ -1068,6 +1069,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     let args = fs::read_to_string(&args_file).unwrap();
     assert!(args.contains("MODE=meta"));
     assert!(args.contains("--tools read,write,edit,grep,find,ls"));
+    assert!(args.contains("--no-mcp --no-skills"));
     assert!(args.contains("DFL Meta-Agent"));
     assert!(args.contains("DFL Language Specification"));
     assert!(args.contains("Task:"));
@@ -1239,7 +1241,7 @@ printf ok > c.md
     fs::write(
         &config,
         format!(
-            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\")\n(set :models (global \"global/model\"))\n(set :models (large \"provider/large\" \"high\"))\n(set :agent-vars (model \"global\" thinking \"low\"))\n(set :meta-vars (model \"large\"))\n",
+            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\" :pi-flags (\"--no-approve\"))\n(set :models (global \"global/model\"))\n(set :models (large \"provider/large\" \"high\"))\n(set :agent-vars (model \"global\" thinking \"low\"))\n(set :meta-vars (model \"large\"))\n",
             stub.display()
         ),
     )
@@ -1289,15 +1291,19 @@ printf ok > c.md
     let lines: Vec<&str> = args.lines().collect();
     assert_eq!(lines.len(), 4, "args: {args}");
     assert!(lines[0].starts_with("a|"));
+    assert!(lines[0].contains("--no-approve"));
     assert!(lines[0].contains("--model global/model"));
     assert!(lines[0].contains("--thinking low"));
     assert!(lines[1].starts_with("b|"));
+    assert!(lines[1].contains("--no-approve"));
     assert!(lines[1].contains("--model provider/large"));
     assert!(lines[1].contains("--thinking max"));
     assert!(lines[2].starts_with("c|"));
+    assert!(lines[2].contains("--no-approve"));
     assert!(lines[2].contains("--model provider/large"));
     assert!(lines[2].contains("--thinking high"));
     assert!(lines[3].starts_with("meta|"));
+    assert!(lines[3].contains("--no-approve"));
     assert!(lines[3].contains("--model provider/large"));
     assert!(lines[3].contains("--thinking high"));
     assert!(temp.path.join("meta.dfl").is_file());
@@ -1344,6 +1350,124 @@ fn unknown_model_profile_is_rejected() {
     assert!(
         stderr.contains("unknown model profile 'missing'"),
         "stderr: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn context_and_tool_controls_map_to_pi_args() {
+    let temp = TempDir::new("pi-context-tools");
+    fs::create_dir_all(temp.path.join("skill-a")).unwrap();
+    fs::create_dir_all(temp.path.join("skill-b")).unwrap();
+    let args_file = temp.path.join("args.log");
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s|' "$DFL_AGENT_NAME" >> "__ARGS__"
+printf '%s' "$*" | tr '\n' ' ' >> "__ARGS__"
+printf '\n' >> "__ARGS__"
+"#
+    .replace("__ARGS__", &args_file.display().to_string());
+    write_executable(&stub, &script);
+    let program = parse_program(
+        r#"
+            (dfl 1)
+            (agent full
+              :system-prompt "SYS"
+              :instructions "INS"
+              :tools ("read" "grep")
+              :exclude-tools ("bash" "mcp__*")
+              :mcp ("docs")
+              :skills ("skill-a" "skill-b")
+              :pi-flags ("--no-approve" "--offline")
+              :prompt "task")
+            (agent plain :prompt "plain")
+            (agent none
+              :tools ()
+              :mcp ()
+              :skills ()
+              :prompt "none")
+            (agent mcp_only :mcp ("docs") :prompt "mcp")
+            (run full)
+            (run plain)
+            (run none)
+            (run mcp_only)
+        "#,
+    )
+    .unwrap();
+    let tokens = vec![stub.display().to_string()];
+    let mut runner = SubprocessRunner::pi(tokens, None).unwrap();
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    let args = fs::read_to_string(&args_file).unwrap();
+    let lines: Vec<&str> = args.lines().collect();
+    assert_eq!(lines.len(), 4, "args: {args}");
+    let full = lines[0];
+    assert!(full.starts_with("full|"));
+    assert!(full.contains("--no-approve --offline"));
+    assert!(full.contains("--system-prompt SYS"));
+    assert!(full.contains("--append-system-prompt INS"));
+    assert!(full.contains("--tools read,grep,mcp__docs__*"));
+    assert!(full.contains("--exclude-tools bash,mcp__*"));
+    assert!(full.contains("--no-skills"));
+    assert!(full.contains(&format!("--skill {}", temp.path.join("skill-a").display())));
+    assert!(full.contains(&format!("--skill {}", temp.path.join("skill-b").display())));
+    assert!(!full.contains("--no-mcp"));
+
+    let plain = lines[1];
+    assert!(plain.starts_with("plain|"));
+    assert!(plain.contains("--no-mcp"));
+    assert!(!plain.contains("--no-tools"));
+    assert!(!plain.contains("--no-skills"));
+
+    let none = lines[2];
+    assert!(none.starts_with("none|"));
+    assert!(none.contains("--no-tools"));
+    assert!(none.contains("--no-mcp"));
+    assert!(none.contains("--no-skills"));
+    assert!(!none.contains("--tools "));
+
+    let mcp_only = lines[3];
+    assert!(mcp_only.starts_with("mcp_only|"));
+    assert!(mcp_only.contains("--tools read,bash,edit,write,mcp__docs__*"));
+    assert!(!mcp_only.contains("--no-mcp"));
+    assert!(!mcp_only.contains("--no-skills"));
+}
+
+#[test]
+fn context_and_tool_options_are_validated() {
+    for bad in [
+        "(dfl 1)\n(agent a :prompt \"x\" :system-prompt \" \")\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :mcp (\"bad name\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :mcp (\"mcp*\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :skills (\"../secret\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--mode\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :exclude-tools (\"\"))\n(run a)\n",
+    ] {
+        assert!(dfl::check_source(bad).is_err(), "source: {bad}");
+    }
+    for bad_type in [
+        "(dfl 1)\n(agent a :prompt \"x\" :tools \"read\")\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :mcp #t)\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :skills (\"a\" 3))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--x\" 3))\n(run a)\n",
+    ] {
+        assert!(parse_program(bad_type).is_err(), "source: {bad_type}");
+    }
+}
+
+#[test]
+fn missing_skill_path_is_reported() {
+    let temp = TempDir::new("missing-skill");
+    let program =
+        parse_program("(dfl 1)\n(agent a :prompt \"x\" :skills (\"missing-skill\"))\n(run a)\n")
+            .unwrap();
+    let mut runner = dfl::interp::NoopRunner;
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(
+        err.message
+            .contains("skill path 'missing-skill' does not exist"),
+        "error: {}",
+        err.message
     );
 }
 

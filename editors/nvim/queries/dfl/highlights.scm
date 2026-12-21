@@ -14,6 +14,7 @@
 ; Keyword arguments such as :prompt, :model, :reads, :writes, :workspace.
 ((symbol) @property
   (#any-of? @property
-    ":prompt" ":instructions" ":model" ":reads" ":writes" ":tools" ":max"
+    ":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"
+    ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":max"
     ":on-limit" ":workspace" ":log-dir" ":models" ":agent-vars" ":meta-vars"
     ":adapter" ":pi-command" ":agent-command" ":dry-run"))
