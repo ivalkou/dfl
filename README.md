@@ -20,6 +20,7 @@ DFL — это небольшой S-выражение DSL для описани
 cargo test
 cargo run -- check examples/feature-with-review.dfl
 cargo run -- check examples/hello.dfl
+cargo run -- check examples/file-options.dfl
 cargo run -- run examples/feature-with-review.dfl --dry-run
 cargo run -- run examples/build.dfl --dry-run
 ```
@@ -99,8 +100,9 @@ DFL_AGENT_CMD='my-agent "$DFL_AGENT_PROMPT"' \
 
 В репозитории есть готовые адаптеры:
 
-- `scripts/pi-agent.sh` — запускает `pi --mode json --no-session` при включённом логировании (иначе `pi --print --no-session`),
-  добавляя в промпт имена входных/выходных файлов и передавая `:tools` в `--tools`;
+- `scripts/pi-agent.sh` — запускает `pi --mode json --no-session` при
+  включённом логировании (иначе `pi --print --no-session`), добавляя в промпт
+  имена входных/выходных файлов и передавая `:tools` в `--tools`;
 - `scripts/pi-meta-agent.sh` — запускает pi как мета-агента с инструкцией
   `docs/meta-agent-system.md` и спецификацией `docs/language.md`.
 

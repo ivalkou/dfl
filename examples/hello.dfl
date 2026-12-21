@@ -1,6 +1,6 @@
 (dfl 1)
 
-;; Самый простой процесс для проверки связки DFL + pi:
+;; Самый простой пример для проверки связки DFL + pi:
 ;;   mkdir -p /tmp/dfl-hello && cd /tmp/dfl-hello
 ;;   dfl run /home/niambo/code/dfl/examples/hello.dfl
 ;; или без реального агента:

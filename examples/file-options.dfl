@@ -1,0 +1,11 @@
+(dfl 1 :workspace "." :log-dir "logs")
+
+;; Пример файловых опций (раньше они задавались на процессе).
+;; :workspace и :log-dir относятся ко всему файлу; у агента может быть
+;; собственный :workspace относительно директории файла.
+
+(agent writer
+  :prompt "Создай в текущей директории файл hello.txt с текстом: Hello from DFL!"
+  :writes ("hello.txt"))
+
+(run writer)

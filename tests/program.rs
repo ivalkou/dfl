@@ -101,6 +101,8 @@ fn example_is_valid() {
     dfl::check_source(hello).expect("hello example must validate");
     let simple = include_str!("../examples/simple-generate.dfl");
     dfl::check_source(simple).expect("simple generate example must validate");
+    let options = include_str!("../examples/file-options.dfl");
+    dfl::check_source(options).expect("file options example must validate");
     let init = include_str!("../examples/init.dfl");
     let actions = dfl::config::parse_config(init).expect("init example must parse");
     dfl::config::evaluate(&actions).expect("init example must evaluate");
