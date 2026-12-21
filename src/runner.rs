@@ -41,6 +41,12 @@ impl AgentRunner for DryRunRunner {
                 instructions.lines().next().unwrap_or("")
             );
         }
+        if let Some(model) = &agent.vars.model {
+            println!("  model: {model}");
+        }
+        if let Some(thinking) = &agent.vars.thinking {
+            println!("  thinking: {thinking}");
+        }
         if !agent.writes.is_empty() {
             println!(
                 "  writes: {}",
@@ -353,7 +359,7 @@ impl AgentRunner for SubprocessRunner {
         let run_dir = self.run_dir()?;
         let step_log_text = step_log.display().to_string();
         let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"workspace\":{},\"prompt\":{},\"instructions\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"workspace\":{},\"prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
             unix_millis(),
             json_string(&self.run_id),
             step,
@@ -361,6 +367,8 @@ impl AgentRunner for SubprocessRunner {
             json_string(&workspace.display().to_string()),
             json_string(&agent.prompt),
             json_string(agent.instructions.as_deref().unwrap_or("")),
+            json_string(agent.vars.model.as_deref().unwrap_or("")),
+            json_string(agent.vars.thinking.as_deref().unwrap_or("")),
             json_string(&reads.join("\n")),
             json_string(&writes.join("\n")),
             json_string(&step_log_text)
@@ -374,6 +382,14 @@ impl AgentRunner for SubprocessRunner {
             (
                 "DFL_AGENT_INSTRUCTIONS".into(),
                 agent.instructions.clone().unwrap_or_default(),
+            ),
+            (
+                "DFL_AGENT_MODEL".into(),
+                agent.vars.model.clone().unwrap_or_default(),
+            ),
+            (
+                "DFL_AGENT_THINKING".into(),
+                agent.vars.thinking.clone().unwrap_or_default(),
             ),
             ("DFL_AGENT_READS".into(), reads.join("\n")),
             ("DFL_AGENT_WRITES".into(), writes.join("\n")),

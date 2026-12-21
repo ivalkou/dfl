@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::ast::{AgentPath, AgentSpec, Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::ast::{AgentPath, AgentSpec, AgentVars, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::error::{Error, Result};
 use crate::parser::parse_program;
 use crate::sexp::Span;
@@ -83,7 +83,8 @@ pub fn run_program_with_prompt(
     runner: &mut dyn AgentRunner,
     external_prompt: Option<&str>,
 ) -> Result<()> {
-    run_program_with_source(program, workspace, runner, external_prompt, None)
+    let defaults = AgentVars::default();
+    run_program_with_source(program, workspace, runner, external_prompt, None, &defaults)
 }
 
 /// Runs a program loaded from `source_file`; the source file is included in
@@ -96,12 +97,34 @@ pub fn run_program_from_file(
     external_prompt: Option<&str>,
     source_file: &Path,
 ) -> Result<()> {
+    let defaults = AgentVars::default();
+    run_program_from_file_with_vars(
+        program,
+        workspace,
+        runner,
+        external_prompt,
+        source_file,
+        &defaults,
+    )
+}
+
+/// Like [`run_program_from_file`], with global default agent variables
+/// (normally `:agent-vars` from `init.dfl`) merged into each agent.
+pub fn run_program_from_file_with_vars(
+    program: &Program,
+    workspace: &Path,
+    runner: &mut dyn AgentRunner,
+    external_prompt: Option<&str>,
+    source_file: &Path,
+    default_vars: &AgentVars,
+) -> Result<()> {
     run_program_with_source(
         program,
         workspace,
         runner,
         external_prompt,
         Some(source_file),
+        default_vars,
     )
 }
 
@@ -145,6 +168,7 @@ fn run_program_with_source(
     runner: &mut dyn AgentRunner,
     external_prompt: Option<&str>,
     source_file: Option<&Path>,
+    default_vars: &AgentVars,
 ) -> Result<()> {
     validate(program)?;
     let base_workspace = normalize_base_workspace(workspace)?;
@@ -201,6 +225,7 @@ fn run_program_with_source(
         runner,
         external_prompt,
         &run_dirs,
+        default_vars,
         0,
         &mut stack,
     )
@@ -225,12 +250,14 @@ fn resolve_program_workspace(program: &Program, base: &Path) -> Result<PathBuf> 
 
 const MAX_RUN_FILE_DEPTH: usize = 16;
 
+#[allow(clippy::too_many_arguments)]
 fn exec_program(
     program: &Program,
     program_workspace: &Path,
     runner: &mut dyn AgentRunner,
     external_prompt: Option<&str>,
     run_dirs: &RunDirs,
+    default_vars: &AgentVars,
     depth: usize,
     stack: &mut Vec<PathBuf>,
 ) -> Result<()> {
@@ -245,6 +272,7 @@ fn exec_program(
         workspace: program_workspace,
         run_dirs,
         external_prompt,
+        default_vars,
         depth,
         stack,
         runner,
@@ -260,6 +288,7 @@ struct ExecCtx<'a> {
     workspace: &'a Path,
     run_dirs: &'a RunDirs,
     external_prompt: Option<&'a str>,
+    default_vars: &'a AgentVars,
     depth: usize,
     stack: &'a mut Vec<PathBuf>,
     runner: &'a mut dyn AgentRunner,
@@ -300,6 +329,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                         Some(stmt.span),
                     )
                 })?;
+            spec.vars = ctx.default_vars.merged_with(&spec.vars);
             spec.prompt = expand_prompt(&spec.prompt, ctx.external_prompt, stmt.span)?;
             let agent_workspace = match spec.workspace.as_deref() {
                 Some(rel) => resolve_workspace(
@@ -433,6 +463,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 &mut *ctx.runner,
                 child_prompt.as_deref(),
                 ctx.run_dirs,
+                ctx.default_vars,
                 ctx.depth + 1,
                 &mut *ctx.stack,
             );

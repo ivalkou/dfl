@@ -13,6 +13,7 @@ top         = agent | stmt ;
 agent       = "(" "agent" symbol agent-opt* ")" ;
 agent-opt   = ":prompt" string
             | ":instructions" string
+            | ":vars" "(" var* ")"
             | ":workspace" string
             | ":reads"  "(" path* ")"
             | ":writes" "(" path* ")"
@@ -20,6 +21,7 @@ agent-opt   = ":prompt" string
 
 path        = string | "(" "artifact" string ")" ;
 tool        = symbol | string ;
+var         = "model" string | "thinking" string ;
 ```
 
 - Первая форма файла обязана быть `(dfl 1)` — версия языка; опционально
@@ -32,6 +34,13 @@ tool        = symbol | string ;
   `DFL_AGENT_INSTRUCTIONS` (pi-адаптер добавляет их как
   `--append-system-prompt`). В отличие от промптов, `:instructions` не
   раскрывает `{{prompt}}`.
+- `:vars` — один список переменных агента: `(model "provider/model"
+  thinking "high")`. Допустимые переменные: `model` (непустая строка) и
+  `thinking` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
+  Переменные передаются как `DFL_AGENT_MODEL` / `DFL_AGENT_THINKING`; встроенный
+  адаптер `pi` добавляет `--model` / `--thinking`. Значения по умолчанию можно
+  задать в `init.dfl` через `(set :agent-vars (model "..." thinking "..."))`;
+  агентский `:vars` переопределяет только указанные ключи.
 - Пути артефактов — относительные, без `..`, `~` и абсолютных путей.
   Обычная строка — путь относительно директории агента; `(artifact "имя")` —
   путь относительно `artifacts/` текущего запуска (см. «Артефакты и
@@ -243,6 +252,7 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 
 (set :workspace "~/code/project"
      :log-dir "~/.local/state/dfl/logs"
+     :agent-vars (model "provider/model" thinking "high")
      :adapter "pi"
      :dry-run #f)
 (log "DFL config loaded")
@@ -252,6 +262,7 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 | ---------------------- | ------- | ------------------------------------------------------------- |
 | `:workspace`           | строка  | базовая рабочая директория; по умолчанию cwd, `~/` → `$HOME`  |
 | `:log-dir`             | строка  | директория логов по умолчанию; `~/` → `$HOME`               |
+| `:agent-vars`          | список  | переменные агентов по умолчанию: `(model "..." thinking "...")` |
 | `:adapter`             | строка  | встроенный адаптер (сейчас `"pi"`)                             |
 | `:pi-command`          | строка  | команда вызова pi для адаптера `pi` (по умолчанию `"pi"`)     |
 | `:agent-command`       | строка  | внешний адаптер (через `sh -c`), если `:adapter` не задан     |
@@ -260,6 +271,8 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 `(log "...")` печатает сообщение при загрузке конфига. Неизвестные формы,
 ключи и неверные типы значений отклоняются на этапе загрузки.
 
+- `:agent-vars`: значения по умолчанию для `model`/`thinking` всех агентов,
+  включая агентов из `run-file`; агентский `:vars` переопределяет ключи.
 - `:adapter`: CLI `--adapter` → `$DFL_ADAPTER` → конфиг. Сейчас доступен
   только `"pi"`.
 - Команда pi: CLI `--pi-command` → `$DFL_PI_CMD` → `:pi-command` → `$PI_BIN`

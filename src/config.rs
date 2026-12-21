@@ -6,6 +6,7 @@
 //! (dfl 1)
 //!
 //! (set :workspace "~/code/project"
+//!      :agent-vars (model "provider/model" thinking "high")
 //!      :adapter "pi"
 //!      :pi-command "pi --model fast"
 //!      :dry-run #f)
@@ -20,11 +21,13 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::ast::AgentVars;
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
+    pub agent_vars: AgentVars,
     pub adapter: Option<String>,
     pub pi_command: Option<String>,
     pub agent_command: Option<String>,
@@ -35,6 +38,7 @@ pub struct Config {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigKey {
+    AgentVars,
     Adapter,
     PiCommand,
     AgentCommand,
@@ -46,6 +50,7 @@ pub enum ConfigKey {
 impl ConfigKey {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
+            "agent-vars" => Some(ConfigKey::AgentVars),
             "adapter" => Some(ConfigKey::Adapter),
             "pi-command" => Some(ConfigKey::PiCommand),
             "agent-command" => Some(ConfigKey::AgentCommand),
@@ -58,6 +63,7 @@ impl ConfigKey {
 
     pub fn expected_type(self) -> &'static str {
         match self {
+            ConfigKey::AgentVars => "list (model \"name\" thinking \"level\")",
             ConfigKey::Adapter
             | ConfigKey::PiCommand
             | ConfigKey::AgentCommand
@@ -72,6 +78,7 @@ impl ConfigKey {
 pub enum ConfigValue {
     Str(String),
     Bool(bool),
+    Vars(AgentVars),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,7 +183,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :adapter, :pi-command, :agent-command, :workspace, :log-dir, :dry-run"
+                    "unknown key :{key_name}; available keys: :agent-vars, :adapter, :pi-command, :agent-command, :workspace, :log-dir, :dry-run"
                 ),
                 Some(kw_sexp.span),
             )
@@ -184,6 +191,13 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let value_sexp = &items[i + 1];
         let value = match (key, &value_sexp.kind) {
             (ConfigKey::DryRun, SexpKind::Bool(b)) => ConfigValue::Bool(*b),
+            (ConfigKey::AgentVars, SexpKind::List(_)) => {
+                let vars = crate::parser::parse_agent_vars(value_sexp, "set :agent-vars")?;
+                vars.validate().map_err(|message| {
+                    Error::config(format!("set :agent-vars: {message}"), Some(value_sexp.span))
+                })?;
+                ConfigValue::Vars(vars)
+            }
             (ConfigKey::Adapter, SexpKind::String(s))
             | (ConfigKey::PiCommand, SexpKind::String(s))
             | (ConfigKey::AgentCommand, SexpKind::String(s))
@@ -222,6 +236,7 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
     for action in actions {
         match action {
             ConfigAction::Set { key, value, span } => match (key, value) {
+                (ConfigKey::AgentVars, ConfigValue::Vars(vars)) => config.agent_vars = vars.clone(),
                 (ConfigKey::Adapter, ConfigValue::Str(s)) => config.adapter = Some(s.clone()),
                 (ConfigKey::PiCommand, ConfigValue::Str(s)) => config.pi_command = Some(s.clone()),
                 (ConfigKey::AgentCommand, ConfigValue::Str(s)) => {
@@ -247,6 +262,7 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
 
 fn key_name(key: ConfigKey) -> &'static str {
     match key {
+        ConfigKey::AgentVars => "agent-vars",
         ConfigKey::Adapter => "adapter",
         ConfigKey::PiCommand => "pi-command",
         ConfigKey::AgentCommand => "agent-command",
@@ -324,12 +340,15 @@ mod tests {
             (dfl 1)
             (set :workspace "~/proj" :dry-run #t)
             (log "hello")
-            (set :adapter "pi" :pi-command "pi --model fast"
+            (set :agent-vars (model "provider/model" thinking "high")
+                 :adapter "pi" :pi-command "pi --model fast"
                  :agent-command "my-agent" :log-dir "/tmp/dfl-logs")
         "#;
         let actions = parse_config(source).unwrap();
         let (config, logs) = evaluate(&actions).unwrap();
         assert!(config.dry_run);
+        assert_eq!(config.agent_vars.model.as_deref(), Some("provider/model"));
+        assert_eq!(config.agent_vars.thinking.as_deref(), Some("high"));
         assert_eq!(config.adapter.as_deref(), Some("pi"));
         assert_eq!(config.pi_command.as_deref(), Some("pi --model fast"));
         assert_eq!(config.agent_command.as_deref(), Some("my-agent"));

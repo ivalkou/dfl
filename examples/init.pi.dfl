@@ -9,6 +9,9 @@
 ;; Глобально переопределить её можно так:
 ;; (set :log-dir "~/.local/state/dfl/logs")
 
+;; Значения по умолчанию для всех агентов (model и thinking):
+;; (set :agent-vars (model "provider/model" thinking "high"))
+
 ;; Встроенный нативный адаптер pi (без bash/jq).
 (set :adapter "pi")
 

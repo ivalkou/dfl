@@ -57,6 +57,14 @@ impl PiAdapter {
             args.push("--tools".to_string());
             args.push(agent.tools.join(","));
         }
+        if let Some(model) = &agent.vars.model {
+            args.push("--model".to_string());
+            args.push(model.clone());
+        }
+        if let Some(thinking) = &agent.vars.thinking {
+            args.push("--thinking".to_string());
+            args.push(thinking.clone());
+        }
         args.push("--".to_string());
         args.push(build_agent_prompt(agent, reads, writes, run_dirs));
         self.execute(

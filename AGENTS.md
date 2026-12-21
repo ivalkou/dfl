@@ -33,6 +33,7 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 
 (agent writer
   :instructions "Ты аккуратный исполнитель."
+  :vars (model "provider/model" thinking "high")
   :prompt "..."
   :workspace "agent-sub"
   :reads ("in.md" (artifact "plan.md"))
@@ -45,8 +46,13 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 - Агенты и шаги (`run`, `generate`, `run-file`, `log`, `seq`, `parallel`,
   `if`, `until`) объявляются на верхнем уровне файла.
 - `agent` обязателен `:prompt`; `:instructions` (роль/системные инструкции),
-  `:reads`, `:writes`, `:tools`, `:workspace` опциональны. `:instructions`
-  передаётся как `DFL_AGENT_INSTRUCTIONS`, не раскрывает `{{prompt}}`.
+  `:vars`, `:reads`, `:writes`, `:tools`, `:workspace` опциональны.
+  `:instructions` передаётся как `DFL_AGENT_INSTRUCTIONS`, не раскрывает
+  `{{prompt}}`. `:vars (model "..." thinking "...")` — один список переменных:
+  `model` непустая строка, `thinking` из `off|minimal|low|medium|high|xhigh|max`;
+  передаются как `DFL_AGENT_MODEL`/`DFL_AGENT_THINKING`. Глобальные defaults —
+  `(set :agent-vars (model "..." thinking "..."))` в `init.dfl`; агентский
+  `:vars` переопределяет ключи, defaults наследуются и в `run-file`.
 - `generate` создаёт `.dfl` файл через мета-агента; целевой путь
   относительный, без `..`, оканчивается на `.dfl`. Сгенерированный файл
   обязательно парсится и валидируется.
@@ -95,8 +101,8 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 ## Конфигурация и pi
 
 - Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` и `log`. Ключи `set`:
-  `:workspace`, `:log-dir`, `:adapter`, `:pi-command`, `:agent-command`,
-  `:dry-run`.
+  `:workspace`, `:log-dir`, `:agent-vars`, `:adapter`, `:pi-command`,
+  `:agent-command`, `:dry-run`.
 - Встроенные адаптеры пишутся на Rust (`src/adapters/<name>.rs`), без
   bash/jq и внешних crates; сейчас есть `pi`. `:agent-command` — внешний
   адаптер через `sh -c`, используется только если `:adapter` не выбран.
@@ -115,8 +121,9 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   пишет JSONL и stderr в логи и печатает сводку без jq. Мета-агент получает
   `DFL_MODE=meta`, `DFL_META_TARGET`, `DFL_META_PROMPT`, `DFL_WORKSPACE`;
   обычный агент — `DFL_MODE=agent`, `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`,
-  `DFL_AGENT_INSTRUCTIONS`, `DFL_AGENT_READS`, `DFL_AGENT_WRITES`
-  (разрешённые абсолютные пути), `DFL_AGENT_TOOLS`, `DFL_WORKSPACE`,
+  `DFL_AGENT_INSTRUCTIONS`, `DFL_AGENT_MODEL`, `DFL_AGENT_THINKING`,
+  `DFL_AGENT_READS`, `DFL_AGENT_WRITES` (разрешённые абсолютные пути),
+  `DFL_AGENT_TOOLS`, `DFL_WORKSPACE`,
   `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR`, а также лог-переменные.
 
 ## Правила разработки

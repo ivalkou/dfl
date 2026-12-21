@@ -40,12 +40,50 @@ impl fmt::Display for AgentPath {
     }
 }
 
+pub const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Runtime variables for an agent (currently model and thinking level).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentVars {
+    pub model: Option<String>,
+    pub thinking: Option<String>,
+}
+
+impl AgentVars {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if let Some(model) = &self.model {
+            if model.trim().is_empty() {
+                return Err(":model must not be empty".to_string());
+            }
+        }
+        if let Some(thinking) = &self.thinking {
+            if !THINKING_LEVELS.contains(&thinking.as_str()) {
+                return Err(format!(
+                    ":thinking must be one of {}",
+                    THINKING_LEVELS.join(", ")
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns a copy of `self` with values overridden by `overrides`.
+    pub fn merged_with(&self, overrides: &AgentVars) -> AgentVars {
+        AgentVars {
+            model: overrides.model.clone().or_else(|| self.model.clone()),
+            thinking: overrides.thinking.clone().or_else(|| self.thinking.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSpec {
     pub name: String,
     pub prompt: String,
     /// Persistent role/system instructions for the agent.
     pub instructions: Option<String>,
+    /// Per-agent variables (model, thinking).
+    pub vars: AgentVars,
     /// Agent working directory relative to the program working directory.
     pub workspace: Option<String>,
     pub reads: Vec<AgentPath>,

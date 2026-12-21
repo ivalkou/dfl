@@ -40,6 +40,8 @@ cargo run -- run examples/build.dfl --dry-run
 | `DFL_AGENT_NAME`     | имя агента                                |
 | `DFL_AGENT_PROMPT`   | промпт агента (задача шага)               |
 | `DFL_AGENT_INSTRUCTIONS` | роль/системные инструкции из `:instructions` (может быть пусто) |
+| `DFL_AGENT_MODEL`    | модель из `:vars` / `:agent-vars` (может быть пусто) |
+| `DFL_AGENT_THINKING` | уровень thinking из `:vars` / `:agent-vars` (может быть пусто) |
 | `DFL_AGENT_READS`    | разрешённые абсолютные входные пути, по одному на строку |
 | `DFL_AGENT_WRITES`   | разрешённые абсолютные выходные пути, по одному на строку |
 | `DFL_AGENT_TOOLS`    | инструменты через запятую                 |
@@ -127,16 +129,23 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 
 (set :workspace "~/code/project"
      :log-dir "~/.local/state/dfl/logs"
+     :agent-vars (model "provider/model" thinking "high")
      :adapter "pi"
      :dry-run #f)
 
 (log "DFL config loaded")
 ```
 
-Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:adapter`,
-`:pi-command`, `:agent-command`, `:dry-run`) и `log`. Формы исполняются сверху
-вниз; повторный `set` переопределяет значение.
+Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:agent-vars`,
+`:adapter`, `:pi-command`, `:agent-command`, `:dry-run`) и `log`. Формы
+исполняются сверху вниз; повторный `set` переопределяет значение.
 
+- `:agent-vars` задаёт значения по умолчанию для всех агентов одним списком:
+  ```scheme
+  (set :agent-vars (model "provider/model" thinking "high"))
+  ```
+  В агенте тот же список задаётся через `:vars` и переопределяет только
+  указанные ключи; defaults наследуются и агентами из `run-file`.
 - `:adapter` выбирает встроенный адаптер (сейчас `"pi"`); CLI-флаг
   `--adapter` и `$DFL_ADAPTER` переопределяют его.
 - Команда вызова pi для адаптера `pi`: `--pi-command` → `$DFL_PI_CMD` →
@@ -185,7 +194,8 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 
 - обычный агент — `pi --mode json --no-session`, заголовок с именами
   входных/выходных файлов и каталогов artifacts/scratch, `:instructions`
-  через `--append-system-prompt`, `:tools` через `--tools`;
+  через `--append-system-prompt`, `:tools` через `--tools`, `:vars`
+  (`model`/`thinking`) через `--model`/`--thinking`;
 - `generate` — `DFL_MODE=meta`, системные промпты мета-агента и спецификации
   языка, ограниченный набор инструментов.
 

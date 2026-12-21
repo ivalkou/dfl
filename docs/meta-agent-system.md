@@ -11,9 +11,10 @@ create or overwrite the DFL file at the path specified in the user's message.
 - The file is one workflow: declare `(agent ...)` forms and steps directly at
   top level. There is no `(process ...)` wrapper.
 - Agent declarations:
-  `(agent name :instructions "role" :prompt "task" :reads ("...") :writes ("..."))`.
+  `(agent name :instructions "role" :prompt "task" :vars (model "..." thinking "...") :reads ("...") :writes ("..."))`.
   `:instructions` is optional persistent role/system guidance; `:prompt` is the
-  task for each run.
+  task for each run. `:vars` is optional; `model` is a string and `thinking` is
+  one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
 - Every `(run name)` must reference a declared agent.
 - `until` must have `:max N` with a positive number and at least one
   statement in its body.

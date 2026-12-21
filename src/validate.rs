@@ -70,6 +70,12 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
             ));
         }
     }
+    agent.vars.validate().map_err(|message| {
+        Error::validate(
+            format!("agent '{}': {message}", agent.name),
+            Some(agent.span),
+        )
+    })?;
     if let Some(workspace) = &agent.workspace {
         validate_workspace_path(
             workspace,

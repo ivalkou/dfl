@@ -1,6 +1,6 @@
 //! Converts S-expressions into a typed DFL AST.
 
-use crate::ast::{AgentPath, AgentSpec, Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::ast::{AgentPath, AgentSpec, AgentVars, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
 
@@ -88,6 +88,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
     let name = as_symbol(name_sexp, "agent: name")?.to_string();
     let mut prompt: Option<String> = None;
     let mut instructions: Option<String> = None;
+    let mut vars = AgentVars::default();
     let mut workspace: Option<String> = None;
     let mut reads = Vec::new();
     let mut writes = Vec::new();
@@ -98,7 +99,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         let kw_sexp = &items[i];
         let kw = kw_sexp.keyword().ok_or_else(|| {
             Error::parse(
-                "agent: expected key :prompt, :instructions, :workspace, :reads, :writes, or :tools",
+                "agent: expected key :prompt, :instructions, :vars, :workspace, :reads, :writes, or :tools",
                 Some(kw_sexp.span),
             )
         })?;
@@ -110,6 +111,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
             "instructions" => {
                 instructions = Some(as_string(value, "agent :instructions")?.to_string())
             }
+            "vars" => vars = parse_agent_vars(value, "agent :vars")?,
             "workspace" => workspace = Some(as_string(value, "agent :workspace")?.to_string()),
             "reads" => reads = parse_path_list(value, "agent :reads")?,
             "writes" => writes = parse_path_list(value, "agent :writes")?,
@@ -130,6 +132,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         name,
         prompt,
         instructions,
+        vars,
         workspace,
         reads,
         writes,
@@ -402,6 +405,51 @@ fn head_symbol<'a>(items: &'a [Sexp], what: &str, span: Span) -> Result<&'a str>
         Some(first) => as_symbol(first, what),
         None => Err(Error::parse(format!("{what}: empty form"), Some(span))),
     }
+}
+
+pub(crate) fn parse_agent_vars(sexp: &Sexp, what: &str) -> Result<AgentVars> {
+    let items = as_list(sexp, what)?;
+    if items.len() % 2 != 0 {
+        return Err(Error::parse(
+            format!("{what}: expected (model \"...\" thinking \"...\") pairs"),
+            Some(sexp.span),
+        ));
+    }
+    let mut vars = AgentVars::default();
+    let mut i = 0;
+    while i < items.len() {
+        let key_sexp = &items[i];
+        let key = as_symbol(key_sexp, what)?;
+        let value = &items[i + 1];
+        match key {
+            "model" => {
+                if vars.model.is_some() {
+                    return Err(Error::parse(
+                        format!("{what}: duplicate variable 'model'"),
+                        Some(key_sexp.span),
+                    ));
+                }
+                vars.model = Some(as_string(value, &format!("{what} model"))?.to_string());
+            }
+            "thinking" => {
+                if vars.thinking.is_some() {
+                    return Err(Error::parse(
+                        format!("{what}: duplicate variable 'thinking'"),
+                        Some(key_sexp.span),
+                    ));
+                }
+                vars.thinking = Some(as_string(value, &format!("{what} thinking"))?.to_string());
+            }
+            other => {
+                return Err(Error::parse(
+                    format!("{what}: unknown variable '{other}'; expected model or thinking"),
+                    Some(key_sexp.span),
+                ))
+            }
+        }
+        i += 2;
+    }
+    Ok(vars)
 }
 
 fn parse_path_list(sexp: &Sexp, what: &str) -> Result<Vec<AgentPath>> {

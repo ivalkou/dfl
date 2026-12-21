@@ -305,8 +305,9 @@ fn default_logs_live_inside_run_dir() {
         (dfl 1)
         (agent a
           :instructions "Follow the rules."
+          :vars (model "provider/model" thinking "high")
           :prompt "x"
-          :writes ("out.md" "logdir.txt" "mode.txt" "instructions.txt"))
+          :writes ("out.md" "logdir.txt" "mode.txt" "instructions.txt" "model.txt" "thinking.txt"))
         (run a)
     "#;
     let program = parse_program(source).unwrap();
@@ -314,7 +315,9 @@ fn default_logs_live_inside_run_dir() {
         "printf ok > out.md; ",
         "printf '%s\\n' \"$DFL_LOG_DIR\" > logdir.txt; ",
         "printf '%s\\n' \"$DFL_MODE\" > mode.txt; ",
-        "printf '%s\\n' \"$DFL_AGENT_INSTRUCTIONS\" > instructions.txt"
+        "printf '%s\\n' \"$DFL_AGENT_INSTRUCTIONS\" > instructions.txt; ",
+        "printf '%s\\n' \"$DFL_AGENT_MODEL\" > model.txt; ",
+        "printf '%s\\n' \"$DFL_AGENT_THINKING\" > thinking.txt"
     );
     let mut runner = SubprocessRunner::new(Some(command.into()), None);
     run_program(&program, &temp.path, &mut runner).unwrap();
@@ -341,8 +344,21 @@ fn default_logs_live_inside_run_dir() {
             .trim(),
         "Follow the rules."
     );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("model.txt"))
+            .unwrap()
+            .trim(),
+        "provider/model"
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("thinking.txt"))
+            .unwrap()
+            .trim(),
+        "high"
+    );
     let run_json = fs::read_to_string(logs_dir.join("run.jsonl")).unwrap();
     assert!(run_json.contains("\"instructions\":\"Follow the rules.\""));
+    assert!(run_json.contains("\"model\":\"provider/model\",\"thinking\":\"high\""));
 }
 
 #[test]
@@ -351,10 +367,25 @@ fn instructions_are_validated() {
     assert!(dfl::check_source(empty).is_err());
     let wrong_type = "(dfl 1)\n(agent a :prompt \"x\" :instructions #t)\n(run a)\n";
     assert!(parse_program(wrong_type).is_err());
-    let program =
-        parse_program("(dfl 1)\n(agent a :prompt \"x\" :instructions \"Role\")\n(run a)\n")
-            .unwrap();
+    let program = parse_program(
+        "(dfl 1)\n(agent a :prompt \"x\" :instructions \"Role\" :vars (model \"m\" thinking \"max\"))\n(run a)\n",
+    )
+    .unwrap();
     assert_eq!(program.agents[0].instructions.as_deref(), Some("Role"));
+    assert_eq!(program.agents[0].vars.model.as_deref(), Some("m"));
+    assert_eq!(program.agents[0].vars.thinking.as_deref(), Some("max"));
+
+    for bad in [
+        "(dfl 1)\n(agent a :prompt \"x\" :vars (model \" \"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :vars (thinking \"ultra\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :vars (other \"v\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :vars (model \"m\" model \"n\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :vars (model))\n(run a)\n",
+    ] {
+        assert!(dfl::check_source(bad).is_err(), "source: {bad}");
+    }
+    let wrong_type = "(dfl 1)\n(agent a :prompt \"x\" :vars (thinking 3))\n(run a)\n";
+    assert!(parse_program(wrong_type).is_err());
 }
 
 #[test]
@@ -994,6 +1025,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
             (dfl 1)
             (agent worker
               :instructions "You are a careful worker."
+              :vars (model "provider/model" thinking "high")
               :prompt "do task"
               :tools ("read" "write")
               :writes ("out.md"))
@@ -1011,6 +1043,8 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     assert!(args.contains("--append-system-prompt"));
     assert!(args.contains("You are a careful worker."));
     assert!(args.contains("--tools read,write"));
+    assert!(args.contains("--model provider/model"));
+    assert!(args.contains("--thinking high"));
     assert!(args.contains("do task"));
 
     let meta_program = parse_program(
@@ -1167,6 +1201,80 @@ fn cli_rejects_unknown_adapter() {
     assert!(
         stderr.contains("unknown agent adapter 'bogus'"),
         "unexpected stderr: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_vars_config_defaults_merge_and_inherit_run_file() {
+    let temp = TempDir::new("agent-vars-config");
+    let args_file = temp.path.join("args.log");
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s|' "$DFL_AGENT_NAME" >> "__ARGS__"
+printf '%s' "$*" | tr '\n' ' ' >> "__ARGS__"
+printf '\n' >> "__ARGS__"
+printf ok > a.md
+printf ok > b.md
+"#
+    .replace("__ARGS__", &args_file.display().to_string());
+    write_executable(&stub, &script);
+    let config = temp.path.join("init.dfl");
+    fs::write(
+        &config,
+        format!(
+            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\" :agent-vars (model \"global/model\" thinking \"low\"))\n",
+            stub.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+            (dfl 1)
+            (agent a :prompt "x" :writes ("a.md"))
+            (agent b :prompt "y" :vars (thinking "high") :writes ("b.md"))
+            (run a)
+            (run b)
+        "#,
+    )
+    .unwrap();
+    let parent = temp.path.join("parent.dfl");
+    fs::write(&parent, "(dfl 1)\n(run-file \"child.dfl\" \"x\")\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&parent)
+        .arg("--config")
+        .arg(&config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--log-dir")
+        .arg(temp.path.join("logs"))
+        .env_remove("DFL_ADAPTER")
+        .env_remove("DFL_PI_CMD")
+        .env_remove("PI_BIN")
+        .env_remove("DFL_AGENT_CMD")
+        .env_remove("DFL_LOG_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let args = fs::read_to_string(&args_file).unwrap();
+    let lines: Vec<&str> = args.lines().collect();
+    assert_eq!(lines.len(), 2, "args: {args}");
+    assert!(lines[0].starts_with("a|"));
+    assert!(lines[0].contains("--model global/model"));
+    assert!(lines[0].contains("--thinking low"));
+    assert!(lines[1].starts_with("b|"));
+    assert!(lines[1].contains("--model global/model"));
+    assert!(lines[1].contains("--thinking high"));
+
+    assert!(
+        dfl::config::parse_config("(dfl 1)\n(set :agent-vars (thinking \"ultra\"))\n").is_err()
     );
 }
 
