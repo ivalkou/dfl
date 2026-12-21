@@ -1,0 +1,12 @@
+(dfl 1)
+
+;; Simple meta-agent test:
+;;   mkdir -p /tmp/dfl-generate && cd /tmp/dfl-generate
+;;   dfl run /home/niambo/code/dfl/examples/simple-generate.dfl
+;;   dfl check generated.dfl
+;;   dfl run generated.dfl
+;;   cat hello.txt
+
+(process "make-simple"
+  (generate "generated.dfl"
+    "Create a DFL process with one agent named writer. The agent must write hello.txt with the text: Hello from DFL!"))
