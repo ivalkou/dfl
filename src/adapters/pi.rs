@@ -183,16 +183,20 @@ pub(crate) fn agent_flags(tokens: &[String], agent: &AgentSpec) -> Result<Vec<St
         args.push("--thinking".to_string());
         args.push(thinking.clone());
     }
+    let provider_requested = tokens[1..]
+        .iter()
+        .chain(agent.pi_flags.iter())
+        .any(|flag| flag == "--provider");
     ensure_provider_has_model(
-        &args,
+        provider_requested,
         agent.vars.model.is_some(),
         &format!("agent '{}'", agent.name),
     )?;
     Ok(args)
 }
 
-fn ensure_provider_has_model(flags: &[String], has_model: bool, owner: &str) -> Result<()> {
-    if flags.iter().any(|flag| flag == "--provider") && !has_model {
+fn ensure_provider_has_model(provider_requested: bool, has_model: bool, owner: &str) -> Result<()> {
+    if provider_requested && !has_model {
         return Err(Error::runtime(
             format!("{owner}: --provider requires a model (set :model/:agent-vars or :meta-vars)"),
             None,
@@ -228,7 +232,8 @@ pub(crate) fn meta_flags(tokens: &[String], vars: &AgentVars) -> Result<Vec<Stri
         args.push("--thinking".to_string());
         args.push(thinking.clone());
     }
-    ensure_provider_has_model(&args, vars.model.is_some(), "meta-agent")?;
+    let provider_requested = tokens[1..].iter().any(|flag| flag == "--provider");
+    ensure_provider_has_model(provider_requested, vars.model.is_some(), "meta-agent")?;
     Ok(args)
 }
 

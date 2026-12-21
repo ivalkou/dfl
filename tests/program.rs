@@ -1548,6 +1548,30 @@ printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01
             ),
             "aborted",
         ),
+        (
+            format!(
+                "{session}printf '%s\\n' '{{\"type\":\"agent_settled\",\"aborted\":false}}'\nprintf '%s\\n' '{{\"type\":\"agent_start\"}}'\n"
+            ),
+            "record after agent_settled",
+        ),
+        (
+            format!(
+                "{session}printf '%s' '{{\"type\":\"agent_settled\",\"aborted\":false}}'"
+            ),
+            "does not end with LF",
+        ),
+        (
+            format!(
+                "{session}printf '%s\\n' '{{\"type\":\"agent_settled\",\"aborted\":\"no\"}}'\n"
+            ),
+            "no boolean aborted",
+        ),
+        (
+            format!(
+                "{session}printf '%s\\n' '{{\"type\":\"agent_settled\"}}'\n"
+            ),
+            "no boolean aborted",
+        ),
     ];
     for (script, expected) in cases {
         write_executable(&stub, &script);
@@ -1607,6 +1631,7 @@ fn dry_run_renders_effective_pi_argv() {
               :mcp ("docs")
               :skills ("skill-a")
               :pi-flags ("--no-approve")
+              :model ("provider/model" "high")
               :prompt "do")
             (run a)
             (generate "out.dfl" "make")
@@ -1639,7 +1664,7 @@ fn dry_run_renders_effective_pi_argv() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let expected_agent = format!(
-        "pi argv: pi --offline --no-approve --mode json --no-session --system-prompt <elided> --append-system-prompt <elided> --tools read,bash,edit,write,codemode,tool_search,mcp__docs__* --no-skills --skill {} -- <prompt>",
+        "pi argv: pi --offline --no-approve --mode json --no-session --system-prompt <elided> --append-system-prompt <elided> --tools read,bash,edit,write,codemode,tool_search,mcp__docs__* --no-skills --skill {} --model provider/model --thinking high -- <prompt>",
         temp.path.join("skill-a").display()
     );
     assert!(stdout.contains(&expected_agent), "stdout: {stdout}");
@@ -1708,6 +1733,67 @@ fn provider_flag_requires_model_in_dry_run() {
         stdout.contains(
             "pi argv: pi --provider anthropic --mode json --no-session --no-mcp --model claude -- <prompt>"
         ),
+        "stdout: {stdout}"
+    );
+
+    // No provider flag: a system prompt literally equal to "--provider" is not a flag.
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent a :system-prompt \"--provider\" :prompt \"do\")\n(run a)\n",
+    )
+    .unwrap();
+    fs::write(&config, "(dfl 1)\n(set :adapter \"pi\")\n").unwrap();
+    let output = run(&config);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Meta path also requires a model when --provider is configured.
+    let meta_program = temp.path.join("meta-task.dfl");
+    fs::write(&meta_program, "(dfl 1)\n(generate \"out.dfl\" \"make\")\n").unwrap();
+    fs::write(
+        &config,
+        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"pi --provider anthropic\")\n",
+    )
+    .unwrap();
+    let meta_run = |config: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_dfl"))
+            .arg("run")
+            .arg(&meta_program)
+            .arg("--config")
+            .arg(config)
+            .arg("--workspace")
+            .arg(&temp.path)
+            .arg("--dry-run")
+            .env_remove("DFL_ADAPTER")
+            .env_remove("DFL_PI_CMD")
+            .env_remove("PI_BIN")
+            .output()
+            .unwrap()
+    };
+    let output = meta_run(&config);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("meta-agent: --provider requires a model"),
+        "stderr: {stderr}"
+    );
+    fs::write(
+        &config,
+        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"pi --provider anthropic\" :meta-vars (model \"claude\"))\n",
+    )
+    .unwrap();
+    let output = meta_run(&config);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("--provider anthropic") && stdout.contains("--model claude"),
         "stdout: {stdout}"
     );
 }
