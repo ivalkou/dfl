@@ -1,4 +1,4 @@
-//! Преобразование S-выражений в типизированный AST DFL.
+//! Converts S-expressions into a typed DFL AST.
 
 use crate::ast::{AgentSpec, Expr, ExprKind, Process, Program, Stmt, StmtKind};
 use crate::error::{Error, Result};
@@ -8,44 +8,36 @@ pub fn parse_program(source: &str) -> Result<Program> {
     let forms = sexp::parse(source)?;
     let first = forms
         .first()
-        .ok_or_else(|| Error::parse("пустая программа: ожидалось (dfl 1)", None))?;
+        .ok_or_else(|| Error::parse("empty program: expected (dfl 1)", None))?;
     let version_form = match &first.kind {
         SexpKind::List(items) => items,
-        _ => {
-            return Err(Error::parse(
-                "первая форма должна быть (dfl 1)",
-                Some(first.span),
-            ))
-        }
+        _ => return Err(Error::parse("first form must be (dfl 1)", Some(first.span))),
     };
     let head = head_symbol(version_form, "(dfl 1)", first.span)?;
     if head != "dfl" {
-        return Err(Error::parse(
-            "первая форма должна быть (dfl 1)",
-            Some(first.span),
-        ));
+        return Err(Error::parse("first form must be (dfl 1)", Some(first.span)));
     }
     if version_form.len() != 2 {
         return Err(Error::parse(
-            "форма версии должна быть ровно (dfl 1)",
+            "version form must be exactly (dfl 1)",
             Some(first.span),
         ));
     }
-    let version = as_int(&version_form[1], "версия dfl")?;
+    let version = as_int(&version_form[1], "dfl version")?;
     if version != 1 {
         return Err(Error::parse(
-            format!("неподдерживаемая версия DFL: {version}; ожидается (dfl 1)"),
+            format!("unsupported DFL version: {version}; expected (dfl 1)"),
             Some(version_form[1].span),
         ));
     }
 
     let mut processes = Vec::new();
     for form in &forms[1..] {
-        let items = as_list(form, "форма верхнего уровня")?;
-        let head = head_symbol(items, "форма верхнего уровня", form.span)?;
+        let items = as_list(form, "top-level form")?;
+        let head = head_symbol(items, "top-level form", form.span)?;
         if head != "process" {
             return Err(Error::parse(
-                "ожидалась форма (process ...)",
+                "expected a (process ...) form",
                 Some(form.span),
             ));
         }
@@ -62,11 +54,11 @@ pub fn parse_program(source: &str) -> Result<Program> {
 fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
     if items.len() < 3 {
         return Err(Error::parse(
-            "process: нужны имя и хотя бы одна форма",
+            "process: name and at least one form are required",
             Some(span),
         ));
     }
-    let name = parse_name(&items[1], "process: имя")?;
+    let name = parse_name(&items[1], "process: name")?;
     let mut workspace: Option<String> = None;
     let mut i = 2;
     while i < items.len() {
@@ -76,7 +68,7 @@ fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
         };
         let value = items.get(i + 1).ok_or_else(|| {
             Error::parse(
-                format!("process: ключ :{kw} без значения"),
+                format!("process: key :{kw} has no value"),
                 Some(kw_sexp.span),
             )
         })?;
@@ -84,7 +76,7 @@ fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
             "workspace" => workspace = Some(as_string(value, "process :workspace")?.to_string()),
             other => {
                 return Err(Error::parse(
-                    format!("process: неизвестный ключ :{other}; доступен :workspace"),
+                    format!("process: unknown key :{other}; only :workspace is supported"),
                     Some(kw_sexp.span),
                 ))
             }
@@ -93,7 +85,7 @@ fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
     }
     if i >= items.len() {
         return Err(Error::parse(
-            "process: нужна хотя бы одна форма (agent или шаг)",
+            "process: at least one form (agent or statement) is required",
             Some(span),
         ));
     }
@@ -102,12 +94,12 @@ fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
     for item in &items[i..] {
         if let Some(kw) = item.keyword() {
             return Err(Error::parse(
-                format!("process: ключ :{kw} должен идти до форм"),
+                format!("process: key :{kw} must come before forms"),
                 Some(item.span),
             ));
         }
-        let inner = as_list(item, "тело process")?;
-        let head = head_symbol(inner, "форма процесса", item.span)?;
+        let inner = as_list(item, "process body")?;
+        let head = head_symbol(inner, "process form", item.span)?;
         if head == "agent" {
             agents.push(parse_agent(inner, item.span)?);
         } else {
@@ -126,8 +118,8 @@ fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
 fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
     let name_sexp = items
         .get(1)
-        .ok_or_else(|| Error::parse("agent: нужно имя агента", Some(span)))?;
-    let name = as_symbol(name_sexp, "agent: имя")?.to_string();
+        .ok_or_else(|| Error::parse("agent: name is required", Some(span)))?;
+    let name = as_symbol(name_sexp, "agent: name")?.to_string();
     let mut prompt: Option<String> = None;
     let mut workspace: Option<String> = None;
     let mut reads = Vec::new();
@@ -139,15 +131,12 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         let kw_sexp = &items[i];
         let kw = kw_sexp.keyword().ok_or_else(|| {
             Error::parse(
-                "agent: ожидался ключ :prompt, :workspace, :reads, :writes или :tools",
+                "agent: expected key :prompt, :workspace, :reads, :writes, or :tools",
                 Some(kw_sexp.span),
             )
         })?;
         let value = items.get(i + 1).ok_or_else(|| {
-            Error::parse(
-                format!("agent: ключ :{kw} без значения"),
-                Some(kw_sexp.span),
-            )
+            Error::parse(format!("agent: key :{kw} has no value"), Some(kw_sexp.span))
         })?;
         match kw {
             "prompt" => prompt = Some(as_string(value, "agent :prompt")?.to_string()),
@@ -157,7 +146,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
             "tools" => tools = parse_tool_list(value, "agent :tools")?,
             other => {
                 return Err(Error::parse(
-                    format!("agent: неизвестный ключ :{other}"),
+                    format!("agent: unknown key :{other}"),
                     Some(kw_sexp.span),
                 ))
             }
@@ -165,8 +154,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         i += 2;
     }
 
-    let prompt =
-        prompt.ok_or_else(|| Error::parse("agent: обязателен ключ :prompt", Some(span)))?;
+    let prompt = prompt.ok_or_else(|| Error::parse("agent: :prompt is required", Some(span)))?;
 
     Ok(AgentSpec {
         name,
@@ -180,21 +168,18 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
 }
 
 fn parse_stmt_node(sexp: &Sexp) -> Result<Stmt> {
-    let items = as_list(sexp, "шаг процесса")?;
+    let items = as_list(sexp, "process statement")?;
     parse_stmt_items(items, sexp.span)
 }
 
 fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
-    let head = head_symbol(items, "шаг процесса", span)?;
+    let head = head_symbol(items, "process statement", span)?;
     match head {
         "run" => {
             if items.len() != 2 {
-                return Err(Error::parse(
-                    "run: ожидается (run <agent>)",
-                    Some(span),
-                ));
+                return Err(Error::parse("run: expected (run <agent>)", Some(span)));
             }
-            let agent = as_symbol(&items[1], "run: имя агента")?.to_string();
+            let agent = as_symbol(&items[1], "run: agent name")?.to_string();
             Ok(Stmt {
                 kind: StmtKind::Run { agent },
                 span,
@@ -203,12 +188,12 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "generate" => {
             if items.len() != 3 {
                 return Err(Error::parse(
-                    "generate: ожидается (generate \"path.dfl\" \"промпт\")",
+                    "generate: expected (generate \"path.dfl\" \"prompt\")",
                     Some(span),
                 ));
             }
-            let target = as_string(&items[1], "generate: путь")?.to_string();
-            let prompt = as_string(&items[2], "generate: промпт")?.to_string();
+            let target = as_string(&items[1], "generate: path")?.to_string();
+            let prompt = as_string(&items[2], "generate: prompt")?.to_string();
             Ok(Stmt {
                 kind: StmtKind::Generate { target, prompt },
                 span,
@@ -216,12 +201,9 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         }
         "log" => {
             if items.len() != 2 {
-                return Err(Error::parse(
-                    "log: ожидается (log \"сообщение\")",
-                    Some(span),
-                ));
+                return Err(Error::parse("log: expected (log \"message\")", Some(span)));
             }
-            let message = as_string(&items[1], "log: сообщение")?.to_string();
+            let message = as_string(&items[1], "log: message")?.to_string();
             Ok(Stmt {
                 kind: StmtKind::Log { message },
                 span,
@@ -242,7 +224,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "if" => {
             if items.len() < 3 || items.len() > 4 {
                 return Err(Error::parse(
-                    "if: ожидается (if <условие> <тогда> [<иначе>])",
+                    "if: expected (if <condition> <then> [<else>])",
                     Some(span),
                 ));
             }
@@ -265,7 +247,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "until" => parse_until(items, span),
         other => Err(Error::parse(
             format!(
-                "неизвестная форма '{other}'; ожидалась run, generate, log, seq, parallel, if или until"
+                "unknown form '{other}'; expected run, generate, log, seq, parallel, if, or until"
             ),
             Some(span),
         )),
@@ -275,7 +257,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
 fn parse_until(items: &[Sexp], span: Span) -> Result<Stmt> {
     if items.len() < 3 {
         return Err(Error::parse(
-            "until: ожидается (until <условие> [:max N] [:on-limit <шаг>] <тело>...)",
+            "until: expected (until <condition> [:max N] [:on-limit <statement>] <body>...)",
             Some(span),
         ));
     }
@@ -293,12 +275,12 @@ fn parse_until(items: &[Sexp], span: Span) -> Result<Stmt> {
         match kw {
             "max" => {
                 let value = items.get(i).ok_or_else(|| {
-                    Error::parse("until: ключ :max без значения", Some(kw_sexp.span))
+                    Error::parse("until: key :max has no value", Some(kw_sexp.span))
                 })?;
                 let n = as_int(value, "until :max")?;
                 if n <= 0 || n > u32::MAX as i64 {
                     return Err(Error::parse(
-                        "until :max должно быть положительным целым",
+                        "until :max must be a positive integer",
                         Some(value.span),
                     ));
                 }
@@ -307,14 +289,14 @@ fn parse_until(items: &[Sexp], span: Span) -> Result<Stmt> {
             }
             "on-limit" => {
                 let value = items.get(i).ok_or_else(|| {
-                    Error::parse("until: ключ :on-limit без значения", Some(kw_sexp.span))
+                    Error::parse("until: key :on-limit has no value", Some(kw_sexp.span))
                 })?;
                 on_limit = Some(Box::new(parse_stmt_node(value)?));
                 i += 1;
             }
             other => {
                 return Err(Error::parse(
-                    format!("until: неизвестный ключ :{other}"),
+                    format!("until: unknown key :{other}"),
                     Some(kw_sexp.span),
                 ))
             }
@@ -322,7 +304,7 @@ fn parse_until(items: &[Sexp], span: Span) -> Result<Stmt> {
     }
     if i >= items.len() {
         return Err(Error::parse(
-            "until: требуется хотя бы один шаг в теле",
+            "until: at least one statement is required in the body",
             Some(span),
         ));
     }
@@ -354,9 +336,9 @@ fn parse_expr(sexp: &Sexp) -> Result<Expr> {
         }),
         SexpKind::List(items) => {
             if items.is_empty() {
-                return Err(Error::parse("пустое выражение ()", Some(span)));
+                return Err(Error::parse("empty expression ()", Some(span)));
             }
-            let name = as_symbol(&items[0], "выражение: имя функции")?.to_string();
+            let name = as_symbol(&items[0], "expression: function name")?.to_string();
             let mut args = Vec::new();
             for item in &items[1..] {
                 args.push(parse_expr(item)?);
@@ -367,7 +349,7 @@ fn parse_expr(sexp: &Sexp) -> Result<Expr> {
             })
         }
         _ => Err(Error::parse(
-            "ожидалось выражение: строка, #t/#f или вызов функции",
+            "expected expression: string, #t/#f, or function call",
             Some(span),
         )),
     }
@@ -377,7 +359,7 @@ fn parse_name(sexp: &Sexp, what: &str) -> Result<String> {
     match &sexp.kind {
         SexpKind::String(s) | SexpKind::Symbol(s) => Ok(s.clone()),
         _ => Err(Error::parse(
-            format!("{what}: ожидалась строка или символ"),
+            format!("{what}: expected string or symbol"),
             Some(sexp.span),
         )),
     }
@@ -387,7 +369,7 @@ fn as_list<'a>(sexp: &'a Sexp, what: &str) -> Result<&'a [Sexp]> {
     match &sexp.kind {
         SexpKind::List(items) => Ok(items),
         _ => Err(Error::parse(
-            format!("{what}: ожидался список"),
+            format!("{what}: expected list"),
             Some(sexp.span),
         )),
     }
@@ -397,7 +379,7 @@ fn as_symbol<'a>(sexp: &'a Sexp, what: &str) -> Result<&'a str> {
     match &sexp.kind {
         SexpKind::Symbol(s) => Ok(s.as_str()),
         _ => Err(Error::parse(
-            format!("{what}: ожидался символ"),
+            format!("{what}: expected symbol"),
             Some(sexp.span),
         )),
     }
@@ -407,7 +389,7 @@ fn as_string<'a>(sexp: &'a Sexp, what: &str) -> Result<&'a str> {
     match &sexp.kind {
         SexpKind::String(s) => Ok(s.as_str()),
         _ => Err(Error::parse(
-            format!("{what}: ожидалась строка"),
+            format!("{what}: expected string"),
             Some(sexp.span),
         )),
     }
@@ -417,7 +399,7 @@ fn as_int(sexp: &Sexp, what: &str) -> Result<i64> {
     match &sexp.kind {
         SexpKind::Int(n) => Ok(*n),
         _ => Err(Error::parse(
-            format!("{what}: ожидалось целое число"),
+            format!("{what}: expected integer"),
             Some(sexp.span),
         )),
     }
@@ -426,7 +408,7 @@ fn as_int(sexp: &Sexp, what: &str) -> Result<i64> {
 fn head_symbol<'a>(items: &'a [Sexp], what: &str, span: Span) -> Result<&'a str> {
     match items.first() {
         Some(first) => as_symbol(first, what),
-        None => Err(Error::parse(format!("{what}: пустая форма"), Some(span))),
+        None => Err(Error::parse(format!("{what}: empty form"), Some(span))),
     }
 }
 
@@ -447,7 +429,7 @@ fn parse_tool_list(sexp: &Sexp, what: &str) -> Result<Vec<String>> {
             SexpKind::Symbol(s) | SexpKind::String(s) => out.push(s.clone()),
             _ => {
                 return Err(Error::parse(
-                    format!("{what}: ожидались символы или строки"),
+                    format!("{what}: expected symbols or strings"),
                     Some(item.span),
                 ))
             }
@@ -475,7 +457,7 @@ mod tests {
     #[test]
     fn rejects_wrong_version() {
         let err = parse_program("(dfl 2)").unwrap_err();
-        assert!(err.message.contains("версия"));
+        assert!(err.message.contains("version"));
     }
 
     #[test]

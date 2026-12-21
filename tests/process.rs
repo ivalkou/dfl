@@ -124,7 +124,7 @@ fn until_fails_when_limit_exhausted() {
     let program = parse_program(&source).unwrap();
     let mut runner = MockRunner::new(None);
     let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
-    assert!(err.message.contains("лимит"));
+    assert!(err.message.contains("limit"));
     assert_eq!(runner.reviewer_calls, 2);
 }
 
@@ -165,7 +165,7 @@ const BUILD_PROCESS: &str = r#"
 (dfl 1)
 
 (process "build"
-  (generate "run.dfl" "сгенерируй процесс"))
+  (generate "run.dfl" "generate a process"))
 "#;
 
 struct MetaRunner {
@@ -174,7 +174,7 @@ struct MetaRunner {
 
 impl AgentRunner for MetaRunner {
     fn run(&mut self, _process: &str, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
-        Err(dfl::Error::runtime("обычный агент не ожидался", None))
+        Err(dfl::Error::runtime("unexpected regular agent", None))
     }
 
     fn run_meta(&mut self, target: &str, _prompt: &str, workspace: &Path) -> Result<()> {
@@ -215,7 +215,7 @@ fn generate_rejects_invalid_dfl() {
         content: Some("(dfl 1)\n(process \"x\" (run missing))\n"),
     };
     let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
-    assert!(err.message.contains("валидацию"));
+    assert!(err.message.contains("validation"));
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn generate_requires_output_file() {
     let program = parse_program(BUILD_PROCESS).unwrap();
     let mut runner = MetaRunner { content: None };
     let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
-    assert!(err.message.contains("не создал"));
+    assert!(err.message.contains("did not create"));
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn ask_human_is_rejected() {
           (ask-human "continue?"))
     "#;
     let err = parse_program(source).unwrap_err();
-    assert!(err.message.contains("неизвестная форма"));
+    assert!(err.message.contains("unknown form"));
 }
 
 struct WorkspaceRunner {
@@ -305,7 +305,7 @@ fn missing_agent_workspace_is_an_error() {
     let program = parse_program(source).unwrap();
     let mut runner = WorkspaceRunner { seen: Vec::new() };
     let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
-    assert!(err.message.contains("рабочая директория"));
+    assert!(err.message.contains("working directory"));
 }
 
 #[test]

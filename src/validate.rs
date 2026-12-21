@@ -1,4 +1,4 @@
-//! Статическая валидация AST DFL.
+//! Static validation of the DFL AST.
 
 use std::collections::HashSet;
 
@@ -15,16 +15,13 @@ enum ExprType {
 pub fn validate(program: &Program) -> Result<()> {
     if program.version != 1 {
         return Err(Error::validate(
-            format!(
-                "поддерживается только версия DFL 1, получено {}",
-                program.version
-            ),
+            format!("only DFL version 1 is supported, got {}", program.version),
             Some(program.span),
         ));
     }
     if program.processes.is_empty() {
         return Err(Error::validate(
-            "в файле должен быть хотя бы один процесс (process ...)",
+            "the file must contain at least one (process ...)",
             Some(program.span),
         ));
     }
@@ -33,13 +30,13 @@ pub fn validate(program: &Program) -> Result<()> {
     for process in &program.processes {
         if process.name.trim().is_empty() {
             return Err(Error::validate(
-                "имя процесса не может быть пустым",
+                "process name must not be empty",
                 Some(process.span),
             ));
         }
         if !process_names.insert(process.name.as_str()) {
             return Err(Error::validate(
-                format!("процесс '{}' объявлен повторно", process.name),
+                format!("process '{}' is declared more than once", process.name),
                 Some(process.span),
             ));
         }
@@ -51,7 +48,10 @@ pub fn validate(program: &Program) -> Result<()> {
 fn validate_process(process: &Process) -> Result<()> {
     if process.body.is_empty() {
         return Err(Error::validate(
-            format!("process '{}': нужен хотя бы один шаг", process.name),
+            format!(
+                "process '{}': at least one statement is required",
+                process.name
+            ),
             Some(process.span),
         ));
     }
@@ -69,7 +69,7 @@ fn validate_process(process: &Process) -> Result<()> {
         if !agent_names.insert(agent.name.as_str()) {
             return Err(Error::validate(
                 format!(
-                    "process '{}': агент '{}' объявлен повторно",
+                    "process '{}': agent '{}' is declared more than once",
                     process.name, agent.name
                 ),
                 Some(agent.span),
@@ -86,23 +86,20 @@ fn validate_process(process: &Process) -> Result<()> {
 fn validate_agent(process: &Process, agent: &AgentSpec) -> Result<()> {
     if agent.name.trim().is_empty() {
         return Err(Error::validate(
-            format!(
-                "process '{}': имя агента не может быть пустым",
-                process.name
-            ),
+            format!("process '{}': agent name must not be empty", process.name),
             Some(agent.span),
         ));
     }
     if agent.prompt.trim().is_empty() {
         return Err(Error::validate(
-            format!("агент '{}': :prompt не может быть пустым", agent.name),
+            format!("agent '{}': :prompt must not be empty", agent.name),
             Some(agent.span),
         ));
     }
     if let Some(workspace) = &agent.workspace {
         validate_workspace_path(
             workspace,
-            &format!("агент '{}': :workspace", agent.name),
+            &format!("agent '{}': :workspace", agent.name),
             agent.span,
         )?;
     }
@@ -115,7 +112,7 @@ fn validate_agent(process: &Process, agent: &AgentSpec) -> Result<()> {
     for tool in &agent.tools {
         if tool.trim().is_empty() {
             return Err(Error::validate(
-                format!("агент '{}': пустое имя инструмента в :tools", agent.name),
+                format!("agent '{}': empty tool name in :tools", agent.name),
                 Some(agent.span),
             ));
         }
@@ -123,7 +120,7 @@ fn validate_agent(process: &Process, agent: &AgentSpec) -> Result<()> {
     Ok(())
 }
 
-/// Возвращает true, если в относительном пути есть компонент `..`.
+/// Returns true if a relative path contains a `..` component.
 pub(crate) fn has_parent_component(path: &str) -> bool {
     path.split('/')
         .chain(path.split('\\'))
@@ -133,19 +130,19 @@ pub(crate) fn has_parent_component(path: &str) -> bool {
 fn validate_workspace_path(path: &str, what: &str, span: Span) -> Result<()> {
     if path.trim().is_empty() {
         return Err(Error::validate(
-            format!("{what}: путь не может быть пустым"),
+            format!("{what}: path must not be empty"),
             Some(span),
         ));
     }
     if path.starts_with('/') || path.starts_with('\\') || path.starts_with('~') {
         return Err(Error::validate(
-            format!("{what}: путь '{path}' должен быть относительным"),
+            format!("{what}: path '{path}' must be relative"),
             Some(span),
         ));
     }
     if has_parent_component(path) {
         return Err(Error::validate(
-            format!("{what}: путь '{path}' не должен содержать '..'"),
+            format!("{what}: path '{path}' must not contain '..'"),
             Some(span),
         ));
     }
@@ -155,19 +152,19 @@ fn validate_workspace_path(path: &str, what: &str, span: Span) -> Result<()> {
 fn validate_artifact_path(path: &str, field: &str, agent: &str, span: Span) -> Result<()> {
     if path.trim().is_empty() {
         return Err(Error::validate(
-            format!("агент '{agent}': пустой путь в :{field}"),
+            format!("agent '{agent}': empty path in :{field}"),
             Some(span),
         ));
     }
     if path.starts_with('/') || path.starts_with('\\') {
         return Err(Error::validate(
-            format!("агент '{agent}': путь '{path}' в :{field} должен быть относительным"),
+            format!("agent '{agent}': path '{path}' in :{field} must be relative"),
             Some(span),
         ));
     }
     if has_parent_component(path) {
         return Err(Error::validate(
-            format!("агент '{agent}': путь '{path}' в :{field} не должен содержать '..'"),
+            format!("agent '{agent}': path '{path}' in :{field} must not contain '..'"),
             Some(span),
         ));
     }
@@ -179,7 +176,7 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
         StmtKind::Run { agent } => {
             if !agents.contains(agent.as_str()) {
                 return Err(Error::validate(
-                    format!("run: агент '{agent}' не объявлен в этом процессе"),
+                    format!("run: agent '{agent}' is not declared in this process"),
                     Some(stmt.span),
                 ));
             }
@@ -188,31 +185,31 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
         StmtKind::Generate { target, prompt } => {
             if target.trim().is_empty() {
                 return Err(Error::validate(
-                    "generate: путь не может быть пустым",
+                    "generate: path must not be empty",
                     Some(stmt.span),
                 ));
             }
             if !target.ends_with(".dfl") {
                 return Err(Error::validate(
-                    format!("generate: путь '{target}' должен оканчиваться на .dfl"),
+                    format!("generate: path '{target}' must end with .dfl"),
                     Some(stmt.span),
                 ));
             }
             if target.starts_with('/') || target.starts_with('\\') {
                 return Err(Error::validate(
-                    format!("generate: путь '{target}' должен быть относительным"),
+                    format!("generate: path '{target}' must be relative"),
                     Some(stmt.span),
                 ));
             }
             if has_parent_component(target) {
                 return Err(Error::validate(
-                    format!("generate: путь '{target}' не должен содержать '..'"),
+                    format!("generate: path '{target}' must not contain '..'"),
                     Some(stmt.span),
                 ));
             }
             if prompt.trim().is_empty() {
                 return Err(Error::validate(
-                    "generate: промпт не может быть пустым",
+                    "generate: prompt must not be empty",
                     Some(stmt.span),
                 ));
             }
@@ -221,7 +218,7 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
         StmtKind::Log { message } => {
             if message.trim().is_empty() {
                 return Err(Error::validate(
-                    "log: сообщение не может быть пустым",
+                    "log: message must not be empty",
                     Some(stmt.span),
                 ));
             }
@@ -230,7 +227,7 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
         StmtKind::Seq { body } | StmtKind::Parallel { body } => {
             if body.is_empty() {
                 return Err(Error::validate(
-                    "seq/parallel: нужен хотя бы один вложенный шаг",
+                    "seq/parallel: at least one nested statement is required",
                     Some(stmt.span),
                 ));
             }
@@ -261,13 +258,13 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
             match max {
                 None => {
                     return Err(Error::validate(
-                        "until: обязателен ключ :max (защита от бесконечного цикла)",
+                        "until: :max is required (infinite loop protection)",
                         Some(stmt.span),
                     ))
                 }
                 Some(0) => {
                     return Err(Error::validate(
-                        "until: :max должно быть больше нуля",
+                        "until: :max must be greater than zero",
                         Some(stmt.span),
                     ))
                 }
@@ -275,7 +272,7 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
             }
             if body.is_empty() {
                 return Err(Error::validate(
-                    "until: нужно хотя бы одно действие в теле цикла",
+                    "until: at least one statement is required in the loop body",
                     Some(stmt.span),
                 ));
             }
@@ -294,7 +291,7 @@ fn expect_bool(expr: &Expr, what: &str) -> Result<()> {
     let ty = validate_expr(expr)?;
     if ty != ExprType::Bool {
         return Err(Error::validate(
-            format!("{what}: условие должно быть логическим выражением"),
+            format!("{what}: condition must be a boolean expression"),
             Some(expr.span),
         ));
     }
@@ -314,7 +311,7 @@ fn validate_expr(expr: &Expr) -> Result<ExprType> {
             "and" | "or" => {
                 if args.is_empty() {
                     return Err(Error::validate(
-                        format!("функция '{name}' требует хотя бы один аргумент"),
+                        format!("function '{name}' requires at least one argument"),
                         Some(expr.span),
                     ));
                 }
@@ -337,7 +334,7 @@ fn validate_expr(expr: &Expr) -> Result<ExprType> {
             "string-append" => {
                 if args.is_empty() {
                     return Err(Error::validate(
-                        "функция 'string-append' требует хотя бы один аргумент",
+                        "function 'string-append' requires at least one argument",
                         Some(expr.span),
                     ));
                 }
@@ -347,7 +344,7 @@ fn validate_expr(expr: &Expr) -> Result<ExprType> {
                 Ok(ExprType::Str)
             }
             other => Err(Error::validate(
-                format!("неизвестная функция '{other}'"),
+                format!("unknown function '{other}'"),
                 Some(expr.span),
             )),
         },
@@ -358,7 +355,7 @@ fn expect_arity(name: &str, args: &[Expr], expected: usize, span: Span) -> Resul
     if args.len() != expected {
         return Err(Error::validate(
             format!(
-                "функция '{name}' ожидает {expected} аргумент(ов), получено {}",
+                "function '{name}' expects {expected} argument(s), got {}",
                 args.len()
             ),
             Some(span),
@@ -371,16 +368,16 @@ fn expect_arg_type(arg: &Expr, expected: ExprType, func: &str) -> Result<()> {
     let actual = validate_expr(arg)?;
     if actual != expected {
         let actual_name = match actual {
-            ExprType::Bool => "логическое",
-            ExprType::Str => "строка",
+            ExprType::Bool => "boolean",
+            ExprType::Str => "string",
         };
         let expected_name = match expected {
-            ExprType::Bool => "логическое",
-            ExprType::Str => "строка",
+            ExprType::Bool => "boolean",
+            ExprType::Str => "string",
         };
         return Err(Error::validate(
             format!(
-                "функция '{func}': неверный тип аргумента, ожидалось {expected_name}, получено {actual_name}"
+                "function '{func}': wrong argument type, expected {expected_name}, got {actual_name}"
             ),
             Some(arg.span),
         ));
@@ -424,7 +421,7 @@ mod tests {
               (run b))
         "#;
         let err = validate_source(source).unwrap_err();
-        assert!(err.message.contains("не объявлен"));
+        assert!(err.message.contains("not declared"));
     }
 
     #[test]
@@ -436,7 +433,7 @@ mod tests {
               (if "nope" (run a)))
         "#;
         let err = validate_source(source).unwrap_err();
-        assert!(err.message.contains("логическим"));
+        assert!(err.message.contains("boolean"));
     }
 
     #[test]

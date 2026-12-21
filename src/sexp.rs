@@ -1,15 +1,15 @@
-//! Минимальный парсер S-выражений с позициями.
+//! Minimal S-expression parser with source positions.
 //!
-//! Поддерживаются списки, строки с экранированием, символы, ключевые слова
-//! (`:keyword`), целые числа, булевы литералы `#t` / `#f` и комментарии `;`.
+//! Supports lists, escaped strings, symbols, keywords
+//! (`:keyword`), integers, boolean literals `#t` / `#f`, and `;` comments.
 
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
-    /// Позиция начала в символах исходного текста (0-based).
+    /// Start position in source characters (0-based).
     pub start: usize,
-    /// Позиция конца (не включительно) в символах исходного текста.
+    /// End position (exclusive) in source characters.
     pub end: usize,
     pub line: usize,
     pub col: usize,
@@ -132,19 +132,16 @@ impl Parser {
         self.skip_trivia();
         let start = self.here();
         match self.peek() {
-            None => Err(Error::parse("неожиданный конец файла", Some(start))),
+            None => Err(Error::parse("unexpected end of file", Some(start))),
             Some('(') => self.parse_list(start),
             Some(')') => {
                 self.bump();
-                Err(Error::parse("лишняя закрывающая скобка", Some(start)))
+                Err(Error::parse("unmatched closing parenthesis", Some(start)))
             }
             Some('"') => self.parse_string(start),
-            Some('\'') => Err(Error::parse(
-                "цитата ' не поддерживается в DFL",
-                Some(start),
-            )),
+            Some('\'') => Err(Error::parse("quote ' is not supported in DFL", Some(start))),
             Some('`') => Err(Error::parse(
-                "quasiquote ` не поддерживается в DFL",
+                "quasiquote ` is not supported in DFL",
                 Some(start),
             )),
             _ => self.parse_atom(start),
@@ -157,12 +154,7 @@ impl Parser {
         loop {
             self.skip_trivia();
             match self.peek() {
-                None => {
-                    return Err(Error::parse(
-                        "незакрытая скобка: ожидалось ')'",
-                        Some(start),
-                    ))
-                }
+                None => return Err(Error::parse("unclosed list: expected ')'", Some(start))),
                 Some(')') => {
                     self.bump();
                     return Ok(Sexp {
@@ -180,12 +172,7 @@ impl Parser {
         let mut out = String::new();
         loop {
             match self.bump() {
-                None => {
-                    return Err(Error::parse(
-                        "незакрытая строка: ожидалось '\"'",
-                        Some(start),
-                    ))
-                }
+                None => return Err(Error::parse("unclosed string: expected '\"'", Some(start))),
                 Some('"') => {
                     return Ok(Sexp {
                         kind: SexpKind::String(out),
@@ -201,15 +188,12 @@ impl Parser {
                     Some('0') => out.push('\0'),
                     Some(other) => {
                         return Err(Error::parse(
-                            format!("неизвестная escape-последовательность: \\{other}"),
+                            format!("unknown escape sequence: \\{other}"),
                             Some(self.here()),
                         ))
                     }
                     None => {
-                        return Err(Error::parse(
-                            "незакрытая строка: ожидалось '\"'",
-                            Some(start),
-                        ))
+                        return Err(Error::parse("unclosed string: expected '\"'", Some(start)))
                     }
                 },
                 Some(c) => out.push(c),
@@ -227,12 +211,12 @@ impl Parser {
             self.bump();
         }
         if raw.is_empty() {
-            return Err(Error::parse("ожидался атом", Some(start)));
+            return Err(Error::parse("expected atom", Some(start)));
         }
         let span = self.span_from(start);
         let kind = if let Some(rest) = raw.strip_prefix(':') {
             if rest.is_empty() {
-                return Err(Error::parse("пустое ключевое слово ':'", Some(span)));
+                return Err(Error::parse("empty keyword ':'", Some(span)));
             }
             SexpKind::Keyword(rest.to_string())
         } else if raw == "#t" {
@@ -240,16 +224,13 @@ impl Parser {
         } else if raw == "#f" {
             SexpKind::Bool(false)
         } else if raw.starts_with('#') {
-            return Err(Error::parse(
-                format!("неизвестный литерал '{raw}'"),
-                Some(span),
-            ));
+            return Err(Error::parse(format!("unknown literal '{raw}'"), Some(span)));
         } else if is_integer(&raw) {
             match raw.parse::<i64>() {
                 Ok(n) => SexpKind::Int(n),
                 Err(_) => {
                     return Err(Error::parse(
-                        format!("число вне диапазона: '{raw}'"),
+                        format!("number out of range: '{raw}'"),
                         Some(span),
                     ))
                 }
@@ -300,7 +281,7 @@ mod tests {
     #[test]
     fn reports_unclosed_list() {
         let err = parse("(dfl 1").unwrap_err();
-        assert!(err.message.contains("незакрытая"));
+        assert!(err.message.contains("unclosed"));
         assert_eq!(err.span.unwrap().line, 1);
     }
 

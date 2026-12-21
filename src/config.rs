@@ -1,6 +1,6 @@
-//! Конфигурация DFL, написанная на самом DFL.
+//! DFL configuration written in DFL itself.
 //!
-//! Пример `~/.config/dfl/init.dfl`:
+//! Example `~/.config/dfl/init.dfl`:
 //!
 //! ```scheme
 //! (dfl 1)
@@ -13,9 +13,9 @@
 //! (log "DFL config loaded")
 //! ```
 //!
-//! Файл разбирается тем же S-выражение парсером и исполняется при старте CLI:
-//! формы выполняются сверху вниз, поэтому `(log ...)` виден в порядке
-//! следования. Набор форм закрыт: `set` и `log`.
+//! The file is parsed by the same S-expression parser and executed at CLI startup:
+//! forms execute top to bottom, so `(log ...)` output follows their order.
+//! The set of forms is closed: `set` and `log`.
 
 use std::env;
 use std::fs;
@@ -59,8 +59,8 @@ impl ConfigKey {
             ConfigKey::AgentCommand
             | ConfigKey::MetaAgentCommand
             | ConfigKey::Workspace
-            | ConfigKey::Process => "строка",
-            ConfigKey::DryRun => "#t или #f",
+            | ConfigKey::Process => "string",
+            ConfigKey::DryRun => "#t or #f",
         }
     }
 }
@@ -88,12 +88,12 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
     let forms = sexp::parse(source)?;
     let first = forms
         .first()
-        .ok_or_else(|| Error::parse("пустой конфиг: ожидалось (dfl 1)", None))?;
+        .ok_or_else(|| Error::parse("empty config: expected (dfl 1)", None))?;
     let items = match &first.kind {
         SexpKind::List(items) => items,
         _ => {
             return Err(Error::parse(
-                "первая форма конфига должна быть (dfl 1)",
+                "first config form must be (dfl 1)",
                 Some(first.span),
             ))
         }
@@ -103,7 +103,7 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
         || !matches!(&items[1].kind, SexpKind::Int(1))
     {
         return Err(Error::parse(
-            "первая форма конфига должна быть (dfl 1)",
+            "first config form must be (dfl 1)",
             Some(first.span),
         ));
     }
@@ -114,7 +114,7 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
             SexpKind::List(items) => items,
             _ => {
                 return Err(Error::parse(
-                    "ожидалась форма конфига (set ...) или (log ...)",
+                    "expected a config form (set ...) or (log ...)",
                     Some(form.span),
                 ))
             }
@@ -122,13 +122,13 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
         let head = form_items
             .first()
             .and_then(Sexp::symbol)
-            .ok_or_else(|| Error::parse("пустая форма конфига", Some(form.span)))?;
+            .ok_or_else(|| Error::parse("empty config form", Some(form.span)))?;
         match head {
             "set" => parse_set(form_items, form.span, &mut actions)?,
             "log" => {
                 if form_items.len() != 2 {
                     return Err(Error::parse(
-                        "log: ожидается (log \"сообщение\")",
+                        "log: expected (log \"message\")",
                         Some(form.span),
                     ));
                 }
@@ -136,7 +136,7 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
                     SexpKind::String(s) => s.clone(),
                     _ => {
                         return Err(Error::parse(
-                            "log: ожидалась строка",
+                            "log: expected string",
                             Some(form_items[1].span),
                         ))
                     }
@@ -148,7 +148,7 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
             }
             other => {
                 return Err(Error::parse(
-                    format!("неизвестная форма конфига '{other}'; доступны set и log"),
+                    format!("unknown config form '{other}'; only set and log are available"),
                     Some(form.span),
                 ))
             }
@@ -160,7 +160,7 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
 fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Result<()> {
     if items.len() < 3 || items.len() % 2 == 0 {
         return Err(Error::parse(
-            "set: ожидается (set :ключ значение ...)",
+            "set: expected (set :key value ...)",
             Some(span),
         ));
     }
@@ -168,12 +168,12 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
     while i < items.len() {
         let kw_sexp = &items[i];
         let key_name = kw_sexp.keyword().ok_or_else(|| {
-            Error::parse("set: ожидался ключ вида :workspace", Some(kw_sexp.span))
+            Error::parse("set: expected a key such as :workspace", Some(kw_sexp.span))
         })?;
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "неизвестный ключ конфига :{key_name}; доступны :agent-command, :meta-agent-command, :workspace, :process, :dry-run"
+                    "unknown key :{key_name}; available keys: :agent-command, :meta-agent-command, :workspace, :process, :dry-run"
                 ),
                 Some(kw_sexp.span),
             )
@@ -187,7 +187,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
             | (ConfigKey::Process, SexpKind::String(s)) => ConfigValue::Str(s.clone()),
             _ => {
                 return Err(Error::config(
-                    format!("ключ :{key_name} ожидает {}", key.expected_type()),
+                    format!("key :{key_name} expects {}", key.expected_type()),
                     Some(value_sexp.span),
                 ))
             }
@@ -195,7 +195,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         if let ConfigValue::Str(s) = &value {
             if s.trim().is_empty() {
                 return Err(Error::config(
-                    format!("ключ :{key_name} не может быть пустым"),
+                    format!("key :{key_name} must not be empty"),
                     Some(value_sexp.span),
                 ));
             }
@@ -210,8 +210,8 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
     Ok(())
 }
 
-/// Исполняет действия конфига сверху вниз и возвращает итоговый конфиг и
-/// сообщения `log` в порядке появления.
+/// Executes config actions top to bottom and returns the resulting config and
+/// `log` messages in order of appearance.
 pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
     let mut config = Config::default();
     let mut logs = Vec::new();
@@ -233,7 +233,7 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
                 (ConfigKey::DryRun, ConfigValue::Bool(b)) => config.dry_run = *b,
                 _ => {
                     return Err(Error::config(
-                        format!("ключ :{} получил значение неверного типа", key_name(*key)),
+                        format!("key :{} got a value of the wrong type", key_name(*key)),
                         Some(*span),
                     ))
                 }
@@ -257,7 +257,7 @@ fn key_name(key: ConfigKey) -> &'static str {
 pub fn load_file(path: &Path) -> Result<(Config, Vec<String>)> {
     let source = fs::read_to_string(path).map_err(|err| {
         Error::config(
-            format!("не удалось прочитать конфиг '{}': {err}", path.display()),
+            format!("failed to read config '{}': {err}", path.display()),
             None,
         )
     })?;
@@ -271,8 +271,8 @@ pub fn load_file(path: &Path) -> Result<(Config, Vec<String>)> {
     })
 }
 
-/// Путь по умолчанию: `$DFL_CONFIG`, иначе
-/// `$XDG_CONFIG_HOME/dfl/init.dfl` или `~/.config/dfl/init.dfl`.
+/// Default path: `$DFL_CONFIG`, otherwise
+/// `$XDG_CONFIG_HOME/dfl/init.dfl` or `~/.config/dfl/init.dfl`.
 pub fn resolve_config_path(explicit: Option<&Path>) -> (Option<PathBuf>, bool) {
     if let Some(path) = explicit {
         return (Some(path.to_path_buf()), true);
@@ -339,19 +339,19 @@ mod tests {
     #[test]
     fn rejects_unknown_key() {
         let err = parse_config("(dfl 1)\n(set :bogus \"x\")").unwrap_err();
-        assert!(err.message.contains("неизвестный ключ"));
+        assert!(err.message.contains("unknown key"));
     }
 
     #[test]
     fn rejects_wrong_value_type() {
         let err = parse_config("(dfl 1)\n(set :dry-run \"yes\")").unwrap_err();
-        assert!(err.message.contains("ожидает"));
+        assert!(err.message.contains("expects"));
     }
 
     #[test]
     fn rejects_unknown_form() {
         let err = parse_config("(dfl 1)\n(run a)").unwrap_err();
-        assert!(err.message.contains("неизвестная форма"));
+        assert!(err.message.contains("unknown config form"));
     }
 
     #[test]

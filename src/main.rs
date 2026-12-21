@@ -24,7 +24,7 @@ fn run_cli() -> Result<()> {
     let command = args[0].as_str();
     if command != "check" && command != "run" {
         return Err(Error::parse(
-            format!("неизвестная команда '{command}'; доступны check и run"),
+            format!("unknown command '{command}'; available commands: check and run"),
             None,
         ));
     }
@@ -66,11 +66,11 @@ fn run_cli() -> Result<()> {
                 return Ok(());
             }
             other if other.starts_with('-') => {
-                return Err(Error::parse(format!("неизвестный флаг '{other}'"), None))
+                return Err(Error::parse(format!("unknown flag '{other}'"), None))
             }
             other => {
                 if file.is_some() {
-                    return Err(Error::parse(format!("лишний аргумент '{other}'"), None));
+                    return Err(Error::parse(format!("unexpected argument '{other}'"), None));
                 }
                 file = Some(PathBuf::from(other));
             }
@@ -78,9 +78,9 @@ fn run_cli() -> Result<()> {
         i += 1;
     }
 
-    let file = file.ok_or_else(|| Error::parse("не указан файл процесса (.dfl)", None))?;
+    let file = file.ok_or_else(|| Error::parse("process file (.dfl) was not specified", None))?;
 
-    // Конфиг исполняется при старте любой команды.
+    // The config is executed at startup for any command.
     let (config, config_logs) = load_startup_config(config_arg.as_deref())?;
     for message in config_logs {
         println!("[dfl] {message}");
@@ -101,7 +101,7 @@ fn run_cli() -> Result<()> {
     let effective_process = process_arg.or(config.process);
     let launch_dir = env::current_dir().map_err(|err| {
         Error::runtime(
-            format!("не удалось определить текущую директорию: {err}"),
+            format!("failed to determine current directory: {err}"),
             None,
         )
     })?;
@@ -118,10 +118,7 @@ fn run_cli() -> Result<()> {
     let effective_dry_run = dry_run_arg || config.dry_run;
 
     let source = fs::read_to_string(&file).map_err(|err| {
-        Error::runtime(
-            format!("не удалось прочитать '{}': {err}", file.display()),
-            None,
-        )
+        Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
     })?;
     let program = dfl::check_source(&source)?;
 
@@ -129,7 +126,7 @@ fn run_cli() -> Result<()> {
         "check" => {
             for process in &program.processes {
                 println!(
-                    "{}: агентов {}, шагов {}",
+                    "{}: agents {}, statements {}",
                     process.name,
                     process.agents.len(),
                     process.body.len()
@@ -142,7 +139,7 @@ fn run_cli() -> Result<()> {
             if !effective_workspace.is_dir() {
                 return Err(Error::runtime(
                     format!(
-                        "рабочая директория '{}' не существует или не является каталогом",
+                        "working directory '{}' does not exist or is not a directory",
                         effective_workspace.display()
                     ),
                     None,
@@ -187,7 +184,7 @@ fn load_startup_config(explicit: Option<&std::path::Path>) -> Result<(Config, Ve
 fn take_arg(args: &[String], index: usize, flag: &str) -> Result<String> {
     args.get(index)
         .cloned()
-        .ok_or_else(|| Error::parse(format!("флаг {flag} требует значение"), None))
+        .ok_or_else(|| Error::parse(format!("flag {flag} requires a value"), None))
 }
 
 fn print_usage() {
@@ -195,29 +192,29 @@ fn print_usage() {
         "\
 DFL — Dark Factory Language
 
-Использование:
+Usage:
   dfl check <file.dfl> [--config <path>]
   dfl run <file.dfl> [--process <name>] [--workspace <dir>]
                      [--config <path>] [--agent-command <cmd>]
                      [--meta-agent-command <cmd>] [--dry-run]
 
-Команды:
-  check  разобрать и провалидировать процесс
-  run    исполнить процесс
+Commands:
+  check  parse and validate a process
+  run    execute a process
 
-Рабочая директория:
-  по умолчанию — cwd, из которой запущен dfl;
-  --workspace <dir> или (set :workspace ...) в конфиге — глобальное переопределение;
-  process :workspace \"sub\" и agent :workspace \"sub\" — вложенные переопределения.
+Working directory:
+  defaults to the cwd where dfl was launched;
+  --workspace <dir> or (set :workspace ...) in the config overrides it globally;
+  process :workspace \"sub\" and agent :workspace \"sub\" override it per scope.
 
-Конфиг:
-  --config <path> или $DFL_CONFIG, иначе
-  $XDG_CONFIG_HOME/dfl/init.dfl или ~/.config/dfl/init.dfl.
-  Файл конфига написан на DFL и исполняется при старте.
+Config:
+  --config <path> or $DFL_CONFIG, otherwise
+  $XDG_CONFIG_HOME/dfl/init.dfl or ~/.config/dfl/init.dfl.
+  The config file is written in DFL and executed at startup.
 
-Переменные:
-  DFL_AGENT_CMD       переопределяет :agent-command из конфига
-  DFL_META_AGENT_CMD  переопределяет :meta-agent-command из конфига
+Environment:
+  DFL_AGENT_CMD       overrides :agent-command from the config
+  DFL_META_AGENT_CMD  overrides :meta-agent-command from the config
 "
     );
 }

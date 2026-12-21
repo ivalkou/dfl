@@ -1,18 +1,18 @@
 #!/bin/sh
-# Адаптер DFL -> pi для мета-агента (форма generate).
+# DFL -> pi adapter for the meta-agent (generate form).
 #
-# DFL выставляет DFL_META_TARGET и DFL_META_PROMPT. Мета-агент получает
-# инструкцию и спецификацию DFL и должен создать файл DFL_META_TARGET.
+# DFL sets DFL_META_TARGET and DFL_META_PROMPT. The meta-agent receives
+# instructions and the DFL specification and must create the DFL_META_TARGET file.
 set -eu
 
 PI_BIN="${PI_BIN:-pi}"
-: "${DFL_META_TARGET:?DFL_META_TARGET не задан}"
-: "${DFL_META_PROMPT:?DFL_META_PROMPT не задан}"
+: "${DFL_META_TARGET:?DFL_META_TARGET is not set}"
+: "${DFL_META_PROMPT:?DFL_META_PROMPT is not set}"
 
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 repo_dir="$(cd -- "$script_dir/.." && pwd)"
 
-prompt="$(printf 'Создай DFL-файл %s в текущей директории.\n\nЗадача:\n%s\n' \
+prompt="$(printf 'Create the DFL file %s in the current directory.\n\nTask:\n%s\n' \
   "$DFL_META_TARGET" "$DFL_META_PROMPT")"
 
 exec "$PI_BIN" --print --no-session \

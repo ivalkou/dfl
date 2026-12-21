@@ -1,4 +1,4 @@
-//! Реализации раннера агентов для CLI.
+//! Agent runner implementations for the CLI.
 
 use std::path::Path;
 use std::process::Command;
@@ -36,10 +36,10 @@ impl AgentRunner for DryRunRunner {
     }
 }
 
-/// Запускает агентов и мета-агента как внешние процессы через `sh -c`.
+/// Runs agents and the meta-agent as external processes via `sh -c`.
 ///
-/// Это не песочница: изоляция (контейнер, отдельный пользователь, лимиты)
-/// остаётся ответственностью команды и окружения.
+/// This is not a sandbox: isolation (container, separate user, limits)
+/// remains the responsibility of the command and environment.
 pub struct SubprocessRunner {
     pub command: Option<String>,
     pub meta_command: Option<String>,
@@ -57,12 +57,12 @@ impl SubprocessRunner {
         for &(key, value) in envs {
             cmd.env(key, value);
         }
-        let status = cmd.status().map_err(|err| {
-            Error::runtime(format!("не удалось запустить {what} через sh: {err}"), None)
-        })?;
+        let status = cmd
+            .status()
+            .map_err(|err| Error::runtime(format!("failed to start {what} via sh: {err}"), None))?;
         if !status.success() {
             return Err(Error::runtime(
-                format!("{what} завершился с ошибкой: {status}"),
+                format!("{what} exited with an error: {status}"),
                 None,
             ));
         }
@@ -74,7 +74,7 @@ impl AgentRunner for SubprocessRunner {
     fn run(&mut self, process: &str, agent: &AgentSpec, workspace: &Path) -> Result<()> {
         let command = self.command.as_deref().ok_or_else(|| {
             Error::runtime(
-                "не задана команда агента: укажите --agent-command, DFL_AGENT_CMD или :agent-command в init.dfl",
+                "agent command is not configured: set --agent-command, DFL_AGENT_CMD, or :agent-command in init.dfl",
                 None,
             )
         })?;
@@ -95,14 +95,14 @@ impl AgentRunner for SubprocessRunner {
             command,
             workspace,
             &envs,
-            &format!("агент '{}'", agent.name),
+            &format!("agent '{}'", agent.name),
         )
     }
 
     fn run_meta(&mut self, target: &str, prompt: &str, workspace: &Path) -> Result<()> {
         let command = self.meta_command.as_deref().ok_or_else(|| {
             Error::runtime(
-                "не настроен мета-агент: укажите :meta-agent-command в init.dfl, DFL_META_AGENT_CMD или --meta-agent-command",
+                "meta-agent is not configured: set :meta-agent-command in init.dfl, DFL_META_AGENT_CMD, or --meta-agent-command",
                 None,
             )
         })?;
@@ -112,6 +112,6 @@ impl AgentRunner for SubprocessRunner {
             ("DFL_META_PROMPT", prompt),
             ("DFL_WORKSPACE", workspace_text.as_str()),
         ];
-        Self::spawn_shell(command, workspace, &envs, "мета-агент")
+        Self::spawn_shell(command, workspace, &envs, "meta-agent")
     }
 }

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Адаптер DFL -> pi для обычного агента.
+# DFL -> pi adapter for a regular agent.
 #
-# Ожидает переменные окружения, которые выставляет DFL:
+# Expects the environment variables set by DFL:
 #   DFL_AGENT_PROMPT, DFL_AGENT_READS, DFL_AGENT_WRITES, DFL_AGENT_TOOLS,
 #   DFL_AGENT_NAME, DFL_PROCESS, DFL_WORKSPACE
-# Запускает pi в print-режиме без сохранения сессии (чистый контекст на шаг).
+# Runs pi in print mode without saving a session (clean context per step).
 set -eu
 
 PI_BIN="${PI_BIN:-pi}"
@@ -12,15 +12,15 @@ prompt="${DFL_AGENT_PROMPT:-}"
 
 header=""
 if [ -n "${DFL_AGENT_NAME:-}" ]; then
-  header="$(printf "Ты — DFL-агент '%s'." "$DFL_AGENT_NAME")"
+  header="$(printf "You are DFL agent '%s'." "$DFL_AGENT_NAME")"
 fi
 if [ -n "${DFL_AGENT_READS:-}" ]; then
   header="${header}
-$(printf 'Входные файлы:\n%s' "$DFL_AGENT_READS")"
+$(printf 'Input files:\n%s' "$DFL_AGENT_READS")"
 fi
 if [ -n "${DFL_AGENT_WRITES:-}" ]; then
   header="${header}
-$(printf 'Выходные файлы (обязательно создай их):\n%s' "$DFL_AGENT_WRITES")"
+$(printf 'Output files (you must create them):\n%s' "$DFL_AGENT_WRITES")"
 fi
 if [ -n "$header" ]; then
   full_prompt="$(printf '%s\n\n%s' "$header" "$prompt")"

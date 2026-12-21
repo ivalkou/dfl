@@ -10,7 +10,7 @@ pub struct Program {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
     pub name: String,
-    /// Рабочая директория процесса относительно базовой (по умолчанию cwd).
+    /// Process working directory relative to the base (defaults to cwd).
     pub workspace: Option<String>,
     pub agents: Vec<AgentSpec>,
     pub body: Vec<Stmt>,
@@ -21,7 +21,7 @@ pub struct Process {
 pub struct AgentSpec {
     pub name: String,
     pub prompt: String,
-    /// Рабочая директория агента относительно рабочей директории процесса.
+    /// Agent working directory relative to the process working directory.
     pub workspace: Option<String>,
     pub reads: Vec<String>,
     pub writes: Vec<String>,
@@ -40,7 +40,7 @@ pub enum StmtKind {
     Run {
         agent: String,
     },
-    /// Запустить мета-агента, который создаёт DFL-файл `target` по `prompt`.
+    /// Run the meta-agent that creates the DFL file `target` from `prompt`.
     Generate {
         target: String,
         prompt: String,
@@ -61,7 +61,7 @@ pub enum StmtKind {
     },
     Until {
         cond: Expr,
-        /// `None` — опция `:max` не задана; это ловит валидатор.
+        /// `None` means `:max` is missing; the validator rejects it.
         max: Option<u32>,
         on_limit: Option<Box<Stmt>>,
         body: Vec<Stmt>,

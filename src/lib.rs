@@ -13,7 +13,7 @@ pub use validate::validate;
 
 use ast::Program;
 
-/// Разбирает и валидирует программу DFL.
+/// Parses and validates a DFL program.
 pub fn check_source(source: &str) -> Result<Program> {
     let program = parse_program(source)?;
     validate(&program)?;
