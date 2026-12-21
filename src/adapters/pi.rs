@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::ast::AgentSpec;
+use crate::ast::{AgentSpec, AgentVars};
 use crate::error::{Error, Result};
 use crate::interp::RunDirs;
 
@@ -77,11 +77,13 @@ impl PiAdapter {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn run_meta(
         &self,
         target: &str,
         prompt: &str,
         workspace: &Path,
+        vars: &AgentVars,
         envs: &[(String, String)],
         step_log: &Path,
         stderr_log: &Path,
@@ -98,6 +100,16 @@ impl PiAdapter {
             PI_META_SYSTEM.to_string(),
             "--append-system-prompt".to_string(),
             PI_LANGUAGE_SPEC.to_string(),
+        ]);
+        if let Some(model) = &vars.model {
+            args.push("--model".to_string());
+            args.push(model.clone());
+        }
+        if let Some(thinking) = &vars.thinking {
+            args.push("--thinking".to_string());
+            args.push(thinking.clone());
+        }
+        args.extend([
             "--".to_string(),
             format!("Create the DFL file {target} in the current directory.\n\nTask:\n{prompt}\n"),
         ]);

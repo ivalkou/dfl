@@ -40,8 +40,8 @@ cargo run -- run examples/build.dfl --dry-run
 | `DFL_AGENT_NAME`     | имя агента                                |
 | `DFL_AGENT_PROMPT`   | промпт агента (задача шага)               |
 | `DFL_AGENT_INSTRUCTIONS` | роль/системные инструкции из `:instructions` (может быть пусто) |
-| `DFL_AGENT_MODEL`    | модель из `:vars` / `:agent-vars` (может быть пусто) |
-| `DFL_AGENT_THINKING` | уровень thinking из `:vars` / `:agent-vars` (может быть пусто) |
+| `DFL_AGENT_MODEL`    | разрешённая модель профиля из `:model` / `:agent-vars` (может быть пусто) |
+| `DFL_AGENT_THINKING` | уровень thinking из `:model` / `:agent-vars` (может быть пусто) |
 | `DFL_AGENT_READS`    | разрешённые абсолютные входные пути, по одному на строку |
 | `DFL_AGENT_WRITES`   | разрешённые абсолютные выходные пути, по одному на строку |
 | `DFL_AGENT_TOOLS`    | инструменты через запятую                 |
@@ -129,23 +129,39 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 
 (set :workspace "~/code/project"
      :log-dir "~/.local/state/dfl/logs"
-     :agent-vars (model "provider/model" thinking "high")
+     :models (default "provider/model"
+              review  "provider/reviewer")
+     :agent-vars (model "default" thinking "medium")
+     :meta-vars (model "review" thinking "high")
      :adapter "pi"
      :dry-run #f)
 
 (log "DFL config loaded")
 ```
 
-Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:agent-vars`,
-`:adapter`, `:pi-command`, `:agent-command`, `:dry-run`) и `log`. Формы
-исполняются сверху вниз; повторный `set` переопределяет значение.
+Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:models`,
+`:agent-vars`, `:meta-vars`, `:adapter`, `:pi-command`, `:agent-command`,
+`:dry-run`) и `log`. Формы исполняются сверху вниз; повторный `set`
+переопределяет значение.
 
+- `:models` задаёт именованные профили моделей: пары `имя "конкретная-модель"`:
+  ```scheme
+  (set :models
+    (default "provider/model"
+     review  "provider/reviewer"))
+  ```
+  Workflow ссылается только на имя профиля: `(agent reviewer :model
+  ("review" "high") ...)`; конкретные модели остаются в `init.dfl`.
 - `:agent-vars` задаёт значения по умолчанию для всех агентов одним списком:
   ```scheme
-  (set :agent-vars (model "provider/model" thinking "high"))
+  (set :agent-vars (model "default" thinking "medium"))
   ```
-  В агенте тот же список задаётся через `:vars` и переопределяет только
-  указанные ключи; defaults наследуются и агентами из `run-file`.
+  Агентский `:model` переопределяет профиль и/или thinking; defaults
+  наследуются и агентами из `run-file`.
+- `:meta-vars` задаёт модель/thinking мета-агента `generate` в той же форме:
+  ```scheme
+  (set :meta-vars (model "review" thinking "high"))
+  ```
 - `:adapter` выбирает встроенный адаптер (сейчас `"pi"`); CLI-флаг
   `--adapter` и `$DFL_ADAPTER` переопределяют его.
 - Команда вызова pi для адаптера `pi`: `--pi-command` → `$DFL_PI_CMD` →
@@ -174,8 +190,10 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 ```
 
 Мета-агент запускается тем же адаптером или внешней командой, что и обычные
-агенты: `generate` передаёт `DFL_MODE=meta`, `DFL_META_TARGET` и
-`DFL_META_PROMPT`. Встроенный адаптер `pi` сам добавляет системный промпт
+агенты: `generate` передаёт `DFL_MODE=meta`, `DFL_META_TARGET`,
+`DFL_META_PROMPT`, а также `DFL_META_MODEL`/`DFL_META_THINKING` из
+`(set :meta-vars (model "профиль" thinking "уровень"))`. Встроенный адаптер
+`pi` сам добавляет системный промпт
 мета-агента и ограниченный набор инструментов. После завершения DFL
 проверяет, что файл создан, и прогоняет его через парсер и валидатор;
 невалидный сгенерированный DFL — ошибка. Пример:
@@ -194,10 +212,11 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 
 - обычный агент — `pi --mode json --no-session`, заголовок с именами
   входных/выходных файлов и каталогов artifacts/scratch, `:instructions`
-  через `--append-system-prompt`, `:tools` через `--tools`, `:vars`
-  (`model`/`thinking`) через `--model`/`--thinking`;
+  через `--append-system-prompt`, `:tools` через `--tools`, `:model`
+  (разрешённые через `:models` модель и thinking) через `--model`/`--thinking`;
 - `generate` — `DFL_MODE=meta`, системные промпты мета-агента и спецификации
-  языка, ограниченный набор инструментов.
+  языка, ограниченный набор инструментов, `:meta-vars` через
+  `--model`/`--thinking`.
 
 JSONL-поток и stderr пишутся в логи, в терминал выводится краткая сводка
 средствами Rust.

@@ -25,7 +25,7 @@
 
 (agent reviewer
   :instructions "Ты код-ревьюер. Проверяй код по plan.md и task.md. В review.md первой строкой строго пиши STATUS: approved или STATUS: changes-requested, затем замечания."
-  :vars (thinking "high")
+  :model ("review" "high")
   :prompt "Проверь текущую итерацию и запиши review.md."
   :reads ((artifact "plan.md") (artifact "task.md") "src/")
   :writes ((artifact "review.md")))

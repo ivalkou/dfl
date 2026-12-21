@@ -13,7 +13,7 @@ top         = agent | stmt ;
 agent       = "(" "agent" symbol agent-opt* ")" ;
 agent-opt   = ":prompt" string
             | ":instructions" string
-            | ":vars" "(" var* ")"
+            | ":model" model-ref
             | ":workspace" string
             | ":reads"  "(" path* ")"
             | ":writes" "(" path* ")"
@@ -21,7 +21,7 @@ agent-opt   = ":prompt" string
 
 path        = string | "(" "artifact" string ")" ;
 tool        = symbol | string ;
-var         = "model" string | "thinking" string ;
+model-ref   = symbol | string | "(" (symbol | string) string? ")" ;
 ```
 
 - Первая форма файла обязана быть `(dfl 1)` — версия языка; опционально
@@ -34,13 +34,20 @@ var         = "model" string | "thinking" string ;
   `DFL_AGENT_INSTRUCTIONS` (pi-адаптер добавляет их как
   `--append-system-prompt`). В отличие от промптов, `:instructions` не
   раскрывает `{{prompt}}`.
-- `:vars` — один список переменных агента: `(model "provider/model"
-  thinking "high")`. Допустимые переменные: `model` (непустая строка) и
-  `thinking` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
-  Переменные передаются как `DFL_AGENT_MODEL` / `DFL_AGENT_THINKING`; встроенный
-  адаптер `pi` добавляет `--model` / `--thinking`. Значения по умолчанию можно
-  задать в `init.dfl` через `(set :agent-vars (model "..." thinking "..."))`;
-  агентский `:vars` переопределяет только указанные ключи.
+- `:model` — ссылка на профиль модели из `init.dfl`, а не конкретное имя
+  модели во workflow. Форматы: `:model "review"`, `:model review` или
+  `:model ("review" "high")`; во втором варианте второй элемент задаёт
+  thinking (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
+  Профили объявляются в `init.dfl`: `(set :models (review "provider/model"
+  fast "provider/fast"))`. Значения по умолчанию для всех агентов задаются
+  через `(set :agent-vars (model "review" thinking "medium"))`, для
+  мета-агента — через `(set :meta-vars ...)`. Агентский `:model` переопределяет
+  defaults; thinking без явного указания берётся из `:agent-vars`.
+  В агент передаются разрешённые значения как `DFL_AGENT_MODEL` /
+  `DFL_AGENT_THINKING`, а встроенный адаптер `pi` добавляет
+  `--model` / `--thinking`. Если `:models` не задан, имя используется как
+  конкретная модель (совместимый запуск без конфига); если `:models` задан,
+  неизвестный профиль — ошибка исполнения.
 - Пути артефактов — относительные, без `..`, `~` и абсолютных путей.
   Обычная строка — путь относительно директории агента; `(artifact "имя")` —
   путь относительно `artifacts/` текущего запуска (см. «Артефакты и
@@ -252,7 +259,10 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 
 (set :workspace "~/code/project"
      :log-dir "~/.local/state/dfl/logs"
-     :agent-vars (model "provider/model" thinking "high")
+     :models (default "provider/model"
+              review  "provider/reviewer")
+     :agent-vars (model "default" thinking "medium")
+     :meta-vars (model "review" thinking "high")
      :adapter "pi"
      :dry-run #f)
 (log "DFL config loaded")
@@ -262,7 +272,9 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 | ---------------------- | ------- | ------------------------------------------------------------- |
 | `:workspace`           | строка  | базовая рабочая директория; по умолчанию cwd, `~/` → `$HOME`  |
 | `:log-dir`             | строка  | директория логов по умолчанию; `~/` → `$HOME`               |
-| `:agent-vars`          | список  | переменные агентов по умолчанию: `(model "..." thinking "...")` |
+| `:models`              | список  | профили моделей: пары `имя "конкретная-модель"`              |
+| `:agent-vars`          | список  | значения по умолчанию для агентов: `(model "..." thinking "...")` |
+| `:meta-vars`           | список  | значения по умолчанию для мета-агента в той же форме         |
 | `:adapter`             | строка  | встроенный адаптер (сейчас `"pi"`)                             |
 | `:pi-command`          | строка  | команда вызова pi для адаптера `pi` (по умолчанию `"pi"`)     |
 | `:agent-command`       | строка  | внешний адаптер (через `sh -c`), если `:adapter` не задан     |
@@ -271,8 +283,15 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 `(log "...")` печатает сообщение при загрузке конфига. Неизвестные формы,
 ключи и неверные типы значений отклоняются на этапе загрузки.
 
+- `:models`: именованные профили моделей. Workflow ссылается на имя профиля
+  в `:model`; конкретные имена моделей живут в `init.dfl`. При заданных
+  `:models` ссылка на неизвестный профиль в `:agent-vars`/`:meta-vars` —
+  ошибка конфигурации, в агенте — ошибка исполнения.
 - `:agent-vars`: значения по умолчанию для `model`/`thinking` всех агентов,
-  включая агентов из `run-file`; агентский `:vars` переопределяет ключи.
+  включая агентов из `run-file`; агентский `:model` переопределяет имя
+  профиля и thinking.
+- `:meta-vars`: значения по умолчанию для мета-агента (`generate`) в том же
+  формате `(model "профиль" thinking "уровень")`; не наследует `:agent-vars`.
 - `:adapter`: CLI `--adapter` → `$DFL_ADAPTER` → конфиг. Сейчас доступен
   только `"pi"`.
 - Команда pi: CLI `--pi-command` → `$DFL_PI_CMD` → `:pi-command` → `$PI_BIN`
@@ -294,6 +313,8 @@ expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 | `DFL_MODE`         | `meta` (у обычных агентов — `agent`)      |
 | `DFL_META_TARGET`  | путь создаваемого DFL-файла (относительный) |
 | `DFL_META_PROMPT`  | промпт из формы `generate`                |
+| `DFL_META_MODEL`   | разрешённая модель из `:meta-vars` (может быть пусто) |
+| `DFL_META_THINKING`| thinking из `:meta-vars` (может быть пусто) |
 | `DFL_WORKSPACE`    | абсолютный путь рабочей директории        |
 
 Встроенный адаптер `pi` сам добавляет системный промпт мета-агента и

@@ -14,8 +14,9 @@
     "approved?" "exists?" "contains?" "not" "and" "or" "string-append" "artifact"))
 
 (defconst dfl-keyword-args
-  '(":prompt" ":instructions" ":reads" ":writes" ":tools" ":max" ":on-limit"
-    ":workspace" ":log-dir" ":agent-command" ":dry-run"))
+  '(":prompt" ":instructions" ":model" ":reads" ":writes" ":tools" ":max"
+    ":on-limit" ":workspace" ":log-dir" ":models" ":agent-vars" ":meta-vars"
+    ":adapter" ":pi-command" ":agent-command" ":dry-run"))
 
 (defun dfl--match-keyword-args (limit)
   (re-search-forward

@@ -120,7 +120,9 @@ fn run_cli() -> Result<()> {
     let effective_agent_command = agent_command_arg
         .or(env_agent_command)
         .or(config.agent_command);
+    let config_models = config.models.clone();
     let config_agent_vars = config.agent_vars.clone();
+    let config_meta_vars = config.meta_vars.clone();
     let config_log_dir = config.log_dir;
     let launch_dir = env::current_dir().map_err(|err| {
         Error::runtime(
@@ -173,13 +175,15 @@ fn run_cli() -> Result<()> {
             }
             if effective_dry_run {
                 let mut runner = DryRunRunner;
-                interp::run_program_from_file_with_vars(
+                interp::run_program_from_file_with_config(
                     &program,
                     &effective_workspace,
                     &mut runner,
                     prompt_arg.as_deref(),
                     &file,
+                    &config_models,
                     &config_agent_vars,
+                    &config_meta_vars,
                 )
             } else {
                 let (effective_log_dir, effective_log_base) = if let Some(path) = cli_or_env_log_dir
@@ -226,13 +230,15 @@ fn run_cli() -> Result<()> {
                 if let Some(base) = effective_log_base {
                     runner = runner.confine_log_to(base);
                 }
-                interp::run_program_from_file_with_vars(
+                interp::run_program_from_file_with_config(
                     &program,
                     &effective_workspace,
                     &mut runner,
                     prompt_arg.as_deref(),
                     &file,
+                    &config_models,
                     &config_agent_vars,
+                    &config_meta_vars,
                 )
             }
         }

@@ -1,6 +1,9 @@
 //! Converts S-expressions into a typed DFL AST.
 
-use crate::ast::{AgentPath, AgentSpec, AgentVars, Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::ast::{
+    AgentPath, AgentSpec, AgentVars, Expr, ExprKind, ModelProfiles, ModelRef, Program, Stmt,
+    StmtKind,
+};
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
 
@@ -88,7 +91,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
     let name = as_symbol(name_sexp, "agent: name")?.to_string();
     let mut prompt: Option<String> = None;
     let mut instructions: Option<String> = None;
-    let mut vars = AgentVars::default();
+    let mut model: Option<ModelRef> = None;
     let mut workspace: Option<String> = None;
     let mut reads = Vec::new();
     let mut writes = Vec::new();
@@ -99,7 +102,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         let kw_sexp = &items[i];
         let kw = kw_sexp.keyword().ok_or_else(|| {
             Error::parse(
-                "agent: expected key :prompt, :instructions, :vars, :workspace, :reads, :writes, or :tools",
+                "agent: expected key :prompt, :instructions, :model, :workspace, :reads, :writes, or :tools",
                 Some(kw_sexp.span),
             )
         })?;
@@ -111,7 +114,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
             "instructions" => {
                 instructions = Some(as_string(value, "agent :instructions")?.to_string())
             }
-            "vars" => vars = parse_agent_vars(value, "agent :vars")?,
+            "model" => model = Some(parse_model_ref(value, "agent :model")?),
             "workspace" => workspace = Some(as_string(value, "agent :workspace")?.to_string()),
             "reads" => reads = parse_path_list(value, "agent :reads")?,
             "writes" => writes = parse_path_list(value, "agent :writes")?,
@@ -132,7 +135,8 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         name,
         prompt,
         instructions,
-        vars,
+        model,
+        vars: AgentVars::default(),
         workspace,
         reads,
         writes,
@@ -405,6 +409,83 @@ fn head_symbol<'a>(items: &'a [Sexp], what: &str, span: Span) -> Result<&'a str>
         Some(first) => as_symbol(first, what),
         None => Err(Error::parse(format!("{what}: empty form"), Some(span))),
     }
+}
+
+fn as_name(sexp: &Sexp, what: &str) -> Result<String> {
+    match &sexp.kind {
+        SexpKind::Symbol(value) | SexpKind::String(value) => Ok(value.clone()),
+        _ => Err(Error::parse(
+            format!("{what}: expected a name or string"),
+            Some(sexp.span),
+        )),
+    }
+}
+
+pub(crate) fn parse_model_ref(sexp: &Sexp, what: &str) -> Result<ModelRef> {
+    match &sexp.kind {
+        SexpKind::Symbol(name) | SexpKind::String(name) => Ok(ModelRef {
+            name: name.clone(),
+            thinking: None,
+        }),
+        SexpKind::List(items) => {
+            if items.is_empty() || items.len() > 2 {
+                return Err(Error::parse(
+                    format!("{what}: expected (name) or (name \"thinking\")"),
+                    Some(sexp.span),
+                ));
+            }
+            let name = as_name(&items[0], what)?;
+            let thinking = if items.len() == 2 {
+                Some(as_string(&items[1], &format!("{what} thinking"))?.to_string())
+            } else {
+                None
+            };
+            Ok(ModelRef { name, thinking })
+        }
+        _ => Err(Error::parse(
+            format!("{what}: expected a profile name or (name \"thinking\")"),
+            Some(sexp.span),
+        )),
+    }
+}
+
+pub(crate) fn parse_model_profiles(sexp: &Sexp, what: &str) -> Result<ModelProfiles> {
+    let items = as_list(sexp, what)?;
+    if items.len() % 2 != 0 {
+        return Err(Error::parse(
+            format!("{what}: expected (name \"model\" ...) pairs"),
+            Some(sexp.span),
+        ));
+    }
+    let mut profiles = ModelProfiles::new();
+    let mut i = 0;
+    while i < items.len() {
+        let alias_sexp = &items[i];
+        let alias = as_name(alias_sexp, what)?;
+        if alias.trim().is_empty() {
+            return Err(Error::parse(
+                format!("{what}: model profile name must not be empty"),
+                Some(alias_sexp.span),
+            ));
+        }
+        if profiles.contains_key(&alias) {
+            return Err(Error::parse(
+                format!("{what}: duplicate model profile '{alias}'"),
+                Some(alias_sexp.span),
+            ));
+        }
+        let model_sexp = &items[i + 1];
+        let model = as_string(model_sexp, &format!("{what} model for '{alias}'"))?;
+        if model.trim().is_empty() {
+            return Err(Error::parse(
+                format!("{what}: model for profile '{alias}' must not be empty"),
+                Some(model_sexp.span),
+            ));
+        }
+        profiles.insert(alias, model.to_string());
+        i += 2;
+    }
+    Ok(profiles)
 }
 
 pub(crate) fn parse_agent_vars(sexp: &Sexp, what: &str) -> Result<AgentVars> {

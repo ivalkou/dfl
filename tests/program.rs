@@ -305,7 +305,7 @@ fn default_logs_live_inside_run_dir() {
         (dfl 1)
         (agent a
           :instructions "Follow the rules."
-          :vars (model "provider/model" thinking "high")
+          :model ("provider/model" "high")
           :prompt "x"
           :writes ("out.md" "logdir.txt" "mode.txt" "instructions.txt" "model.txt" "thinking.txt"))
         (run a)
@@ -368,23 +368,31 @@ fn instructions_are_validated() {
     let wrong_type = "(dfl 1)\n(agent a :prompt \"x\" :instructions #t)\n(run a)\n";
     assert!(parse_program(wrong_type).is_err());
     let program = parse_program(
-        "(dfl 1)\n(agent a :prompt \"x\" :instructions \"Role\" :vars (model \"m\" thinking \"max\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :instructions \"Role\" :model (\"m\" \"max\"))\n(run a)\n",
     )
     .unwrap();
     assert_eq!(program.agents[0].instructions.as_deref(), Some("Role"));
-    assert_eq!(program.agents[0].vars.model.as_deref(), Some("m"));
-    assert_eq!(program.agents[0].vars.thinking.as_deref(), Some("max"));
+    assert_eq!(
+        program.agents[0].model.as_ref().map(|m| m.name.as_str()),
+        Some("m")
+    );
+    assert_eq!(
+        program.agents[0]
+            .model
+            .as_ref()
+            .and_then(|m| m.thinking.as_deref()),
+        Some("max")
+    );
 
     for bad in [
-        "(dfl 1)\n(agent a :prompt \"x\" :vars (model \" \"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :vars (thinking \"ultra\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :vars (other \"v\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :vars (model \"m\" model \"n\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :vars (model))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :model \" \")\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :model (\"m\" \"ultra\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :model (\"m\" \"high\" \"extra\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :model ())\n(run a)\n",
     ] {
         assert!(dfl::check_source(bad).is_err(), "source: {bad}");
     }
-    let wrong_type = "(dfl 1)\n(agent a :prompt \"x\" :vars (thinking 3))\n(run a)\n";
+    let wrong_type = "(dfl 1)\n(agent a :prompt \"x\" :model 3)\n(run a)\n";
     assert!(parse_program(wrong_type).is_err());
 }
 
@@ -1025,7 +1033,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
             (dfl 1)
             (agent worker
               :instructions "You are a careful worker."
-              :vars (model "provider/model" thinking "high")
+              :model ("provider/model" "high")
               :prompt "do task"
               :tools ("read" "write")
               :writes ("out.md"))
@@ -1211,6 +1219,13 @@ fn agent_vars_config_defaults_merge_and_inherit_run_file() {
     let args_file = temp.path.join("args.log");
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
+if [ "$DFL_MODE" = "meta" ]; then
+  printf 'meta|' >> "__ARGS__"
+  printf '%s' "$*" | tr '\n' ' ' >> "__ARGS__"
+  printf '\n' >> "__ARGS__"
+  printf '(dfl 1)\n(log "generated")\n' > "$DFL_META_TARGET"
+  exit 0
+fi
 printf '%s|' "$DFL_AGENT_NAME" >> "__ARGS__"
 printf '%s' "$*" | tr '\n' ' ' >> "__ARGS__"
 printf '\n' >> "__ARGS__"
@@ -1223,7 +1238,7 @@ printf ok > b.md
     fs::write(
         &config,
         format!(
-            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\" :agent-vars (model \"global/model\" thinking \"low\"))\n",
+            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\" :models (global \"global/model\" large \"provider/large\") :agent-vars (model \"global\" thinking \"low\") :meta-vars (model \"large\" thinking \"high\"))\n",
             stub.display()
         ),
     )
@@ -1233,14 +1248,18 @@ printf ok > b.md
         r#"
             (dfl 1)
             (agent a :prompt "x" :writes ("a.md"))
-            (agent b :prompt "y" :vars (thinking "high") :writes ("b.md"))
+            (agent b :prompt "y" :model ("large" "max") :writes ("b.md"))
             (run a)
             (run b)
         "#,
     )
     .unwrap();
     let parent = temp.path.join("parent.dfl");
-    fs::write(&parent, "(dfl 1)\n(run-file \"child.dfl\" \"x\")\n").unwrap();
+    fs::write(
+        &parent,
+        "(dfl 1)\n(run-file \"child.dfl\" \"x\")\n(generate \"meta.dfl\" \"make\")\n",
+    )
+    .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
         .arg("run")
         .arg(&parent)
@@ -1265,16 +1284,59 @@ printf ok > b.md
     );
     let args = fs::read_to_string(&args_file).unwrap();
     let lines: Vec<&str> = args.lines().collect();
-    assert_eq!(lines.len(), 2, "args: {args}");
+    assert_eq!(lines.len(), 3, "args: {args}");
     assert!(lines[0].starts_with("a|"));
     assert!(lines[0].contains("--model global/model"));
     assert!(lines[0].contains("--thinking low"));
     assert!(lines[1].starts_with("b|"));
-    assert!(lines[1].contains("--model global/model"));
-    assert!(lines[1].contains("--thinking high"));
+    assert!(lines[1].contains("--model provider/large"));
+    assert!(lines[1].contains("--thinking max"));
+    assert!(lines[2].starts_with("meta|"));
+    assert!(lines[2].contains("--model provider/large"));
+    assert!(lines[2].contains("--thinking high"));
+    assert!(temp.path.join("meta.dfl").is_file());
 
     assert!(
         dfl::config::parse_config("(dfl 1)\n(set :agent-vars (thinking \"ultra\"))\n").is_err()
+    );
+    let actions = dfl::config::parse_config(
+        "(dfl 1)\n(set :models (default \"m\") :agent-vars (model \"missing\"))\n",
+    )
+    .unwrap();
+    assert!(dfl::config::evaluate(&actions).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn unknown_model_profile_is_rejected() {
+    let temp = TempDir::new("unknown-model-profile");
+    let config = temp.path.join("init.dfl");
+    fs::write(
+        &config,
+        "(dfl 1)\n(set :models (default \"provider/model\"))\n",
+    )
+    .unwrap();
+    let program = temp.path.join("program.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent a :prompt \"x\" :model (\"missing\" \"high\"))\n(run a)\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unknown model profile 'missing'"),
+        "stderr: {stderr}"
     );
 }
 
@@ -1400,7 +1462,13 @@ impl AgentRunner for MetaRunner {
         Err(dfl::Error::runtime("unexpected regular agent", None))
     }
 
-    fn run_meta(&mut self, target: &str, _prompt: &str, workspace: &Path) -> Result<()> {
+    fn run_meta(
+        &mut self,
+        target: &str,
+        _prompt: &str,
+        workspace: &Path,
+        _vars: &dfl::ast::AgentVars,
+    ) -> Result<()> {
         if let Some(content) = self.content {
             let full = workspace.join(target);
             if let Some(parent) = full.parent() {

@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::adapters::pi::PiAdapter;
-use crate::ast::{AgentPath, AgentSpec};
+use crate::ast::{AgentPath, AgentSpec, AgentVars};
 use crate::error::{Error, Result};
 use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, RunDirs};
 
@@ -65,8 +65,20 @@ impl AgentRunner for DryRunRunner {
         Ok(())
     }
 
-    fn run_meta(&mut self, target: &str, prompt: &str, _workspace: &Path) -> Result<()> {
+    fn run_meta(
+        &mut self,
+        target: &str,
+        prompt: &str,
+        _workspace: &Path,
+        vars: &AgentVars,
+    ) -> Result<()> {
         println!("[dry-run] generate {target}");
+        if let Some(model) = &vars.model {
+            println!("  model: {model}");
+        }
+        if let Some(thinking) = &vars.thinking {
+            println!("  thinking: {thinking}");
+        }
         println!("  prompt: {}", prompt.lines().next().unwrap_or(""));
         Ok(())
     }
@@ -439,19 +451,27 @@ impl AgentRunner for SubprocessRunner {
         result
     }
 
-    fn run_meta(&mut self, target: &str, prompt: &str, workspace: &Path) -> Result<()> {
+    fn run_meta(
+        &mut self,
+        target: &str,
+        prompt: &str,
+        workspace: &Path,
+        vars: &AgentVars,
+    ) -> Result<()> {
         let command = self.configured_command()?;
         let (step, run_log, step_log) = self.prepare_step("meta")?;
         let run_dir = self.run_dir()?;
         let step_log_text = step_log.display().to_string();
         let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"meta\",\"target\":{},\"workspace\":{},\"prompt\":{},\"step_log\":{}}}",
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"meta\",\"target\":{},\"workspace\":{},\"prompt\":{},\"model\":{},\"thinking\":{},\"step_log\":{}}}",
             unix_millis(),
             json_string(&self.run_id),
             step,
             json_string(target),
             json_string(&workspace.display().to_string()),
             json_string(prompt),
+            json_string(vars.model.as_deref().unwrap_or("")),
+            json_string(vars.thinking.as_deref().unwrap_or("")),
             json_string(&step_log_text)
         );
         Self::append_line(&run_log, &start_line)?;
@@ -460,6 +480,14 @@ impl AgentRunner for SubprocessRunner {
             ("DFL_MODE".into(), "meta".into()),
             ("DFL_META_TARGET".into(), target.to_string()),
             ("DFL_META_PROMPT".into(), prompt.to_string()),
+            (
+                "DFL_META_MODEL".into(),
+                vars.model.clone().unwrap_or_default(),
+            ),
+            (
+                "DFL_META_THINKING".into(),
+                vars.thinking.clone().unwrap_or_default(),
+            ),
             ("DFL_WORKSPACE".into(), workspace.display().to_string()),
         ];
         envs.extend(self.log_environment(&run_dir, &run_log, step, &step_log));
@@ -471,7 +499,15 @@ impl AgentRunner for SubprocessRunner {
             }
             RunnerCommand::Pi(adapter) => {
                 let stderr_log = Self::stderr_log_path(&step_log);
-                adapter.run_meta(target, prompt, workspace, &envs, &step_log, &stderr_log)
+                adapter.run_meta(
+                    target,
+                    prompt,
+                    workspace,
+                    vars,
+                    &envs,
+                    &step_log,
+                    &stderr_log,
+                )
             }
         };
         let duration_ms = started.elapsed().as_millis();

@@ -6,9 +6,10 @@
 //! (dfl 1)
 //!
 //! (set :workspace "~/code/project"
-//!      :agent-vars (model "provider/model" thinking "high")
+//!      :models (default "provider/model" smart "provider/smart")
+//!      :agent-vars (model "default" thinking "high")
+//!      :meta-vars (model "smart" thinking "high")
 //!      :adapter "pi"
-//!      :pi-command "pi --model fast"
 //!      :dry-run #f)
 //! (log "DFL config loaded")
 //! ```
@@ -21,13 +22,15 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ast::AgentVars;
+use crate::ast::{AgentVars, ModelProfiles};
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
+    pub models: ModelProfiles,
     pub agent_vars: AgentVars,
+    pub meta_vars: AgentVars,
     pub adapter: Option<String>,
     pub pi_command: Option<String>,
     pub agent_command: Option<String>,
@@ -38,7 +41,9 @@ pub struct Config {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigKey {
+    Models,
     AgentVars,
+    MetaVars,
     Adapter,
     PiCommand,
     AgentCommand,
@@ -50,7 +55,9 @@ pub enum ConfigKey {
 impl ConfigKey {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
+            "models" => Some(ConfigKey::Models),
             "agent-vars" => Some(ConfigKey::AgentVars),
+            "meta-vars" => Some(ConfigKey::MetaVars),
             "adapter" => Some(ConfigKey::Adapter),
             "pi-command" => Some(ConfigKey::PiCommand),
             "agent-command" => Some(ConfigKey::AgentCommand),
@@ -63,7 +70,10 @@ impl ConfigKey {
 
     pub fn expected_type(self) -> &'static str {
         match self {
-            ConfigKey::AgentVars => "list (model \"name\" thinking \"level\")",
+            ConfigKey::Models => "list (profile \"model\" ...)",
+            ConfigKey::AgentVars | ConfigKey::MetaVars => {
+                "list (model \"profile-or-name\" thinking \"level\")"
+            }
             ConfigKey::Adapter
             | ConfigKey::PiCommand
             | ConfigKey::AgentCommand
@@ -79,6 +89,7 @@ pub enum ConfigValue {
     Str(String),
     Bool(bool),
     Vars(AgentVars),
+    Profiles(ModelProfiles),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,7 +194,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :agent-vars, :adapter, :pi-command, :agent-command, :workspace, :log-dir, :dry-run"
+                    "unknown key :{key_name}; available keys: :models, :agent-vars, :meta-vars, :adapter, :pi-command, :agent-command, :workspace, :log-dir, :dry-run"
                 ),
                 Some(kw_sexp.span),
             )
@@ -191,10 +202,15 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let value_sexp = &items[i + 1];
         let value = match (key, &value_sexp.kind) {
             (ConfigKey::DryRun, SexpKind::Bool(b)) => ConfigValue::Bool(*b),
-            (ConfigKey::AgentVars, SexpKind::List(_)) => {
-                let vars = crate::parser::parse_agent_vars(value_sexp, "set :agent-vars")?;
+            (ConfigKey::Models, SexpKind::List(_)) => {
+                let profiles = crate::parser::parse_model_profiles(value_sexp, "set :models")?;
+                ConfigValue::Profiles(profiles)
+            }
+            (ConfigKey::AgentVars | ConfigKey::MetaVars, SexpKind::List(_)) => {
+                let label = config_key_name(key);
+                let vars = crate::parser::parse_agent_vars(value_sexp, &format!("set :{label}"))?;
                 vars.validate().map_err(|message| {
-                    Error::config(format!("set :agent-vars: {message}"), Some(value_sexp.span))
+                    Error::config(format!("set :{label}: {message}"), Some(value_sexp.span))
                 })?;
                 ConfigValue::Vars(vars)
             }
@@ -236,7 +252,11 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
     for action in actions {
         match action {
             ConfigAction::Set { key, value, span } => match (key, value) {
+                (ConfigKey::Models, ConfigValue::Profiles(profiles)) => {
+                    config.models = profiles.clone()
+                }
                 (ConfigKey::AgentVars, ConfigValue::Vars(vars)) => config.agent_vars = vars.clone(),
+                (ConfigKey::MetaVars, ConfigValue::Vars(vars)) => config.meta_vars = vars.clone(),
                 (ConfigKey::Adapter, ConfigValue::Str(s)) => config.adapter = Some(s.clone()),
                 (ConfigKey::PiCommand, ConfigValue::Str(s)) => config.pi_command = Some(s.clone()),
                 (ConfigKey::AgentCommand, ConfigValue::Str(s)) => {
@@ -249,7 +269,10 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
                 (ConfigKey::DryRun, ConfigValue::Bool(b)) => config.dry_run = *b,
                 _ => {
                     return Err(Error::config(
-                        format!("key :{} got a value of the wrong type", key_name(*key)),
+                        format!(
+                            "key :{} got a value of the wrong type",
+                            config_key_name(*key)
+                        ),
                         Some(*span),
                     ))
                 }
@@ -257,12 +280,32 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
             ConfigAction::Log { message, .. } => logs.push(message.clone()),
         }
     }
+    if !config.models.is_empty() {
+        let available = config.models.keys().cloned().collect::<Vec<_>>().join(", ");
+        for (key, vars) in [
+            ("agent-vars", &config.agent_vars),
+            ("meta-vars", &config.meta_vars),
+        ] {
+            if let Some(model) = &vars.model {
+                if !config.models.contains_key(model) {
+                    return Err(Error::config(
+                        format!(
+                            "key :{key} references unknown model profile '{model}'; available profiles: {available}"
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+    }
     Ok((config, logs))
 }
 
-fn key_name(key: ConfigKey) -> &'static str {
+fn config_key_name(key: ConfigKey) -> &'static str {
     match key {
+        ConfigKey::Models => "models",
         ConfigKey::AgentVars => "agent-vars",
+        ConfigKey::MetaVars => "meta-vars",
         ConfigKey::Adapter => "adapter",
         ConfigKey::PiCommand => "pi-command",
         ConfigKey::AgentCommand => "agent-command",
@@ -340,15 +383,27 @@ mod tests {
             (dfl 1)
             (set :workspace "~/proj" :dry-run #t)
             (log "hello")
-            (set :agent-vars (model "provider/model" thinking "high")
+            (set :models (default "provider/model" smart "provider/smart")
+                 :agent-vars (model "default" thinking "high")
+                 :meta-vars (model "smart" thinking "medium")
                  :adapter "pi" :pi-command "pi --model fast"
                  :agent-command "my-agent" :log-dir "/tmp/dfl-logs")
         "#;
         let actions = parse_config(source).unwrap();
         let (config, logs) = evaluate(&actions).unwrap();
         assert!(config.dry_run);
-        assert_eq!(config.agent_vars.model.as_deref(), Some("provider/model"));
+        assert_eq!(
+            config.models.get("default").map(String::as_str),
+            Some("provider/model")
+        );
+        assert_eq!(
+            config.models.get("smart").map(String::as_str),
+            Some("provider/smart")
+        );
+        assert_eq!(config.agent_vars.model.as_deref(), Some("default"));
         assert_eq!(config.agent_vars.thinking.as_deref(), Some("high"));
+        assert_eq!(config.meta_vars.model.as_deref(), Some("smart"));
+        assert_eq!(config.meta_vars.thinking.as_deref(), Some("medium"));
         assert_eq!(config.adapter.as_deref(), Some("pi"));
         assert_eq!(config.pi_command.as_deref(), Some("pi --model fast"));
         assert_eq!(config.agent_command.as_deref(), Some("my-agent"));

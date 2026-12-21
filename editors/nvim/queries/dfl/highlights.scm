@@ -11,6 +11,9 @@
   (#any-of? @function.builtin
     "approved?" "exists?" "contains?" "not" "and" "or" "string-append" "artifact"))
 
-; Keyword arguments such as :prompt, :reads, :writes, :workspace.
+; Keyword arguments such as :prompt, :model, :reads, :writes, :workspace.
 ((symbol) @property
-  (#match? @property "^:"))
+  (#any-of? @property
+    ":prompt" ":instructions" ":model" ":reads" ":writes" ":tools" ":max"
+    ":on-limit" ":workspace" ":log-dir" ":models" ":agent-vars" ":meta-vars"
+    ":adapter" ":pi-command" ":agent-command" ":dry-run"))

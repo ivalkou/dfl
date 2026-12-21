@@ -11,9 +11,19 @@
 ;; Директория логов по умолчанию — <workspace>/.dfl/runs/<run_id>/logs.
 ;; (set :log-dir "~/.local/state/dfl/logs")
 
-;; Значения по умолчанию для всех агентов (один список переменных).
-;; Agent :vars переопределяет только указанные ключи:
-;; (set :agent-vars (model "provider/model" thinking "high"))
+;; Профили моделей: имя -> конкретная модель. Workflow ссылается только на
+;; имя профиля в :model ("имя" "thinking"), поэтому смена модели не трогает
+;; сценарии.
+;; (set :models
+;;   (default "provider/model"
+;;    review  "provider/reviewer"))
+
+;; Значения по умолчанию для всех агентов (имя профиля и thinking).
+;; Агентский :model переопределяет их:
+;; (set :agent-vars (model "default" thinking "medium"))
+
+;; Значения по умолчанию для мета-агента (generate), в той же форме:
+;; (set :meta-vars (model "review" thinking "high"))
 
 ;; Встроенный адаптер для агентов и мета-агента (generate).
 ;; Сейчас доступен "pi": он запускает pi напрямую из Rust и сам добавляет

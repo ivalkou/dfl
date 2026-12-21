@@ -33,7 +33,7 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 
 (agent writer
   :instructions "Ты аккуратный исполнитель."
-  :vars (model "provider/model" thinking "high")
+  :model ("review" "high")
   :prompt "..."
   :workspace "agent-sub"
   :reads ("in.md" (artifact "plan.md"))
@@ -46,13 +46,15 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 - Агенты и шаги (`run`, `generate`, `run-file`, `log`, `seq`, `parallel`,
   `if`, `until`) объявляются на верхнем уровне файла.
 - `agent` обязателен `:prompt`; `:instructions` (роль/системные инструкции),
-  `:vars`, `:reads`, `:writes`, `:tools`, `:workspace` опциональны.
+  `:model`, `:reads`, `:writes`, `:tools`, `:workspace` опциональны.
   `:instructions` передаётся как `DFL_AGENT_INSTRUCTIONS`, не раскрывает
-  `{{prompt}}`. `:vars (model "..." thinking "...")` — один список переменных:
-  `model` непустая строка, `thinking` из `off|minimal|low|medium|high|xhigh|max`;
-  передаются как `DFL_AGENT_MODEL`/`DFL_AGENT_THINKING`. Глобальные defaults —
-  `(set :agent-vars (model "..." thinking "..."))` в `init.dfl`; агентский
-  `:vars` переопределяет ключи, defaults наследуются и в `run-file`.
+  `{{prompt}}`. `:model` ссылается на профиль из `:models` в `init.dfl`, а не
+  на конкретную модель: `:model review` или `:model ("review" "high")` (второй
+  элемент — thinking из `off|minimal|low|medium|high|xhigh|max`). Разрешённые
+  значения передаются как `DFL_AGENT_MODEL`/`DFL_AGENT_THINKING`.
+  Глобальные defaults — `(set :agent-vars (model "profile" thinking "level"))`,
+  для мета-агента — `(set :meta-vars ...)`; при заданных `:models` неизвестный
+  профиль — ошибка. Defaults наследуются и агентами из `run-file`.
 - `generate` создаёт `.dfl` файл через мета-агента; целевой путь
   относительный, без `..`, оканчивается на `.dfl`. Сгенерированный файл
   обязательно парсится и валидируется.
@@ -101,17 +103,20 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 ## Конфигурация и pi
 
 - Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` и `log`. Ключи `set`:
-  `:workspace`, `:log-dir`, `:agent-vars`, `:adapter`, `:pi-command`,
-  `:agent-command`, `:dry-run`.
+  `:workspace`, `:log-dir`, `:models`, `:agent-vars`, `:meta-vars`,
+  `:adapter`, `:pi-command`, `:agent-command`, `:dry-run`. `:models` — пары
+  `имя "конкретная-модель"`; конкретные модели держатся в `init.dfl`, а
+  workflow ссылается на имена профилей.
 - Встроенные адаптеры пишутся на Rust (`src/adapters/<name>.rs`), без
   bash/jq и внешних crates; сейчас есть `pi`. `:agent-command` — внешний
   адаптер через `sh -c`, используется только если `:adapter` не выбран.
 - Выбор адаптера: CLI `--adapter` → `$DFL_ADAPTER` → `:adapter`. Команда pi:
   CLI `--pi-command` → `$DFL_PI_CMD` → `:pi-command` → `$PI_BIN` → `"pi"`;
   строка разбирается на аргументы без shell.
-- Отдельного ключа/флага/переменной для мета-агента нет: `generate`
-  использует тот же адаптер/команду, передавая `DFL_MODE=meta` (у обычных
-  агентов `DFL_MODE=agent`) и `DFL_META_TARGET`/`DFL_META_PROMPT`.
+- Отдельного ключа/флага для мета-агента нет: `generate` использует тот же
+  адаптер/команду, передавая `DFL_MODE=meta` (у обычных агентов
+  `DFL_MODE=agent`), `DFL_META_TARGET`/`DFL_META_PROMPT`, а также
+  `DFL_META_MODEL`/`DFL_META_THINKING` из `(set :meta-vars ...)`.
 - Конфиг исполняется при старте `dfl`; путь: `--config` → `$DFL_CONFIG` →
   `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
 - Приоритет настроек: CLI → переменные окружения (`DFL_ADAPTER`,

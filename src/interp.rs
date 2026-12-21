@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::ast::{AgentPath, AgentSpec, AgentVars, Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::ast::{
+    AgentPath, AgentSpec, AgentVars, Expr, ExprKind, ModelProfiles, Program, Stmt, StmtKind,
+};
 use crate::error::{Error, Result};
 use crate::parser::parse_program;
 use crate::sexp::Span;
@@ -59,7 +61,13 @@ pub trait AgentRunner {
     fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()>;
 
     /// Runs the meta-agent for the `generate` form.
-    fn run_meta(&mut self, _target: &str, _prompt: &str, _workspace: &Path) -> Result<()> {
+    fn run_meta(
+        &mut self,
+        _target: &str,
+        _prompt: &str,
+        _workspace: &Path,
+        _vars: &AgentVars,
+    ) -> Result<()> {
         Err(Error::runtime(
             "agent adapter or command is not configured: set :adapter or :agent-command in init.dfl, --adapter/--agent-command, DFL_ADAPTER, or DFL_AGENT_CMD",
             None,
@@ -83,8 +91,19 @@ pub fn run_program_with_prompt(
     runner: &mut dyn AgentRunner,
     external_prompt: Option<&str>,
 ) -> Result<()> {
+    let models = ModelProfiles::new();
     let defaults = AgentVars::default();
-    run_program_with_source(program, workspace, runner, external_prompt, None, &defaults)
+    let meta_vars = AgentVars::default();
+    run_program_with_source(
+        program,
+        workspace,
+        runner,
+        external_prompt,
+        None,
+        &models,
+        &defaults,
+        &meta_vars,
+    )
 }
 
 /// Runs a program loaded from `source_file`; the source file is included in
@@ -97,26 +116,33 @@ pub fn run_program_from_file(
     external_prompt: Option<&str>,
     source_file: &Path,
 ) -> Result<()> {
+    let models = ModelProfiles::new();
     let defaults = AgentVars::default();
-    run_program_from_file_with_vars(
+    let meta_vars = AgentVars::default();
+    run_program_from_file_with_config(
         program,
         workspace,
         runner,
         external_prompt,
         source_file,
+        &models,
         &defaults,
+        &meta_vars,
     )
 }
 
-/// Like [`run_program_from_file`], with global default agent variables
-/// (normally `:agent-vars` from `init.dfl`) merged into each agent.
-pub fn run_program_from_file_with_vars(
+/// Like [`run_program_from_file`], with model profiles (`:models`) and
+/// defaults from `init.dfl` (`:agent-vars`, `:meta-vars`).
+#[allow(clippy::too_many_arguments)]
+pub fn run_program_from_file_with_config(
     program: &Program,
     workspace: &Path,
     runner: &mut dyn AgentRunner,
     external_prompt: Option<&str>,
     source_file: &Path,
+    models: &ModelProfiles,
     default_vars: &AgentVars,
+    meta_vars: &AgentVars,
 ) -> Result<()> {
     run_program_with_source(
         program,
@@ -124,7 +150,9 @@ pub fn run_program_from_file_with_vars(
         runner,
         external_prompt,
         Some(source_file),
+        models,
         default_vars,
+        meta_vars,
     )
 }
 
@@ -162,13 +190,16 @@ fn normalize_base_workspace(workspace: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_program_with_source(
     program: &Program,
     workspace: &Path,
     runner: &mut dyn AgentRunner,
     external_prompt: Option<&str>,
     source_file: Option<&Path>,
+    models: &ModelProfiles,
     default_vars: &AgentVars,
+    meta_vars: &AgentVars,
 ) -> Result<()> {
     validate(program)?;
     let base_workspace = normalize_base_workspace(workspace)?;
@@ -225,7 +256,9 @@ fn run_program_with_source(
         runner,
         external_prompt,
         &run_dirs,
+        models,
         default_vars,
+        meta_vars,
         0,
         &mut stack,
     )
@@ -257,7 +290,9 @@ fn exec_program(
     runner: &mut dyn AgentRunner,
     external_prompt: Option<&str>,
     run_dirs: &RunDirs,
+    models: &ModelProfiles,
     default_vars: &AgentVars,
+    meta_vars: &AgentVars,
     depth: usize,
     stack: &mut Vec<PathBuf>,
 ) -> Result<()> {
@@ -272,7 +307,9 @@ fn exec_program(
         workspace: program_workspace,
         run_dirs,
         external_prompt,
+        models,
         default_vars,
+        meta_vars,
         depth,
         stack,
         runner,
@@ -288,10 +325,44 @@ struct ExecCtx<'a> {
     workspace: &'a Path,
     run_dirs: &'a RunDirs,
     external_prompt: Option<&'a str>,
+    models: &'a ModelProfiles,
     default_vars: &'a AgentVars,
+    meta_vars: &'a AgentVars,
     depth: usize,
     stack: &'a mut Vec<PathBuf>,
     runner: &'a mut dyn AgentRunner,
+}
+
+fn resolve_vars(
+    owner: &str,
+    requested_model: Option<&str>,
+    requested_thinking: Option<&str>,
+    profiles: &ModelProfiles,
+    span: Span,
+) -> Result<AgentVars> {
+    let model = match requested_model {
+        None => None,
+        Some(name) => match profiles.get(name) {
+            Some(actual) => Some(actual.clone()),
+            None if profiles.is_empty() => Some(name.to_string()),
+            None => {
+                let available = profiles.keys().cloned().collect::<Vec<_>>().join(", ");
+                return Err(Error::runtime(
+                    format!(
+                        "{owner}: unknown model profile '{name}'; available profiles: {available}"
+                    ),
+                    Some(span),
+                ));
+            }
+        },
+    };
+    let vars = AgentVars {
+        model,
+        thinking: requested_thinking.map(str::to_string),
+    };
+    vars.validate()
+        .map_err(|message| Error::runtime(format!("{owner}: {message}"), Some(span)))?;
+    Ok(vars)
 }
 
 fn expand_prompt(template: &str, external_prompt: Option<&str>, span: Span) -> Result<String> {
@@ -329,7 +400,20 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                         Some(stmt.span),
                     )
                 })?;
-            spec.vars = ctx.default_vars.merged_with(&spec.vars);
+            let owner = format!("agent '{}'", spec.name);
+            spec.vars = resolve_vars(
+                &owner,
+                spec.model
+                    .as_ref()
+                    .map(|model| model.name.as_str())
+                    .or(ctx.default_vars.model.as_deref()),
+                spec.model
+                    .as_ref()
+                    .and_then(|model| model.thinking.as_deref())
+                    .or(ctx.default_vars.thinking.as_deref()),
+                ctx.models,
+                stmt.span,
+            )?;
             spec.prompt = expand_prompt(&spec.prompt, ctx.external_prompt, stmt.span)?;
             let agent_workspace = match spec.workspace.as_deref() {
                 Some(rel) => resolve_workspace(
@@ -396,7 +480,15 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     })?;
                 }
             }
-            ctx.runner.run_meta(target, &expanded_prompt, workspace)?;
+            let meta_vars = resolve_vars(
+                "meta-agent",
+                ctx.meta_vars.model.as_deref(),
+                ctx.meta_vars.thinking.as_deref(),
+                ctx.models,
+                stmt.span,
+            )?;
+            ctx.runner
+                .run_meta(target, &expanded_prompt, workspace, &meta_vars)?;
             if !ctx.runner.is_dry_run() {
                 let full = resolve_in_workspace(ctx.workspace, target, Some(stmt.span))?;
                 if !full.exists() {
@@ -463,7 +555,9 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 &mut *ctx.runner,
                 child_prompt.as_deref(),
                 ctx.run_dirs,
+                ctx.models,
                 ctx.default_vars,
+                ctx.meta_vars,
                 ctx.depth + 1,
                 &mut *ctx.stack,
             );

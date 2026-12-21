@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::sexp::Span;
@@ -66,13 +67,32 @@ impl AgentVars {
         }
         Ok(())
     }
+}
 
-    /// Returns a copy of `self` with values overridden by `overrides`.
-    pub fn merged_with(&self, overrides: &AgentVars) -> AgentVars {
-        AgentVars {
-            model: overrides.model.clone().or_else(|| self.model.clone()),
-            thinking: overrides.thinking.clone().or_else(|| self.thinking.clone()),
+/// Model profiles configured in `init.dfl`: abstract name -> concrete model.
+pub type ModelProfiles = BTreeMap<String, String>;
+
+/// Reference to a model profile with an optional per-agent thinking override.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRef {
+    pub name: String,
+    pub thinking: Option<String>,
+}
+
+impl ModelRef {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err(":model name must not be empty".to_string());
         }
+        if let Some(thinking) = &self.thinking {
+            if !THINKING_LEVELS.contains(&thinking.as_str()) {
+                return Err(format!(
+                    ":model thinking must be one of {}",
+                    THINKING_LEVELS.join(", ")
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -82,7 +102,9 @@ pub struct AgentSpec {
     pub prompt: String,
     /// Persistent role/system instructions for the agent.
     pub instructions: Option<String>,
-    /// Per-agent variables (model, thinking).
+    /// Authored model reference (profile name and optional thinking override).
+    pub model: Option<ModelRef>,
+    /// Resolved runtime variables (concrete model and thinking), filled by the interpreter.
     pub vars: AgentVars,
     /// Agent working directory relative to the program working directory.
     pub workspace: Option<String>,
