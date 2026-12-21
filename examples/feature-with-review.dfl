@@ -1,0 +1,24 @@
+(dfl 1)
+
+(process "feature-with-review"
+  (agent planner
+    :prompt "Составь подробный план реализации задачи. Запиши его в plan.md."
+    :reads ()
+    :writes ("plan.md"))
+
+  (agent coder
+    :prompt "Прочитай plan.md. Напиши код и запиши шаги в task.md. Если есть review.md со статусом changes-requested, учти замечания."
+    :reads ("plan.md" "review.md")
+    :writes ("task.md" "src/"))
+
+  (agent reviewer
+    :prompt "Проверь код по plan.md и task.md. Запиши review.md. Первая строка строго: STATUS: approved или STATUS: changes-requested."
+    :reads ("plan.md" "task.md" "src/")
+    :writes ("review.md"))
+
+  (run planner)
+  (until (approved? "review.md")
+    :max 5
+    :on-limit (ask-human "Ревью не проходит после 5 итераций. Продолжить?")
+    (run coder)
+    (run reviewer)))

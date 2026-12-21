@@ -1,0 +1,14 @@
+(dfl 1)
+
+;; build.dfl — пример мета-генерации.
+;;
+;; Мета-агент настраивается в ~/.config/dfl/init.dfl:
+;;   (set :meta-agent-command "my-meta-agent")
+;;
+;; При выполнении `dfl run examples/build.dfl` мета-агент получит
+;; DFL_META_TARGET=run.dfl и DFL_META_PROMPT=<текст ниже> и должен
+;; записать в run.dfl валидный DFL-процесс.
+
+(process "build"
+  (generate "run.dfl"
+    "Создай DFL-процесс из трёх агентов: planner пишет plan.md; coder читает plan.md и review.md, пишет task.md и src/; reviewer читает plan.md, task.md и src/, пишет review.md. После (run planner) добавь (until (approved? \"review.md\") :max 5 (run coder) (run reviewer))."))

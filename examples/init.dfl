@@ -1,0 +1,26 @@
+(dfl 1)
+
+;; Пример ~/.config/dfl/init.dfl
+;; Файл исполняется при старте dfl (для check и run).
+
+;; Директория, в которой работают агенты и относительно которой считаются
+;; артефакты процесса. Поддерживается ~ в начале пути.
+(set :workspace ".")
+
+;; Команда запуска обычного агента. Переопределяется через DFL_AGENT_CMD
+;; или флаг --agent-command.
+;; (set :agent-command "my-agent --prompt \"$DFL_AGENT_PROMPT\"")
+
+;; Команда запуска мета-агента для формы (generate "out.dfl" "промпт").
+;; Мета-агент получает DFL_META_TARGET и DFL_META_PROMPT и должен записать
+;; валидный DFL-файл по пути DFL_META_TARGET. Переопределяется через
+;; DFL_META_AGENT_CMD или флаг --meta-agent-command.
+;; (set :meta-agent-command "my-meta-agent")
+
+;; Процесс по умолчанию для `dfl run` без --process.
+;; (set :process "feature-with-review")
+
+;; Принудительный dry-run по умолчанию.
+;; (set :dry-run #f)
+
+(log "DFL config loaded")
