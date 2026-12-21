@@ -11,10 +11,7 @@ struct TempDir {
 
 impl TempDir {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "dfl-test-{}-{name}",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("dfl-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         TempDir { path }
@@ -62,11 +59,8 @@ impl AgentRunner for MockRunner {
                 } else {
                     "STATUS: changes-requested"
                 };
-                fs::write(
-                    workspace.join("review.md"),
-                    format!("{status}\nnotes\n"),
-                )
-                .expect("write review");
+                fs::write(workspace.join("review.md"), format!("{status}\nnotes\n"))
+                    .expect("write review");
             }
             other => panic!("unexpected agent: {other}"),
         }
@@ -142,10 +136,7 @@ fn until_fails_when_limit_exhausted() {
 #[test]
 fn on_limit_runs_instead_of_error() {
     let temp = TempDir::new("on-limit");
-    let source = LOOP_PROCESS.replace(
-        ":max 5",
-        ":max 2\n    :on-limit (ask-human \"continue?\")",
-    );
+    let source = LOOP_PROCESS.replace(":max 5", ":max 2\n    :on-limit (ask-human \"continue?\")");
     let program = parse_program(&source).unwrap();
     let mut runner = MockRunner::new(None);
     let mut human = MockHuman;
@@ -255,4 +246,3 @@ fn generate_rejects_non_dfl_target() {
     "#;
     assert!(dfl::check_source(source).is_err());
 }
-

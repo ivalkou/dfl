@@ -70,10 +70,7 @@ fn run_cli() -> Result<()> {
             }
             other => {
                 if file.is_some() {
-                    return Err(Error::parse(
-                        format!("лишний аргумент '{other}'"),
-                        None,
-                    ));
+                    return Err(Error::parse(format!("лишний аргумент '{other}'"), None));
                 }
                 file = Some(PathBuf::from(other));
             }
@@ -81,9 +78,7 @@ fn run_cli() -> Result<()> {
         i += 1;
     }
 
-    let file = file.ok_or_else(|| {
-        Error::parse("не указан файл процесса (.dfl)", None)
-    })?;
+    let file = file.ok_or_else(|| Error::parse("не указан файл процесса (.dfl)", None))?;
 
     // Конфиг исполняется при старте любой команды.
     let (config, config_logs) = load_startup_config(config_arg.as_deref())?;
@@ -104,14 +99,15 @@ fn run_cli() -> Result<()> {
         .or(env_meta_agent_command)
         .or(config.meta_agent_command);
     let effective_process = process_arg.or(config.process);
-    let effective_workspace = workspace_arg
-        .or(config.workspace)
-        .unwrap_or(env::current_dir().map_err(|err| {
-            Error::runtime(
-                format!("не удалось определить текущую директорию: {err}"),
-                None,
-            )
-        })?);
+    let effective_workspace =
+        workspace_arg
+            .or(config.workspace)
+            .unwrap_or(env::current_dir().map_err(|err| {
+                Error::runtime(
+                    format!("не удалось определить текущую директорию: {err}"),
+                    None,
+                )
+            })?);
     let effective_dry_run = dry_run_arg || config.dry_run;
 
     let source = fs::read_to_string(&file).map_err(|err| {

@@ -15,7 +15,10 @@ enum ExprType {
 pub fn validate(program: &Program) -> Result<()> {
     if program.version != 1 {
         return Err(Error::validate(
-            format!("поддерживается только версия DFL 1, получено {}", program.version),
+            format!(
+                "поддерживается только версия DFL 1, получено {}",
+                program.version
+            ),
             Some(program.span),
         ));
     }
@@ -76,7 +79,10 @@ fn validate_process(process: &Process) -> Result<()> {
 fn validate_agent(process: &Process, agent: &AgentSpec) -> Result<()> {
     if agent.name.trim().is_empty() {
         return Err(Error::validate(
-            format!("process '{}': имя агента не может быть пустым", process.name),
+            format!(
+                "process '{}': имя агента не может быть пустым",
+                process.name
+            ),
             Some(agent.span),
         ));
     }
@@ -103,6 +109,13 @@ fn validate_agent(process: &Process, agent: &AgentSpec) -> Result<()> {
     Ok(())
 }
 
+/// Возвращает true, если в относительном пути есть компонент `..`.
+pub(crate) fn has_parent_component(path: &str) -> bool {
+    path.split('/')
+        .chain(path.split('\\'))
+        .any(|part| part == "..")
+}
+
 fn validate_artifact_path(path: &str, field: &str, agent: &str, span: Span) -> Result<()> {
     if path.trim().is_empty() {
         return Err(Error::validate(
@@ -116,7 +129,7 @@ fn validate_artifact_path(path: &str, field: &str, agent: &str, span: Span) -> R
             Some(span),
         ));
     }
-    if path.split(|c| c == '/' || c == '\\').any(|part| part == "..") {
+    if has_parent_component(path) {
         return Err(Error::validate(
             format!("агент '{agent}': путь '{path}' в :{field} не должен содержать '..'"),
             Some(span),
@@ -155,10 +168,7 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
                     Some(stmt.span),
                 ));
             }
-            if target
-                .split(|c| c == '/' || c == '\\')
-                .any(|part| part == "..")
-            {
+            if has_parent_component(target) {
                 return Err(Error::validate(
                     format!("generate: путь '{target}' не должен содержать '..'"),
                     Some(stmt.span),

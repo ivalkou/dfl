@@ -148,9 +148,7 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
             }
             other => {
                 return Err(Error::parse(
-                    format!(
-                        "неизвестная форма конфига '{other}'; доступны set и log"
-                    ),
+                    format!("неизвестная форма конфига '{other}'; доступны set и log"),
                     Some(form.span),
                 ))
             }
@@ -170,10 +168,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
     while i < items.len() {
         let kw_sexp = &items[i];
         let key_name = kw_sexp.keyword().ok_or_else(|| {
-            Error::parse(
-                "set: ожидался ключ вида :workspace",
-                Some(kw_sexp.span),
-            )
+            Error::parse("set: ожидался ключ вида :workspace", Some(kw_sexp.span))
         })?;
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
@@ -192,10 +187,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
             | (ConfigKey::Process, SexpKind::String(s)) => ConfigValue::Str(s.clone()),
             _ => {
                 return Err(Error::config(
-                    format!(
-                        "ключ :{key_name} ожидает {}",
-                        key.expected_type()
-                    ),
+                    format!("ключ :{key_name} ожидает {}", key.expected_type()),
                     Some(value_sexp.span),
                 ))
             }
@@ -241,10 +233,7 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
                 (ConfigKey::DryRun, ConfigValue::Bool(b)) => config.dry_run = *b,
                 _ => {
                     return Err(Error::config(
-                        format!(
-                            "ключ :{} получил значение неверного типа",
-                            key_name(*key)
-                        ),
+                        format!("ключ :{} получил значение неверного типа", key_name(*key)),
                         Some(*span),
                     ))
                 }
@@ -292,17 +281,21 @@ pub fn resolve_config_path(explicit: Option<&Path>) -> (Option<PathBuf>, bool) {
         return (Some(PathBuf::from(path)), true);
     }
     if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
-        return (
-            Some(PathBuf::from(xdg).join("dfl").join("init.dfl")),
-            false,
-        );
+        return (Some(PathBuf::from(xdg).join("dfl").join("init.dfl")), false);
     }
-    env::var_os("HOME").map(|home| {
-        (
-            Some(PathBuf::from(home).join(".config").join("dfl").join("init.dfl")),
-            false,
-        )
-    }).unwrap_or((None, false))
+    env::var_os("HOME")
+        .map(|home| {
+            (
+                Some(
+                    PathBuf::from(home)
+                        .join(".config")
+                        .join("dfl")
+                        .join("init.dfl"),
+                ),
+                false,
+            )
+        })
+        .unwrap_or((None, false))
 }
 
 pub fn expand_tilde(raw: &str) -> PathBuf {
@@ -339,10 +332,7 @@ mod tests {
         assert_eq!(config.process.as_deref(), Some("p"));
         assert_eq!(logs, vec!["hello".to_string()]);
         if let Some(home) = env::var_os("HOME") {
-            assert_eq!(
-                config.workspace,
-                Some(PathBuf::from(home).join("proj"))
-            );
+            assert_eq!(config.workspace, Some(PathBuf::from(home).join("proj")));
         }
     }
 
@@ -366,10 +356,7 @@ mod tests {
 
     #[test]
     fn sequential_set_overrides_previous() {
-        let actions = parse_config(
-            "(dfl 1)\n(set :process \"a\")\n(set :process \"b\")",
-        )
-        .unwrap();
+        let actions = parse_config("(dfl 1)\n(set :process \"a\")\n(set :process \"b\")").unwrap();
         let (config, _) = evaluate(&actions).unwrap();
         assert_eq!(config.process.as_deref(), Some("b"));
     }

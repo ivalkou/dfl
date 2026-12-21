@@ -59,10 +59,7 @@ impl SubprocessRunner {
             cmd.env(key, value);
         }
         let status = cmd.status().map_err(|err| {
-            Error::runtime(
-                format!("не удалось запустить {what} через sh: {err}"),
-                None,
-            )
+            Error::runtime(format!("не удалось запустить {what} через sh: {err}"), None)
         })?;
         if !status.success() {
             return Err(Error::runtime(
@@ -125,13 +122,13 @@ pub struct StdinHuman;
 impl Human for StdinHuman {
     fn ask(&mut self, question: &str) -> Result<bool> {
         print!("{question} [y/N] ");
-        io::stdout().flush().map_err(|err| {
-            Error::runtime(format!("не удалось вывести вопрос: {err}"), None)
-        })?;
+        io::stdout()
+            .flush()
+            .map_err(|err| Error::runtime(format!("не удалось вывести вопрос: {err}"), None))?;
         let mut line = String::new();
-        let read = io::stdin().read_line(&mut line).map_err(|err| {
-            Error::runtime(format!("не удалось прочитать ответ: {err}"), None)
-        })?;
+        let read = io::stdin()
+            .read_line(&mut line)
+            .map_err(|err| Error::runtime(format!("не удалось прочитать ответ: {err}"), None))?;
         if read == 0 {
             return Ok(false);
         }

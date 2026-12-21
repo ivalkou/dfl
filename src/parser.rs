@@ -1,10 +1,8 @@
 //! Преобразование S-выражений в типизированный AST DFL.
 
-use crate::ast::{
-    AgentSpec, Expr, ExprKind, Process, Program, Stmt, StmtKind,
-};
+use crate::ast::{AgentSpec, Expr, ExprKind, Process, Program, Stmt, StmtKind};
 use crate::error::{Error, Result};
-use crate::sexp::{self, Span, Sexp, SexpKind};
+use crate::sexp::{self, Sexp, SexpKind, Span};
 
 pub fn parse_program(source: &str) -> Result<Program> {
     let forms = sexp::parse(source)?;
@@ -128,9 +126,8 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         i += 2;
     }
 
-    let prompt = prompt.ok_or_else(|| {
-        Error::parse("agent: обязателен ключ :prompt", Some(span))
-    })?;
+    let prompt =
+        prompt.ok_or_else(|| Error::parse("agent: обязателен ключ :prompt", Some(span)))?;
 
     Ok(AgentSpec {
         name,
@@ -474,7 +471,10 @@ mod tests {
         let program = parse_program(source).unwrap();
         match &program.processes[0].body[0].kind {
             StmtKind::Until {
-                max, on_limit, body, ..
+                max,
+                on_limit,
+                body,
+                ..
             } => {
                 assert_eq!(*max, Some(3));
                 assert!(on_limit.is_some());

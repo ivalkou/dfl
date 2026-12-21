@@ -264,7 +264,11 @@ impl Parser {
 fn is_integer(raw: &str) -> bool {
     let mut chars = raw.chars();
     match chars.next() {
-        Some('-') => chars.clone().next().map(|c| c.is_ascii_digit()).unwrap_or(false),
+        Some('-') => chars
+            .clone()
+            .next()
+            .map(|c| c.is_ascii_digit())
+            .unwrap_or(false),
         Some(c) => c.is_ascii_digit(),
         None => false,
     }
@@ -308,10 +312,7 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         };
         assert_eq!(list[2].kind, SexpKind::Keyword("prompt".into()));
-        assert_eq!(
-            list[3].kind,
-            SexpKind::String("hi\n\"x\"".into())
-        );
+        assert_eq!(list[3].kind, SexpKind::String("hi\n\"x\"".into()));
         assert_eq!(list[4].kind, SexpKind::Keyword("reads".into()));
         assert_eq!(list[5].kind, SexpKind::List(vec![]));
     }

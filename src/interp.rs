@@ -9,7 +9,7 @@ use crate::ast::{AgentSpec, Expr, ExprKind, Process, Program, Stmt, StmtKind};
 use crate::error::{Error, Result};
 use crate::parser::parse_program;
 use crate::sexp::Span;
-use crate::validate::validate;
+use crate::validate::{has_parent_component, validate};
 
 pub trait AgentRunner {
     /// В dry-run режиме интерпретатор не проверяет появление выходных файлов.
@@ -151,9 +151,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             if !ctx.runner.is_dry_run() {
                 if !full.exists() {
                     return Err(Error::runtime(
-                        format!(
-                            "мета-агент завершился, но не создал файл '{target}'"
-                        ),
+                        format!("мета-агент завершился, но не создал файл '{target}'"),
                         Some(stmt.span),
                     ));
                 }
@@ -207,14 +205,13 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             max,
             on_limit,
             body,
-            span,
         } => {
             let max = match max {
                 Some(value) => *value,
                 None => {
                     return Err(Error::runtime(
                         "until без :max (валидатор должен был это отсечь)",
-                        Some(*span),
+                        Some(stmt.span),
                     ))
                 }
             };
@@ -229,7 +226,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             } else {
                 Err(Error::runtime(
                     format!("until: исчерпан лимит итераций ({max})"),
-                    Some(*span),
+                    Some(stmt.span),
                 ))
             }
         }
@@ -297,9 +294,7 @@ fn eval_expr(expr: &Expr, workspace: &Path) -> Result<Value> {
                 let approved = content
                     .as_deref()
                     .map(|text| {
-                        text.lines()
-                            .map(str::trim)
-                            .find(|line| !line.is_empty())
+                        text.lines().map(str::trim).find(|line| !line.is_empty())
                             == Some("STATUS: approved")
                     })
                     .unwrap_or(false);
@@ -346,7 +341,7 @@ fn resolve_in_workspace(workspace: &Path, rel: &str, span: Option<Span>) -> Resu
             span,
         ));
     }
-    if rel.split(|c| c == '/' || c == '\\').any(|part| part == "..") {
+    if has_parent_component(rel) {
         return Err(Error::runtime(
             format!("путь '{rel}' не должен содержать '..'"),
             span,
