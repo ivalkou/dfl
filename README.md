@@ -179,8 +179,10 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
   `--offline`, `--provider <name>`), например
   `(set :pi-flags ("--no-context-files" "--no-extensions" "--offline"))`.
   Остальные флаги, позиционные аргументы и adapter-owned флаги отклоняются;
-  хвост `:pi-command` проверяется тем же allowlist. `--no-extensions`/`-ne`
-  отключает и встроенный MCP/codemode, поэтому несовместим с `:mcp`.
+  хвост `:pi-command` проверяется тем же allowlist. `--provider <name>`
+  требует эффективной модели (`:model`/`:agent-vars` или `:meta-vars`).
+  `--no-extensions`/`-ne` отключает и встроенный MCP/codemode, поэтому
+  несовместим с `:mcp`.
 - `:adapter` выбирает встроенный адаптер (сейчас `"pi"`); CLI-флаг
   `--adapter` и `$DFL_ADAPTER` переопределяют его.
 - Команда вызова pi для адаптера `pi`: `--pi-command` → `$DFL_PI_CMD` →

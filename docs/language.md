@@ -78,6 +78,8 @@ model-ref   = symbol | string | "(" (symbol | string) string ")" ;
   Остальные флаги, позиционные аргументы и adapter-owned флаги (`--tools`,
   `--model`, `--skill`, `--no-mcp`, `--mode`, `--help`, `--list-models` и
   т.п.) запрещены; тот же allowlist проверяется для хвоста `:pi-command`.
+  `--provider <name>` требует эффективной модели (`:model`/`:agent-vars` у
+  агента или `:meta-vars` у мета-агента), иначе ошибка.
   Флаги агента идут после глобальной команды pi и до управляемых адаптером
   флагов. Для внешнего `:agent-command` не используются.
 - `:model` — ссылка на профиль модели из `init.dfl`, а не конкретное имя

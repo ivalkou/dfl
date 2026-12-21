@@ -1595,10 +1595,22 @@ fn dry_run_validates_pi_command() {
 #[test]
 fn dry_run_renders_effective_pi_argv() {
     let temp = TempDir::new("dry-run-argv");
+    fs::create_dir_all(temp.path.join("skill-a")).unwrap();
     let program = temp.path.join("task.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(agent a :mcp (\"docs\") :prompt \"do\")\n(run a)\n(generate \"out.dfl\" \"make\")\n",
+        r#"
+            (dfl 1)
+            (agent a
+              :system-prompt "SYS"
+              :instructions "INS"
+              :mcp ("docs")
+              :skills ("skill-a")
+              :pi-flags ("--no-approve")
+              :prompt "do")
+            (run a)
+            (generate "out.dfl" "make")
+        "#,
     )
     .unwrap();
     let config = temp.path.join("init.dfl");
@@ -1626,15 +1638,75 @@ fn dry_run_renders_effective_pi_argv() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let expected_agent = format!(
+        "pi argv: pi --offline --no-approve --mode json --no-session --system-prompt <elided> --append-system-prompt <elided> --tools read,bash,edit,write,codemode,tool_search,mcp__docs__* --no-skills --skill {} -- <prompt>",
+        temp.path.join("skill-a").display()
+    );
+    assert!(stdout.contains(&expected_agent), "stdout: {stdout}");
+    let agent_argv = stdout
+        .lines()
+        .find(|line| line.contains("--system-prompt <elided>"))
+        .expect("agent argv line");
+    assert!(!agent_argv.contains("SYS"), "argv: {agent_argv}");
+    assert!(!agent_argv.contains("INS"), "argv: {agent_argv}");
     assert!(
         stdout.contains(
-            "pi argv: pi --offline --mode json --no-session --tools read,bash,edit,write,codemode,tool_search,mcp__docs__* -- <prompt>"
+            "pi argv: pi --offline --mode json --no-session --tools read,write,edit,grep,find,ls --no-mcp --no-skills --no-context-files --no-extensions --no-prompt-templates --append-system-prompt <elided> --append-system-prompt <elided> -- <prompt>"
         ),
         "stdout: {stdout}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn provider_flag_requires_model_in_dry_run() {
+    let temp = TempDir::new("provider-model");
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"do\")\n(run a)\n").unwrap();
+    let config = temp.path.join("init.dfl");
+    fs::write(
+        &config,
+        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"pi --provider anthropic\")\n",
+    )
+    .unwrap();
+    let run = |config: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_dfl"))
+            .arg("run")
+            .arg(&program)
+            .arg("--config")
+            .arg(config)
+            .arg("--workspace")
+            .arg(&temp.path)
+            .arg("--dry-run")
+            .env_remove("DFL_ADAPTER")
+            .env_remove("DFL_PI_CMD")
+            .env_remove("PI_BIN")
+            .output()
+            .unwrap()
+    };
+    let output = run(&config);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--provider requires a model"),
+        "stderr: {stderr}"
+    );
+
+    fs::write(
+        &config,
+        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"pi --provider anthropic\" :agent-vars (model \"claude\"))\n",
+    )
+    .unwrap();
+    let output = run(&config);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains(
-            "pi argv: pi --offline --mode json --no-session --tools read,write,edit,grep,find,ls --no-mcp --no-skills --no-context-files --no-extensions --no-prompt-templates --append-system-prompt <elided> --append-system-prompt <elided>"
+            "pi argv: pi --provider anthropic --mode json --no-session --no-mcp --model claude -- <prompt>"
         ),
         "stdout: {stdout}"
     );

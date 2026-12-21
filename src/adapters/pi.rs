@@ -71,7 +71,7 @@ impl PiAdapter {
         step_log: &Path,
         stderr_log: &Path,
     ) -> Result<()> {
-        let mut args = meta_flags(&self.tokens, vars);
+        let mut args = meta_flags(&self.tokens, vars)?;
         args.extend([
             "--".to_string(),
             format!("Create the DFL file {target} in the current directory.\n\nTask:\n{prompt}\n"),
@@ -183,10 +183,25 @@ pub(crate) fn agent_flags(tokens: &[String], agent: &AgentSpec) -> Result<Vec<St
         args.push("--thinking".to_string());
         args.push(thinking.clone());
     }
+    ensure_provider_has_model(
+        &args,
+        agent.vars.model.is_some(),
+        &format!("agent '{}'", agent.name),
+    )?;
     Ok(args)
 }
 
-pub(crate) fn meta_flags(tokens: &[String], vars: &AgentVars) -> Vec<String> {
+fn ensure_provider_has_model(flags: &[String], has_model: bool, owner: &str) -> Result<()> {
+    if flags.iter().any(|flag| flag == "--provider") && !has_model {
+        return Err(Error::runtime(
+            format!("{owner}: --provider requires a model (set :model/:agent-vars or :meta-vars)"),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn meta_flags(tokens: &[String], vars: &AgentVars) -> Result<Vec<String>> {
     let mut args = Vec::new();
     args.extend_from_slice(&tokens[1..]);
     args.extend([
@@ -213,7 +228,8 @@ pub(crate) fn meta_flags(tokens: &[String], vars: &AgentVars) -> Vec<String> {
         args.push("--thinking".to_string());
         args.push(thinking.clone());
     }
-    args
+    ensure_provider_has_model(&args, vars.model.is_some(), "meta-agent")?;
+    Ok(args)
 }
 
 pub(crate) fn format_pi_argv(executable: &str, flags: &[String]) -> String {
@@ -382,10 +398,22 @@ pub fn parse_command_line(raw: &str) -> Result<Vec<String>> {
 fn summarize_pi_json(step_log: &Path, stderr_log: &Path) -> std::result::Result<(), String> {
     let content = fs::read_to_string(step_log)
         .map_err(|err| format!("failed to read JSONL log '{}': {err}", step_log.display()))?;
+    if content.is_empty() {
+        return Err("pi produced no JSONL events".to_string());
+    }
+    if !content.ends_with('\n') {
+        return Err("pi JSONL stream does not end with LF".to_string());
+    }
     let mut saw_event = false;
     let mut saw_terminal = false;
     let mut last_text = String::new();
     for (index, line) in content.lines().enumerate() {
+        if saw_terminal {
+            return Err(format!(
+                "JSONL record after agent_settled at line {}",
+                index + 1
+            ));
+        }
         let Some(value) = parse_json_line(line) else {
             return Err(format!("invalid JSONL record at line {}", index + 1));
         };

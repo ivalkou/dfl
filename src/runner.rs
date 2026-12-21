@@ -120,7 +120,7 @@ impl AgentRunner for DryRunRunner {
     ) -> Result<()> {
         println!("[dry-run] generate {target}");
         if let Some(tokens) = &self.pi_tokens {
-            let flags = meta_flags(tokens, vars);
+            let flags = meta_flags(tokens, vars)?;
             println!(
                 "  pi argv: {} -- <prompt>",
                 format_pi_argv(&tokens[0], &flags)
