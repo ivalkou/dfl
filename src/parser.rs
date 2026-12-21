@@ -165,6 +165,24 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
                 span,
             })
         }
+        "run-file" => {
+            if items.len() < 2 || items.len() > 3 {
+                return Err(Error::parse(
+                    "run-file: expected (run-file \"path.dfl\" [\"prompt\"])",
+                    Some(span),
+                ));
+            }
+            let target = as_string(&items[1], "run-file: path")?.to_string();
+            let prompt = if items.len() == 3 {
+                Some(as_string(&items[2], "run-file: prompt")?.to_string())
+            } else {
+                None
+            };
+            Ok(Stmt {
+                kind: StmtKind::RunFile { target, prompt },
+                span,
+            })
+        }
         "log" => {
             if items.len() != 2 {
                 return Err(Error::parse("log: expected (log \"message\")", Some(span)));
@@ -213,7 +231,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "until" => parse_until(items, span),
         other => Err(Error::parse(
             format!(
-                "unknown form '{other}'; expected run, generate, log, seq, parallel, if, or until"
+                "unknown form '{other}'; expected run, generate, run-file, log, seq, parallel, if, or until"
             ),
             Some(span),
         )),

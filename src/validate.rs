@@ -141,6 +141,34 @@ fn validate_artifact_path(path: &str, what: &str, span: Span) -> Result<()> {
     Ok(())
 }
 
+fn validate_dfl_target(target: &str, form: &str, span: Span) -> Result<()> {
+    if target.trim().is_empty() {
+        return Err(Error::validate(
+            format!("{form}: path must not be empty"),
+            Some(span),
+        ));
+    }
+    if !target.ends_with(".dfl") {
+        return Err(Error::validate(
+            format!("{form}: path '{target}' must end with .dfl"),
+            Some(span),
+        ));
+    }
+    if target.starts_with('/') || target.starts_with('\\') || target.starts_with('~') {
+        return Err(Error::validate(
+            format!("{form}: path '{target}' must be relative"),
+            Some(span),
+        ));
+    }
+    if has_parent_component(target) {
+        return Err(Error::validate(
+            format!("{form}: path '{target}' must not contain '..'"),
+            Some(span),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
     match &stmt.kind {
         StmtKind::Run { agent } => {
@@ -153,36 +181,17 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
             Ok(())
         }
         StmtKind::Generate { target, prompt } => {
-            if target.trim().is_empty() {
-                return Err(Error::validate(
-                    "generate: path must not be empty",
-                    Some(stmt.span),
-                ));
-            }
-            if !target.ends_with(".dfl") {
-                return Err(Error::validate(
-                    format!("generate: path '{target}' must end with .dfl"),
-                    Some(stmt.span),
-                ));
-            }
-            if target.starts_with('/') || target.starts_with('\\') {
-                return Err(Error::validate(
-                    format!("generate: path '{target}' must be relative"),
-                    Some(stmt.span),
-                ));
-            }
-            if has_parent_component(target) {
-                return Err(Error::validate(
-                    format!("generate: path '{target}' must not contain '..'"),
-                    Some(stmt.span),
-                ));
-            }
+            validate_dfl_target(target, "generate", stmt.span)?;
             if prompt.trim().is_empty() {
                 return Err(Error::validate(
                     "generate: prompt must not be empty",
                     Some(stmt.span),
                 ));
             }
+            Ok(())
+        }
+        StmtKind::RunFile { target, .. } => {
+            validate_dfl_target(target, "run-file", stmt.span)?;
             Ok(())
         }
         StmtKind::Log { message } => {

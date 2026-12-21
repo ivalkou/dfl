@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dfl::ast::AgentSpec;
-use dfl::interp::{run_program, AgentRunner, RunDirs};
+use dfl::interp::{run_program, run_program_with_prompt, AgentRunner, RunDirs};
 use dfl::runner::SubprocessRunner;
 use dfl::{parse_program, Result};
 
@@ -104,6 +104,10 @@ fn example_is_valid() {
     dfl::check_source(simple).expect("simple generate example must validate");
     let options = include_str!("../examples/file-options.dfl");
     dfl::check_source(options).expect("file options example must validate");
+    let external_prompt = include_str!("../examples/external-prompt.dfl");
+    dfl::check_source(external_prompt).expect("external prompt example must validate");
+    let run_file = include_str!("../examples/run-file.dfl");
+    dfl::check_source(run_file).expect("run-file example must validate");
     let init = include_str!("../examples/init.dfl");
     let actions = dfl::config::parse_config(init).expect("init example must parse");
     dfl::config::evaluate(&actions).expect("init example must evaluate");
@@ -341,6 +345,108 @@ fn artifact_paths_must_be_safe() {
           (log "x"))
     "#;
     assert!(dfl::check_source(bad_arity).is_err());
+}
+
+struct PromptRunner {
+    dirs: Option<RunDirs>,
+    prompts: Vec<String>,
+}
+
+impl AgentRunner for PromptRunner {
+    fn configure_run(&mut self, dirs: &RunDirs) {
+        self.dirs = Some(dirs.clone());
+    }
+
+    fn run(&mut self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+        let dirs = self.dirs.as_ref().expect("run dirs configured");
+        self.prompts.push(agent.prompt.clone());
+        match agent.name.as_str() {
+            "setup" => {
+                fs::write(dirs.artifacts_dir.join("in.md"), "input\n").expect("write input");
+            }
+            "worker" => {
+                fs::write(dirs.artifacts_dir.join("out.md"), "output\n").expect("write output");
+            }
+            other => panic!("unexpected agent: {other}"),
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn external_prompt_expands_in_agents_and_run_file() {
+    let temp = TempDir::new("run-file");
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+(dfl 1)
+(agent worker
+  :prompt "Child: {{prompt}}"
+  :reads ((artifact "in.md"))
+  :writes ((artifact "out.md")))
+(run worker)
+"#,
+    )
+    .unwrap();
+    let source = r#"
+(dfl 1)
+(agent setup
+  :prompt "setup"
+  :writes ((artifact "in.md")))
+(run setup)
+(run-file "child.dfl" "do {{prompt}}")
+"#;
+    let program = parse_program(source).unwrap();
+    let mut runner = PromptRunner {
+        dirs: None,
+        prompts: Vec::new(),
+    };
+    run_program_with_prompt(&program, &temp.path, &mut runner, Some("parent-task")).unwrap();
+    assert_eq!(runner.prompts, vec!["setup", "Child: do parent-task"]);
+    let dirs = runner.dirs.expect("configured");
+    assert!(dirs.artifacts_dir.join("out.md").exists());
+}
+
+#[test]
+fn missing_external_prompt_is_an_error() {
+    let temp = TempDir::new("missing-prompt");
+    let source = r#"
+        (dfl 1)
+        (agent a :prompt "Task: {{prompt}}")
+        (run a)
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("external prompt"));
+}
+
+#[test]
+fn run_file_rejects_bad_paths_and_cycles() {
+    let bad_escape = r#"
+        (dfl 1)
+        (run-file "../other.dfl" "x")
+    "#;
+    assert!(dfl::check_source(bad_escape).is_err());
+    let bad_ext = r#"
+        (dfl 1)
+        (run-file "other.txt" "x")
+    "#;
+    assert!(dfl::check_source(bad_ext).is_err());
+
+    let temp = TempDir::new("run-file-cycle");
+    fs::write(
+        temp.path.join("cycle.dfl"),
+        "(dfl 1)
+(run-file \"cycle.dfl\" \"x\")
+",
+    )
+    .unwrap();
+    let source = fs::read_to_string(temp.path.join("cycle.dfl")).unwrap();
+    let program = parse_program(&source).unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("recursive inclusion"));
 }
 
 const BUILD_PROGRAM: &str = r#"

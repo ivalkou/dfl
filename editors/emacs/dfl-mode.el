@@ -9,7 +9,7 @@
 (require 'lisp-mode)
 
 (defconst dfl-keywords
-  '("dfl" "agent" "run" "generate" "until" "seq" "parallel" "if"
+  '("dfl" "agent" "run" "run-file" "generate" "until" "seq" "parallel" "if"
     "log" "set"
     "approved?" "exists?" "contains?" "not" "and" "or" "string-append" "artifact"))
 

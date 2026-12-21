@@ -23,6 +23,10 @@ create or overwrite the DFL file at the path specified in the user's message.
   workspace paths for project files and final outputs. `artifacts/` is
   fresh for every run. `(artifact "name")` is also valid in predicates such
   as `(approved? (artifact "review.md"))`.
+- `(run-file "other.dfl" "prompt")` may run another relative `.dfl` file
+  with an optional external prompt; paths must not contain `..`. Prompts may
+  use `{{prompt}}` for the external prompt passed by CLI `--prompt` or
+  `run-file`.
 - Do not use `ask-human`: the form does not exist.
 - Do not use `define`, `lambda`, `eval`, or arbitrary functions.
 

@@ -68,6 +68,11 @@ pub enum StmtKind {
         target: String,
         prompt: String,
     },
+    /// Run another `.dfl` file with an optional external prompt.
+    RunFile {
+        target: String,
+        prompt: Option<String>,
+    },
     Log {
         message: String,
     },

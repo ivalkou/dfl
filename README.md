@@ -21,6 +21,7 @@ cargo test
 cargo run -- check examples/feature-with-review.dfl
 cargo run -- check examples/hello.dfl
 cargo run -- check examples/file-options.dfl
+cargo run -- check examples/run-file.dfl
 cargo run -- run examples/hello.dfl --dry-run
 cargo run -- run examples/build.dfl --dry-run
 ```
@@ -63,6 +64,31 @@ DFL_AGENT_CMD='my-agent "$DFL_AGENT_PROMPT"' \
 
 Это не песочница: `sh -c` даёт команде полные права. Изоляцию (контейнер,
 отдельный пользователь, лимиты) должен обеспечивать сам запускающий.
+
+## Внешний промпт и запуск другого файла
+
+Внешний промпт передаётся из CLI:
+
+```sh
+dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X"
+```
+
+Во всех агентских промптах, а также в промптах `generate` и `run-file`
+поддерживается плейсхолдер `{{prompt}}` — он заменяется на внешний промпт.
+Если `{{prompt}}` есть, а промпт не передан, это ошибка исполнения.
+
+Из DFL можно запустить другой `.dfl` файл с промптом:
+
+```scheme
+(run-file "examples/external-prompt.dfl" "{{prompt}}")
+```
+
+`run-file` принимает путь (относительно текущей рабочей директории программы,
+без `..`, только `.dfl`) и необязательный второй аргумент — промпт. Дочерний
+файл выполняется в том же запуске и разделяет `artifacts/`, `tmp/`, логи и
+`run_id`; рекурсивные включения запрещены. Примеры:
+[examples/external-prompt.dfl](examples/external-prompt.dfl) и
+[examples/run-file.dfl](examples/run-file.dfl).
 
 ## Конфигурация на самом DFL
 

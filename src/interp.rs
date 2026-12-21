@@ -22,8 +22,6 @@ pub struct RunDirs {
     pub artifacts_dir: PathBuf,
     /// `<run_dir>/tmp`
     pub tmp_dir: PathBuf,
-    /// Artifacts directory relative to the program workspace, for expressions.
-    pub artifacts_rel: PathBuf,
 }
 
 static RUN_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -68,20 +66,17 @@ pub fn run_program(
     workspace: &Path,
     runner: &mut dyn AgentRunner,
 ) -> Result<()> {
+    run_program_with_prompt(program, workspace, runner, None)
+}
+
+pub fn run_program_with_prompt(
+    program: &Program,
+    workspace: &Path,
+    runner: &mut dyn AgentRunner,
+    external_prompt: Option<&str>,
+) -> Result<()> {
     validate(program)?;
-    let program_workspace = match program.workspace.as_deref() {
-        Some(rel) => resolve_workspace(workspace, rel, Some(program.span), "program")?,
-        None => workspace.to_path_buf(),
-    };
-    if !program_workspace.is_dir() {
-        return Err(Error::runtime(
-            format!(
-                "working directory '{}' does not exist or is not a directory",
-                program_workspace.display()
-            ),
-            Some(program.span),
-        ));
-    }
+    let program_workspace = resolve_program_workspace(program, workspace)?;
     let run_id = runner
         .run_id()
         .map(str::to_owned)
@@ -102,14 +97,61 @@ pub fn run_program(
         run_dir,
         artifacts_dir,
         tmp_dir,
-        artifacts_rel: run_rel.join("artifacts"),
     };
     runner.configure_run(&run_dirs);
+    let mut stack = Vec::new();
+    exec_program(
+        program,
+        &program_workspace,
+        runner,
+        external_prompt,
+        &run_dirs,
+        0,
+        &mut stack,
+    )
+}
 
+fn resolve_program_workspace(program: &Program, base: &Path) -> Result<PathBuf> {
+    let program_workspace = match program.workspace.as_deref() {
+        Some(rel) => resolve_workspace(base, rel, Some(program.span), "program")?,
+        None => base.to_path_buf(),
+    };
+    if !program_workspace.is_dir() {
+        return Err(Error::runtime(
+            format!(
+                "working directory '{}' does not exist or is not a directory",
+                program_workspace.display()
+            ),
+            Some(program.span),
+        ));
+    }
+    Ok(program_workspace)
+}
+
+const MAX_RUN_FILE_DEPTH: usize = 16;
+
+fn exec_program(
+    program: &Program,
+    program_workspace: &Path,
+    runner: &mut dyn AgentRunner,
+    external_prompt: Option<&str>,
+    run_dirs: &RunDirs,
+    depth: usize,
+    stack: &mut Vec<PathBuf>,
+) -> Result<()> {
+    if depth > MAX_RUN_FILE_DEPTH {
+        return Err(Error::runtime(
+            format!("run-file: nesting depth limit exceeded ({MAX_RUN_FILE_DEPTH})"),
+            Some(program.span),
+        ));
+    }
     let mut ctx = ExecCtx {
         agents: &program.agents,
-        workspace: &program_workspace,
-        run_dirs: &run_dirs,
+        workspace: program_workspace,
+        run_dirs,
+        external_prompt,
+        depth,
+        stack,
         runner,
     };
     for stmt in &program.body {
@@ -122,7 +164,24 @@ struct ExecCtx<'a> {
     agents: &'a [AgentSpec],
     workspace: &'a Path,
     run_dirs: &'a RunDirs,
+    external_prompt: Option<&'a str>,
+    depth: usize,
+    stack: &'a mut Vec<PathBuf>,
     runner: &'a mut dyn AgentRunner,
+}
+
+fn expand_prompt(template: &str, external_prompt: Option<&str>, span: Span) -> Result<String> {
+    const PLACEHOLDER: &str = "{{prompt}}";
+    if !template.contains(PLACEHOLDER) {
+        return Ok(template.to_string());
+    }
+    let Some(value) = external_prompt else {
+        return Err(Error::runtime(
+            "prompt template uses {{prompt}}, but no external prompt was provided (use --prompt or run-file)",
+            Some(span),
+        ));
+    };
+    Ok(template.replace(PLACEHOLDER, value))
 }
 
 fn exec_body(body: &[Stmt], ctx: &mut ExecCtx<'_>) -> Result<()> {
@@ -135,7 +194,7 @@ fn exec_body(body: &[Stmt], ctx: &mut ExecCtx<'_>) -> Result<()> {
 fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
     match &stmt.kind {
         StmtKind::Run { agent } => {
-            let spec = ctx
+            let mut spec = ctx
                 .agents
                 .iter()
                 .find(|a| a.name == *agent)
@@ -146,6 +205,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                         Some(stmt.span),
                     )
                 })?;
+            spec.prompt = expand_prompt(&spec.prompt, ctx.external_prompt, stmt.span)?;
             let agent_workspace = match spec.workspace.as_deref() {
                 Some(rel) => resolve_workspace(
                     ctx.workspace,
@@ -199,6 +259,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
         }
         StmtKind::Generate { target, prompt } => {
             let full = resolve_in_workspace(ctx.workspace, target, Some(stmt.span))?;
+            let expanded_prompt = expand_prompt(prompt, ctx.external_prompt, stmt.span)?;
             let workspace = ctx.workspace;
             if !ctx.runner.is_dry_run() {
                 if let Some(parent) = full.parent() {
@@ -210,7 +271,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     })?;
                 }
             }
-            ctx.runner.run_meta(target, prompt, workspace)?;
+            ctx.runner.run_meta(target, &expanded_prompt, workspace)?;
             if !ctx.runner.is_dry_run() {
                 if !full.exists() {
                     return Err(Error::runtime(
@@ -237,6 +298,56 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             }
             Ok(())
         }
+        StmtKind::RunFile { target, prompt } => {
+            let full = resolve_in_workspace(ctx.workspace, target, Some(stmt.span))?;
+            let source = fs::read_to_string(&full).map_err(|err| {
+                Error::runtime(
+                    format!("run-file: failed to read '{target}': {err}"),
+                    Some(stmt.span),
+                )
+            })?;
+            let child = parse_program(&source).map_err(|mut err| {
+                err.message = format!("run-file '{target}' failed to parse: {}", err.message);
+                err
+            })?;
+            validate(&child).map_err(|mut err| {
+                err.message = format!("run-file '{target}' failed validation: {}", err.message);
+                err
+            })?;
+            let child_workspace =
+                resolve_program_workspace(&child, ctx.workspace).map_err(|mut err| {
+                    err.message = format!("run-file '{target}': {}", err.message);
+                    err
+                })?;
+            let child_prompt = match prompt {
+                Some(template) => Some(expand_prompt(template, ctx.external_prompt, stmt.span)?),
+                None => None,
+            };
+            let canonical = fs::canonicalize(&full).map_err(|err| {
+                Error::runtime(
+                    format!("run-file: failed to resolve '{target}': {err}"),
+                    Some(stmt.span),
+                )
+            })?;
+            if ctx.stack.contains(&canonical) {
+                return Err(Error::runtime(
+                    format!("run-file: recursive inclusion of '{target}'"),
+                    Some(stmt.span),
+                ));
+            }
+            ctx.stack.push(canonical);
+            let result = exec_program(
+                &child,
+                &child_workspace,
+                &mut *ctx.runner,
+                child_prompt.as_deref(),
+                ctx.run_dirs,
+                ctx.depth + 1,
+                &mut *ctx.stack,
+            );
+            ctx.stack.pop();
+            result
+        }
         StmtKind::Log { message } => {
             println!("[dfl] {message}");
             Ok(())
@@ -250,7 +361,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             then_branch,
             else_branch,
         } => {
-            if eval_bool(cond, ctx.workspace, &ctx.run_dirs.artifacts_rel)? {
+            if eval_bool(cond, ctx.workspace, &ctx.run_dirs.artifacts_dir)? {
                 exec_stmt(then_branch, ctx)
             } else if let Some(otherwise) = else_branch {
                 exec_stmt(otherwise, ctx)
@@ -275,7 +386,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             };
             for _ in 1..=max {
                 exec_body(body, ctx)?;
-                if eval_bool(cond, ctx.workspace, &ctx.run_dirs.artifacts_rel)? {
+                if eval_bool(cond, ctx.workspace, &ctx.run_dirs.artifacts_dir)? {
                     return Ok(());
                 }
             }
@@ -297,8 +408,8 @@ enum Value {
     Str(String),
 }
 
-fn eval_bool(expr: &Expr, workspace: &Path, artifacts_rel: &Path) -> Result<bool> {
-    match eval_expr(expr, workspace, artifacts_rel)? {
+fn eval_bool(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<bool> {
+    match eval_expr(expr, workspace, artifacts_dir)? {
         Value::Bool(b) => Ok(b),
         Value::Str(_) => Err(Error::runtime(
             "expected boolean expression, got string",
@@ -307,8 +418,8 @@ fn eval_bool(expr: &Expr, workspace: &Path, artifacts_rel: &Path) -> Result<bool
     }
 }
 
-fn eval_str(expr: &Expr, workspace: &Path, artifacts_rel: &Path) -> Result<String> {
-    match eval_expr(expr, workspace, artifacts_rel)? {
+fn eval_str(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<String> {
+    match eval_expr(expr, workspace, artifacts_dir)? {
         Value::Str(s) => Ok(s),
         Value::Bool(_) => Err(Error::runtime(
             "expected string, got boolean expression",
@@ -317,18 +428,18 @@ fn eval_str(expr: &Expr, workspace: &Path, artifacts_rel: &Path) -> Result<Strin
     }
 }
 
-fn eval_expr(expr: &Expr, workspace: &Path, artifacts_rel: &Path) -> Result<Value> {
+fn eval_expr(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<Value> {
     match &expr.kind {
         ExprKind::Bool(b) => Ok(Value::Bool(*b)),
         ExprKind::Str(s) => Ok(Value::Str(s.clone())),
         ExprKind::Artifact(path) => Ok(Value::Str(
-            artifacts_rel.join(path).to_string_lossy().into_owned(),
+            artifacts_dir.join(path).to_string_lossy().into_owned(),
         )),
         ExprKind::Call { name, args } => match name.as_str() {
-            "not" => Ok(Value::Bool(!eval_bool(&args[0], workspace, artifacts_rel)?)),
+            "not" => Ok(Value::Bool(!eval_bool(&args[0], workspace, artifacts_dir)?)),
             "and" => {
                 for arg in args {
-                    if !eval_bool(arg, workspace, artifacts_rel)? {
+                    if !eval_bool(arg, workspace, artifacts_dir)? {
                         return Ok(Value::Bool(false));
                     }
                 }
@@ -336,7 +447,7 @@ fn eval_expr(expr: &Expr, workspace: &Path, artifacts_rel: &Path) -> Result<Valu
             }
             "or" => {
                 for arg in args {
-                    if eval_bool(arg, workspace, artifacts_rel)? {
+                    if eval_bool(arg, workspace, artifacts_dir)? {
                         return Ok(Value::Bool(true));
                     }
                 }
@@ -345,13 +456,13 @@ fn eval_expr(expr: &Expr, workspace: &Path, artifacts_rel: &Path) -> Result<Valu
             "string-append" => {
                 let mut out = String::new();
                 for arg in args {
-                    out.push_str(&eval_str(arg, workspace, artifacts_rel)?);
+                    out.push_str(&eval_str(arg, workspace, artifacts_dir)?);
                 }
                 Ok(Value::Str(out))
             }
             "approved?" => {
-                let path = eval_str(&args[0], workspace, artifacts_rel)?;
-                let content = read_artifact(workspace, &path, expr.span)?;
+                let path = eval_str(&args[0], workspace, artifacts_dir)?;
+                let content = read_artifact(workspace, artifacts_dir, &path, expr.span)?;
                 let approved = content
                     .as_deref()
                     .map(|text| {
@@ -362,14 +473,14 @@ fn eval_expr(expr: &Expr, workspace: &Path, artifacts_rel: &Path) -> Result<Valu
                 Ok(Value::Bool(approved))
             }
             "exists?" => {
-                let path = eval_str(&args[0], workspace, artifacts_rel)?;
-                let full = resolve_in_workspace(workspace, &path, Some(expr.span))?;
+                let path = eval_str(&args[0], workspace, artifacts_dir)?;
+                let full = resolve_predicate_path(workspace, artifacts_dir, &path, expr.span)?;
                 Ok(Value::Bool(full.exists()))
             }
             "contains?" => {
-                let path = eval_str(&args[0], workspace, artifacts_rel)?;
-                let needle = eval_str(&args[1], workspace, artifacts_rel)?;
-                let content = read_artifact(workspace, &path, expr.span)?;
+                let path = eval_str(&args[0], workspace, artifacts_dir)?;
+                let needle = eval_str(&args[1], workspace, artifacts_dir)?;
+                let content = read_artifact(workspace, artifacts_dir, &path, expr.span)?;
                 Ok(Value::Bool(
                     content.map(|text| text.contains(&needle)).unwrap_or(false),
                 ))
@@ -382,8 +493,13 @@ fn eval_expr(expr: &Expr, workspace: &Path, artifacts_rel: &Path) -> Result<Valu
     }
 }
 
-fn read_artifact(workspace: &Path, path: &str, span: Span) -> Result<Option<String>> {
-    let full = resolve_in_workspace(workspace, path, Some(span))?;
+fn read_artifact(
+    workspace: &Path,
+    artifacts_dir: &Path,
+    path: &str,
+    span: Span,
+) -> Result<Option<String>> {
+    let full = resolve_predicate_path(workspace, artifacts_dir, path, span)?;
     match fs::read_to_string(&full) {
         Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
@@ -408,6 +524,31 @@ fn resolve_workspace(base: &Path, rel: &str, span: Option<Span>, what: &str) -> 
         ));
     }
     Ok(base.join(path))
+}
+
+fn resolve_predicate_path(
+    workspace: &Path,
+    artifacts_dir: &Path,
+    rel: &str,
+    span: Span,
+) -> Result<PathBuf> {
+    if has_parent_component(rel) {
+        return Err(Error::runtime(
+            format!("path '{rel}' must not contain '..'"),
+            Some(span),
+        ));
+    }
+    let path = Path::new(rel);
+    if path.is_absolute() {
+        if path.starts_with(artifacts_dir) {
+            return Ok(path.to_path_buf());
+        }
+        return Err(Error::runtime(
+            format!("path '{rel}' must be relative"),
+            Some(span),
+        ));
+    }
+    resolve_in_workspace(workspace, rel, Some(span))
 }
 
 pub(crate) fn resolve_agent_path(

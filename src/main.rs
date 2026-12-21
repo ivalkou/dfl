@@ -35,6 +35,7 @@ fn run_cli() -> Result<()> {
     let mut agent_command_arg: Option<String> = None;
     let mut meta_agent_command_arg: Option<String> = None;
     let mut log_dir_arg: Option<PathBuf> = None;
+    let mut prompt_arg: Option<String> = None;
     let mut dry_run_arg = false;
 
     let mut i = 1;
@@ -59,6 +60,10 @@ fn run_cli() -> Result<()> {
             "--log-dir" => {
                 i += 1;
                 log_dir_arg = Some(config::expand_tilde(&take_arg(&args, i, "--log-dir")?));
+            }
+            "--prompt" => {
+                i += 1;
+                prompt_arg = Some(take_arg(&args, i, "--prompt")?);
             }
             "--dry-run" => dry_run_arg = true,
             "-h" | "--help" => {
@@ -150,7 +155,12 @@ fn run_cli() -> Result<()> {
             }
             if effective_dry_run {
                 let mut runner = DryRunRunner;
-                interp::run_program(&program, &effective_workspace, &mut runner)
+                interp::run_program_with_prompt(
+                    &program,
+                    &effective_workspace,
+                    &mut runner,
+                    prompt_arg.as_deref(),
+                )
             } else {
                 let effective_log_dir = if let Some(path) = cli_or_env_log_dir {
                     Some(if path.is_absolute() {
@@ -174,7 +184,12 @@ fn run_cli() -> Result<()> {
                     effective_meta_agent_command,
                     effective_log_dir,
                 );
-                interp::run_program(&program, &effective_workspace, &mut runner)
+                interp::run_program_with_prompt(
+                    &program,
+                    &effective_workspace,
+                    &mut runner,
+                    prompt_arg.as_deref(),
+                )
             }
         }
         _ => unreachable!(),
@@ -205,20 +220,24 @@ DFL — Dark Factory Language
 
 Usage:
   dfl check <file.dfl> [--config <path>]
-  dfl run <file.dfl> [--workspace <dir>]
+  dfl run <file.dfl> [--workspace <dir>] [--prompt <text>]
                      [--config <path>] [--agent-command <cmd>]
                      [--meta-agent-command <cmd>] [--log-dir <dir>]
                      [--dry-run]
 
 Commands:
   check  parse and validate a DFL file
-  run    execute a DFL file
+  run    execute a DFL file; --prompt expands {{prompt}} in prompts
 
 Working directory:
   defaults to the cwd where dfl was launched;
   --workspace <dir> or (set :workspace ...) in the config overrides it globally;
   (dfl 1 :workspace \"sub\") overrides it for the file;
   agent :workspace \"sub\" overrides it for that agent.
+
+Prompt:
+  --prompt <text> sets the external prompt; {{prompt}} in agent :prompt,
+  generate prompt, and run-file prompt is replaced with it.
 
 Config:
   --config <path> or $DFL_CONFIG, otherwise
