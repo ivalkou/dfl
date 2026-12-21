@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use dfl::config::{self, Config};
 use dfl::error::{Error, Result};
-use dfl::interp::{self, Human};
-use dfl::runner::{DryRunRunner, StdinHuman, SubprocessRunner};
+use dfl::interp;
+use dfl::runner::{DryRunRunner, SubprocessRunner};
 
 fn main() {
     if let Err(err) = run_cli() {
@@ -143,26 +143,22 @@ fn run_cli() -> Result<()> {
             }
             if effective_dry_run {
                 let mut runner = DryRunRunner;
-                let mut human = DryRunHuman;
                 interp::run_process(
                     &program,
                     effective_process.as_deref(),
                     &effective_workspace,
                     &mut runner,
-                    &mut human,
                 )
             } else {
                 let mut runner = SubprocessRunner {
                     command: effective_agent_command,
                     meta_command: effective_meta_agent_command,
                 };
-                let mut human = StdinHuman;
                 interp::run_process(
                     &program,
                     effective_process.as_deref(),
                     &effective_workspace,
                     &mut runner,
-                    &mut human,
                 )
             }
         }
@@ -185,15 +181,6 @@ fn take_arg(args: &[String], index: usize, flag: &str) -> Result<String> {
     args.get(index)
         .cloned()
         .ok_or_else(|| Error::parse(format!("флаг {flag} требует значение"), None))
-}
-
-struct DryRunHuman;
-
-impl Human for DryRunHuman {
-    fn ask(&mut self, question: &str) -> Result<bool> {
-        println!("[dry-run] ask-human: {question}");
-        Ok(false)
-    }
 }
 
 fn print_usage() {

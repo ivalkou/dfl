@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dfl::ast::AgentSpec;
-use dfl::interp::{run_process, AgentRunner, Human};
+use dfl::interp::{run_process, AgentRunner};
 use dfl::{parse_program, Result};
 
 struct TempDir {
@@ -68,14 +68,6 @@ impl AgentRunner for MockRunner {
     }
 }
 
-struct MockHuman;
-
-impl Human for MockHuman {
-    fn ask(&mut self, _question: &str) -> Result<bool> {
-        Ok(true)
-    }
-}
-
 const LOOP_PROCESS: &str = r#"
 (dfl 1)
 
@@ -106,9 +98,14 @@ fn example_is_valid() {
     assert_eq!(program.processes.len(), 1);
     let build = include_str!("../examples/build.dfl");
     dfl::check_source(build).expect("build example must validate");
+    let hello = include_str!("../examples/hello.dfl");
+    dfl::check_source(hello).expect("hello example must validate");
     let init = include_str!("../examples/init.dfl");
     let actions = dfl::config::parse_config(init).expect("init example must parse");
     dfl::config::evaluate(&actions).expect("init example must evaluate");
+    let init_pi = include_str!("../examples/init.pi.dfl");
+    let actions = dfl::config::parse_config(init_pi).expect("init.pi example must parse");
+    dfl::config::evaluate(&actions).expect("init.pi example must evaluate");
 }
 
 #[test]
@@ -116,8 +113,7 @@ fn until_stops_when_approved() {
     let temp = TempDir::new("approved");
     let program = parse_program(LOOP_PROCESS).unwrap();
     let mut runner = MockRunner::new(Some(2));
-    let mut human = MockHuman;
-    run_process(&program, None, &temp.path, &mut runner, &mut human).unwrap();
+    run_process(&program, None, &temp.path, &mut runner).unwrap();
     assert_eq!(runner.reviewer_calls, 2);
 }
 
@@ -127,8 +123,7 @@ fn until_fails_when_limit_exhausted() {
     let source = LOOP_PROCESS.replace(":max 5", ":max 2");
     let program = parse_program(&source).unwrap();
     let mut runner = MockRunner::new(None);
-    let mut human = MockHuman;
-    let err = run_process(&program, None, &temp.path, &mut runner, &mut human).unwrap_err();
+    let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("лимит"));
     assert_eq!(runner.reviewer_calls, 2);
 }
@@ -136,11 +131,10 @@ fn until_fails_when_limit_exhausted() {
 #[test]
 fn on_limit_runs_instead_of_error() {
     let temp = TempDir::new("on-limit");
-    let source = LOOP_PROCESS.replace(":max 5", ":max 2\n    :on-limit (ask-human \"continue?\")");
+    let source = LOOP_PROCESS.replace(":max 5", ":max 2\n    :on-limit (log \"continue?\")");
     let program = parse_program(&source).unwrap();
     let mut runner = MockRunner::new(None);
-    let mut human = MockHuman;
-    run_process(&program, None, &temp.path, &mut runner, &mut human).unwrap();
+    run_process(&program, None, &temp.path, &mut runner).unwrap();
     assert_eq!(runner.reviewer_calls, 2);
 }
 
@@ -163,8 +157,7 @@ fn missing_declared_output_is_an_error() {
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = EmptyRunner;
-    let mut human = MockHuman;
-    let err = run_process(&program, None, &temp.path, &mut runner, &mut human).unwrap_err();
+    let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("out.md"));
 }
 
@@ -210,8 +203,7 @@ fn generate_writes_and_validates_dfl() {
     let mut runner = MetaRunner {
         content: Some(GENERATED_VALID),
     };
-    let mut human = MockHuman;
-    run_process(&program, None, &temp.path, &mut runner, &mut human).unwrap();
+    run_process(&program, None, &temp.path, &mut runner).unwrap();
     assert!(temp.path.join("run.dfl").exists());
 }
 
@@ -222,8 +214,7 @@ fn generate_rejects_invalid_dfl() {
     let mut runner = MetaRunner {
         content: Some("(dfl 1)\n(process \"x\" (run missing))\n"),
     };
-    let mut human = MockHuman;
-    let err = run_process(&program, None, &temp.path, &mut runner, &mut human).unwrap_err();
+    let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("валидацию"));
 }
 
@@ -232,9 +223,19 @@ fn generate_requires_output_file() {
     let temp = TempDir::new("generate-missing");
     let program = parse_program(BUILD_PROCESS).unwrap();
     let mut runner = MetaRunner { content: None };
-    let mut human = MockHuman;
-    let err = run_process(&program, None, &temp.path, &mut runner, &mut human).unwrap_err();
+    let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("не создал"));
+}
+
+#[test]
+fn ask_human_is_rejected() {
+    let source = r#"
+        (dfl 1)
+        (process "p"
+          (ask-human "continue?"))
+    "#;
+    let err = parse_program(source).unwrap_err();
+    assert!(err.message.contains("неизвестная форма"));
 }
 
 #[test]

@@ -1,12 +1,11 @@
-//! Реализации раннера агентов и диалога с человеком для CLI.
+//! Реализации раннера агентов для CLI.
 
-use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
 
 use crate::ast::AgentSpec;
 use crate::error::{Error, Result};
-use crate::interp::{AgentRunner, Human};
+use crate::interp::AgentRunner;
 
 pub struct DryRunRunner;
 
@@ -114,25 +113,5 @@ impl AgentRunner for SubprocessRunner {
             ("DFL_WORKSPACE", workspace_text.as_str()),
         ];
         Self::spawn_shell(command, workspace, &envs, "мета-агент")
-    }
-}
-
-pub struct StdinHuman;
-
-impl Human for StdinHuman {
-    fn ask(&mut self, question: &str) -> Result<bool> {
-        print!("{question} [y/N] ");
-        io::stdout()
-            .flush()
-            .map_err(|err| Error::runtime(format!("не удалось вывести вопрос: {err}"), None))?;
-        let mut line = String::new();
-        let read = io::stdin()
-            .read_line(&mut line)
-            .map_err(|err| Error::runtime(format!("не удалось прочитать ответ: {err}"), None))?;
-        if read == 0 {
-            return Ok(false);
-        }
-        let answer = line.trim().to_lowercase();
-        Ok(matches!(answer.as_str(), "y" | "yes" | "д" | "да"))
     }
 }

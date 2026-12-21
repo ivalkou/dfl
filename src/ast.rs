@@ -41,9 +41,6 @@ pub enum StmtKind {
         target: String,
         prompt: String,
     },
-    AskHuman {
-        question: String,
-    },
     Log {
         message: String,
     },

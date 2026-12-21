@@ -19,6 +19,7 @@ DFL — это небольшой S-выражение DSL для описани
 ```sh
 cargo test
 cargo run -- check examples/feature-with-review.dfl
+cargo run -- check examples/hello.dfl
 cargo run -- run examples/feature-with-review.dfl --dry-run
 cargo run -- run examples/build.dfl --dry-run
 ```
@@ -94,6 +95,35 @@ DFL_AGENT_CMD='my-agent "$DFL_AGENT_PROMPT"' \
 проверяет, что файл создан, и прогоняет его через парсер и валидатор;
 невалидный сгенерированный DFL — ошибка. Пример: [examples/build.dfl](examples/build.dfl).
 
+## Работа через pi
+
+В репозитории есть готовые адаптеры:
+
+- `scripts/pi-agent.sh` — запускает `pi --print --no-session` для обычного агента,
+  добавляя в промпт имена входных/выходных файлов и передавая `:tools` в `--tools`;
+- `scripts/pi-meta-agent.sh` — запускает pi как мета-агента с инструкцией
+  `docs/meta-agent-system.md` и спецификацией `docs/language.md`.
+
+Пример конфига — [examples/init.pi.dfl](examples/init.pi.dfl):
+
+```sh
+mkdir -p ~/.config/dfl
+cp examples/init.pi.dfl ~/.config/dfl/init.dfl
+```
+
+Проверка на самом простом процессе:
+
+```sh
+mkdir -p /tmp/dfl-hello
+cd /home/niambo/code/dfl
+cargo run -- run examples/hello.dfl --workspace /tmp/dfl-hello
+cat /tmp/dfl-hello/hello.txt
+```
+
+Если `DFL_AGENT_CMD`/`DFL_META_AGENT_CMD` не заданы, используются команды из
+`~/.config/dfl/init.dfl`. В адаптерах можно переопределить бинарник pi
+переменной `PI_BIN` (удобно для тестов).
+
 ## Структура репозитория
 
 ```
@@ -103,10 +133,10 @@ src/ast.rs       типы Program / Process / AgentSpec / Stmt / Expr
 src/validate.rs  статическая проверка (агенты, лимиты, типы условий, пути)
 src/interp.rs    интерпретатор AST и вычисление предикатов
 src/config.rs    парсер и исполнитель init.dfl
-src/runner.rs    реализации AgentRunner: dry-run, агенты и мета-агент
-внешним процессом
-examples/        примеры процессов и конфига
-docs/            черновик дизайна и спецификация языка
+src/runner.rs    реализации AgentRunner: dry-run и внешний процесс
+scripts/         адаптеры для pi (обычный и мета-агент)
+examples/        примеры процессов и конфигов
+docs/            черновик дизайна, спецификация, промпт мета-агента
 editors/         минимальная поддержка .dfl в Emacs и Neovim
 tests/           интеграционные тесты
 ```
@@ -115,7 +145,8 @@ tests/           интеграционные тесты
 
 - [ ] параллельное исполнение `parallel` (сейчас ветки выполняются последовательно);
 - [ ] чекпоинты и возобновление с шага (`.dfl/state.json`);
-- [ ] бюджеты на токены/время и подтверждение человеком перед запуском;
+- [ ] бюджеты на токены/время и подтверждение человеком перед запуском
+  (формы `ask-human` сейчас нет);
 - [ ] строгая проверка потока артефактов (кто пишет и кто читает файл);
 - [ ] автоповтор генерации с передачей ошибки валидатора мета-агенту;
 - [ ] условные формы и `include` в init.dfl, библиотека шаблонов процессов;

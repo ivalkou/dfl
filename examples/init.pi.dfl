@@ -1,0 +1,10 @@
+(dfl 1)
+
+;; Пример конфига DFL для работы через pi.
+;; Скопируй в ~/.config/dfl/init.dfl (поправь путь к репозиторию при необходимости).
+
+(set :workspace "."
+     :agent-command "$HOME/code/dfl/scripts/pi-agent.sh"
+     :meta-agent-command "$HOME/code/dfl/scripts/pi-meta-agent.sh")
+
+(log "DFL + pi config loaded")

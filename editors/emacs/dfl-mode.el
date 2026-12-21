@@ -10,7 +10,7 @@
 
 (defconst dfl-keywords
   '("dfl" "process" "agent" "run" "until" "seq" "parallel" "if"
-    "ask-human" "log" "set"
+    "log" "set"
     "approved?" "exists?" "contains?" "not" "and" "or" "string-append"))
 
 (defconst dfl-keyword-args

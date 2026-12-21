@@ -26,11 +26,10 @@ name     = string | symbol ;
 ## Формы-действия (statements)
 
 ```ebnf
-stmt = run | generate | ask-human | log | seq | parallel | if | until ;
+stmt = run | generate | log | seq | parallel | if | until ;
 
 run        = "(" "run" symbol ")" ;
 generate   = "(" "generate" string string ")" ;
-ask-human  = "(" "ask-human" string ")" ;
 log        = "(" "log" string ")" ;
 seq        = "(" "seq" stmt* ")" ;
 parallel   = "(" "parallel" stmt* ")" ;
@@ -53,8 +52,10 @@ until-opt  = ":max" integer | ":on-limit" stmt ;
   цикл завершается; иначе повторяет тело. `:max` обязателен и должен быть
   положительным. При исчерпании лимита выполняется `:on-limit` (если задан),
   после чего процесс продолжается; без `:on-limit` это ошибка исполнения.
-- `ask-human` задаёт вопрос человеку и ждёт ответа.
 - `log` печатает сообщение.
+
+В текущей версии нет формы `ask-human`: процесс не останавливается на
+подтверждении человека, а лимиты `:max` ограничивают циклы.
 
 ## Выражения и предикаты
 
@@ -100,7 +101,7 @@ expr = string | "#t" | "#f" | "(" symbol expr* ")" ;
   (run planner)
   (until (approved? "review.md")
     :max 5
-    :on-limit (ask-human "Ревью не проходит после 5 итераций. Продолжить?")
+    :on-limit (log "Ревью не прошло за 5 итераций")
     (run coder)
     (run reviewer)))
 ```
@@ -157,5 +158,6 @@ expr = string | "#t" | "#f" | "(" symbol expr* ")" ;
 
 Нет `define`, `lambda`, `eval`, произвольных функций, прямого доступа к ФС,
 сети и процессам. Процесс не может повысить свои лимиты или изменить
-собственную семантику. Это позволяет исполнять сгенерированные моделью
+собственную семантику. Формы `ask-human` пока нет: процесс исполняется
+неинтерактивно. Это позволяет исполнять сгенерированные моделью
 процессы без полноценного Scheme-рантайма.

@@ -182,15 +182,6 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
             }
             Ok(())
         }
-        StmtKind::AskHuman { question } => {
-            if question.trim().is_empty() {
-                return Err(Error::validate(
-                    "ask-human: вопрос не может быть пустым",
-                    Some(stmt.span),
-                ));
-            }
-            Ok(())
-        }
         StmtKind::Log { message } => {
             if message.trim().is_empty() {
                 return Err(Error::validate(

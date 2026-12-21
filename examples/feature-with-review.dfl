@@ -19,6 +19,6 @@
   (run planner)
   (until (approved? "review.md")
     :max 5
-    :on-limit (ask-human "Ревью не проходит после 5 итераций. Продолжить?")
+    :on-limit (log "Ревью не прошло за 5 итераций")
     (run coder)
     (run reviewer)))

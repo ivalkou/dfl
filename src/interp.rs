@@ -28,11 +28,6 @@ pub trait AgentRunner {
     }
 }
 
-pub trait Human {
-    /// Задаёт вопрос человеку. Возвращает `true` для согласия.
-    fn ask(&mut self, question: &str) -> Result<bool>;
-}
-
 pub fn select_process<'a>(program: &'a Program, name: Option<&str>) -> Result<&'a Process> {
     match name {
         Some(name) => program
@@ -64,7 +59,6 @@ pub fn run_process(
     process_name: Option<&str>,
     workspace: &Path,
     runner: &mut dyn AgentRunner,
-    human: &mut dyn Human,
 ) -> Result<()> {
     validate(program)?;
     let process = select_process(program, process_name)?;
@@ -73,7 +67,6 @@ pub fn run_process(
         agents: &process.agents,
         workspace,
         runner,
-        human,
     };
     for stmt in &process.body {
         exec_stmt(stmt, &mut ctx)?;
@@ -86,7 +79,6 @@ struct ExecCtx<'a> {
     agents: &'a [AgentSpec],
     workspace: &'a Path,
     runner: &'a mut dyn AgentRunner,
-    human: &'a mut dyn Human,
 }
 
 fn exec_body(body: &[Stmt], ctx: &mut ExecCtx<'_>) -> Result<()> {
@@ -128,10 +120,6 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     }
                 }
             }
-            Ok(())
-        }
-        StmtKind::AskHuman { question } => {
-            let _answer = ctx.human.ask(question)?;
             Ok(())
         }
         StmtKind::Generate { target, prompt } => {
@@ -356,15 +344,6 @@ pub struct NoopRunner;
 impl AgentRunner for NoopRunner {
     fn run(&mut self, _process: &str, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
         Ok(())
-    }
-}
-
-/// Удобный для тестов раннер-заглушка для ответов человека.
-pub struct NoopHuman;
-
-impl Human for NoopHuman {
-    fn ask(&mut self, _question: &str) -> Result<bool> {
-        Ok(false)
     }
 }
 

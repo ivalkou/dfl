@@ -174,19 +174,6 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
                 span,
             })
         }
-        "ask-human" => {
-            if items.len() != 2 {
-                return Err(Error::parse(
-                    "ask-human: ожидается (ask-human \"вопрос\")",
-                    Some(span),
-                ));
-            }
-            let question = as_string(&items[1], "ask-human: вопрос")?.to_string();
-            Ok(Stmt {
-                kind: StmtKind::AskHuman { question },
-                span,
-            })
-        }
         "log" => {
             if items.len() != 2 {
                 return Err(Error::parse(
@@ -238,7 +225,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "until" => parse_until(items, span),
         other => Err(Error::parse(
             format!(
-                "неизвестная форма '{other}'; ожидалась run, generate, ask-human, log, seq, parallel, if или until"
+                "неизвестная форма '{other}'; ожидалась run, generate, log, seq, parallel, if или until"
             ),
             Some(span),
         )),

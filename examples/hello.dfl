@@ -1,0 +1,13 @@
+(dfl 1)
+
+;; Самый простой процесс для проверки связки DFL + pi:
+;;   mkdir -p /tmp/dfl-hello && cd /tmp/dfl-hello
+;;   dfl run /home/niambo/code/dfl/examples/hello.dfl
+;; или без реального агента:
+;;   dfl run examples/hello.dfl --dry-run
+
+(process "hello"
+  (agent writer
+    :prompt "Создай в текущей директории файл hello.txt с текстом: Привет из DFL!"
+    :writes ("hello.txt"))
+  (run writer))
