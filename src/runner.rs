@@ -6,12 +6,21 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::adapters::pi::PiAdapter;
+use crate::adapters::pi::{agent_flags, format_pi_argv, meta_flags, PiAdapter};
 use crate::ast::{AgentPath, AgentSpec, AgentVars};
 use crate::error::{Error, Result};
 use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, RunDirs};
 
-pub struct DryRunRunner;
+#[derive(Default)]
+pub struct DryRunRunner {
+    pub pi_tokens: Option<Vec<String>>,
+}
+
+impl DryRunRunner {
+    pub fn new(pi_tokens: Option<Vec<String>>) -> Self {
+        Self { pi_tokens }
+    }
+}
 
 impl AgentRunner for DryRunRunner {
     fn is_dry_run(&self) -> bool {
@@ -24,6 +33,13 @@ impl AgentRunner for DryRunRunner {
             agent.name,
             workspace.display()
         );
+        if let Some(tokens) = &self.pi_tokens {
+            let flags = agent_flags(tokens, agent)?;
+            println!(
+                "  pi argv: {} -- <prompt>",
+                format_pi_argv(&tokens[0], &flags)
+            );
+        }
         if !agent.reads.is_empty() {
             println!(
                 "  reads:  {}",
@@ -103,7 +119,13 @@ impl AgentRunner for DryRunRunner {
         vars: &AgentVars,
     ) -> Result<()> {
         println!("[dry-run] generate {target}");
-        println!("  pi flags: --no-mcp --no-skills --no-context-files --no-extensions --no-prompt-templates");
+        if let Some(tokens) = &self.pi_tokens {
+            let flags = meta_flags(tokens, vars);
+            println!(
+                "  pi argv: {} -- <prompt>",
+                format_pi_argv(&tokens[0], &flags)
+            );
+        }
         if let Some(model) = &vars.model {
             println!("  model: {model}");
         }

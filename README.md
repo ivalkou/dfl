@@ -57,7 +57,7 @@ cargo run -- run examples/build.dfl --dry-run
 
 Эти переменные передаются внешней команде через `:agent-command` (а также процессу `pi` при встроенном адаптере).
 
-Перед запуском агента интерпретатор проверяет, что все объявленные `:reads` существуют; после завершения — что все объявленные `:writes` существуют. В `--dry-run` проверка `:reads` и создание run-директорий (`artifacts/`, `tmp/`) сохраняются, логи не пишутся, а `:writes` не создаются и не проверяются, поэтому цепочка с handoff-входом может упасть в dry-run, если вход ещё не существует. Обычные пути считаются относительно рабочей директории агента. В `:reads`/`:writes` и выражениях можно использовать `(artifact "review.md")` — это путь внутри `artifacts/` текущего запуска:
+Перед запуском агента интерпретатор проверяет, что все объявленные `:reads` существуют; после завершения — что все объявленные `:writes` существуют. В `--dry-run` проверка `:reads` и создание run-директорий (`artifacts/`, `tmp/`) сохраняются, логи не пишутся, а `:writes` не создаются и не проверяются, поэтому цепочка с handoff-входом может упасть в dry-run, если вход ещё не существует. Для `pi`-адаптера dry-run также валидирует эффективную команду и печатает эффективный argv шага (с сокращёнными системными промптами/промптом). Обычные пути считаются относительно рабочей директории агента. В `:reads`/`:writes` и выражениях можно использовать `(artifact "review.md")` — это путь внутри `artifacts/` текущего запуска:
 
 ```scheme
 (agent reviewer
@@ -160,8 +160,9 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
   Thinking в профиле опционален. Workflow ссылается только на имя профиля:
   `(agent reviewer :model "review" ...)` или переопределяет thinking:
   `(agent reviewer :model ("review" "max") ...)`; конкретные модели остаются
-  в `init.dfl`. Приоритет thinking: `:model ("профиль" "уровень")` → thinking
-  профиля → thinking из `:agent-vars`/`:meta-vars`.
+  в `init.dfl`. Приоритет thinking: у агента `:model ("профиль" "уровень")` →
+  thinking профиля → thinking из `:agent-vars`; у мета-агента thinking из
+  `:meta-vars` (если задан) → thinking профиля.
 - `:agent-vars` задаёт значения по умолчанию для всех агентов одним списком:
   ```scheme
   (set :agent-vars (model "default" thinking "medium"))
@@ -178,7 +179,8 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
   `--offline`, `--provider <name>`), например
   `(set :pi-flags ("--no-context-files" "--no-extensions" "--offline"))`.
   Остальные флаги, позиционные аргументы и adapter-owned флаги отклоняются;
-  хвост `:pi-command` проверяется тем же allowlist.
+  хвост `:pi-command` проверяется тем же allowlist. `--no-extensions`/`-ne`
+  отключает и встроенный MCP/codemode, поэтому несовместим с `:mcp`.
 - `:adapter` выбирает встроенный адаптер (сейчас `"pi"`); CLI-флаг
   `--adapter` и `$DFL_ADAPTER` переопределяют его.
 - Команда вызова pi для адаптера `pi`: `--pi-command` → `$DFL_PI_CMD` →

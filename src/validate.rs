@@ -107,12 +107,30 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
                     Some(agent.span),
                 ));
             }
+            if tool.starts_with('+') || tool.starts_with('-') {
+                return Err(Error::validate(
+                    format!(
+                        "agent '{}': :tools entry '{tool}' uses pi +/- modifiers; list plain tool names/patterns",
+                        agent.name
+                    ),
+                    Some(agent.span),
+                ));
+            }
         }
     }
     for tool in &agent.exclude_tools {
         if tool.trim().is_empty() {
             return Err(Error::validate(
                 format!("agent '{}': empty tool name in :exclude-tools", agent.name),
+                Some(agent.span),
+            ));
+        }
+        if tool.starts_with('+') || tool.starts_with('-') {
+            return Err(Error::validate(
+                format!(
+                    "agent '{}': :exclude-tools entry '{tool}' uses pi +/- modifiers; list plain tool names/patterns",
+                    agent.name
+                ),
                 Some(agent.span),
             ));
         }
@@ -188,6 +206,25 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
             Some(agent.span),
         )
     })?;
+    let has_mcp = agent.mcp.as_ref().is_some_and(|mcp| !mcp.is_empty())
+        || agent
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.iter().any(|tool| tool.starts_with("mcp__")));
+    if has_mcp
+        && agent
+            .pi_flags
+            .iter()
+            .any(|flag| flag == "--no-extensions" || flag == "-ne")
+    {
+        return Err(Error::validate(
+            format!(
+                "agent '{}': MCP cannot be combined with --no-extensions/-ne",
+                agent.name
+            ),
+            Some(agent.span),
+        ));
+    }
     Ok(())
 }
 

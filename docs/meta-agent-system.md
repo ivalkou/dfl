@@ -13,9 +13,10 @@ create or overwrite the DFL file at the path specified in the user's message.
   paths, artifacts, `run-file`, and predicates. Do not use `ask-human`,
   `define`, `lambda`, `eval`, or arbitrary functions.
 - Every `(run name)` must reference a declared agent.
-- Agent options are the documented closed set (`:system-prompt`,
-  `:instructions`, `:model`, `:workspace`, `:reads`, `:writes`, `:tools`,
-  `:exclude-tools`, `:mcp`, `:skills`, `:pi-flags`).
+- Agent options are the documented closed set: `:prompt` is mandatory; the
+  optional keys are `:system-prompt`, `:instructions`, `:model`, `:workspace`,
+  `:reads`, `:writes`, `:tools`, `:exclude-tools`, `:mcp`, `:skills`, and
+  `:pi-flags`.
 - Prefer omitting `:model` so the configured `:agent-vars` defaults apply.
   Include `:model` only when the user's task explicitly names a configured
   model profile; never invent profile names or concrete model ids.

@@ -47,40 +47,7 @@ impl PiAdapter {
         step_log: &Path,
         stderr_log: &Path,
     ) -> Result<()> {
-        let mut args = Vec::new();
-        args.extend_from_slice(&self.tokens[1..]);
-        args.extend(agent.pi_flags.iter().cloned());
-        args.extend([
-            "--mode".to_string(),
-            "json".to_string(),
-            "--no-session".to_string(),
-        ]);
-        if let Some(system_prompt) = &agent.system_prompt {
-            args.push("--system-prompt".to_string());
-            args.push(system_prompt.clone());
-        }
-        if let Some(instructions) = &agent.instructions {
-            if !instructions.is_empty() {
-                args.push("--append-system-prompt".to_string());
-                args.push(instructions.clone());
-            }
-        }
-        append_tool_args(&mut args, agent);
-        if let Some(_skills) = &agent.skills {
-            args.push("--no-skills".to_string());
-            for skill in &agent.resolved_skills {
-                args.push("--skill".to_string());
-                args.push(skill.clone());
-            }
-        }
-        if let Some(model) = &agent.vars.model {
-            args.push("--model".to_string());
-            args.push(model.clone());
-        }
-        if let Some(thinking) = &agent.vars.thinking {
-            args.push("--thinking".to_string());
-            args.push(thinking.clone());
-        }
+        let mut args = agent_flags(&self.tokens, agent)?;
         args.push("--".to_string());
         args.push(build_agent_prompt(agent, reads, writes, run_dirs));
         self.execute(
@@ -104,32 +71,7 @@ impl PiAdapter {
         step_log: &Path,
         stderr_log: &Path,
     ) -> Result<()> {
-        let mut args = Vec::new();
-        args.extend_from_slice(&self.tokens[1..]);
-        args.extend([
-            "--mode".to_string(),
-            "json".to_string(),
-            "--no-session".to_string(),
-            "--tools".to_string(),
-            "read,write,edit,grep,find,ls".to_string(),
-            "--no-mcp".to_string(),
-            "--no-skills".to_string(),
-            "--no-context-files".to_string(),
-            "--no-extensions".to_string(),
-            "--no-prompt-templates".to_string(),
-            "--append-system-prompt".to_string(),
-            PI_META_SYSTEM.to_string(),
-            "--append-system-prompt".to_string(),
-            PI_LANGUAGE_SPEC.to_string(),
-        ]);
-        if let Some(model) = &vars.model {
-            args.push("--model".to_string());
-            args.push(model.clone());
-        }
-        if let Some(thinking) = &vars.thinking {
-            args.push("--thinking".to_string());
-            args.push(thinking.clone());
-        }
+        let mut args = meta_flags(&self.tokens, vars);
         args.extend([
             "--".to_string(),
             format!("Create the DFL file {target} in the current directory.\n\nTask:\n{prompt}\n"),
@@ -184,6 +126,125 @@ impl PiAdapter {
         summary.map_err(|message| Error::runtime(format!("{what}: {message}"), None))?;
         Ok(())
     }
+}
+
+pub(crate) fn agent_flags(tokens: &[String], agent: &AgentSpec) -> Result<Vec<String>> {
+    let has_mcp = agent.mcp.as_ref().is_some_and(|mcp| !mcp.is_empty())
+        || agent
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.iter().any(|tool| tool.starts_with("mcp__")));
+    if has_mcp
+        && tokens[1..]
+            .iter()
+            .chain(agent.pi_flags.iter())
+            .any(|flag| flag == "--no-extensions" || flag == "-ne")
+    {
+        return Err(Error::runtime(
+            format!(
+                "agent '{}': MCP cannot be combined with --no-extensions/-ne",
+                agent.name
+            ),
+            None,
+        ));
+    }
+
+    let mut args = Vec::new();
+    args.extend_from_slice(&tokens[1..]);
+    args.extend(agent.pi_flags.iter().cloned());
+    args.extend([
+        "--mode".to_string(),
+        "json".to_string(),
+        "--no-session".to_string(),
+    ]);
+    if let Some(system_prompt) = &agent.system_prompt {
+        args.push("--system-prompt".to_string());
+        args.push(system_prompt.clone());
+    }
+    if let Some(instructions) = &agent.instructions {
+        if !instructions.is_empty() {
+            args.push("--append-system-prompt".to_string());
+            args.push(instructions.clone());
+        }
+    }
+    append_tool_args(&mut args, agent);
+    if agent.skills.is_some() {
+        args.push("--no-skills".to_string());
+        for skill in &agent.resolved_skills {
+            args.push("--skill".to_string());
+            args.push(skill.clone());
+        }
+    }
+    if let Some(model) = &agent.vars.model {
+        args.push("--model".to_string());
+        args.push(model.clone());
+    }
+    if let Some(thinking) = &agent.vars.thinking {
+        args.push("--thinking".to_string());
+        args.push(thinking.clone());
+    }
+    Ok(args)
+}
+
+pub(crate) fn meta_flags(tokens: &[String], vars: &AgentVars) -> Vec<String> {
+    let mut args = Vec::new();
+    args.extend_from_slice(&tokens[1..]);
+    args.extend([
+        "--mode".to_string(),
+        "json".to_string(),
+        "--no-session".to_string(),
+        "--tools".to_string(),
+        "read,write,edit,grep,find,ls".to_string(),
+        "--no-mcp".to_string(),
+        "--no-skills".to_string(),
+        "--no-context-files".to_string(),
+        "--no-extensions".to_string(),
+        "--no-prompt-templates".to_string(),
+        "--append-system-prompt".to_string(),
+        PI_META_SYSTEM.to_string(),
+        "--append-system-prompt".to_string(),
+        PI_LANGUAGE_SPEC.to_string(),
+    ]);
+    if let Some(model) = &vars.model {
+        args.push("--model".to_string());
+        args.push(model.clone());
+    }
+    if let Some(thinking) = &vars.thinking {
+        args.push("--thinking".to_string());
+        args.push(thinking.clone());
+    }
+    args
+}
+
+pub(crate) fn format_pi_argv(executable: &str, flags: &[String]) -> String {
+    fn quote(token: &str) -> String {
+        if token.is_empty() {
+            return "\"\"".to_string();
+        }
+        if token
+            .chars()
+            .all(|ch| !ch.is_whitespace() && ch != '"' && ch != '\\')
+        {
+            token.to_string()
+        } else {
+            format!("{token:?}")
+        }
+    }
+    let mut parts = vec![quote(executable)];
+    let mut i = 0;
+    while i < flags.len() {
+        let flag = &flags[i];
+        parts.push(quote(flag));
+        if matches!(flag.as_str(), "--system-prompt" | "--append-system-prompt")
+            && i + 1 < flags.len()
+        {
+            parts.push("<elided>".to_string());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    parts.join(" ")
 }
 
 fn append_tool_args(args: &mut Vec<String>, agent: &AgentSpec) {
@@ -346,8 +407,19 @@ fn summarize_pi_json(step_log: &Path, stderr_log: &Path) -> std::result::Result<
             }
             saw_event = true;
         }
-        if kind == "agent_end" || kind == "agent_settled" {
-            saw_terminal = true;
+        if kind == "agent_settled" {
+            match value.get("aborted").and_then(Json::as_bool) {
+                Some(false) => saw_terminal = true,
+                Some(true) => {
+                    return Err("pi session ended aborted (agent_settled aborted=true)".to_string());
+                }
+                None => {
+                    return Err(format!(
+                        "agent_settled record at line {} has no boolean aborted field",
+                        index + 1
+                    ));
+                }
+            }
         }
         match kind {
             "tool_execution_end" => {
@@ -387,7 +459,7 @@ fn summarize_pi_json(step_log: &Path, stderr_log: &Path) -> std::result::Result<
         return Err("pi produced no JSONL events".to_string());
     }
     if !saw_terminal {
-        return Err("pi JSONL stream has no terminal agent event".to_string());
+        return Err("pi JSONL stream has no terminal agent_settled event".to_string());
     }
     if !last_text.is_empty() {
         println!("{last_text}");
@@ -528,12 +600,19 @@ impl JsonParser<'_> {
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
-        let start = self.pos;
-        while matches!(self.peek(), Some(b'0'..=b'9')) {
-            self.pos += 1;
-        }
-        if self.pos == start {
-            return Err(());
+        match self.peek() {
+            Some(b'0') => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err(());
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(()),
         }
         if self.peek() == Some(b'.') {
             self.pos += 1;
@@ -692,5 +771,7 @@ mod tests {
             Some("message_end")
         );
         assert!(parse_json_line("not json").is_none());
+        assert!(parse_json_line(r#"{"type":"session","version":03}"#).is_none());
+        assert!(parse_json_line(r#"{"type":"session","version":3}"#).is_some());
     }
 }

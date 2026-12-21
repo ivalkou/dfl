@@ -189,10 +189,7 @@ fn run_cli() -> Result<()> {
                 None
             };
             if effective_dry_run {
-                if let Some(tokens) = &pi_tokens {
-                    println!("[dry-run] pi command: {}", tokens.join(" "));
-                }
-                let mut runner = DryRunRunner;
+                let mut runner = DryRunRunner::new(pi_tokens);
                 interp::run_program_from_file_with_config(
                     &program,
                     &effective_workspace,

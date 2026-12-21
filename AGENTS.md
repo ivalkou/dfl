@@ -131,13 +131,13 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 - Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` и `log`. Ключи `set`:
   `:workspace`, `:log-dir`, `:models`, `:agent-vars`, `:meta-vars`,
   `:adapter`, `:pi-command`, `:pi-flags`, `:agent-command`, `:dry-run`.
-  `:pi-flags` — глобальные редкие флаги pi для агентов и мета-агента.
-  `:models` — запись
-  профиля `(имя "конкретная-модель" ["thinking"])`; повторный `set :models`
-  добавляет профиль. Конкретные модели и thinking по умолчанию держатся в
-  `init.dfl`, а workflow ссылается на имена профилей.
-  Приоритет thinking: явный `:model ("имя" "уровень")` → thinking профиля →
-  thinking из `:agent-vars`/`:meta-vars`.
+  `:pi-flags` — глобальные редкие флаги pi из allowlist для агентов и
+  мета-агента. `:models` — запись профиля `(имя "конкретная-модель"
+  ["thinking"])`; повторный `set :models` добавляет профиль. Конкретные
+  модели и thinking по умолчанию держатся в `init.dfl`, а workflow ссылается
+  на имена профилей. Приоритет thinking: у агента явный `:model ("имя"
+  "уровень")` → thinking профиля → thinking из `:agent-vars`; у мета-агента
+  thinking из `:meta-vars` (если задан) → thinking профиля.
 - Встроенные адаптеры пишутся на Rust (`src/adapters/<name>.rs`), без
   bash/jq и внешних crates; сейчас есть `pi`. `:agent-command` — внешний
   адаптер через `sh -c`, используется только если `:adapter` не выбран.
@@ -149,7 +149,8 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   адаптер/команду, передавая `DFL_MODE=meta` (у обычных агентов
   `DFL_MODE=agent`), `DFL_META_TARGET`/`DFL_META_PROMPT`, а также
   `DFL_META_MODEL`/`DFL_META_THINKING` из `(set :meta-vars ...)`.
-  Мета-агент всегда получает `--no-mcp --no-skills`.
+  Мета-агент всегда получает `--no-mcp --no-skills --no-context-files
+  --no-extensions --no-prompt-templates`.
 - Конфиг исполняется при старте `dfl`; путь: `--config` → `$DFL_CONFIG` →
   `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
 - Приоритет настроек: CLI → переменные окружения (`DFL_ADAPTER`,
@@ -162,7 +163,9 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   `DFL_AGENT_SYSTEM_PROMPT`, `DFL_AGENT_INSTRUCTIONS`, `DFL_AGENT_MODEL`,
   `DFL_AGENT_THINKING`, `DFL_AGENT_READS`, `DFL_AGENT_WRITES` (разрешённые
   абсолютные пути), `DFL_AGENT_TOOLS`, `DFL_AGENT_EXCLUDE_TOOLS`,
-  `DFL_AGENT_MCP`, `DFL_AGENT_SKILLS` (абсолютные пути), `DFL_WORKSPACE`,
+  `DFL_AGENT_MCP`, `DFL_AGENT_SKILLS` (абсолютные пути),
+  `DFL_AGENT_TOOLS_SET`, `DFL_AGENT_MCP_SET`, `DFL_AGENT_SKILLS_SET`,
+  `DFL_WORKSPACE`,
   `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR`, а также лог-переменные.
 
 ## Правила разработки

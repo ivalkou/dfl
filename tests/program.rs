@@ -978,7 +978,7 @@ fn dry_run_checks_reads_but_not_writes() {
         (run a)
     "#;
     let program = parse_program(source).unwrap();
-    let mut runner = DryRunRunner;
+    let mut runner = DryRunRunner::default();
     run_program(&program, &temp.path, &mut runner).unwrap();
     assert!(!temp.path.join("out.md").exists());
 
@@ -991,7 +991,7 @@ fn dry_run_checks_reads_but_not_writes() {
         (run a)
     "#;
     let program = parse_program(missing_read).unwrap();
-    let mut runner = DryRunRunner;
+    let mut runner = DryRunRunner::default();
     let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("declared input"));
 }
@@ -1025,7 +1025,7 @@ else
 fi
 printf '%s\n' '{"type":"tool_execution_end","toolName":"read","isError":false}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}'
-printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
 "#
     .replace("__ARGS__", &args_file.display().to_string());
     write_executable(&stub, &script);
@@ -1096,7 +1096,7 @@ fn cli_pi_adapter_and_pi_command_override() {
     let script = r#"#!/bin/sh
 printf '%s\n' "$*" >> "__ARGS__"
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
-printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
 printf ok > out.md
 "#
     .replace("__ARGS__", &args_file.display().to_string());
@@ -1121,8 +1121,8 @@ printf ok > out.md
     .unwrap();
     let logs = temp.path.join("logs");
 
-    let cli_override = format!("{} --provider cli-provider", stub.display());
-    let env_override = format!("{} --provider env-provider", stub.display());
+    let cli_override = format!("{} --offline", stub.display());
+    let env_override = format!("{} --no-approve", stub.display());
     let run = |extra_args: &[&str], env_pi: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
         command
@@ -1156,8 +1156,8 @@ printf ok > out.md
         String::from_utf8_lossy(&output.stderr)
     );
     let args = fs::read_to_string(&args_file).unwrap();
-    assert!(args.contains("--provider cli-provider"));
-    assert!(!args.contains("--provider env-provider"));
+    assert!(args.contains("--offline"));
+    assert!(!args.contains("--no-approve"));
 
     let _ = fs::remove_file(temp.path.join("out.md"));
     let output = run(&[], Some(&env_override));
@@ -1167,7 +1167,7 @@ printf ok > out.md
         String::from_utf8_lossy(&output.stderr)
     );
     let args = fs::read_to_string(&args_file).unwrap();
-    assert!(args.contains("--provider env-provider"));
+    assert!(args.contains("--no-approve"));
 
     let fallback_config = temp.path.join("fallback.dfl");
     fs::write(&fallback_config, "(dfl 1)\n(set :adapter \"pi\")\n").unwrap();
@@ -1230,7 +1230,7 @@ if [ "$DFL_MODE" = "meta" ]; then
   printf '%s' "$*" | tr '\n' ' ' >> "__ARGS__"
   printf '\n' >> "__ARGS__"
   printf '(dfl 1)\n(log "generated")\n' > "$DFL_META_TARGET"
-  printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
+  printf '%s\n' '{"type":"agent_settled","aborted":false}'
   exit 0
 fi
 printf '%s|' "$DFL_AGENT_NAME" >> "__ARGS__"
@@ -1239,7 +1239,7 @@ printf '\n' >> "__ARGS__"
 printf ok > a.md
 printf ok > b.md
 printf ok > c.md
-printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
 "#
     .replace("__ARGS__", &args_file.display().to_string());
     write_executable(&stub, &script);
@@ -1247,7 +1247,7 @@ printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
     fs::write(
         &config,
         format!(
-            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\" :pi-flags (\"--no-approve\"))\n(set :models (global \"global/model\"))\n(set :models (large \"provider/large\" \"high\"))\n(set :agent-vars (model \"global\" thinking \"low\"))\n(set :meta-vars (model \"large\"))\n",
+            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\" :pi-flags (\"--no-approve\"))\n(set :models (global \"global/model\"))\n(set :models (large \"provider/large\" \"high\"))\n(set :agent-vars (model \"global\" thinking \"low\"))\n(set :meta-vars (model \"large\" thinking \"low\"))\n",
             stub.display()
         ),
     )
@@ -1311,7 +1311,7 @@ printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
     assert!(lines[3].starts_with("meta|"));
     assert!(lines[3].contains("--no-approve"));
     assert!(lines[3].contains("--model provider/large"));
-    assert!(lines[3].contains("--thinking high"));
+    assert!(lines[3].contains("--thinking low"));
     assert!(temp.path.join("meta.dfl").is_file());
 
     assert!(
@@ -1372,7 +1372,7 @@ printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01
 printf '%s:%s%s%s|' "$DFL_AGENT_NAME" "$DFL_AGENT_TOOLS_SET" "$DFL_AGENT_MCP_SET" "$DFL_AGENT_SKILLS_SET" >> "__ARGS__"
 printf '%s' "$*" | tr '\n' ' ' >> "__ARGS__"
 printf '\n' >> "__ARGS__"
-printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
 "#
     .replace("__ARGS__", &args_file.display().to_string());
     write_executable(&stub, &script);
@@ -1474,6 +1474,9 @@ fn context_and_tool_options_are_validated() {
         "(dfl 1)\n(agent a :prompt \"x\" :mcp (\"my-server\" \"my_server\"))\n(run a)\n",
         "(dfl 1)\n(agent a :prompt \"x\" :tools () :mcp (\"docs\"))\n(run a)\n",
         "(dfl 1)\n(agent a :prompt \"x\" :mcp () :tools (\"mcp__docs__*\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :tools (\"+codemode\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :exclude-tools (\"-write\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :mcp (\"docs\") :pi-flags (\"--no-extensions\"))\n(run a)\n",
         "(dfl 1)\n(agent a :prompt \"x\" :skills (\"../secret\"))\n(run a)\n",
         "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"\"))\n(run a)\n",
         "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--mode\"))\n(run a)\n",
@@ -1517,18 +1520,37 @@ fn pi_adapter_rejects_invalid_jsonl() {
     let stub = temp.path.join("fake-pi");
     let program = parse_program("(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
 
-    for (script, expected) in [
-        ("#!/bin/sh\nexit 0\n", "no JSONL events"),
+    let session = r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+"#;
+    let cases: Vec<(String, &str)> = vec![
+        ("#!/bin/sh\nexit 0\n".to_string(), "no JSONL events"),
         (
-            "#!/bin/sh\nprintf 'not-json\\n'\n",
+            "#!/bin/sh\nprintf 'not-json\\n'\n".to_string(),
             "invalid JSONL record at line 1",
         ),
         (
-            "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"session\",\"version\":3}'\n",
-            "no terminal agent event",
+            format!(
+                "{session}printf '%s\\n' '{{\"type\":\"session\",\"version\":03}}'\n"
+            ),
+            "invalid JSONL record at line 2",
         ),
-    ] {
-        write_executable(&stub, script);
+        (session.to_string(), "no terminal agent_settled event"),
+        (
+            format!(
+                "{session}printf '%s\\n' '{{\"type\":\"agent_end\",\"messages\":[],\"willRetry\":false}}'\n"
+            ),
+            "no terminal agent_settled event",
+        ),
+        (
+            format!(
+                "{session}printf '%s\\n' '{{\"type\":\"agent_settled\",\"aborted\":true}}'\n"
+            ),
+            "aborted",
+        ),
+    ];
+    for (script, expected) in cases {
+        write_executable(&stub, &script);
         let mut runner = SubprocessRunner::pi(vec![stub.display().to_string()], None).unwrap();
         let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
         assert!(err.message.contains(expected), "error: {}", err.message);
@@ -1567,6 +1589,92 @@ fn dry_run_validates_pi_command() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(expected), "stderr: {stderr}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn dry_run_renders_effective_pi_argv() {
+    let temp = TempDir::new("dry-run-argv");
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent a :mcp (\"docs\") :prompt \"do\")\n(run a)\n(generate \"out.dfl\" \"make\")\n",
+    )
+    .unwrap();
+    let config = temp.path.join("init.dfl");
+    fs::write(
+        &config,
+        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"pi --offline\")\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--dry-run")
+        .env_remove("DFL_ADAPTER")
+        .env_remove("DFL_PI_CMD")
+        .env_remove("PI_BIN")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(
+            "pi argv: pi --offline --mode json --no-session --tools read,bash,edit,write,codemode,tool_search,mcp__docs__* -- <prompt>"
+        ),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "pi argv: pi --offline --mode json --no-session --tools read,write,edit,grep,find,ls --no-mcp --no-skills --no-context-files --no-extensions --no-prompt-templates --append-system-prompt <elided> --append-system-prompt <elided>"
+        ),
+        "stdout: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_with_no_extensions_is_rejected() {
+    let temp = TempDir::new("mcp-no-extensions");
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent a :mcp (\"docs\") :prompt \"do\")\n(run a)\n",
+    )
+    .unwrap();
+    let config = temp.path.join("init.dfl");
+    fs::write(
+        &config,
+        "(dfl 1)\n(set :adapter \"pi\" :pi-flags (\"--no-extensions\"))\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--dry-run")
+        .env_remove("DFL_ADAPTER")
+        .env_remove("DFL_PI_CMD")
+        .env_remove("PI_BIN")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("MCP cannot be combined with --no-extensions/-ne"),
+        "stderr: {stderr}"
+    );
 }
 
 #[cfg(unix)]
