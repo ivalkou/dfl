@@ -34,8 +34,8 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 (agent writer
   :prompt "..."
   :workspace "agent-sub"
-  :reads ("in.md")
-  :writes ("out.md")
+  :reads ("in.md" (artifact "plan.md"))
+  :writes ("out.md" (artifact "review.md"))
   :tools ("read" "write"))
 
 (run writer)
@@ -50,6 +50,11 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   обязательно парсится и валидируется.
 - `run` проверяет наличие всех объявленных `:reads` перед запуском агента
   (отсутствие — ошибка) и всех `:writes` после его завершения.
+- `(artifact "name")` в `:reads`/`:writes` и выражениях указывает на
+  `<workspace>/.dfl/runs/<run_id>/artifacts/name` текущего запуска.
+  `artifacts/` создаётся заново на каждый `run_id`; `tmp/` — scratch без
+  проверок. Обычные строковые пути — относительно директории агента;
+  финальные результаты пишутся в обычные пути, а не только в artifacts.
 - `until` обязан иметь положительный `:max` и хотя бы один шаг в теле.
 - В валидаторе: версия 1, минимум один шаг, уникальные имена агентов,
   каждый `run` ссылается на объявленного агента, статическая проверка типов
@@ -71,6 +76,8 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 - Логи запуска: `<log_dir>/<run_id>/run.jsonl` (события DFL) и
   `NNN-agent.jsonl` / `NNN-meta.jsonl` (JSONL-поток `pi --mode json`),
   `*.stderr.log`.
+- Run-директории: `<workspace>/.dfl/runs/<run_id>/{artifacts,tmp}`;
+  агент получает `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR`.
 
 ## Конфигурация и pi
 
@@ -86,8 +93,9 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   в `--mode json`, иначе в `--print`. `PI_BIN` переопределяет бинарник pi.
 - Мета-агент получает `DFL_META_TARGET`, `DFL_META_PROMPT`,
   `DFL_WORKSPACE`; обычный агент — `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`,
-  `DFL_AGENT_READS`, `DFL_AGENT_WRITES`, `DFL_AGENT_TOOLS`,
-  `DFL_WORKSPACE`, а также лог-переменные.
+  `DFL_AGENT_READS`, `DFL_AGENT_WRITES` (разрешённые абсолютные пути),
+  `DFL_AGENT_TOOLS`, `DFL_WORKSPACE`, `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`,
+  `DFL_TMP_DIR`, а также лог-переменные.
 
 ## Правила разработки
 

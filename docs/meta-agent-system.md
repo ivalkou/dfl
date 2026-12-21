@@ -15,8 +15,14 @@ create or overwrite the DFL file at the path specified in the user's message.
 - Every `(run name)` must reference a declared agent.
 - `until` must have `:max N` with a positive number and at least one
   statement in its body.
-- Artifact paths are relative and must not contain `..`; the `generate`
-  target path must end with `.dfl`.
+- Paths in `:reads`/`:writes` are either relative strings (agent workspace)
+  or `(artifact "name")` (run-scoped artifacts directory); they must be
+  relative and must not contain `..`. The `generate` target path must end
+  with `.dfl`.
+- Use `(artifact "name")` for handoff files between steps; use ordinary
+  workspace paths for project files and final outputs. `artifacts/` is
+  fresh for every run. `(artifact "name")` is also valid in predicates such
+  as `(approved? (artifact "review.md"))`.
 - Do not use `ask-human`: the form does not exist.
 - Do not use `define`, `lambda`, `eval`, or arbitrary functions.
 
@@ -28,7 +34,7 @@ create or overwrite the DFL file at the path specified in the user's message.
 (agent worker
   :prompt "What the agent should do."
   :reads ()
-  :writes ("result.md"))
+  :writes ((artifact "result.md")))
 
 (run worker)
 ```

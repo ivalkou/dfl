@@ -70,10 +70,10 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
         )?;
     }
     for path in &agent.reads {
-        validate_artifact_path(path, "reads", &agent.name, agent.span)?;
+        validate_agent_path(path.path(), "reads", &agent.name, agent.span)?;
     }
     for path in &agent.writes {
-        validate_artifact_path(path, "writes", &agent.name, agent.span)?;
+        validate_agent_path(path.path(), "writes", &agent.name, agent.span)?;
     }
     for tool in &agent.tools {
         if tool.trim().is_empty() {
@@ -115,22 +115,26 @@ fn validate_workspace_path(path: &str, what: &str, span: Span) -> Result<()> {
     Ok(())
 }
 
-fn validate_artifact_path(path: &str, field: &str, agent: &str, span: Span) -> Result<()> {
+fn validate_agent_path(path: &str, field: &str, agent: &str, span: Span) -> Result<()> {
     if path.trim().is_empty() {
         return Err(Error::validate(
             format!("agent '{agent}': empty path in :{field}"),
             Some(span),
         ));
     }
+    validate_artifact_path(path, &format!("agent '{agent}': path in :{field}"), span)
+}
+
+fn validate_artifact_path(path: &str, what: &str, span: Span) -> Result<()> {
     if path.starts_with('/') || path.starts_with('\\') {
         return Err(Error::validate(
-            format!("agent '{agent}': path '{path}' in :{field} must be relative"),
+            format!("{what} '{path}' must be relative"),
             Some(span),
         ));
     }
     if has_parent_component(path) {
         return Err(Error::validate(
-            format!("agent '{agent}': path '{path}' in :{field} must not contain '..'"),
+            format!("{what} '{path}' must not contain '..'"),
             Some(span),
         ));
     }
@@ -268,6 +272,16 @@ fn validate_expr(expr: &Expr) -> Result<ExprType> {
     match &expr.kind {
         ExprKind::Bool(_) => Ok(ExprType::Bool),
         ExprKind::Str(_) => Ok(ExprType::Str),
+        ExprKind::Artifact(path) => {
+            if path.trim().is_empty() {
+                return Err(Error::validate(
+                    "artifact: path must not be empty",
+                    Some(expr.span),
+                ));
+            }
+            validate_artifact_path(path, "artifact: path", expr.span)?;
+            Ok(ExprType::Str)
+        }
         ExprKind::Call { name, args } => match name.as_str() {
             "not" => {
                 expect_arity(name, args, 1, expr.span)?;

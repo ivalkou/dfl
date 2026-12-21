@@ -1,6 +1,6 @@
 //! Converts S-expressions into a typed DFL AST.
 
-use crate::ast::{AgentSpec, Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::ast::{AgentPath, AgentSpec, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
 
@@ -107,8 +107,8 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         match kw {
             "prompt" => prompt = Some(as_string(value, "agent :prompt")?.to_string()),
             "workspace" => workspace = Some(as_string(value, "agent :workspace")?.to_string()),
-            "reads" => reads = parse_string_list(value, "agent :reads")?,
-            "writes" => writes = parse_string_list(value, "agent :writes")?,
+            "reads" => reads = parse_path_list(value, "agent :reads")?,
+            "writes" => writes = parse_path_list(value, "agent :writes")?,
             "tools" => tools = parse_tool_list(value, "agent :tools")?,
             other => {
                 return Err(Error::parse(
@@ -305,6 +305,19 @@ fn parse_expr(sexp: &Sexp) -> Result<Expr> {
                 return Err(Error::parse("empty expression ()", Some(span)));
             }
             let name = as_symbol(&items[0], "expression: function name")?.to_string();
+            if name == "artifact" {
+                if items.len() != 2 {
+                    return Err(Error::parse(
+                        "artifact: expected (artifact \"path\")",
+                        Some(span),
+                    ));
+                }
+                let path = as_string(&items[1], "artifact: path")?.to_string();
+                return Ok(Expr {
+                    kind: ExprKind::Artifact(path),
+                    span,
+                });
+            }
             let mut args = Vec::new();
             for item in &items[1..] {
                 args.push(parse_expr(item)?);
@@ -368,11 +381,36 @@ fn head_symbol<'a>(items: &'a [Sexp], what: &str, span: Span) -> Result<&'a str>
     }
 }
 
-fn parse_string_list(sexp: &Sexp, what: &str) -> Result<Vec<String>> {
+fn parse_path_list(sexp: &Sexp, what: &str) -> Result<Vec<AgentPath>> {
     let items = as_list(sexp, what)?;
     let mut out = Vec::new();
     for item in items {
-        out.push(as_string(item, what)?.to_string());
+        match &item.kind {
+            SexpKind::String(path) => out.push(AgentPath::Workspace(path.clone())),
+            SexpKind::List(parts) => {
+                let head = head_symbol(parts, what, item.span)?;
+                if head != "artifact" {
+                    return Err(Error::parse(
+                        format!("{what}: expected path string or (artifact \"path\")"),
+                        Some(item.span),
+                    ));
+                }
+                if parts.len() != 2 {
+                    return Err(Error::parse(
+                        format!("{what}: artifact path must be (artifact \"path\")"),
+                        Some(item.span),
+                    ));
+                }
+                let path = as_string(&parts[1], &format!("{what}: artifact path"))?.to_string();
+                out.push(AgentPath::Artifact(path));
+            }
+            _ => {
+                return Err(Error::parse(
+                    format!("{what}: expected path string or (artifact \"path\")"),
+                    Some(item.span),
+                ))
+            }
+        }
     }
     Ok(out)
 }

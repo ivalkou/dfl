@@ -3,20 +3,20 @@
 (agent planner
   :prompt "Составь подробный план реализации задачи. Запиши его в plan.md."
   :reads ()
-  :writes ("plan.md"))
+  :writes ((artifact "plan.md")))
 
 (agent coder
   :prompt "Прочитай plan.md. Напиши код и запиши шаги в task.md. Если есть review.md со статусом changes-requested, учти замечания."
-  :reads ("plan.md")
-  :writes ("task.md" "src/"))
+  :reads ((artifact "plan.md"))
+  :writes ((artifact "task.md") "src/"))
 
 (agent reviewer
   :prompt "Проверь код по plan.md и task.md. Запиши review.md. Первая строка строго: STATUS: approved или STATUS: changes-requested."
-  :reads ("plan.md" "task.md" "src/")
-  :writes ("review.md"))
+  :reads ((artifact "plan.md") (artifact "task.md") "src/")
+  :writes ((artifact "review.md")))
 
 (run planner)
-(until (approved? "review.md")
+(until (approved? (artifact "review.md"))
   :max 5
   :on-limit (log "Ревью не прошло за 5 итераций")
   (run coder)

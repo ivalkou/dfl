@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::ast::AgentSpec;
+use crate::ast::{AgentPath, AgentSpec};
 use crate::error::{Error, Result};
-use crate::interp::AgentRunner;
+use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, RunDirs};
 
 pub struct DryRunRunner;
 
@@ -24,10 +24,26 @@ impl AgentRunner for DryRunRunner {
             workspace.display()
         );
         if !agent.reads.is_empty() {
-            println!("  reads:  {}", agent.reads.join(", "));
+            println!(
+                "  reads:  {}",
+                agent
+                    .reads
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
         if !agent.writes.is_empty() {
-            println!("  writes: {}", agent.writes.join(", "));
+            println!(
+                "  writes: {}",
+                agent
+                    .writes
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
         if !agent.tools.is_empty() {
             println!("  tools:  {}", agent.tools.join(", "));
@@ -56,22 +72,19 @@ pub struct SubprocessRunner {
     pub meta_command: Option<String>,
     pub log_dir: PathBuf,
     run_id: String,
+    run_dirs: Option<RunDirs>,
     next_step: usize,
     run_log: Option<PathBuf>,
 }
 
 impl SubprocessRunner {
     pub fn new(command: Option<String>, meta_command: Option<String>, log_dir: PathBuf) -> Self {
-        let millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        let run_id = format!("{millis}-{}", std::process::id());
         Self {
             command,
             meta_command,
             log_dir,
-            run_id,
+            run_id: new_run_id(),
+            run_dirs: None,
             next_step: 0,
             run_log: None,
         }
@@ -127,6 +140,19 @@ impl SubprocessRunner {
                 None,
             )
         })
+    }
+
+    fn resolve_paths(
+        paths: &[AgentPath],
+        workspace: &Path,
+        run_dirs: &RunDirs,
+    ) -> Result<Vec<String>> {
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            let full = resolve_agent_path(path, workspace, run_dirs, None)?;
+            out.push(full.display().to_string());
+        }
+        Ok(out)
     }
 
     fn spawn_shell(
@@ -197,6 +223,14 @@ impl SubprocessRunner {
 }
 
 impl AgentRunner for SubprocessRunner {
+    fn run_id(&self) -> Option<&str> {
+        Some(self.run_id.as_str())
+    }
+
+    fn configure_run(&mut self, dirs: &RunDirs) {
+        self.run_dirs = Some(dirs.clone());
+    }
+
     fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
         let command = self.command.clone().ok_or_else(|| {
             Error::runtime(
@@ -204,6 +238,14 @@ impl AgentRunner for SubprocessRunner {
                 None,
             )
         })?;
+        let run_dirs = self.run_dirs.clone().ok_or_else(|| {
+            Error::runtime(
+                "run directories are not configured for the agent runner",
+                None,
+            )
+        })?;
+        let reads = Self::resolve_paths(&agent.reads, workspace, &run_dirs)?;
+        let writes = Self::resolve_paths(&agent.writes, workspace, &run_dirs)?;
         let (step, run_log, step_log) = self.prepare_step("agent")?;
         let run_dir = self.run_dir();
         let step_log_text = step_log.display().to_string();
@@ -215,8 +257,8 @@ impl AgentRunner for SubprocessRunner {
             json_string(&agent.name),
             json_string(&workspace.display().to_string()),
             json_string(&agent.prompt),
-            json_string(&agent.reads.join("\n")),
-            json_string(&agent.writes.join("\n")),
+            json_string(&reads.join("\n")),
+            json_string(&writes.join("\n")),
             json_string(&step_log_text)
         );
         Self::append_line(&run_log, &start_line)?;
@@ -224,10 +266,16 @@ impl AgentRunner for SubprocessRunner {
         let mut envs = vec![
             ("DFL_AGENT_NAME".into(), agent.name.clone()),
             ("DFL_AGENT_PROMPT".into(), agent.prompt.clone()),
-            ("DFL_AGENT_READS".into(), agent.reads.join("\n")),
-            ("DFL_AGENT_WRITES".into(), agent.writes.join("\n")),
+            ("DFL_AGENT_READS".into(), reads.join("\n")),
+            ("DFL_AGENT_WRITES".into(), writes.join("\n")),
             ("DFL_AGENT_TOOLS".into(), agent.tools.join(",")),
             ("DFL_WORKSPACE".into(), workspace.display().to_string()),
+            ("DFL_RUN_DIR".into(), run_dirs.run_dir.display().to_string()),
+            (
+                "DFL_ARTIFACTS_DIR".into(),
+                run_dirs.artifacts_dir.display().to_string(),
+            ),
+            ("DFL_TMP_DIR".into(), run_dirs.tmp_dir.display().to_string()),
         ];
         envs.extend(self.log_environment(&run_dir, &run_log, step, &step_log));
 

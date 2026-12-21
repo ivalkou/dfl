@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::sexp::Span;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,14 +14,40 @@ pub struct Program {
     pub span: Span,
 }
 
+/// A file path declared by an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentPath {
+    /// Relative to the agent working directory.
+    Workspace(String),
+    /// Relative to the per-run artifacts directory.
+    Artifact(String),
+}
+
+impl AgentPath {
+    pub fn path(&self) -> &str {
+        match self {
+            AgentPath::Workspace(path) | AgentPath::Artifact(path) => path,
+        }
+    }
+}
+
+impl fmt::Display for AgentPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AgentPath::Workspace(path) => write!(f, "{path}"),
+            AgentPath::Artifact(path) => write!(f, "(artifact \"{path}\")"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSpec {
     pub name: String,
     pub prompt: String,
     /// Agent working directory relative to the program working directory.
     pub workspace: Option<String>,
-    pub reads: Vec<String>,
-    pub writes: Vec<String>,
+    pub reads: Vec<AgentPath>,
+    pub writes: Vec<AgentPath>,
     pub tools: Vec<String>,
     pub span: Span,
 }
@@ -73,7 +101,12 @@ pub struct Expr {
 pub enum ExprKind {
     Bool(bool),
     Str(String),
-    Call { name: String, args: Vec<Expr> },
+    /// Returns the path of a run-scoped artifact file as a string.
+    Artifact(String),
+    Call {
+        name: String,
+        args: Vec<Expr>,
+    },
 }
 
 impl Expr {

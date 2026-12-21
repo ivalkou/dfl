@@ -11,7 +11,7 @@
 (defconst dfl-keywords
   '("dfl" "agent" "run" "generate" "until" "seq" "parallel" "if"
     "log" "set"
-    "approved?" "exists?" "contains?" "not" "and" "or" "string-append"))
+    "approved?" "exists?" "contains?" "not" "and" "or" "string-append" "artifact"))
 
 (defconst dfl-keyword-args
   '(":prompt" ":reads" ":writes" ":tools" ":max" ":on-limit"

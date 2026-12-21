@@ -21,7 +21,7 @@ cargo test
 cargo run -- check examples/feature-with-review.dfl
 cargo run -- check examples/hello.dfl
 cargo run -- check examples/file-options.dfl
-cargo run -- run examples/feature-with-review.dfl --dry-run
+cargo run -- run examples/hello.dfl --dry-run
 cargo run -- run examples/build.dfl --dry-run
 ```
 
@@ -33,12 +33,28 @@ cargo run -- run examples/build.dfl --dry-run
 | -------------------- | ----------------------------------------- |
 | `DFL_AGENT_NAME`     | имя агента                                |
 | `DFL_AGENT_PROMPT`   | промпт агента                             |
-| `DFL_AGENT_READS`    | входные пути, по одному на строку         |
-| `DFL_AGENT_WRITES`   | выходные пути, по одному на строку        |
+| `DFL_AGENT_READS`    | разрешённые абсолютные входные пути, по одному на строку |
+| `DFL_AGENT_WRITES`   | разрешённые абсолютные выходные пути, по одному на строку |
 | `DFL_AGENT_TOOLS`    | инструменты через запятую                 |
 | `DFL_WORKSPACE`      | абсолютный путь рабочей директории (шага)  |
+| `DFL_RUN_DIR`        | `.dfl/runs/<run_id>` текущего запуска      |
+| `DFL_ARTIFACTS_DIR`  | `.dfl/runs/<run_id>/artifacts`             |
+| `DFL_TMP_DIR`        | `.dfl/runs/<run_id>/tmp` (scratch, не проверяется) |
 
-Перед запуском агента интерпретатор проверяет, что все объявленные `:reads` существуют; после завершения — что все объявленные `:writes` существуют. Пример:
+Перед запуском агента интерпретатор проверяет, что все объявленные `:reads` существуют; после завершения — что все объявленные `:writes` существуют. Обычные пути считаются относительно рабочей директории агента. В `:reads`/`:writes` и выражениях можно использовать `(artifact "review.md")` — это путь внутри `artifacts/` текущего запуска:
+
+```scheme
+(agent reviewer
+  :prompt "Сделай ревью."
+  :reads ((artifact "plan.md"))
+  :writes ((artifact "review.md")))
+
+(until (approved? (artifact "review.md"))
+  :max 5
+  (run reviewer))
+```
+
+`artifacts/` создаётся заново для каждого `run_id`, поэтому старые файлы не проходят проверки нового запуска. Промежуточные файлы агентов можно складывать в `$DFL_TMP_DIR` — эта директория не проверяется. Финальные результаты, которые нужны после запуска, пишите в обычные пути workspace. Пример:
 
 ```sh
 DFL_AGENT_CMD='my-agent "$DFL_AGENT_PROMPT"' \

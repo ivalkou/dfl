@@ -13,9 +13,11 @@ top         = agent | stmt ;
 agent       = "(" "agent" symbol agent-opt* ")" ;
 agent-opt   = ":prompt" string
             | ":workspace" string
-            | ":reads"  "(" string* ")"
-            | ":writes" "(" string* ")"
+            | ":reads"  "(" path* ")"
+            | ":writes" "(" path* ")"
             | ":tools"  "(" symbol* ")" ;
+
+path        = string | "(" "artifact" string ")" ;
 ```
 
 - Первая форма файла обязана быть `(dfl 1)` — версия языка; опционально
@@ -23,6 +25,9 @@ agent-opt   = ":prompt" string
 - Агенты объявляются на верхнем уровне файла и видны всем его шагам.
 - `:prompt` обязателен; `:reads`, `:writes`, `:tools` по умолчанию пустые.
 - Пути артефактов — относительные, без `..` и без абсолютных путей.
+  Обычная строка — путь относительно директории агента; `(artifact "имя")` —
+  путь относительно `artifacts/` текущего запуска (см. «Артефакты и
+  временные файлы»).
 - Обёртки `(process ...)` больше нет: файл сам является процессом.
 
 ### Рабочие директории
@@ -46,6 +51,30 @@ agent-opt   = ":prompt" string
   (считается от базовой workspace); в конфиге/CLI/переменной допускаются
   абсолютные пути и `~`.
 
+### Артефакты и временные файлы
+
+Каждый запуск получает уникальный `run_id`. Для него создаётся директория
+`<workspace>/.dfl/runs/<run_id>/` (относительно директории файла):
+
+```text
+.dfl/runs/<run_id>/
+  artifacts/   # handoff-артефакты текущего запуска, изначально пустая
+  tmp/         # промежуточные файлы агентов, не проверяются
+```
+
+- `(artifact "review.md")` в `:reads`/`:writes` и в выражениях указывает на
+  `<workspace>/.dfl/runs/<run_id>/artifacts/review.md` текущего запуска.
+- `artifacts/` создаётся заново для каждого `run_id`, поэтому артефакты
+  предыдущих запусков недоступны и не проходят проверки `:reads`/`:writes`.
+- `tmp/` — место для черновиков и промежуточных файлов; содержимое не
+  проверяется и не является контрактом между шагами (между шагами
+  используйте artifacts или обычные пути).
+- Агент получает `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR` с
+  абсолютными путями; `DFL_AGENT_READS` и `DFL_AGENT_WRITES` содержат
+  разрешённые абсолютные пути.
+- Финальные результаты, которые нужны после завершения, записывайте в
+  обычные пути workspace, а не только в artifacts.
+
 ## Формы-действия (statements)
 
 ```ebnf
@@ -63,7 +92,9 @@ until-opt  = ":max" integer | ":on-limit" stmt ;
 
 - `run` перед запуском проверяет, что все объявленные `:reads` существуют;
   если входного файла нет — это ошибка. После завершения агента проверяется,
-  что все его `:writes` появились.
+  что все его `:writes` появились. Для `(artifact "...")` проверки идут в
+  `artifacts/` текущего запуска; обычные пути — относительно директории
+  агента.
 - `generate` запускает мета-агента с промптом-строкой; результат должен
   появиться в файле по указанному относительному пути с расширением `.dfl`.
   Сгенерированный файл обязательно проходится парсером и валидатором DFL;
@@ -86,7 +117,7 @@ until-opt  = ":max" integer | ":on-limit" stmt ;
 Выражения — только литералы и вызовы закрытого набора чистых функций:
 
 ```ebnf
-expr = string | "#t" | "#f" | "(" symbol expr* ")" ;
+expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
 ```
 
 | Функция                     | Тип результата | Семантика                                      |
@@ -98,10 +129,13 @@ expr = string | "#t" | "#f" | "(" symbol expr* ")" ;
 | `(and e...)`                | bool           | конъюнкция, вычисляется слева направо с коротким замыканием |
 | `(or e...)`                 | bool           | дизъюнкция, короткое замыкание                 |
 | `(string-append s...)`      | string         | конкатенация строк                             |
+| `(artifact "path")`         | string         | путь к артефакту текущего запуска              |
 
 Валидатор статически проверяет арность и типы аргументов. Пути в предикатах
 вычисляются относительно директории файла (см. раздел «Рабочие директории»);
-выход за её пределы запрещён.
+выход за её пределы запрещён. `(artifact "path")` возвращает относительный
+путь к файлу в `artifacts/` текущего запуска, поэтому его можно передавать
+в `approved?`, `exists?`, `contains?` и `string-append`.
 
 ## Пример
 
@@ -110,20 +144,20 @@ expr = string | "#t" | "#f" | "(" symbol expr* ")" ;
 
 (agent planner
   :prompt "Составь план и запиши его в plan.md."
-  :writes ("plan.md"))
+  :writes ((artifact "plan.md")))
 
 (agent coder
   :prompt "Реализуй plan.md, учти review.md, если он есть."
-  :reads ("plan.md")
-  :writes ("task.md" "src/"))
+  :reads ((artifact "plan.md"))
+  :writes ((artifact "task.md") "src/"))
 
 (agent reviewer
   :prompt "Проверь код. В review.md первой строкой: STATUS: approved или STATUS: changes-requested."
-  :reads ("plan.md" "task.md" "src/")
-  :writes ("review.md"))
+  :reads ((artifact "plan.md") (artifact "task.md") "src/")
+  :writes ((artifact "review.md")))
 
 (run planner)
-(until (approved? "review.md")
+(until (approved? (artifact "review.md"))
   :max 5
   :on-limit (log "Ревью не прошло за 5 итераций")
   (run coder)

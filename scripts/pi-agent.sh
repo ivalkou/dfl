@@ -3,7 +3,7 @@
 #
 # Expects the environment variables set by DFL:
 #   DFL_AGENT_PROMPT, DFL_AGENT_READS, DFL_AGENT_WRITES, DFL_AGENT_TOOLS,
-#   DFL_AGENT_NAME, DFL_WORKSPACE
+#   DFL_AGENT_NAME, DFL_WORKSPACE, DFL_RUN_DIR, DFL_ARTIFACTS_DIR, DFL_TMP_DIR
 # When DFL_STEP_LOG is set, runs pi in JSON mode and writes the JSONL event
 # stream to that file. Otherwise runs pi in plain print mode without a session.
 set -eu
@@ -23,6 +23,14 @@ fi
 if [ -n "${DFL_AGENT_WRITES:-}" ]; then
   header="${header}
 $(printf 'Output files (you must create them):\n%s' "$DFL_AGENT_WRITES")"
+fi
+if [ -n "${DFL_ARTIFACTS_DIR:-}" ]; then
+  header="${header}
+Artifacts directory: $DFL_ARTIFACTS_DIR"
+fi
+if [ -n "${DFL_TMP_DIR:-}" ]; then
+  header="${header}
+Scratch directory (intermediate files, not validated): $DFL_TMP_DIR"
 fi
 if [ -n "$header" ]; then
   full_prompt="$(printf '%s\n\n%s' "$header" "$prompt")"

@@ -10,4 +10,4 @@
 ;; записать в run.dfl валидный DFL-файл.
 
 (generate "run.dfl"
-  "Создай DFL-файл с агентами planner, coder и reviewer. planner пишет plan.md; coder читает plan.md и review.md, пишет task.md и src/; reviewer читает plan.md, task.md и src/, пишет review.md. Добавь (run planner) и (until (approved? \"review.md\") :max 5 (run coder) (run reviewer)).")
+  "Создай DFL-файл с агентами planner, coder и reviewer. Handoff-файлы plan.md, task.md и review.md объяви через (artifact \"...\"), а src/ — обычным путём. planner пишет (artifact \"plan.md\"); coder читает (artifact \"plan.md\"), пишет (artifact \"task.md\") и src/; reviewer читает (artifact \"plan.md\"), (artifact \"task.md\") и src/, пишет (artifact \"review.md\"). Добавь (run planner) и (until (approved? (artifact \"review.md\")) :max 5 (run coder) (run reviewer)).")

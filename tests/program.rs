@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dfl::ast::AgentSpec;
-use dfl::interp::{run_program, AgentRunner};
+use dfl::interp::{run_program, AgentRunner, RunDirs};
 use dfl::{parse_program, Result};
 
 struct TempDir {
@@ -176,6 +176,140 @@ fn missing_declared_input_is_an_error() {
     let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("declared input"));
     assert!(err.message.contains("missing.md"));
+}
+
+struct ArtifactRunner {
+    run_dirs: Option<RunDirs>,
+    calls: usize,
+}
+
+impl AgentRunner for ArtifactRunner {
+    fn configure_run(&mut self, dirs: &RunDirs) {
+        self.run_dirs = Some(dirs.clone());
+    }
+
+    fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+        let dirs = self.run_dirs.as_ref().expect("run dirs configured");
+        match agent.name.as_str() {
+            "planner" => {
+                fs::write(dirs.artifacts_dir.join("plan.md"), "# plan\n").expect("write plan");
+            }
+            "coder" => {
+                fs::write(dirs.artifacts_dir.join("review.md"), "STATUS: approved\n")
+                    .expect("write review");
+                fs::write(workspace.join("task.md"), "done\n").expect("write task");
+            }
+            other => panic!("unexpected agent: {other}"),
+        }
+        self.calls += 1;
+        Ok(())
+    }
+}
+
+const ARTIFACT_PROGRAM: &str = r#"
+(dfl 1)
+(agent planner
+  :prompt "plan"
+  :writes ((artifact "plan.md")))
+(agent coder
+  :prompt "code"
+  :reads ((artifact "plan.md"))
+  :writes ((artifact "review.md") "task.md"))
+(run planner)
+(until (approved? (artifact "review.md"))
+  :max 2
+  (run coder))
+"#;
+
+#[test]
+fn artifacts_are_run_scoped() {
+    let temp = TempDir::new("artifacts");
+    let program = parse_program(ARTIFACT_PROGRAM).unwrap();
+    let mut first = ArtifactRunner {
+        run_dirs: None,
+        calls: 0,
+    };
+    run_program(&program, &temp.path, &mut first).unwrap();
+    let first_dirs = first.run_dirs.clone().expect("configured first");
+    assert_eq!(first.calls, 2);
+    assert!(first_dirs.artifacts_dir.join("plan.md").exists());
+    assert!(first_dirs.artifacts_dir.join("review.md").exists());
+    assert!(temp.path.join("task.md").exists());
+    assert_eq!(
+        first_dirs.run_dir.parent().unwrap(),
+        temp.path.join(".dfl/runs")
+    );
+
+    let mut second = ArtifactRunner {
+        run_dirs: None,
+        calls: 0,
+    };
+    run_program(&program, &temp.path, &mut second).unwrap();
+    let second_dirs = second.run_dirs.clone().expect("configured second");
+    assert_ne!(first_dirs.run_dir, second_dirs.run_dir);
+    assert!(first_dirs.artifacts_dir.join("review.md").exists());
+    assert!(second_dirs.artifacts_dir.join("review.md").exists());
+}
+
+#[test]
+fn stale_artifacts_do_not_satisfy_checks() {
+    let temp = TempDir::new("stale-artifacts");
+    fs::create_dir_all(temp.path.join(".dfl/artifacts")).unwrap();
+    fs::write(
+        temp.path.join(".dfl/artifacts/review.md"),
+        "STATUS: approved\n",
+    )
+    .unwrap();
+    fs::create_dir_all(temp.path.join(".dfl/runs/old/artifacts")).unwrap();
+    fs::write(
+        temp.path.join(".dfl/runs/old/artifacts/review.md"),
+        "STATUS: approved\n",
+    )
+    .unwrap();
+
+    let read_source = r#"
+        (dfl 1)
+        (agent a :prompt "x" :reads ((artifact "review.md")))
+        (run a)
+    "#;
+    let program = parse_program(read_source).unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("declared input"));
+    assert!(err.message.contains("review.md"));
+
+    let write_source = r#"
+        (dfl 1)
+        (agent a :prompt "x" :writes ((artifact "review.md")))
+        (run a)
+    "#;
+    let program = parse_program(write_source).unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("did not create declared output"));
+    assert!(err.message.contains("review.md"));
+}
+
+#[test]
+fn artifact_paths_must_be_safe() {
+    let bad_reads = r#"
+        (dfl 1)
+        (agent a :prompt "x" :reads ((artifact "../review.md")))
+        (run a)
+    "#;
+    assert!(dfl::check_source(bad_reads).is_err());
+    let bad_expr = r#"
+        (dfl 1)
+        (if (exists? (artifact "/tmp/x"))
+          (log "x"))
+    "#;
+    assert!(dfl::check_source(bad_expr).is_err());
+    let bad_arity = r#"
+        (dfl 1)
+        (if (exists? (artifact "a" "b"))
+          (log "x"))
+    "#;
+    assert!(dfl::check_source(bad_arity).is_err());
 }
 
 const BUILD_PROGRAM: &str = r#"
