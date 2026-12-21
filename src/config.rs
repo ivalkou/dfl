@@ -6,12 +6,13 @@
 //! (dfl 1)
 //!
 //! (set :workspace "~/code/project"
-//!      :models (default "provider/model" "medium")
-//! (set :models (smart "provider/smart" "high"))
 //!      :agent-vars (model "default" thinking "high")
 //!      :meta-vars (model "smart" thinking "high")
 //!      :adapter "pi"
+//!      :pi-command "pi --offline"
 //!      :dry-run #f)
+//! (set :models (default "provider/model" "medium"))
+//! (set :models (smart "provider/smart" "high"))
 //! (log "DFL config loaded")
 //! ```
 //!
@@ -404,7 +405,7 @@ mod tests {
             (set :pi-flags ("--no-approve" "--offline"))
             (set :agent-vars (model "default" thinking "high")
                  :meta-vars (model "smart" thinking "medium")
-                 :adapter "pi" :pi-command "pi --model fast"
+                 :adapter "pi" :pi-command "pi --offline"
                  :agent-command "my-agent" :log-dir "/tmp/dfl-logs")
         "#;
         let actions = parse_config(source).unwrap();
@@ -430,7 +431,7 @@ mod tests {
         assert_eq!(config.meta_vars.model.as_deref(), Some("smart"));
         assert_eq!(config.meta_vars.thinking.as_deref(), Some("medium"));
         assert_eq!(config.adapter.as_deref(), Some("pi"));
-        assert_eq!(config.pi_command.as_deref(), Some("pi --model fast"));
+        assert_eq!(config.pi_command.as_deref(), Some("pi --offline"));
         assert_eq!(config.agent_command.as_deref(), Some("my-agent"));
         assert_eq!(
             config.log_dir.as_deref(),

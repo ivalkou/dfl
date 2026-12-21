@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use dfl::adapters::pi::parse_command_line;
+use dfl::adapters::pi::{parse_command_line, validate_pi_command};
 use dfl::config::{self, Config};
 use dfl::error::{Error, Result};
 use dfl::interp;
@@ -174,7 +174,24 @@ fn run_cli() -> Result<()> {
                     None,
                 ));
             }
+            let pi_tokens = if effective_adapter.is_some() {
+                let mut tokens = if let Some(raw) = effective_pi_command.as_deref() {
+                    parse_command_line(raw)?
+                } else if let Some(pi_bin) = pi_bin.as_deref() {
+                    vec![pi_bin.to_string()]
+                } else {
+                    vec!["pi".to_string()]
+                };
+                tokens.extend(config_pi_flags.iter().cloned());
+                validate_pi_command(&tokens)?;
+                Some(tokens)
+            } else {
+                None
+            };
             if effective_dry_run {
+                if let Some(tokens) = &pi_tokens {
+                    println!("[dry-run] pi command: {}", tokens.join(" "));
+                }
                 let mut runner = DryRunRunner;
                 interp::run_program_from_file_with_config(
                     &program,
@@ -216,15 +233,7 @@ fn run_cli() -> Result<()> {
                         None,
                     )
                 };
-                let mut runner = if effective_adapter.is_some() {
-                    let mut tokens = if let Some(raw) = effective_pi_command.as_deref() {
-                        parse_command_line(raw)?
-                    } else if let Some(pi_bin) = pi_bin.as_deref() {
-                        vec![pi_bin.to_string()]
-                    } else {
-                        vec!["pi".to_string()]
-                    };
-                    tokens.extend(config_pi_flags.iter().cloned());
+                let mut runner = if let Some(tokens) = pi_tokens {
                     SubprocessRunner::pi(tokens, effective_log_dir)?
                 } else {
                     SubprocessRunner::new(effective_agent_command, effective_log_dir)

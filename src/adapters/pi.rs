@@ -17,14 +17,21 @@ pub struct PiAdapter {
     tokens: Vec<String>,
 }
 
+/// Validates the executable plus the allowlisted tail of a pi command line.
+pub fn validate_pi_command(tokens: &[String]) -> Result<()> {
+    if tokens.is_empty() || tokens[0].is_empty() {
+        return Err(Error::runtime(
+            "pi command must not be empty (set :pi-command, --pi-command, DFL_PI_CMD, or PI_BIN)",
+            None,
+        ));
+    }
+    crate::ast::validate_pi_flags(&tokens[1..])
+        .map_err(|message| Error::runtime(format!("pi command: {message}"), None))
+}
+
 impl PiAdapter {
     pub fn new(tokens: Vec<String>) -> Result<Self> {
-        if tokens.is_empty() || tokens[0].is_empty() {
-            return Err(Error::runtime(
-                "pi command must not be empty (set :pi-command, --pi-command, DFL_PI_CMD, or PI_BIN)",
-                None,
-            ));
-        }
+        validate_pi_command(&tokens)?;
         Ok(Self { tokens })
     }
 
@@ -107,6 +114,9 @@ impl PiAdapter {
             "read,write,edit,grep,find,ls".to_string(),
             "--no-mcp".to_string(),
             "--no-skills".to_string(),
+            "--no-context-files".to_string(),
+            "--no-extensions".to_string(),
+            "--no-prompt-templates".to_string(),
             "--append-system-prompt".to_string(),
             PI_META_SYSTEM.to_string(),
             "--append-system-prompt".to_string(),
@@ -164,13 +174,14 @@ impl PiAdapter {
         let status = command
             .status()
             .map_err(|err| Error::runtime(format!("failed to start {what}: {err}"), None))?;
-        summarize_pi_json(step_log, stderr_log);
+        let summary = summarize_pi_json(step_log, stderr_log);
         if !status.success() {
             return Err(Error::runtime(
                 format!("{what} exited with an error: {status}"),
                 None,
             ));
         }
+        summary.map_err(|message| Error::runtime(format!("{what}: {message}"), None))?;
         Ok(())
     }
 }
@@ -188,8 +199,13 @@ fn append_tool_args(args: &mut Vec<String>, agent: &AgentSpec) {
                     .map(|tool| (*tool).to_string())
                     .collect()
             });
+            for discovery in ["codemode", "tool_search"] {
+                if !list.iter().any(|tool| tool == discovery) {
+                    list.push(discovery.to_string());
+                }
+            }
             for server in mcp {
-                list.push(format!("mcp__{server}__*"));
+                list.push(format!("mcp__{}__*", server.replace('-', "_")));
             }
         }
     }
@@ -302,48 +318,76 @@ pub fn parse_command_line(raw: &str) -> Result<Vec<String>> {
     Ok(tokens)
 }
 
-fn summarize_pi_json(step_log: &Path, stderr_log: &Path) {
+fn summarize_pi_json(step_log: &Path, stderr_log: &Path) -> std::result::Result<(), String> {
+    let content = fs::read_to_string(step_log)
+        .map_err(|err| format!("failed to read JSONL log '{}': {err}", step_log.display()))?;
+    let mut saw_event = false;
+    let mut saw_terminal = false;
     let mut last_text = String::new();
-    if let Ok(content) = fs::read_to_string(step_log) {
-        for line in content.lines() {
-            let Some(value) = parse_json_line(line) else {
-                continue;
-            };
-            match value.get("type").and_then(Json::as_str) {
-                Some("tool_execution_end") => {
-                    let tool = value
-                        .get("toolName")
-                        .and_then(Json::as_str)
-                        .unwrap_or("unknown");
-                    let is_error = value
-                        .get("isError")
-                        .and_then(Json::as_bool)
-                        .unwrap_or(false);
-                    println!(
-                        "[pi] tool {} {}",
-                        tool,
-                        if is_error { "error" } else { "ok" }
-                    );
-                }
-                Some("message_end") => {
-                    if let Some(message) = value.get("message") {
-                        if message.get("role").and_then(Json::as_str) == Some("assistant") {
-                            if let Some(content) = message.get("content").and_then(Json::as_array) {
-                                for item in content {
-                                    if item.get("type").and_then(Json::as_str) == Some("text") {
-                                        if let Some(text) = item.get("text").and_then(Json::as_str)
-                                        {
-                                            last_text = text.to_string();
-                                        }
+    for (index, line) in content.lines().enumerate() {
+        let Some(value) = parse_json_line(line) else {
+            return Err(format!("invalid JSONL record at line {}", index + 1));
+        };
+        if !matches!(value, Json::Object(_)) {
+            return Err(format!(
+                "JSONL record at line {} must be an object",
+                index + 1
+            ));
+        }
+        let kind = value
+            .get("type")
+            .and_then(Json::as_str)
+            .ok_or_else(|| format!("JSONL record at line {} has no string type", index + 1))?;
+        if !saw_event {
+            if kind != "session" {
+                return Err(format!(
+                    "first JSONL record has type '{kind}', expected 'session'"
+                ));
+            }
+            saw_event = true;
+        }
+        if kind == "agent_end" || kind == "agent_settled" {
+            saw_terminal = true;
+        }
+        match kind {
+            "tool_execution_end" => {
+                let tool = value
+                    .get("toolName")
+                    .and_then(Json::as_str)
+                    .unwrap_or("unknown");
+                let is_error = value
+                    .get("isError")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false);
+                println!(
+                    "[pi] tool {} {}",
+                    tool,
+                    if is_error { "error" } else { "ok" }
+                );
+            }
+            "message_end" => {
+                if let Some(message) = value.get("message") {
+                    if message.get("role").and_then(Json::as_str) == Some("assistant") {
+                        if let Some(content) = message.get("content").and_then(Json::as_array) {
+                            for item in content {
+                                if item.get("type").and_then(Json::as_str) == Some("text") {
+                                    if let Some(text) = item.get("text").and_then(Json::as_str) {
+                                        last_text = text.to_string();
                                     }
                                 }
                             }
                         }
                     }
                 }
-                _ => {}
             }
+            _ => {}
         }
+    }
+    if !saw_event {
+        return Err("pi produced no JSONL events".to_string());
+    }
+    if !saw_terminal {
+        return Err("pi JSONL stream has no terminal agent event".to_string());
     }
     if !last_text.is_empty() {
         println!("{last_text}");
@@ -356,6 +400,7 @@ fn summarize_pi_json(step_log: &Path, stderr_log: &Path) {
             eprintln!("{line}");
         }
     }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq)]

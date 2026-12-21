@@ -1017,6 +1017,7 @@ fn native_pi_adapter_runs_agent_and_meta() {
   printf 'MODE=%s\n' "$DFL_MODE"
   printf 'ARGS=%s\n' "$*"
 } >> "__ARGS__"
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
 if [ "$DFL_MODE" = "meta" ]; then
   printf '(dfl 1)\n(log "generated")\n' > "$DFL_META_TARGET"
 else
@@ -1024,6 +1025,7 @@ else
 fi
 printf '%s\n' '{"type":"tool_execution_end","toolName":"read","isError":false}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}'
+printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
 "#
     .replace("__ARGS__", &args_file.display().to_string());
     write_executable(&stub, &script);
@@ -1069,7 +1071,8 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"
     let args = fs::read_to_string(&args_file).unwrap();
     assert!(args.contains("MODE=meta"));
     assert!(args.contains("--tools read,write,edit,grep,find,ls"));
-    assert!(args.contains("--no-mcp --no-skills"));
+    assert!(args
+        .contains("--no-mcp --no-skills --no-context-files --no-extensions --no-prompt-templates"));
     assert!(args.contains("DFL Meta-Agent"));
     assert!(args.contains("DFL Language Specification"));
     assert!(args.contains("Task:"));
@@ -1090,13 +1093,13 @@ fn cli_pi_adapter_and_pi_command_override() {
     let temp = TempDir::new("cli-pi-adapter");
     let args_file = temp.path.join("args.log");
     let stub = temp.path.join("fake-pi");
-    let script = format!(
-        r#"#!/bin/sh
-printf '%s\n' "$*" >> "{}"
+    let script = r#"#!/bin/sh
+printf '%s\n' "$*" >> "__ARGS__"
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
 printf ok > out.md
-"#,
-        args_file.display()
-    );
+"#
+    .replace("__ARGS__", &args_file.display().to_string());
     write_executable(&stub, &script);
     let program = temp.path.join("task.dfl");
     fs::write(
@@ -1118,8 +1121,8 @@ printf ok > out.md
     .unwrap();
     let logs = temp.path.join("logs");
 
-    let cli_override = format!("{} --cli-flag", stub.display());
-    let env_override = format!("{} --env-flag", stub.display());
+    let cli_override = format!("{} --provider cli-provider", stub.display());
+    let env_override = format!("{} --provider env-provider", stub.display());
     let run = |extra_args: &[&str], env_pi: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
         command
@@ -1153,8 +1156,8 @@ printf ok > out.md
         String::from_utf8_lossy(&output.stderr)
     );
     let args = fs::read_to_string(&args_file).unwrap();
-    assert!(args.contains("--cli-flag"));
-    assert!(!args.contains("--env-flag"));
+    assert!(args.contains("--provider cli-provider"));
+    assert!(!args.contains("--provider env-provider"));
 
     let _ = fs::remove_file(temp.path.join("out.md"));
     let output = run(&[], Some(&env_override));
@@ -1164,7 +1167,7 @@ printf ok > out.md
         String::from_utf8_lossy(&output.stderr)
     );
     let args = fs::read_to_string(&args_file).unwrap();
-    assert!(args.contains("--env-flag"));
+    assert!(args.contains("--provider env-provider"));
 
     let fallback_config = temp.path.join("fallback.dfl");
     fs::write(&fallback_config, "(dfl 1)\n(set :adapter \"pi\")\n").unwrap();
@@ -1221,11 +1224,13 @@ fn agent_vars_config_defaults_merge_and_inherit_run_file() {
     let args_file = temp.path.join("args.log");
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
 if [ "$DFL_MODE" = "meta" ]; then
   printf 'meta|' >> "__ARGS__"
   printf '%s' "$*" | tr '\n' ' ' >> "__ARGS__"
   printf '\n' >> "__ARGS__"
   printf '(dfl 1)\n(log "generated")\n' > "$DFL_META_TARGET"
+  printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
   exit 0
 fi
 printf '%s|' "$DFL_AGENT_NAME" >> "__ARGS__"
@@ -1234,6 +1239,7 @@ printf '\n' >> "__ARGS__"
 printf ok > a.md
 printf ok > b.md
 printf ok > c.md
+printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
 "#
     .replace("__ARGS__", &args_file.display().to_string());
     write_executable(&stub, &script);
@@ -1362,9 +1368,11 @@ fn context_and_tool_controls_map_to_pi_args() {
     let args_file = temp.path.join("args.log");
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
-printf '%s|' "$DFL_AGENT_NAME" >> "__ARGS__"
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s:%s%s%s|' "$DFL_AGENT_NAME" "$DFL_AGENT_TOOLS_SET" "$DFL_AGENT_MCP_SET" "$DFL_AGENT_SKILLS_SET" >> "__ARGS__"
 printf '%s' "$*" | tr '\n' ' ' >> "__ARGS__"
 printf '\n' >> "__ARGS__"
+printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}'
 "#
     .replace("__ARGS__", &args_file.display().to_string());
     write_executable(&stub, &script);
@@ -1387,10 +1395,12 @@ printf '\n' >> "__ARGS__"
               :skills ()
               :prompt "none")
             (agent mcp_only :mcp ("docs") :prompt "mcp")
+            (agent mcp_hyphen :mcp ("my-server") :prompt "mcp-hyphen")
             (run full)
             (run plain)
             (run none)
             (run mcp_only)
+            (run mcp_hyphen)
         "#,
     )
     .unwrap();
@@ -1399,13 +1409,13 @@ printf '\n' >> "__ARGS__"
     run_program(&program, &temp.path, &mut runner).unwrap();
     let args = fs::read_to_string(&args_file).unwrap();
     let lines: Vec<&str> = args.lines().collect();
-    assert_eq!(lines.len(), 4, "args: {args}");
+    assert_eq!(lines.len(), 5, "args: {args}");
     let full = lines[0];
-    assert!(full.starts_with("full|"));
+    assert!(full.starts_with("full:111|"));
     assert!(full.contains("--no-approve --offline"));
     assert!(full.contains("--system-prompt SYS"));
     assert!(full.contains("--append-system-prompt INS"));
-    assert!(full.contains("--tools read,grep,mcp__docs__*"));
+    assert!(full.contains("--tools read,grep,codemode,tool_search,mcp__docs__*"));
     assert!(full.contains("--exclude-tools bash,mcp__*"));
     assert!(full.contains("--no-skills"));
     assert!(full.contains(&format!("--skill {}", temp.path.join("skill-a").display())));
@@ -1413,23 +1423,46 @@ printf '\n' >> "__ARGS__"
     assert!(!full.contains("--no-mcp"));
 
     let plain = lines[1];
-    assert!(plain.starts_with("plain|"));
+    assert!(plain.starts_with("plain:000|"));
     assert!(plain.contains("--no-mcp"));
     assert!(!plain.contains("--no-tools"));
     assert!(!plain.contains("--no-skills"));
 
     let none = lines[2];
-    assert!(none.starts_with("none|"));
+    assert!(none.starts_with("none:111|"));
     assert!(none.contains("--no-tools"));
     assert!(none.contains("--no-mcp"));
     assert!(none.contains("--no-skills"));
     assert!(!none.contains("--tools "));
 
     let mcp_only = lines[3];
-    assert!(mcp_only.starts_with("mcp_only|"));
-    assert!(mcp_only.contains("--tools read,bash,edit,write,mcp__docs__*"));
+    assert!(mcp_only.starts_with("mcp_only:010|"));
+    assert!(mcp_only.contains("--tools read,bash,edit,write,codemode,tool_search,mcp__docs__*"));
     assert!(!mcp_only.contains("--no-mcp"));
     assert!(!mcp_only.contains("--no-skills"));
+
+    let mcp_hyphen = lines[4];
+    assert!(mcp_hyphen.starts_with("mcp_hyphen:010|"));
+    assert!(mcp_hyphen.contains("mcp__my_server__*"));
+    assert!(!mcp_hyphen.contains("mcp__my-server__*"));
+    let run_log = temp
+        .path
+        .join(".dfl/runs")
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("logs/run.jsonl"))
+        .find(|path| path.is_file())
+        .expect("run log");
+    let run_json = fs::read_to_string(run_log).unwrap();
+    assert!(run_json.contains("\"tools\":null"), "run.jsonl: {run_json}");
+    assert!(run_json.contains("\"tools\":[]"), "run.jsonl: {run_json}");
+    assert!(run_json.contains("\"mcp\":null"), "run.jsonl: {run_json}");
+    assert!(run_json.contains("\"mcp\":[]"), "run.jsonl: {run_json}");
+    assert!(
+        run_json.contains("\"skills\":null"),
+        "run.jsonl: {run_json}"
+    );
+    assert!(run_json.contains("\"skills\":[]"), "run.jsonl: {run_json}");
 }
 
 #[test]
@@ -1438,9 +1471,15 @@ fn context_and_tool_options_are_validated() {
         "(dfl 1)\n(agent a :prompt \"x\" :system-prompt \" \")\n(run a)\n",
         "(dfl 1)\n(agent a :prompt \"x\" :mcp (\"bad name\"))\n(run a)\n",
         "(dfl 1)\n(agent a :prompt \"x\" :mcp (\"mcp*\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :mcp (\"my-server\" \"my_server\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :tools () :mcp (\"docs\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :mcp () :tools (\"mcp__docs__*\"))\n(run a)\n",
         "(dfl 1)\n(agent a :prompt \"x\" :skills (\"../secret\"))\n(run a)\n",
         "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"\"))\n(run a)\n",
         "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--mode\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--list-models\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--skill\" \"x\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--provider\"))\n(run a)\n",
         "(dfl 1)\n(agent a :prompt \"x\" :exclude-tools (\"\"))\n(run a)\n",
     ] {
         assert!(dfl::check_source(bad).is_err(), "source: {bad}");
@@ -1469,6 +1508,65 @@ fn missing_skill_path_is_reported() {
         "error: {}",
         err.message
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn pi_adapter_rejects_invalid_jsonl() {
+    let temp = TempDir::new("pi-jsonl");
+    let stub = temp.path.join("fake-pi");
+    let program = parse_program("(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+
+    for (script, expected) in [
+        ("#!/bin/sh\nexit 0\n", "no JSONL events"),
+        (
+            "#!/bin/sh\nprintf 'not-json\\n'\n",
+            "invalid JSONL record at line 1",
+        ),
+        (
+            "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"session\",\"version\":3}'\n",
+            "no terminal agent event",
+        ),
+    ] {
+        write_executable(&stub, script);
+        let mut runner = SubprocessRunner::pi(vec![stub.display().to_string()], None).unwrap();
+        let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+        assert!(err.message.contains(expected), "error: {}", err.message);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dry_run_validates_pi_command() {
+    let temp = TempDir::new("dry-run-pi-command");
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(log \"x\")\n").unwrap();
+    for (command, expected) in [
+        ("pi 'unterminated", "unterminated"),
+        ("pi --help", "unsupported pi flag '--help'"),
+        ("pi --list-models", "unsupported pi flag '--list-models'"),
+    ] {
+        let config = temp.path.join("init.dfl");
+        fs::write(
+            &config,
+            format!("(dfl 1)\n(set :adapter \"pi\" :pi-command \"{command}\")\n"),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+            .arg("run")
+            .arg(&program)
+            .arg("--config")
+            .arg(&config)
+            .arg("--dry-run")
+            .env_remove("DFL_ADAPTER")
+            .env_remove("DFL_PI_CMD")
+            .env_remove("PI_BIN")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "command: {command}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "stderr: {stderr}");
+    }
 }
 
 #[cfg(unix)]
@@ -1609,6 +1707,43 @@ impl AgentRunner for MetaRunner {
         }
         Ok(())
     }
+}
+
+#[test]
+fn generated_file_cannot_reference_unknown_model_profile() {
+    let temp = TempDir::new("generated-model-profile");
+    let source = "(dfl 1)\n(generate \"run.dfl\" \"make\")\n";
+    let program = parse_program(source).unwrap();
+    let mut runner = MetaRunner {
+        content: Some("(dfl 1)\n(agent a :prompt \"x\" :model \"missing\")\n(run a)\n"),
+    };
+    let mut models = std::collections::BTreeMap::new();
+    models.insert(
+        "default".to_string(),
+        dfl::ast::ModelProfile {
+            model: "provider/model".to_string(),
+            thinking: None,
+        },
+    );
+    let defaults = dfl::ast::AgentVars::default();
+    let source_file = temp.path.join("parent.dfl");
+    fs::write(&source_file, source).unwrap();
+    let err = dfl::interp::run_program_from_file_with_config(
+        &program,
+        &temp.path,
+        &mut runner,
+        None,
+        &source_file,
+        &models,
+        &defaults,
+        &defaults,
+    )
+    .unwrap_err();
+    assert!(
+        err.message.contains("unknown model profile 'missing'"),
+        "error: {}",
+        err.message
+    );
 }
 
 const GENERATED_VALID: &str = r#"

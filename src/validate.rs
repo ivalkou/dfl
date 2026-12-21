@@ -134,6 +134,45 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
             }
         }
     }
+    if let Some(mcp) = &agent.mcp {
+        let mut normalized = Vec::new();
+        for server in mcp {
+            let name = server.replace('-', "_");
+            if normalized.contains(&name) {
+                return Err(Error::validate(
+                    format!(
+                        "agent '{}': duplicate MCP server '{server}' in :mcp",
+                        agent.name
+                    ),
+                    Some(agent.span),
+                ));
+            }
+            normalized.push(name);
+        }
+        let has_tools = agent.tools.as_ref().is_some_and(|tools| tools.is_empty());
+        if !mcp.is_empty() && has_tools {
+            return Err(Error::validate(
+                format!(
+                    "agent '{}': :tools () conflicts with non-empty :mcp",
+                    agent.name
+                ),
+                Some(agent.span),
+            ));
+        }
+        let has_mcp_pattern = agent
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.iter().any(|tool| tool.starts_with("mcp__")));
+        if mcp.is_empty() && has_mcp_pattern {
+            return Err(Error::validate(
+                format!(
+                    "agent '{}': :mcp () conflicts with mcp__ tool patterns in :tools",
+                    agent.name
+                ),
+                Some(agent.span),
+            ));
+        }
+    }
     if let Some(skills) = &agent.skills {
         for skill in skills {
             validate_workspace_path(

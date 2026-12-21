@@ -63,19 +63,24 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
     Defaults наследуются и агентами из `run-file`;
   - `:tools` — allowlist инструментов; не указан — дефолт pi; `:tools ()` —
     `--no-tools`; `:exclude-tools` — `--exclude-tools`;
-  - `:mcp` — allowlist MCP-серверов по именам (`mcp__<server>__*` в `--tools`);
-    `:mcp ()` или отсутствие `:mcp` без `mcp__`-паттернов в `:tools` даёт
-    `--no-mcp`. Без `:tools` при непустом `:mcp` используются стандартные
-    `read,bash,edit,write` + MCP. MCP-серверы/креды остаются в `mcp.json` pi;
+  - `:mcp` — allowlist MCP-серверов по именам: `mcp__<server>__*` с заменой
+    `-` → `_` плюс `codemode` и `tool_search` в `--tools`; `:mcp ()` или
+    отсутствие `:mcp` без `mcp__`-паттернов в `:tools` даёт `--no-mcp`.
+    `:tools ()` с непустым `:mcp` и `:mcp ()` с `mcp__`-паттернами — ошибка
+    валидации. Без `:tools` при непустом `:mcp` используются стандартные
+    `read,bash,edit,write` + discovery + MCP. MCP-серверы/креды остаются в
+    `mcp.json` pi;
   - `:skills` — точный список путей: `()` → `--no-skills`; непустой список →
     `--no-skills` + `--skill <abs>`; не указан — discovery pi. Пути
     относительные, без `..`/`~`, существуют, считаются от директории агента,
     канонически ограничены;
-  - `:pi-flags` — редкие дополнительные флаги pi списком строк (например
-    `--no-context-files`, `--no-extensions`, `--no-prompt-templates`,
-    `--no-approve`, `--offline`, `--provider`); зарезервированные
-    `--`, `--mode`, `--print`/`-p`, `--export`, `--help`, `--version`
-    запрещены; для внешнего `:agent-command` не применяются.
+  - `:pi-flags` — узкий allowlist редких флагов pi: `--no-context-files`/`-nc`,
+    `--no-extensions`/`-ne`, `--no-prompt-templates`/`-np`,
+    `--no-approve`/`-na`, `--approve`/`-a`, `--offline`, `--provider <name>`.
+    Остальные флаги, позиционные аргументы и adapter-owned флаги
+    (`--tools`, `--model`, `--skill`, `--no-mcp`, `--mode`, `--help`,
+    `--list-models` и т.п.) запрещены; хвост `:pi-command` проверяется тем же
+    allowlist; для внешнего `:agent-command` `:pi-flags` не применяются.
 - `generate` создаёт `.dfl` файл через мета-агента; целевой путь
   относительный, без `..`, оканчивается на `.dfl`. Сгенерированный файл
   обязательно парсится и валидируется.
@@ -138,7 +143,8 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   адаптер через `sh -c`, используется только если `:adapter` не выбран.
 - Выбор адаптера: CLI `--adapter` → `$DFL_ADAPTER` → `:adapter`. Команда pi:
   CLI `--pi-command` → `$DFL_PI_CMD` → `:pi-command` → `$PI_BIN` → `"pi"`;
-  строка разбирается на аргументы без shell.
+  строка разбирается на аргументы без shell; хвост после бинарника
+  проверяется allowlist `:pi-flags`.
 - Отдельного ключа/флага для мета-агента нет: `generate` использует тот же
   адаптер/команду, передавая `DFL_MODE=meta` (у обычных агентов
   `DFL_MODE=agent`), `DFL_META_TARGET`/`DFL_META_PROMPT`, а также

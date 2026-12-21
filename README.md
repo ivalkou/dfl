@@ -49,6 +49,7 @@ cargo run -- run examples/build.dfl --dry-run
 | `DFL_AGENT_EXCLUDE_TOOLS` | исключаемые инструменты через запятую |
 | `DFL_AGENT_MCP`      | MCP-серверы через запятую (пусто, если MCP отключён/не задан) |
 | `DFL_AGENT_SKILLS`   | абсолютные пути skills, по одному на строку |
+| `DFL_AGENT_TOOLS_SET` / `DFL_AGENT_MCP_SET` / `DFL_AGENT_SKILLS_SET` | `1`, если соответствующий ключ задан (включая пустой список), иначе `0` |
 | `DFL_WORKSPACE`      | абсолютный путь рабочей директории (шага)  |
 | `DFL_RUN_DIR`        | `.dfl/runs/<run_id>` текущего запуска      |
 | `DFL_ARTIFACTS_DIR`  | `.dfl/runs/<run_id>/artifacts`             |
@@ -171,15 +172,19 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
   ```scheme
   (set :meta-vars (model "review" thinking "high"))
   ```
-- `:pi-flags` задаёт редкие дополнительные флаги pi глобально для агентов и
-  мета-агента одним списком, например
+- `:pi-flags` задаёт редкие флаги pi глобально для агентов и мета-агента
+  из узкого allowlist (`--no-context-files`/`-nc`, `--no-extensions`/`-ne`,
+  `--no-prompt-templates`/`-np`, `--no-approve`/`-na`, `--approve`/`-a`,
+  `--offline`, `--provider <name>`), например
   `(set :pi-flags ("--no-context-files" "--no-extensions" "--offline"))`.
-  Зарезервированные флаги, ломающие JSONL-протокол, отклоняются.
+  Остальные флаги, позиционные аргументы и adapter-owned флаги отклоняются;
+  хвост `:pi-command` проверяется тем же allowlist.
 - `:adapter` выбирает встроенный адаптер (сейчас `"pi"`); CLI-флаг
   `--adapter` и `$DFL_ADAPTER` переопределяют его.
 - Команда вызова pi для адаптера `pi`: `--pi-command` → `$DFL_PI_CMD` →
   `:pi-command` → `$PI_BIN` (путь к бинарнику) → `"pi"`. Строка
-  `:pi-command` разбирается на аргументы без shell.
+  `:pi-command` разбирается на аргументы без shell; хвост после бинарника
+  проверяется allowlist `:pi-flags` (например, `"pi --offline"`).
 - `:agent-command` (`--agent-command`, `$DFL_AGENT_CMD`) — внешний адаптер;
   применяется, только если `:adapter` не выбран. Он запускается через
   `sh -c` и получает `DFL_MODE=agent|meta` и остальные env-переменные.
@@ -227,13 +232,14 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
   входных/выходных файлов и каталогов artifacts/scratch, `:instructions`
   через `--append-system-prompt` (или полная замена через `:system-prompt`),
   `:tools`/`:exclude-tools` через `--tools`/`--exclude-tools`, `:mcp` через
-  паттерны `mcp__<server>__*` (по умолчанию `--no-mcp`), `:skills` через
-  `--no-skills`/`--skill`, `:pi-flags` как дополнительные аргументы, `:model`
+  нормализованные паттерны `mcp__<server>__*` (+ `codemode`, `tool_search`;
+  по умолчанию `--no-mcp`), `:skills` через `--no-skills`/`--skill`,
+  `:pi-flags` как дополнительные аргументы из узкого allowlist, `:model`
   (разрешённые через `:models` модель и thinking) через `--model`/`--thinking`;
 - `generate` — `DFL_MODE=meta`, системные промпты мета-агента и спецификации
-  языка, ограниченный набор инструментов, `--no-mcp` и `--no-skills`,
-  `:meta-vars` через `--model`/`--thinking`; глобальные `:pi-flags` также
-  применяются.
+  языка, ограниченный набор инструментов, `--no-mcp --no-skills
+  --no-context-files --no-extensions --no-prompt-templates`, `:meta-vars`
+  через `--model`/`--thinking`; глобальные `:pi-flags` также применяются.
 
 JSONL-поток и stderr пишутся в логи, в терминал выводится краткая сводка
 средствами Rust.
@@ -241,7 +247,7 @@ JSONL-поток и stderr пишутся в логи, в терминал вы�
 Команду вызова pi можно переопределить (по умолчанию `"pi"`):
 
 ```scheme
-(set :pi-command "pi --model fast")
+(set :pi-command "pi --offline")
 ```
 
 или из CLI/окружения: `--pi-command "..."`, `$DFL_PI_CMD`, либо `$PI_BIN`

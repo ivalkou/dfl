@@ -43,37 +43,54 @@ impl fmt::Display for AgentPath {
 
 pub const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/// Rejects raw pi flags that would break DFL's JSONL invocation/logging.
-pub fn validate_pi_flags(flags: &[String]) -> std::result::Result<(), String> {
-    const RESERVED: &[&str] = &[
-        "--",
-        "-h",
-        "--help",
-        "-v",
-        "--version",
-        "-p",
-        "--print",
-        "--mode",
-        "--export",
+/// Validates the small allowlist of rare pi flags accepted in `:pi-flags`
+/// and in the tail of `:pi-command`. Adapter-owned flags (tools, model,
+/// skills, extensions, system prompts, session/mode controls, ...) are
+/// intentionally rejected.
+pub fn validate_pi_flags(tokens: &[String]) -> std::result::Result<(), String> {
+    const NO_VALUE: &[&str] = &[
+        "--no-context-files",
+        "-nc",
+        "--no-extensions",
+        "-ne",
+        "--no-prompt-templates",
+        "-np",
+        "--no-approve",
+        "-na",
+        "--approve",
+        "-a",
+        "--offline",
     ];
-    for flag in flags {
-        let trimmed = flag.trim();
-        if trimmed.is_empty() {
-            return Err(":pi-flags entries must not be empty".to_string());
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i].trim();
+        if token != tokens[i] || token.is_empty() {
+            return Err(format!("invalid pi flag token '{token}'"));
         }
-        if RESERVED.contains(&trimmed)
-            || trimmed.starts_with("--mode=")
-            || trimmed.starts_with("--export=")
-        {
-            return Err(format!(
-                ":pi-flags must not contain reserved flag '{trimmed}'"
-            ));
+        if NO_VALUE.contains(&token) {
+            i += 1;
+            continue;
         }
+        if token == "--provider" {
+            let Some(value) = tokens.get(i + 1) else {
+                return Err("pi flag '--provider' requires a value".to_string());
+            };
+            if value.trim().is_empty() {
+                return Err("pi flag '--provider' requires a non-empty value".to_string());
+            }
+            if value.starts_with('-') {
+                return Err(format!(
+                    "pi flag '--provider' value '{value}' must not start with '-'"
+                ));
+            }
+            i += 2;
+            continue;
+        }
+        return Err(format!("unsupported pi flag '{token}'"));
     }
     Ok(())
 }
 
-/// Runtime variables for an agent (currently model and thinking level).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentVars {
     pub model: Option<String>,

@@ -103,6 +103,7 @@ impl AgentRunner for DryRunRunner {
         vars: &AgentVars,
     ) -> Result<()> {
         println!("[dry-run] generate {target}");
+        println!("  pi flags: --no-mcp --no-skills --no-context-files --no-extensions --no-prompt-templates");
         if let Some(model) = &vars.model {
             println!("  model: {model}");
         }
@@ -400,11 +401,10 @@ impl AgentRunner for SubprocessRunner {
         let (step, run_log, step_log) = self.prepare_step("agent")?;
         let run_dir = self.run_dir()?;
         let step_log_text = step_log.display().to_string();
-        let tools_text = agent
-            .tools
+        let skills_log = agent
+            .skills
             .as_ref()
-            .map(|tools| tools.join(","))
-            .unwrap_or_default();
+            .map(|_| agent.resolved_skills.as_slice());
         let start_line = format!(
             "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"workspace\":{},\"prompt\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
             unix_millis(),
@@ -417,10 +417,10 @@ impl AgentRunner for SubprocessRunner {
             json_string(agent.instructions.as_deref().unwrap_or("")),
             json_string(agent.vars.model.as_deref().unwrap_or("")),
             json_string(agent.vars.thinking.as_deref().unwrap_or("")),
-            json_string(&tools_text),
-            json_string(&agent.exclude_tools.join(",")),
-            json_string(&agent.mcp.as_ref().map(|list| list.join(",")).unwrap_or_default()),
-            json_string(&agent.resolved_skills.join("\n")),
+            json_optional_list(agent.tools.as_deref()),
+            json_string_array(&agent.exclude_tools),
+            json_optional_list(agent.mcp.as_deref()),
+            json_optional_list(skills_log),
             json_string(&reads.join("\n")),
             json_string(&writes.join("\n")),
             json_string(&step_log_text)
@@ -470,6 +470,18 @@ impl AgentRunner for SubprocessRunner {
                     .unwrap_or_default(),
             ),
             ("DFL_AGENT_SKILLS".into(), agent.resolved_skills.join("\n")),
+            (
+                "DFL_AGENT_TOOLS_SET".into(),
+                if agent.tools.is_some() { "1" } else { "0" }.into(),
+            ),
+            (
+                "DFL_AGENT_MCP_SET".into(),
+                if agent.mcp.is_some() { "1" } else { "0" }.into(),
+            ),
+            (
+                "DFL_AGENT_SKILLS_SET".into(),
+                if agent.skills.is_some() { "1" } else { "0" }.into(),
+            ),
             ("DFL_WORKSPACE".into(), workspace.display().to_string()),
             ("DFL_RUN_DIR".into(), run_dirs.run_dir.display().to_string()),
             (
@@ -593,6 +605,18 @@ fn unix_millis() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
+}
+
+fn json_string_array(values: &[String]) -> String {
+    let items: Vec<String> = values.iter().map(|value| json_string(value)).collect();
+    format!("[{}]", items.join(","))
+}
+
+fn json_optional_list(values: Option<&[String]>) -> String {
+    match values {
+        None => "null".to_string(),
+        Some(values) => json_string_array(values),
+    }
 }
 
 fn json_string(value: &str) -> String {

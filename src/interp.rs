@@ -537,6 +537,23 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     );
                     err
                 })?;
+                if !ctx.models.is_empty() {
+                    for agent in &generated.agents {
+                        if let Some(model) = &agent.model {
+                            if !ctx.models.contains_key(&model.name) {
+                                let available =
+                                    ctx.models.keys().cloned().collect::<Vec<_>>().join(", ");
+                                return Err(Error::runtime(
+                                    format!(
+                                        "generated file '{target}': agent '{}': unknown model profile '{}'; available profiles: {available}",
+                                        agent.name, model.name
+                                    ),
+                                    Some(stmt.span),
+                                ));
+                            }
+                        }
+                    }
+                }
                 println!("[dfl] generated DFL file: {target}");
             }
             Ok(())

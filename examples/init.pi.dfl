@@ -25,6 +25,6 @@
 
 ;; Команда вызова pi по умолчанию — "pi". Можно переопределить путь или
 ;; аргументы (разбор как в командной строке, без shell):
-;; (set :pi-command "pi --model fast")
+;; (set :pi-command "pi --offline")
 
 (log "DFL + pi config loaded")
