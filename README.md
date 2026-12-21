@@ -28,9 +28,11 @@ cargo run -- run examples/hello.dfl --dry-run
 cargo run -- run examples/build.dfl --dry-run
 ```
 
-Реальный запуск агентов идёт через внешнюю команду из переменной окружения
-`DFL_AGENT_CMD`. Команда выполняется через `sh -c` в рабочей директории
-(`--workspace`, по умолчанию текущая), а описание агента передаётся в переменных:
+Агенты запускаются выбранным адаптером: встроенный `:adapter "pi"`
+(см. ниже) или внешняя команда `:agent-command` / `$DFL_AGENT_CMD`.
+Внешняя команда выполняется через `sh -c` в рабочей директории
+(`--workspace`, по умолчанию текущая), а описание агента передаётся в
+переменных:
 
 | Переменная           | Значение                                  |
 | -------------------- | ----------------------------------------- |
@@ -45,6 +47,8 @@ cargo run -- run examples/build.dfl --dry-run
 | `DFL_RUN_DIR`        | `.dfl/runs/<run_id>` текущего запуска      |
 | `DFL_ARTIFACTS_DIR`  | `.dfl/runs/<run_id>/artifacts`             |
 | `DFL_TMP_DIR`        | `.dfl/runs/<run_id>/tmp` (scratch, не проверяется) |
+
+Эти переменные передаются внешней команде через `:agent-command` (а также процессу `pi` при встроенном адаптере).
 
 Перед запуском агента интерпретатор проверяет, что все объявленные `:reads` существуют; после завершения — что все объявленные `:writes` существуют. В `--dry-run` проверка `:reads` и создание run-директорий (`artifacts/`, `tmp/`) сохраняются, логи не пишутся, а `:writes` не создаются и не проверяются, поэтому цепочка с handoff-входом может упасть в dry-run, если вход ещё не существует. Обычные пути считаются относительно рабочей директории агента. В `:reads`/`:writes` и выражениях можно использовать `(artifact "review.md")` — это путь внутри `artifacts/` текущего запуска:
 
@@ -123,18 +127,26 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 
 (set :workspace "~/code/project"
      :log-dir "~/.local/state/dfl/logs"
-     :agent-command "my-agent"
+     :adapter "pi"
      :dry-run #f)
 
 (log "DFL config loaded")
 ```
 
-Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:agent-command`,
-`:dry-run`) и `log`. Формы исполняются сверху вниз; повторный `set`
-переопределяет значение. Приоритет настроек: аргументы CLI → переменная
-окружения `DFL_AGENT_CMD` → конфиг → значения по умолчанию. Одна и та же
-`:agent-command` используется для обычных агентов и для `generate`; им
-передаётся `DFL_MODE=agent` или `DFL_MODE=meta`. Рабочая директория
+Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:adapter`,
+`:pi-command`, `:agent-command`, `:dry-run`) и `log`. Формы исполняются сверху
+вниз; повторный `set` переопределяет значение.
+
+- `:adapter` выбирает встроенный адаптер (сейчас `"pi"`); CLI-флаг
+  `--adapter` и `$DFL_ADAPTER` переопределяют его.
+- Команда вызова pi для адаптера `pi`: `--pi-command` → `$DFL_PI_CMD` →
+  `:pi-command` → `$PI_BIN` (путь к бинарнику) → `"pi"`. Строка
+  `:pi-command` разбирается на аргументы без shell.
+- `:agent-command` (`--agent-command`, `$DFL_AGENT_CMD`) — внешний адаптер;
+  применяется, только если `:adapter` не выбран. Он запускается через
+  `sh -c` и получает `DFL_MODE=agent|meta` и остальные env-переменные.
+
+Рабочая директория
 по умолчанию — cwd, из которой запущен `dfl`; `:workspace` в конфиге и
 `--workspace` переопределяют её глобально, `(dfl 1 :workspace ...)` — для
 файла, а `:workspace` агента — вложенно (см. [docs/language.md](docs/language.md#рабочие-директории)).
@@ -152,24 +164,49 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
   "Создай файл с planner, coder и reviewer и until :max 5...")
 ```
 
-Мета-агент запускается той же командой `:agent-command` (или
-`DFL_AGENT_CMD` / `--agent-command`) в рабочей директории, но с
-`DFL_MODE=meta`; он получает `DFL_META_TARGET` и `DFL_META_PROMPT`. После
-его завершения DFL проверяет, что файл создан, и прогоняет его через парсер
-и валидатор; невалидный сгенерированный DFL — ошибка. Пример:
+Мета-агент запускается тем же адаптером или внешней командой, что и обычные
+агенты: `generate` передаёт `DFL_MODE=meta`, `DFL_META_TARGET` и
+`DFL_META_PROMPT`. Встроенный адаптер `pi` сам добавляет системный промпт
+мета-агента и ограниченный набор инструментов. После завершения DFL
+проверяет, что файл создан, и прогоняет его через парсер и валидатор;
+невалидный сгенерированный DFL — ошибка. Пример:
 [examples/build.dfl](examples/build.dfl).
 
 ## Работа через pi
 
-В репозитории есть готовый адаптер `scripts/pi-agent.sh`. Он обслуживает оба
-режима:
+Встроенный адаптер `pi` написан на Rust: он не требует bash или jq и
+запускает `pi` напрямую. Включается в конфиге:
 
-- `DFL_MODE=agent` — запускает `pi --mode json --no-session` при включённом
-  логировании (иначе `pi --print --no-session`), добавляя в промпт имена
-  входных/выходных файлов, передавая `:instructions` как
-  `--append-system-prompt` и `:tools` в `--tools`;
-- `DFL_MODE=meta` — запускает pi как мета-агента с инструкцией
-  `docs/meta-agent-system.md` и спецификацией `docs/language.md`.
+```scheme
+(set :adapter "pi")
+```
+
+Адаптер сам обслуживает оба режима:
+
+- обычный агент — `pi --mode json --no-session`, заголовок с именами
+  входных/выходных файлов и каталогов artifacts/scratch, `:instructions`
+  через `--append-system-prompt`, `:tools` через `--tools`;
+- `generate` — `DFL_MODE=meta`, системные промпты мета-агента и спецификации
+  языка, ограниченный набор инструментов.
+
+JSONL-поток и stderr пишутся в логи, в терминал выводится краткая сводка
+средствами Rust.
+
+Команду вызова pi можно переопределить (по умолчанию `"pi"`):
+
+```scheme
+(set :pi-command "pi --model fast")
+```
+
+или из CLI/окружения: `--pi-command "..."`, `$DFL_PI_CMD`, либо `$PI_BIN`
+(путь к исполняемому файлу). Строка команды разбирается на аргументы без
+запуска shell. Приоритет: `--pi-command` → `$DFL_PI_CMD` → `:pi-command` →
+`$PI_BIN` → `"pi"`.
+
+Внешний адаптер (на любом языке) можно по-прежнему задать через
+`:agent-command` / `$DFL_AGENT_CMD` / `--agent-command`; он запускается
+через `sh -c`, получает `DFL_MODE`, `DFL_AGENT_*` или `DFL_META_*` и
+лог-переменные. Он используется только если `:adapter` не выбран.
 
 Пример конфига — [examples/init.pi.dfl](examples/init.pi.dfl):
 
@@ -186,10 +223,6 @@ cd /home/niambo/code/dfl
 cargo run -- run examples/hello.dfl --workspace /tmp/dfl-hello
 cat /tmp/dfl-hello/hello.txt
 ```
-
-Если `DFL_AGENT_CMD` не задана, используется команда из
-`~/.config/dfl/init.dfl`. В адаптере можно переопределить бинарник pi
-переменной `PI_BIN` (удобно для тестов).
 
 ## Наблюдаемость
 
@@ -227,8 +260,8 @@ src/ast.rs       типы Program / AgentSpec / Stmt / Expr
 src/validate.rs  статическая проверка (агенты, лимиты, типы условий, пути)
 src/interp.rs    интерпретатор AST и вычисление предикатов
 src/config.rs    парсер и исполнитель init.dfl
-src/runner.rs    реализации AgentRunner: dry-run и внешний процесс
-scripts/         адаптеры для pi (обычный и мета-агент)
+src/runner.rs    реализации AgentRunner: dry-run, внешний процесс и выбор адаптера
+src/adapters/    встроенные адаптеры (pi: запуск, JSONL-логи и сводка)
 examples/        примеры DFL-файлов и конфигов
 docs/            черновик дизайна, спецификация, промпт мета-агента
 editors/         минимальная поддержка .dfl в Emacs и Neovim

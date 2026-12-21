@@ -11,10 +11,17 @@
 ;; Директория логов по умолчанию — <workspace>/.dfl/runs/<run_id>/logs.
 ;; (set :log-dir "~/.local/state/dfl/logs")
 
-;; Единая команда запуска агента. Используется и для обычных агентов
-;; (DFL_MODE=agent), и для мета-агента формы (generate "out.dfl" "промпт")
-;; (DFL_MODE=meta, DFL_META_TARGET, DFL_META_PROMPT). Переопределяется через
-;; DFL_AGENT_CMD или флаг --agent-command.
+;; Встроенный адаптер для агентов и мета-агента (generate).
+;; Сейчас доступен "pi": он запускает pi напрямую из Rust и сам добавляет
+;; системные промпты, инструменты и разбирает JSONL-логи.
+;; (set :adapter "pi")
+
+;; Переопределение команды вызова pi для адаптера pi (по умолчанию "pi").
+;; Строка разбирается на аргументы без запуска shell.
+;; (set :pi-command "pi --model fast")
+
+;; Внешняя команда-адаптер (используется только если :adapter не задан).
+;; Получает DFL_MODE=agent|meta, DFL_AGENT_*, DFL_META_* и лог-переменные.
 ;; (set :agent-command "my-agent")
 
 ;; Принудительный dry-run по умолчанию.

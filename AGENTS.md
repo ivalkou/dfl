@@ -95,28 +95,35 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 ## Конфигурация и pi
 
 - Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` и `log`. Ключи `set`:
-  `:workspace`, `:log-dir`, `:agent-command`, `:dry-run`.
+  `:workspace`, `:log-dir`, `:adapter`, `:pi-command`, `:agent-command`,
+  `:dry-run`.
+- Встроенные адаптеры пишутся на Rust (`src/adapters/<name>.rs`), без
+  bash/jq и внешних crates; сейчас есть `pi`. `:agent-command` — внешний
+  адаптер через `sh -c`, используется только если `:adapter` не выбран.
+- Выбор адаптера: CLI `--adapter` → `$DFL_ADAPTER` → `:adapter`. Команда pi:
+  CLI `--pi-command` → `$DFL_PI_CMD` → `:pi-command` → `$PI_BIN` → `"pi"`;
+  строка разбирается на аргументы без shell.
 - Отдельного ключа/флага/переменной для мета-агента нет: `generate`
-  использует ту же `:agent-command`, передавая `DFL_MODE=meta` (у обычных
+  использует тот же адаптер/команду, передавая `DFL_MODE=meta` (у обычных
   агентов `DFL_MODE=agent`) и `DFL_META_TARGET`/`DFL_META_PROMPT`.
 - Конфиг исполняется при старте `dfl`; путь: `--config` → `$DFL_CONFIG` →
   `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
-- Приоритет настроек: CLI → переменные окружения (`DFL_AGENT_CMD`,
-  `DFL_LOG_DIR`) → конфиг.
-- Интеграция с pi — только через `scripts/pi-agent.sh`; при наличии
-  `DFL_STEP_LOG` он запускает pi в `--mode json`, иначе в `--print`.
-  `PI_BIN` переопределяет бинарник pi. Режим выбирается по `DFL_MODE=meta`.
-- Мета-агент получает `DFL_MODE=meta`, `DFL_META_TARGET`,
-  `DFL_META_PROMPT`, `DFL_WORKSPACE`; обычный агент — `DFL_MODE=agent`,
-  `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`, `DFL_AGENT_INSTRUCTIONS`,
-  `DFL_AGENT_READS`, `DFL_AGENT_WRITES` (разрешённые абсолютные пути),
-  `DFL_AGENT_TOOLS`, `DFL_WORKSPACE`, `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`,
-  `DFL_TMP_DIR`, а также лог-переменные.
+- Приоритет настроек: CLI → переменные окружения (`DFL_ADAPTER`,
+  `DFL_PI_CMD`, `DFL_AGENT_CMD`, `DFL_LOG_DIR`) → конфиг.
+- Встроенный адаптер `pi` сам запускает `pi` напрямую с `--mode json
+  --no-session`, добавляет системные промпты/инструкции/инструменты,
+  пишет JSONL и stderr в логи и печатает сводку без jq. Мета-агент получает
+  `DFL_MODE=meta`, `DFL_META_TARGET`, `DFL_META_PROMPT`, `DFL_WORKSPACE`;
+  обычный агент — `DFL_MODE=agent`, `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`,
+  `DFL_AGENT_INSTRUCTIONS`, `DFL_AGENT_READS`, `DFL_AGENT_WRITES`
+  (разрешённые абсолютные пути), `DFL_AGENT_TOOLS`, `DFL_WORKSPACE`,
+  `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR`, а также лог-переменные.
 
 ## Правила разработки
 
 - **Rust только std.** Не подключать crates без явного запроса; проект
-  должен собираться без внешних зависимостей.
+  должен собираться без внешних зависимостей. Новые адаптеры — модули в
+  `src/adapters/`, без bash-скриптов.
 - Все ошибки идут через `src/error.rs` (`Error` с фазой и `Span`), новые
   сообщения — на английском, с понятным контекстом.
 - После изменений обязательно:

@@ -2,6 +2,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+use dfl::adapters::pi::parse_command_line;
 use dfl::config::{self, Config};
 use dfl::error::{Error, Result};
 use dfl::interp;
@@ -32,6 +33,8 @@ fn run_cli() -> Result<()> {
     let mut file: Option<PathBuf> = None;
     let mut workspace_arg: Option<PathBuf> = None;
     let mut config_arg: Option<PathBuf> = None;
+    let mut adapter_arg: Option<String> = None;
+    let mut pi_command_arg: Option<String> = None;
     let mut agent_command_arg: Option<String> = None;
     let mut log_dir_arg: Option<PathBuf> = None;
     let mut prompt_arg: Option<String> = None;
@@ -47,6 +50,14 @@ fn run_cli() -> Result<()> {
             "--config" => {
                 i += 1;
                 config_arg = Some(PathBuf::from(take_arg(&args, i, "--config")?));
+            }
+            "--adapter" => {
+                i += 1;
+                adapter_arg = Some(take_arg(&args, i, "--adapter")?);
+            }
+            "--pi-command" => {
+                i += 1;
+                pi_command_arg = Some(take_arg(&args, i, "--pi-command")?);
             }
             "--agent-command" => {
                 i += 1;
@@ -86,6 +97,23 @@ fn run_cli() -> Result<()> {
         println!("[dfl] {message}");
     }
 
+    let env_adapter = env::var("DFL_ADAPTER")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let effective_adapter = adapter_arg.or(env_adapter).or(config.adapter);
+    if let Some(adapter) = effective_adapter.as_deref() {
+        if adapter != "pi" {
+            return Err(Error::config(
+                format!("unknown agent adapter '{adapter}'; available adapters: pi"),
+                None,
+            ));
+        }
+    }
+    let env_pi_command = env::var("DFL_PI_CMD")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let pi_bin = env::var("PI_BIN").ok().filter(|value| !value.is_empty());
+    let effective_pi_command = pi_command_arg.or(env_pi_command).or(config.pi_command);
     let env_agent_command = env::var("DFL_AGENT_CMD")
         .ok()
         .filter(|value| !value.trim().is_empty());
@@ -181,7 +209,18 @@ fn run_cli() -> Result<()> {
                         None,
                     )
                 };
-                let mut runner = SubprocessRunner::new(effective_agent_command, effective_log_dir);
+                let mut runner = if effective_adapter.is_some() {
+                    let tokens = if let Some(raw) = effective_pi_command.as_deref() {
+                        parse_command_line(raw)?
+                    } else if let Some(pi_bin) = pi_bin.as_deref() {
+                        vec![pi_bin.to_string()]
+                    } else {
+                        vec!["pi".to_string()]
+                    };
+                    SubprocessRunner::pi(tokens, effective_log_dir)?
+                } else {
+                    SubprocessRunner::new(effective_agent_command, effective_log_dir)
+                };
                 if let Some(base) = effective_log_base {
                     runner = runner.confine_log_to(base);
                 }
@@ -223,14 +262,17 @@ DFL — Dark Factory Language
 Usage:
   dfl check <file.dfl> [--config <path>]
   dfl run <file.dfl> [--workspace <dir>] [--prompt <text>]
-                     [--config <path>] [--agent-command <cmd>]
+                     [--config <path>] [--adapter pi]
+                     [--pi-command <cmd>] [--agent-command <cmd>]
                      [--log-dir <dir>] [--dry-run]
 
 Commands:
   check  parse and validate a DFL file
   run    execute a DFL file; --prompt expands {{prompt}} in prompts
-  --agent-command is used for both regular agents and meta-agent steps
-  (generate); DFL_MODE is set to agent or meta
+  --adapter selects a built-in adapter (pi); --pi-command overrides the pi
+  invocation command; --agent-command is the external command fallback.
+  Both regular agents and generate use the same selected adapter/command;
+  DFL_MODE is set to agent or meta
 
 Working directory:
   defaults to the cwd where dfl was launched;
@@ -248,7 +290,10 @@ Config:
   The config file is written in DFL and executed at startup.
 
 Environment:
-  DFL_AGENT_CMD       overrides :agent-command from the config
+  DFL_ADAPTER         overrides :adapter from the config
+  DFL_PI_CMD          overrides :pi-command (full pi command line)
+  PI_BIN              fallback executable path for the pi adapter
+  DFL_AGENT_CMD       overrides :agent-command from the config (external)
   DFL_LOG_DIR         overrides the default log directory
 
 Logs:

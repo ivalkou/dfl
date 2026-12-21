@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::adapters::pi::PiAdapter;
 use crate::ast::{AgentPath, AgentSpec};
 use crate::error::{Error, Result};
 use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, RunDirs};
@@ -73,9 +74,16 @@ impl AgentRunner for DryRunRunner {
 /// Each step is recorded in the run log directory: by default
 /// `<workspace>/.dfl/runs/<run_id>/logs/`, or `<log-dir>/<run_id>/` when a
 /// log-dir override is configured. The full path to the step JSONL file is
-/// passed as `DFL_STEP_LOG`, which the pi adapters use with `pi --mode json`.
+/// passed as `DFL_STEP_LOG` for external commands; the native pi adapter
+/// writes its JSONL stream there directly.
+#[derive(Clone)]
+enum RunnerCommand {
+    Shell(String),
+    Pi(PiAdapter),
+}
+
 pub struct SubprocessRunner {
-    pub command: Option<String>,
+    command: Option<RunnerCommand>,
     pub log_dir: Option<PathBuf>,
     log_base: Option<PathBuf>,
     run_id: String,
@@ -87,7 +95,7 @@ pub struct SubprocessRunner {
 impl SubprocessRunner {
     pub fn new(command: Option<String>, log_dir: Option<PathBuf>) -> Self {
         Self {
-            command,
+            command: command.map(RunnerCommand::Shell),
             log_dir,
             log_base: None,
             run_id: new_run_id(),
@@ -97,19 +105,38 @@ impl SubprocessRunner {
         }
     }
 
+    pub fn pi(tokens: Vec<String>, log_dir: Option<PathBuf>) -> Result<Self> {
+        let adapter = PiAdapter::new(tokens)?;
+        Ok(Self {
+            command: Some(RunnerCommand::Pi(adapter)),
+            log_dir,
+            log_base: None,
+            run_id: new_run_id(),
+            run_dirs: None,
+            next_step: 0,
+            run_log: None,
+        })
+    }
+
     /// Confines the log root (and its per-run subdirectory) to `base`.
     pub fn confine_log_to(mut self, base: PathBuf) -> Self {
         self.log_base = Some(base);
         self
     }
 
-    fn configured_command(&self) -> Result<String> {
+    fn configured_command(&self) -> Result<RunnerCommand> {
         self.command.clone().ok_or_else(|| {
             Error::runtime(
-                "agent command is not configured: set --agent-command, DFL_AGENT_CMD, or :agent-command in init.dfl",
+                "agent adapter or command is not configured: set :adapter or :agent-command in init.dfl, --adapter/--agent-command, DFL_ADAPTER, or DFL_AGENT_CMD",
                 None,
             )
         })
+    }
+
+    fn stderr_log_path(step_log: &Path) -> PathBuf {
+        let step_text = step_log.to_string_lossy();
+        let base = step_text.strip_suffix(".jsonl").unwrap_or(&step_text);
+        PathBuf::from(format!("{base}.stderr.log"))
     }
 
     fn run_dir(&self) -> Result<PathBuf> {
@@ -195,9 +222,7 @@ impl SubprocessRunner {
     }
 
     fn create_step_logs(step_log: &Path) -> Result<()> {
-        let step_text = step_log.to_string_lossy();
-        let base = step_text.strip_suffix(".jsonl").unwrap_or(&step_text);
-        let stderr_log = PathBuf::from(format!("{base}.stderr.log"));
+        let stderr_log = Self::stderr_log_path(step_log);
         Self::create_log_file(step_log)?;
         Self::create_log_file(&stderr_log)
     }
@@ -364,12 +389,27 @@ impl AgentRunner for SubprocessRunner {
         envs.extend(self.log_environment(&run_dir, &run_log, step, &step_log));
 
         let started = Instant::now();
-        let result = Self::spawn_shell(
-            &command,
-            workspace,
-            &envs,
-            &format!("agent '{}'", agent.name),
-        );
+        let result = match &command {
+            RunnerCommand::Shell(command) => Self::spawn_shell(
+                command,
+                workspace,
+                &envs,
+                &format!("agent '{}'", agent.name),
+            ),
+            RunnerCommand::Pi(adapter) => {
+                let stderr_log = Self::stderr_log_path(&step_log);
+                adapter.run_agent(
+                    agent,
+                    &reads,
+                    &writes,
+                    workspace,
+                    &run_dirs,
+                    &envs,
+                    &step_log,
+                    &stderr_log,
+                )
+            }
+        };
         let duration_ms = started.elapsed().as_millis();
         Self::log_step_end(
             &run_log,
@@ -409,7 +449,15 @@ impl AgentRunner for SubprocessRunner {
         envs.extend(self.log_environment(&run_dir, &run_log, step, &step_log));
 
         let started = Instant::now();
-        let result = Self::spawn_shell(&command, workspace, &envs, "meta-agent");
+        let result = match &command {
+            RunnerCommand::Shell(command) => {
+                Self::spawn_shell(command, workspace, &envs, "meta-agent")
+            }
+            RunnerCommand::Pi(adapter) => {
+                let stderr_log = Self::stderr_log_path(&step_log);
+                adapter.run_meta(target, prompt, workspace, &envs, &step_log, &stderr_log)
+            }
+        };
         let duration_ms = started.elapsed().as_millis();
         Self::log_step_end(
             &run_log,

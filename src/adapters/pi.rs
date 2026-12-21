@@ -1,0 +1,582 @@
+//! Native pi adapter: builds pi invocations, writes JSONL logs, and prints
+//! a concise summary without shell scripts or jq.
+
+use std::fs::{self, OpenOptions};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use crate::ast::AgentSpec;
+use crate::error::{Error, Result};
+use crate::interp::RunDirs;
+
+const PI_META_SYSTEM: &str = include_str!("../../docs/meta-agent-system.md");
+const PI_LANGUAGE_SPEC: &str = include_str!("../../docs/language.md");
+
+#[derive(Clone)]
+pub struct PiAdapter {
+    tokens: Vec<String>,
+}
+
+impl PiAdapter {
+    pub fn new(tokens: Vec<String>) -> Result<Self> {
+        if tokens.is_empty() || tokens[0].is_empty() {
+            return Err(Error::runtime(
+                "pi command must not be empty (set :pi-command, --pi-command, DFL_PI_CMD, or PI_BIN)",
+                None,
+            ));
+        }
+        Ok(Self { tokens })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_agent(
+        &self,
+        agent: &AgentSpec,
+        reads: &[String],
+        writes: &[String],
+        workspace: &Path,
+        run_dirs: &RunDirs,
+        envs: &[(String, String)],
+        step_log: &Path,
+        stderr_log: &Path,
+    ) -> Result<()> {
+        let mut args = Vec::new();
+        args.extend_from_slice(&self.tokens[1..]);
+        args.extend([
+            "--mode".to_string(),
+            "json".to_string(),
+            "--no-session".to_string(),
+        ]);
+        if let Some(instructions) = &agent.instructions {
+            if !instructions.is_empty() {
+                args.push("--append-system-prompt".to_string());
+                args.push(instructions.clone());
+            }
+        }
+        if !agent.tools.is_empty() {
+            args.push("--tools".to_string());
+            args.push(agent.tools.join(","));
+        }
+        args.push("--".to_string());
+        args.push(build_agent_prompt(agent, reads, writes, run_dirs));
+        self.execute(
+            &args,
+            workspace,
+            envs,
+            step_log,
+            stderr_log,
+            &format!("agent '{}'", agent.name),
+        )
+    }
+
+    pub fn run_meta(
+        &self,
+        target: &str,
+        prompt: &str,
+        workspace: &Path,
+        envs: &[(String, String)],
+        step_log: &Path,
+        stderr_log: &Path,
+    ) -> Result<()> {
+        let mut args = Vec::new();
+        args.extend_from_slice(&self.tokens[1..]);
+        args.extend([
+            "--mode".to_string(),
+            "json".to_string(),
+            "--no-session".to_string(),
+            "--tools".to_string(),
+            "read,write,edit,grep,find,ls".to_string(),
+            "--append-system-prompt".to_string(),
+            PI_META_SYSTEM.to_string(),
+            "--append-system-prompt".to_string(),
+            PI_LANGUAGE_SPEC.to_string(),
+            "--".to_string(),
+            format!("Create the DFL file {target} in the current directory.\n\nTask:\n{prompt}\n"),
+        ]);
+        self.execute(&args, workspace, envs, step_log, stderr_log, "meta-agent")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute(
+        &self,
+        args: &[String],
+        workspace: &Path,
+        envs: &[(String, String)],
+        step_log: &Path,
+        stderr_log: &Path,
+        what: &str,
+    ) -> Result<()> {
+        let open = |path: &Path| {
+            OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(path)
+                .map_err(|err| {
+                    Error::runtime(
+                        format!("failed to open log '{}': {err}", path.display()),
+                        None,
+                    )
+                })
+        };
+        let stdout = open(step_log)?;
+        let stderr = open(stderr_log)?;
+        let mut command = Command::new(&self.tokens[0]);
+        command
+            .args(args)
+            .current_dir(workspace)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let status = command
+            .status()
+            .map_err(|err| Error::runtime(format!("failed to start {what}: {err}"), None))?;
+        summarize_pi_json(step_log, stderr_log);
+        if !status.success() {
+            return Err(Error::runtime(
+                format!("{what} exited with an error: {status}"),
+                None,
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn build_agent_prompt(
+    agent: &AgentSpec,
+    reads: &[String],
+    writes: &[String],
+    run_dirs: &RunDirs,
+) -> String {
+    let mut header = format!("You are DFL agent '{}'.", agent.name);
+    if !reads.is_empty() {
+        header.push_str(&format!("\nInput files:\n{}", reads.join("\n")));
+    }
+    if !writes.is_empty() {
+        header.push_str(&format!(
+            "\nOutput files (you must create them):\n{}",
+            writes.join("\n")
+        ));
+    }
+    header.push_str(&format!(
+        "\nArtifacts directory: {}",
+        run_dirs.artifacts_dir.display()
+    ));
+    header.push_str(&format!(
+        "\nScratch directory (intermediate files, not validated): {}",
+        run_dirs.tmp_dir.display()
+    ));
+    format!("{header}\n\n{}", agent.prompt)
+}
+
+/// Splits a pi command override into argv without invoking a shell.
+pub fn parse_command_line(raw: &str) -> Result<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut has_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(quote_char) => {
+                if ch == quote_char {
+                    quote = None;
+                } else if quote_char == '"' && ch == '\\' {
+                    let next = chars
+                        .next()
+                        .ok_or_else(|| Error::parse("unterminated escape in pi command", None))?;
+                    current.push(next);
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                ' ' | '\t' | '\n' | '\r' => {
+                    if has_token {
+                        tokens.push(std::mem::take(&mut current));
+                        has_token = false;
+                    }
+                }
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    has_token = true;
+                }
+                '\\' => {
+                    let next = chars
+                        .next()
+                        .ok_or_else(|| Error::parse("unterminated escape in pi command", None))?;
+                    current.push(next);
+                    has_token = true;
+                }
+                _ => {
+                    current.push(ch);
+                    has_token = true;
+                }
+            },
+        }
+    }
+    if let Some(quote_char) = quote {
+        return Err(Error::parse(
+            format!("unterminated {quote_char} quote in pi command"),
+            None,
+        ));
+    }
+    if has_token {
+        tokens.push(current);
+    }
+    if tokens.is_empty() {
+        return Err(Error::parse("pi command must not be empty", None));
+    }
+    Ok(tokens)
+}
+
+fn summarize_pi_json(step_log: &Path, stderr_log: &Path) {
+    let mut last_text = String::new();
+    if let Ok(content) = fs::read_to_string(step_log) {
+        for line in content.lines() {
+            let Some(value) = parse_json_line(line) else {
+                continue;
+            };
+            match value.get("type").and_then(Json::as_str) {
+                Some("tool_execution_end") => {
+                    let tool = value
+                        .get("toolName")
+                        .and_then(Json::as_str)
+                        .unwrap_or("unknown");
+                    let is_error = value
+                        .get("isError")
+                        .and_then(Json::as_bool)
+                        .unwrap_or(false);
+                    println!(
+                        "[pi] tool {} {}",
+                        tool,
+                        if is_error { "error" } else { "ok" }
+                    );
+                }
+                Some("message_end") => {
+                    if let Some(message) = value.get("message") {
+                        if message.get("role").and_then(Json::as_str) == Some("assistant") {
+                            if let Some(content) = message.get("content").and_then(Json::as_array) {
+                                for item in content {
+                                    if item.get("type").and_then(Json::as_str) == Some("text") {
+                                        if let Some(text) = item.get("text").and_then(Json::as_str)
+                                        {
+                                            last_text = text.to_string();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if !last_text.is_empty() {
+        println!("{last_text}");
+    }
+    println!("[pi] trace: {}", step_log.display());
+    if let Ok(stderr) = fs::read_to_string(stderr_log) {
+        let lines: Vec<&str> = stderr.lines().collect();
+        let start = lines.len().saturating_sub(5);
+        for line in &lines[start..] {
+            eprintln!("{line}");
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Number,
+    String(String),
+    Array(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(entries) => entries
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn as_array(&self) -> Option<&[Json]> {
+        match self {
+            Json::Array(values) => Some(values),
+            _ => None,
+        }
+    }
+}
+
+fn parse_json_line(line: &str) -> Option<Json> {
+    let mut parser = JsonParser {
+        bytes: line.as_bytes(),
+        pos: 0,
+    };
+    parser.skip_ws();
+    let value = parser.value().ok()?;
+    parser.skip_ws();
+    if parser.pos == parser.bytes.len() {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl JsonParser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn next(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.pos += 1;
+        Some(byte)
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
+        }
+    }
+
+    fn expect(&mut self, byte: u8) -> std::result::Result<(), ()> {
+        if self.next() == Some(byte) {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    fn value(&mut self) -> std::result::Result<Json, ()> {
+        self.skip_ws();
+        match self.peek().ok_or(())? {
+            b'{' => self.object(),
+            b'[' => self.array(),
+            b'"' => self.string().map(Json::String),
+            b't' => {
+                self.literal("true")?;
+                Ok(Json::Bool(true))
+            }
+            b'f' => {
+                self.literal("false")?;
+                Ok(Json::Bool(false))
+            }
+            b'n' => {
+                self.literal("null")?;
+                Ok(Json::Null)
+            }
+            b'-' | b'0'..=b'9' => {
+                self.number()?;
+                Ok(Json::Number)
+            }
+            _ => Err(()),
+        }
+    }
+
+    fn literal(&mut self, text: &str) -> std::result::Result<(), ()> {
+        for byte in text.bytes() {
+            self.expect(byte)?;
+        }
+        Ok(())
+    }
+
+    fn number(&mut self) -> std::result::Result<(), ()> {
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        let start = self.pos;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        if self.pos == start {
+            return Err(());
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            let frac = self.pos;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == frac {
+                return Err(());
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let exp = self.pos;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == exp {
+                return Err(());
+            }
+        }
+        Ok(())
+    }
+
+    fn object(&mut self) -> std::result::Result<Json, ()> {
+        self.expect(b'{')?;
+        self.skip_ws();
+        let mut entries = Vec::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(Json::Object(entries));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.string()?;
+            self.skip_ws();
+            self.expect(b':')?;
+            let value = self.value()?;
+            entries.push((key, value));
+            self.skip_ws();
+            match self.next().ok_or(())? {
+                b',' => continue,
+                b'}' => return Ok(Json::Object(entries)),
+                _ => return Err(()),
+            }
+        }
+    }
+
+    fn array(&mut self) -> std::result::Result<Json, ()> {
+        self.expect(b'[')?;
+        self.skip_ws();
+        let mut values = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(Json::Array(values));
+        }
+        loop {
+            values.push(self.value()?);
+            self.skip_ws();
+            match self.next().ok_or(())? {
+                b',' => continue,
+                b']' => return Ok(Json::Array(values)),
+                _ => return Err(()),
+            }
+        }
+    }
+
+    fn string(&mut self) -> std::result::Result<String, ()> {
+        self.expect(b'"')?;
+        let mut out = String::new();
+        loop {
+            match self.next().ok_or(())? {
+                b'"' => return Ok(out),
+                b'\\' => match self.next().ok_or(())? {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{08}'),
+                    b'f' => out.push('\u{0c}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = self.hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            self.expect(b'\\')?;
+                            self.expect(b'u')?;
+                            let low = self.hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err(());
+                            }
+                            let combined =
+                                0x10000 + (((code - 0xD800) as u32) << 10) + (low - 0xDC00) as u32;
+                            out.push(char::from_u32(combined).ok_or(())?);
+                        } else {
+                            out.push(char::from_u32(code as u32).ok_or(())?);
+                        }
+                    }
+                    _ => return Err(()),
+                },
+                byte => {
+                    if byte < 0x20 {
+                        return Err(());
+                    }
+                    let start = self.pos - 1;
+                    let rest = std::str::from_utf8(&self.bytes[start..]).map_err(|_| ())?;
+                    let ch = rest.chars().next().ok_or(())?;
+                    out.push(ch);
+                    self.pos = start + ch.len_utf8();
+                }
+            }
+        }
+    }
+
+    fn hex4(&mut self) -> std::result::Result<u16, ()> {
+        let mut value = 0u16;
+        for _ in 0..4 {
+            let byte = self.next().ok_or(())?;
+            let digit = match byte {
+                b'0'..=b'9' => (byte - b'0') as u16,
+                b'a'..=b'f' => (byte - b'a' + 10) as u16,
+                b'A'..=b'F' => (byte - b'A' + 10) as u16,
+                _ => return Err(()),
+            };
+            value = (value << 4) | digit;
+        }
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_quoted_command() {
+        let tokens = parse_command_line("pi --model 'gpt x' \"a b\"").unwrap();
+        assert_eq!(tokens, vec!["pi", "--model", "gpt x", "a b"]);
+        assert!(parse_command_line("").is_err());
+        assert!(parse_command_line("pi \"unterminated").is_err());
+    }
+
+    #[test]
+    fn parses_jsonl_summary_values() {
+        let line = r#"{"type":"tool_execution_end","toolName":"read","isError":false}"#;
+        let value = parse_json_line(line).unwrap();
+        assert_eq!(value.get("toolName").and_then(Json::as_str), Some("read"));
+        assert_eq!(
+            parse_json_line(r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hi\n\"there\""}]}}"#)
+                .unwrap()
+                .get("type")
+                .and_then(Json::as_str),
+            Some("message_end")
+        );
+        assert!(parse_json_line("not json").is_none());
+    }
+}

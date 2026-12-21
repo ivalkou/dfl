@@ -969,64 +969,205 @@ fn write_executable(path: &Path, content: &str) {
 
 #[cfg(unix)]
 #[test]
-fn pi_adapter_handles_instructions_and_empty_meta_prompt() {
-    let temp = TempDir::new("pi-adapter");
+fn native_pi_adapter_runs_agent_and_meta() {
+    let temp = TempDir::new("native-pi");
+    let args_file = temp.path.join("args.log");
     let stub = temp.path.join("fake-pi");
-    write_executable(
-        &stub,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TEST_ARGS_FILE\"\n",
-    );
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/pi-agent.sh");
+    let script = r#"#!/bin/sh
+{
+  printf 'MODE=%s\n' "$DFL_MODE"
+  printf 'ARGS=%s\n' "$*"
+} >> "__ARGS__"
+if [ "$DFL_MODE" = "meta" ]; then
+  printf '(dfl 1)\n(log "generated")\n' > "$DFL_META_TARGET"
+else
+  printf ok > out.md
+fi
+printf '%s\n' '{"type":"tool_execution_end","toolName":"read","isError":false}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}'
+"#
+    .replace("__ARGS__", &args_file.display().to_string());
+    write_executable(&stub, &script);
 
-    let agent_args = temp.path.join("agent-args.txt");
-    let status = Command::new("sh")
-        .arg(&script)
-        .current_dir(&temp.path)
-        .env("PI_BIN", &stub)
-        .env("TEST_ARGS_FILE", &agent_args)
-        .env("DFL_AGENT_NAME", "worker")
-        .env("DFL_AGENT_PROMPT", "do task")
-        .env("DFL_AGENT_INSTRUCTIONS", "You are a careful worker.")
-        .env("DFL_AGENT_TOOLS", "read,write")
-        .env_remove("DFL_STEP_LOG")
-        .env_remove("DFL_MODE")
-        .env_remove("DFL_AGENT_READS")
-        .env_remove("DFL_AGENT_WRITES")
-        .env_remove("DFL_ARTIFACTS_DIR")
-        .env_remove("DFL_TMP_DIR")
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let args = fs::read_to_string(&agent_args).unwrap();
-    assert!(args.contains("--print"));
+    let agent_program = parse_program(
+        r#"
+            (dfl 1)
+            (agent worker
+              :instructions "You are a careful worker."
+              :prompt "do task"
+              :tools ("read" "write")
+              :writes ("out.md"))
+            (run worker)
+        "#,
+    )
+    .unwrap();
+    let tokens = vec![stub.display().to_string()];
+    let mut runner = SubprocessRunner::pi(tokens.clone(), None).unwrap();
+    run_program(&agent_program, &temp.path, &mut runner).unwrap();
+    assert!(temp.path.join("out.md").exists());
+    let args = fs::read_to_string(&args_file).unwrap();
+    assert!(args.contains("MODE=agent"));
+    assert!(args.contains("--mode json --no-session"));
     assert!(args.contains("--append-system-prompt"));
     assert!(args.contains("You are a careful worker."));
-    assert!(args.contains("--tools"));
-    assert!(args.contains("read,write"));
+    assert!(args.contains("--tools read,write"));
     assert!(args.contains("do task"));
 
-    let meta_args = temp.path.join("meta-args.txt");
-    let status = Command::new("sh")
-        .arg(&script)
-        .current_dir(&temp.path)
+    let meta_program = parse_program(
+        r#"
+            (dfl 1)
+            (generate "run.dfl" "{{prompt}}")
+        "#,
+    )
+    .unwrap();
+    let mut meta_runner = SubprocessRunner::pi(tokens, None).unwrap();
+    run_program_with_prompt(&meta_program, &temp.path, &mut meta_runner, Some("")).unwrap();
+    assert!(temp.path.join("run.dfl").exists());
+    let args = fs::read_to_string(&args_file).unwrap();
+    assert!(args.contains("MODE=meta"));
+    assert!(args.contains("--tools read,write,edit,grep,find,ls"));
+    assert!(args.contains("DFL Meta-Agent"));
+    assert!(args.contains("DFL Language Specification"));
+    assert!(args.contains("Task:"));
+
+    let logs_root = temp.path.join(".dfl/runs");
+    let run_dir = fs::read_dir(&logs_root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.join("logs/001-agent.jsonl").is_file())
+        .expect("agent step log");
+    let step_log = fs::read_to_string(run_dir.join("logs/001-agent.jsonl")).unwrap();
+    assert!(step_log.contains("message_end"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_pi_adapter_and_pi_command_override() {
+    let temp = TempDir::new("cli-pi-adapter");
+    let args_file = temp.path.join("args.log");
+    let stub = temp.path.join("fake-pi");
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "{}"
+printf ok > out.md
+"#,
+        args_file.display()
+    );
+    write_executable(&stub, &script);
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+            (dfl 1)
+            (agent writer
+              :prompt "x"
+              :writes ("out.md"))
+            (run writer)
+        "#,
+    )
+    .unwrap();
+    let config = temp.path.join("init.dfl");
+    fs::write(
+        &config,
+        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"false\")\n",
+    )
+    .unwrap();
+    let logs = temp.path.join("logs");
+
+    let cli_override = format!("{} --cli-flag", stub.display());
+    let env_override = format!("{} --env-flag", stub.display());
+    let run = |extra_args: &[&str], env_pi: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
+        command
+            .arg("run")
+            .arg(&program)
+            .arg("--config")
+            .arg(&config)
+            .arg("--workspace")
+            .arg(&temp.path)
+            .arg("--log-dir")
+            .arg(&logs);
+        for arg in extra_args {
+            command.arg(arg);
+        }
+        command
+            .env_remove("DFL_ADAPTER")
+            .env_remove("DFL_AGENT_CMD")
+            .env_remove("DFL_LOG_DIR")
+            .env_remove("PI_BIN")
+            .env_remove("DFL_PI_CMD");
+        if let Some(value) = env_pi {
+            command.env("DFL_PI_CMD", value);
+        }
+        command.output().unwrap()
+    };
+
+    let output = run(&["--pi-command", &cli_override], Some(&env_override));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let args = fs::read_to_string(&args_file).unwrap();
+    assert!(args.contains("--cli-flag"));
+    assert!(!args.contains("--env-flag"));
+
+    let _ = fs::remove_file(temp.path.join("out.md"));
+    let output = run(&[], Some(&env_override));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let args = fs::read_to_string(&args_file).unwrap();
+    assert!(args.contains("--env-flag"));
+
+    let fallback_config = temp.path.join("fallback.dfl");
+    fs::write(&fallback_config, "(dfl 1)\n(set :adapter \"pi\")\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&fallback_config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--log-dir")
+        .arg(&logs)
+        .env_remove("DFL_ADAPTER")
+        .env_remove("DFL_AGENT_CMD")
+        .env_remove("DFL_LOG_DIR")
+        .env_remove("DFL_PI_CMD")
         .env("PI_BIN", &stub)
-        .env("TEST_ARGS_FILE", &meta_args)
-        .env("DFL_MODE", "meta")
-        .env("DFL_META_TARGET", "run.dfl")
-        .env("DFL_META_PROMPT", "")
-        .env_remove("DFL_STEP_LOG")
-        .env_remove("DFL_AGENT_PROMPT")
-        .env_remove("DFL_AGENT_INSTRUCTIONS")
-        .env_remove("DFL_AGENT_TOOLS")
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success());
-    let args = fs::read_to_string(&meta_args).unwrap();
-    assert!(args.contains("--tools"));
-    assert!(args.contains("read,write,edit,grep,find,ls"));
-    assert!(args.contains("meta-agent-system.md"));
-    assert!(args.contains("language.md"));
-    assert!(args.contains("run.dfl"));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn cli_rejects_unknown_adapter() {
+    let temp = TempDir::new("unknown-adapter");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :adapter \"bogus\")\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(log \"x\")\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .env_remove("DFL_ADAPTER")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unknown agent adapter 'bogus'"),
+        "unexpected stderr: {stderr}"
+    );
 }
 
 #[cfg(unix)]
