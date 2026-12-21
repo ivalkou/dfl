@@ -3,15 +3,16 @@
 ;; Пример мета-генерации: (generate "run.dfl" "...") запускает мета-агента,
 ;; который создаёт DFL-файл.
 ;;
-;; Мета-агент настраивается в ~/.config/dfl/init.dfl:
-;;   (set :meta-agent-command "my-meta-agent")
-;; или через DFL_META_AGENT_CMD / --meta-agent-command; для pi есть
-;; scripts/pi-meta-agent.sh.
+;; Мета-агент запускается той же командой :agent-command, что и обычные
+;; агенты (или DFL_AGENT_CMD / --agent-command). Например, для pi:
+;;   (set :agent-command "$HOME/code/dfl/scripts/pi-agent.sh")
+;; В режиме DFL_MODE=meta адаптер pi сам подставляет системный промпт
+;; мета-агента и нужные инструменты.
 ;;
-;; При выполнении `dfl run examples/build.dfl` мета-агент получит
-;; DFL_META_TARGET=run.dfl и DFL_META_PROMPT с текстом ниже и должен
-;; записать в run.dfl валидный DFL-файл; DFL проверит его парсером и
-;; валидатором. Промпт generate тоже поддерживает {{prompt}} при запуске
+;; При выполнении `dfl run examples/build.dfl` шаг получает
+;; DFL_MODE=meta, DFL_META_TARGET=run.dfl и DFL_META_PROMPT с текстом ниже
+;; и должен записать в run.dfl валидный DFL-файл; DFL проверит его парсером
+;; и валидатором. Промпт generate тоже поддерживает {{prompt}} при запуске
 ;; с --prompt (здесь плейсхолдер не используется).
 
 (generate "run.dfl"

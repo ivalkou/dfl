@@ -7,7 +7,6 @@
 //!
 //! (set :workspace "~/code/project"
 //!      :agent-command "my-agent --prompt \"$DFL_AGENT_PROMPT\""
-//!      :meta-agent-command "my-meta-agent"
 //!      :dry-run #f)
 //! (log "DFL config loaded")
 //! ```
@@ -26,7 +25,6 @@ use crate::sexp::{self, Sexp, SexpKind, Span};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub agent_command: Option<String>,
-    pub meta_agent_command: Option<String>,
     pub workspace: Option<PathBuf>,
     pub log_dir: Option<PathBuf>,
     pub dry_run: bool,
@@ -35,7 +33,6 @@ pub struct Config {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigKey {
     AgentCommand,
-    MetaAgentCommand,
     Workspace,
     LogDir,
     DryRun,
@@ -45,7 +42,6 @@ impl ConfigKey {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "agent-command" => Some(ConfigKey::AgentCommand),
-            "meta-agent-command" => Some(ConfigKey::MetaAgentCommand),
             "workspace" => Some(ConfigKey::Workspace),
             "log-dir" => Some(ConfigKey::LogDir),
             "dry-run" => Some(ConfigKey::DryRun),
@@ -55,10 +51,7 @@ impl ConfigKey {
 
     pub fn expected_type(self) -> &'static str {
         match self {
-            ConfigKey::AgentCommand
-            | ConfigKey::MetaAgentCommand
-            | ConfigKey::Workspace
-            | ConfigKey::LogDir => "string",
+            ConfigKey::AgentCommand | ConfigKey::Workspace | ConfigKey::LogDir => "string",
             ConfigKey::DryRun => "#t or #f",
         }
     }
@@ -172,7 +165,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :agent-command, :meta-agent-command, :workspace, :log-dir, :dry-run"
+                    "unknown key :{key_name}; available keys: :agent-command, :workspace, :log-dir, :dry-run"
                 ),
                 Some(kw_sexp.span),
             )
@@ -181,7 +174,6 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let value = match (key, &value_sexp.kind) {
             (ConfigKey::DryRun, SexpKind::Bool(b)) => ConfigValue::Bool(*b),
             (ConfigKey::AgentCommand, SexpKind::String(s))
-            | (ConfigKey::MetaAgentCommand, SexpKind::String(s))
             | (ConfigKey::Workspace, SexpKind::String(s))
             | (ConfigKey::LogDir, SexpKind::String(s)) => ConfigValue::Str(s.clone()),
             _ => {
@@ -220,9 +212,6 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
                 (ConfigKey::AgentCommand, ConfigValue::Str(s)) => {
                     config.agent_command = Some(s.clone())
                 }
-                (ConfigKey::MetaAgentCommand, ConfigValue::Str(s)) => {
-                    config.meta_agent_command = Some(s.clone())
-                }
                 (ConfigKey::Workspace, ConfigValue::Str(s)) => {
                     config.workspace = Some(expand_tilde(s))
                 }
@@ -244,7 +233,6 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
 fn key_name(key: ConfigKey) -> &'static str {
     match key {
         ConfigKey::AgentCommand => "agent-command",
-        ConfigKey::MetaAgentCommand => "meta-agent-command",
         ConfigKey::Workspace => "workspace",
         ConfigKey::LogDir => "log-dir",
         ConfigKey::DryRun => "dry-run",
@@ -319,13 +307,12 @@ mod tests {
             (dfl 1)
             (set :workspace "~/proj" :dry-run #t)
             (log "hello")
-            (set :agent-command "my-agent" :meta-agent-command "meta-agent" :log-dir "/tmp/dfl-logs")
+            (set :agent-command "my-agent" :log-dir "/tmp/dfl-logs")
         "#;
         let actions = parse_config(source).unwrap();
         let (config, logs) = evaluate(&actions).unwrap();
         assert!(config.dry_run);
         assert_eq!(config.agent_command.as_deref(), Some("my-agent"));
-        assert_eq!(config.meta_agent_command.as_deref(), Some("meta-agent"));
         assert_eq!(
             config.log_dir.as_deref(),
             Some(std::path::Path::new("/tmp/dfl-logs"))
@@ -339,6 +326,12 @@ mod tests {
     #[test]
     fn rejects_unknown_key() {
         let err = parse_config("(dfl 1)\n(set :bogus \"x\")").unwrap_err();
+        assert!(err.message.contains("unknown key"));
+    }
+
+    #[test]
+    fn meta_agent_command_is_not_a_config_key() {
+        let err = parse_config("(dfl 1)\n(set :meta-agent-command \"x\")").unwrap_err();
         assert!(err.message.contains("unknown key"));
     }
 

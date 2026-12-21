@@ -307,8 +307,10 @@ fn default_logs_live_inside_run_dir() {
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = SubprocessRunner::new(
-        Some("printf ok > out.md; printf '%s\n' \"$DFL_LOG_DIR\" > logdir.txt".into()),
-        None,
+        Some(
+            "printf ok > out.md; printf '%s\n' \"$DFL_LOG_DIR\" > logdir.txt; printf '%s\n' \"$DFL_MODE\" > mode.txt"
+                .into(),
+        ),
         None,
     );
     run_program(&program, &temp.path, &mut runner).unwrap();
@@ -323,6 +325,38 @@ fn default_logs_live_inside_run_dir() {
     assert!(!temp.path.join(".dfl/logs").exists());
     let env_log_dir = fs::read_to_string(temp.path.join("logdir.txt")).unwrap();
     assert_eq!(Path::new(env_log_dir.trim()), logs_dir);
+    assert_eq!(
+        fs::read_to_string(temp.path.join("mode.txt"))
+            .unwrap()
+            .trim(),
+        "agent"
+    );
+}
+
+#[test]
+fn generate_uses_the_same_agent_command_in_meta_mode() {
+    let temp = TempDir::new("meta-mode");
+    let source = r#"
+        (dfl 1)
+        (generate "run.dfl" "make a workflow")
+    "#;
+    let program = parse_program(source).unwrap();
+    let command = "printf '(dfl 1)\n(log \"generated\")\n' > \"$DFL_META_TARGET\"; printf '%s\n' \"$DFL_MODE\" > meta_mode.txt; printf '%s\n' \"$DFL_META_PROMPT\" > meta_prompt.txt";
+    let mut runner = SubprocessRunner::new(Some(command.into()), None);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert!(temp.path.join("run.dfl").is_file());
+    assert_eq!(
+        fs::read_to_string(temp.path.join("meta_mode.txt"))
+            .unwrap()
+            .trim(),
+        "meta"
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("meta_prompt.txt"))
+            .unwrap()
+            .trim(),
+        "make a workflow"
+    );
 }
 
 #[test]

@@ -33,7 +33,6 @@ fn run_cli() -> Result<()> {
     let mut workspace_arg: Option<PathBuf> = None;
     let mut config_arg: Option<PathBuf> = None;
     let mut agent_command_arg: Option<String> = None;
-    let mut meta_agent_command_arg: Option<String> = None;
     let mut log_dir_arg: Option<PathBuf> = None;
     let mut prompt_arg: Option<String> = None;
     let mut dry_run_arg = false;
@@ -52,10 +51,6 @@ fn run_cli() -> Result<()> {
             "--agent-command" => {
                 i += 1;
                 agent_command_arg = Some(take_arg(&args, i, "--agent-command")?);
-            }
-            "--meta-agent-command" => {
-                i += 1;
-                meta_agent_command_arg = Some(take_arg(&args, i, "--meta-agent-command")?);
             }
             "--log-dir" => {
                 i += 1;
@@ -94,15 +89,9 @@ fn run_cli() -> Result<()> {
     let env_agent_command = env::var("DFL_AGENT_CMD")
         .ok()
         .filter(|value| !value.trim().is_empty());
-    let env_meta_agent_command = env::var("DFL_META_AGENT_CMD")
-        .ok()
-        .filter(|value| !value.trim().is_empty());
     let effective_agent_command = agent_command_arg
         .or(env_agent_command)
         .or(config.agent_command);
-    let effective_meta_agent_command = meta_agent_command_arg
-        .or(env_meta_agent_command)
-        .or(config.meta_agent_command);
     let config_log_dir = config.log_dir;
     let launch_dir = env::current_dir().map_err(|err| {
         Error::runtime(
@@ -179,11 +168,7 @@ fn run_cli() -> Result<()> {
                         }
                     })
                 };
-                let mut runner = SubprocessRunner::new(
-                    effective_agent_command,
-                    effective_meta_agent_command,
-                    effective_log_dir,
-                );
+                let mut runner = SubprocessRunner::new(effective_agent_command, effective_log_dir);
                 interp::run_program_with_prompt(
                     &program,
                     &effective_workspace,
@@ -222,12 +207,13 @@ Usage:
   dfl check <file.dfl> [--config <path>]
   dfl run <file.dfl> [--workspace <dir>] [--prompt <text>]
                      [--config <path>] [--agent-command <cmd>]
-                     [--meta-agent-command <cmd>] [--log-dir <dir>]
-                     [--dry-run]
+                     [--log-dir <dir>] [--dry-run]
 
 Commands:
   check  parse and validate a DFL file
   run    execute a DFL file; --prompt expands {{prompt}} in prompts
+  --agent-command is used for both regular agents and meta-agent steps
+  (generate); DFL_MODE is set to agent or meta
 
 Working directory:
   defaults to the cwd where dfl was launched;
@@ -246,7 +232,6 @@ Config:
 
 Environment:
   DFL_AGENT_CMD       overrides :agent-command from the config
-  DFL_META_AGENT_CMD  overrides :meta-agent-command from the config
   DFL_LOG_DIR         overrides the default log directory
 
 Logs:

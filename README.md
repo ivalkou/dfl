@@ -34,6 +34,7 @@ cargo run -- run examples/build.dfl --dry-run
 
 | Переменная           | Значение                                  |
 | -------------------- | ----------------------------------------- |
+| `DFL_MODE`           | `agent` (у `generate` — `meta`)           |
 | `DFL_AGENT_NAME`     | имя агента                                |
 | `DFL_AGENT_PROMPT`   | промпт агента                             |
 | `DFL_AGENT_READS`    | разрешённые абсолютные входные пути, по одному на строку |
@@ -119,18 +120,18 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 
 (set :workspace "~/code/project"
      :log-dir "~/.local/state/dfl/logs"
-     :agent-command "my-agent --prompt \"$DFL_AGENT_PROMPT\""
-     :meta-agent-command "my-meta-agent"
+     :agent-command "my-agent"
      :dry-run #f)
 
 (log "DFL config loaded")
 ```
 
 Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:agent-command`,
-`:meta-agent-command`, `:dry-run`) и `log`. Формы исполняются
-сверху вниз; повторный `set` переопределяет значение. Приоритет настроек:
-аргументы CLI → переменные окружения (`DFL_AGENT_CMD`,
-`DFL_META_AGENT_CMD`) → конфиг → значения по умолчанию. Рабочая директория
+`:dry-run`) и `log`. Формы исполняются сверху вниз; повторный `set`
+переопределяет значение. Приоритет настроек: аргументы CLI → переменная
+окружения `DFL_AGENT_CMD` → конфиг → значения по умолчанию. Одна и та же
+`:agent-command` используется для обычных агентов и для `generate`; им
+передаётся `DFL_MODE=agent` или `DFL_MODE=meta`. Рабочая директория
 по умолчанию — cwd, из которой запущен `dfl`; `:workspace` в конфиге и
 `--workspace` переопределяют её глобально, `(dfl 1 :workspace ...)` — для
 файла, а `:workspace` агента — вложенно (см. [docs/language.md](docs/language.md#рабочие-директории)).
@@ -148,20 +149,22 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
   "Создай файл с planner, coder и reviewer и until :max 5...")
 ```
 
-Мета-агент запускается через `:meta-agent-command` (или
-`DFL_META_AGENT_CMD` / `--meta-agent-command`) в рабочей директории и
-получает `DFL_META_TARGET` и `DFL_META_PROMPT`. После его завершения DFL
-проверяет, что файл создан, и прогоняет его через парсер и валидатор;
-невалидный сгенерированный DFL — ошибка. Пример: [examples/build.dfl](examples/build.dfl).
+Мета-агент запускается той же командой `:agent-command` (или
+`DFL_AGENT_CMD` / `--agent-command`) в рабочей директории, но с
+`DFL_MODE=meta`; он получает `DFL_META_TARGET` и `DFL_META_PROMPT`. После
+его завершения DFL проверяет, что файл создан, и прогоняет его через парсер
+и валидатор; невалидный сгенерированный DFL — ошибка. Пример:
+[examples/build.dfl](examples/build.dfl).
 
 ## Работа через pi
 
-В репозитории есть готовые адаптеры:
+В репозитории есть готовый адаптер `scripts/pi-agent.sh`. Он обслуживает оба
+режима:
 
-- `scripts/pi-agent.sh` — запускает `pi --mode json --no-session` при
-  включённом логировании (иначе `pi --print --no-session`), добавляя в промпт
-  имена входных/выходных файлов и передавая `:tools` в `--tools`;
-- `scripts/pi-meta-agent.sh` — запускает pi как мета-агента с инструкцией
+- `DFL_MODE=agent` — запускает `pi --mode json --no-session` при включённом
+  логировании (иначе `pi --print --no-session`), добавляя в промпт имена
+  входных/выходных файлов и передавая `:tools` в `--tools`;
+- `DFL_MODE=meta` — запускает pi как мета-агента с инструкцией
   `docs/meta-agent-system.md` и спецификацией `docs/language.md`.
 
 Пример конфига — [examples/init.pi.dfl](examples/init.pi.dfl):
@@ -180,8 +183,8 @@ cargo run -- run examples/hello.dfl --workspace /tmp/dfl-hello
 cat /tmp/dfl-hello/hello.txt
 ```
 
-Если `DFL_AGENT_CMD`/`DFL_META_AGENT_CMD` не заданы, используются команды из
-`~/.config/dfl/init.dfl`. В адаптерах можно переопределить бинарник pi
+Если `DFL_AGENT_CMD` не задана, используется команда из
+`~/.config/dfl/init.dfl`. В адаптере можно переопределить бинарник pi
 переменной `PI_BIN` (удобно для тестов).
 
 ## Наблюдаемость

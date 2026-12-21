@@ -55,7 +55,7 @@ pub trait AgentRunner {
     /// Runs the meta-agent for the `generate` form.
     fn run_meta(&mut self, _target: &str, _prompt: &str, _workspace: &Path) -> Result<()> {
         Err(Error::runtime(
-            "meta-agent is not configured: set :meta-agent-command in init.dfl, DFL_META_AGENT_CMD, or --meta-agent-command",
+            "agent command is not configured: set --agent-command, DFL_AGENT_CMD, or :agent-command in init.dfl",
             None,
         ))
     }

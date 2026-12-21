@@ -70,7 +70,6 @@ impl AgentRunner for DryRunRunner {
 /// passed as `DFL_STEP_LOG`, which the pi adapters use with `pi --mode json`.
 pub struct SubprocessRunner {
     pub command: Option<String>,
-    pub meta_command: Option<String>,
     pub log_dir: Option<PathBuf>,
     run_id: String,
     run_dirs: Option<RunDirs>,
@@ -79,20 +78,24 @@ pub struct SubprocessRunner {
 }
 
 impl SubprocessRunner {
-    pub fn new(
-        command: Option<String>,
-        meta_command: Option<String>,
-        log_dir: Option<PathBuf>,
-    ) -> Self {
+    pub fn new(command: Option<String>, log_dir: Option<PathBuf>) -> Self {
         Self {
             command,
-            meta_command,
             log_dir,
             run_id: new_run_id(),
             run_dirs: None,
             next_step: 0,
             run_log: None,
         }
+    }
+
+    fn configured_command(&self) -> Result<String> {
+        self.command.clone().ok_or_else(|| {
+            Error::runtime(
+                "agent command is not configured: set --agent-command, DFL_AGENT_CMD, or :agent-command in init.dfl",
+                None,
+            )
+        })
     }
 
     fn run_dir(&self) -> PathBuf {
@@ -246,12 +249,7 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
-        let command = self.command.clone().ok_or_else(|| {
-            Error::runtime(
-                "agent command is not configured: set --agent-command, DFL_AGENT_CMD, or :agent-command in init.dfl",
-                None,
-            )
-        })?;
+        let command = self.configured_command()?;
         let run_dirs = self.run_dirs.clone().ok_or_else(|| {
             Error::runtime(
                 "run directories are not configured for the agent runner",
@@ -278,6 +276,7 @@ impl AgentRunner for SubprocessRunner {
         Self::append_line(&run_log, &start_line)?;
 
         let mut envs = vec![
+            ("DFL_MODE".into(), "agent".into()),
             ("DFL_AGENT_NAME".into(), agent.name.clone()),
             ("DFL_AGENT_PROMPT".into(), agent.prompt.clone()),
             ("DFL_AGENT_READS".into(), reads.join("\n")),
@@ -314,12 +313,7 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn run_meta(&mut self, target: &str, prompt: &str, workspace: &Path) -> Result<()> {
-        let command = self.meta_command.clone().ok_or_else(|| {
-            Error::runtime(
-                "meta-agent is not configured: set :meta-agent-command in init.dfl, DFL_META_AGENT_CMD, or --meta-agent-command",
-                None,
-            )
-        })?;
+        let command = self.configured_command()?;
         let (step, run_log, step_log) = self.prepare_step("meta")?;
         let run_dir = self.run_dir();
         let step_log_text = step_log.display().to_string();
@@ -336,6 +330,7 @@ impl AgentRunner for SubprocessRunner {
         Self::append_line(&run_log, &start_line)?;
 
         let mut envs = vec![
+            ("DFL_MODE".into(), "meta".into()),
             ("DFL_META_TARGET".into(), target.to_string()),
             ("DFL_META_PROMPT".into(), prompt.to_string()),
             ("DFL_WORKSPACE".into(), workspace.display().to_string()),

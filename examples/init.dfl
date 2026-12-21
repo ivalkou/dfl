@@ -11,15 +11,11 @@
 ;; Директория логов по умолчанию — <workspace>/.dfl/runs/<run_id>/logs.
 ;; (set :log-dir "~/.local/state/dfl/logs")
 
-;; Команда запуска обычного агента. Переопределяется через DFL_AGENT_CMD
-;; или флаг --agent-command.
-;; (set :agent-command "my-agent --prompt \"$DFL_AGENT_PROMPT\"")
-
-;; Команда запуска мета-агента для формы (generate "out.dfl" "промпт").
-;; Мета-агент получает DFL_META_TARGET и DFL_META_PROMPT и должен записать
-;; валидный DFL-файл по пути DFL_META_TARGET. Переопределяется через
-;; DFL_META_AGENT_CMD или флаг --meta-agent-command.
-;; (set :meta-agent-command "my-meta-agent")
+;; Единая команда запуска агента. Используется и для обычных агентов
+;; (DFL_MODE=agent), и для мета-агента формы (generate "out.dfl" "промпт")
+;; (DFL_MODE=meta, DFL_META_TARGET, DFL_META_PROMPT). Переопределяется через
+;; DFL_AGENT_CMD или флаг --agent-command.
+;; (set :agent-command "my-agent")
 
 ;; Принудительный dry-run по умолчанию.
 ;; (set :dry-run #f)

@@ -15,7 +15,7 @@
 
 (defconst dfl-keyword-args
   '(":prompt" ":reads" ":writes" ":tools" ":max" ":on-limit"
-    ":workspace" ":log-dir" ":agent-command" ":meta-agent-command" ":dry-run"))
+    ":workspace" ":log-dir" ":agent-command" ":dry-run"))
 
 (defun dfl--match-keyword-args (limit)
   (re-search-forward

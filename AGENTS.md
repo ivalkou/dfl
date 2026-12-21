@@ -89,17 +89,20 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 ## Конфигурация и pi
 
 - Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` и `log`. Ключи `set`:
-  `:workspace`, `:log-dir`, `:agent-command`, `:meta-agent-command`,
-  `:dry-run`.
+  `:workspace`, `:log-dir`, `:agent-command`, `:dry-run`.
+- Отдельного ключа/флага/переменной для мета-агента нет: `generate`
+  использует ту же `:agent-command`, передавая `DFL_MODE=meta` (у обычных
+  агентов `DFL_MODE=agent`) и `DFL_META_TARGET`/`DFL_META_PROMPT`.
 - Конфиг исполняется при старте `dfl`; путь: `--config` → `$DFL_CONFIG` →
   `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
 - Приоритет настроек: CLI → переменные окружения (`DFL_AGENT_CMD`,
-  `DFL_META_AGENT_CMD`, `DFL_LOG_DIR`) → конфиг.
-- Интеграция с pi — только через `scripts/pi-agent.sh` и
-  `scripts/pi-meta-agent.sh`; при наличии `DFL_STEP_LOG` они запускают pi
-  в `--mode json`, иначе в `--print`. `PI_BIN` переопределяет бинарник pi.
-- Мета-агент получает `DFL_META_TARGET`, `DFL_META_PROMPT`,
-  `DFL_WORKSPACE`; обычный агент — `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`,
+  `DFL_LOG_DIR`) → конфиг.
+- Интеграция с pi — только через `scripts/pi-agent.sh`; при наличии
+  `DFL_STEP_LOG` он запускает pi в `--mode json`, иначе в `--print`.
+  `PI_BIN` переопределяет бинарник pi. Режим выбирается по `DFL_MODE=meta`.
+- Мета-агент получает `DFL_MODE=meta`, `DFL_META_TARGET`,
+  `DFL_META_PROMPT`, `DFL_WORKSPACE`; обычный агент — `DFL_MODE=agent`,
+  `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`,
   `DFL_AGENT_READS`, `DFL_AGENT_WRITES` (разрешённые абсолютные пути),
   `DFL_AGENT_TOOLS`, `DFL_WORKSPACE`, `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`,
   `DFL_TMP_DIR`, а также лог-переменные.

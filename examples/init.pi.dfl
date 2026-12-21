@@ -9,7 +9,6 @@
 ;; Глобально переопределить её можно так:
 ;; (set :log-dir "~/.local/state/dfl/logs")
 
-(set :agent-command "$HOME/code/dfl/scripts/pi-agent.sh"
-     :meta-agent-command "$HOME/code/dfl/scripts/pi-meta-agent.sh")
+(set :agent-command "$HOME/code/dfl/scripts/pi-agent.sh")
 
 (log "DFL + pi config loaded")
