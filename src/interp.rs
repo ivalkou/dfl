@@ -62,10 +62,29 @@ pub fn run_process(
 ) -> Result<()> {
     validate(program)?;
     let process = select_process(program, process_name)?;
+    let process_workspace = match process.workspace.as_deref() {
+        Some(rel) => resolve_workspace(
+            workspace,
+            rel,
+            Some(process.span),
+            &format!("process '{}'", process.name),
+        )?,
+        None => workspace.to_path_buf(),
+    };
+    if !process_workspace.is_dir() {
+        return Err(Error::runtime(
+            format!(
+                "process '{}': рабочая директория '{}' не существует или не является каталогом",
+                process.name,
+                process_workspace.display()
+            ),
+            Some(process.span),
+        ));
+    }
     let mut ctx = ExecCtx {
         process_name: &process.name,
         agents: &process.agents,
-        workspace,
+        workspace: &process_workspace,
         runner,
     };
     for stmt in &process.body {
@@ -103,12 +122,30 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     )
                 })?;
             let process_name = ctx.process_name;
-            let workspace = ctx.workspace;
-            ctx.runner.run(process_name, &spec, workspace)?;
+            let agent_workspace = match spec.workspace.as_deref() {
+                Some(rel) => resolve_workspace(
+                    ctx.workspace,
+                    rel,
+                    Some(stmt.span),
+                    &format!("агент '{}'", spec.name),
+                )?,
+                None => ctx.workspace.to_path_buf(),
+            };
+            if !agent_workspace.is_dir() {
+                return Err(Error::runtime(
+                    format!(
+                        "агент '{}': рабочая директория '{}' не существует или не является каталогом",
+                        spec.name,
+                        agent_workspace.display()
+                    ),
+                    Some(stmt.span),
+                ));
+            }
+            ctx.runner.run(process_name, &spec, &agent_workspace)?;
 
             if !ctx.runner.is_dry_run() {
                 for path in &spec.writes {
-                    let full = resolve_in_workspace(workspace, path, Some(stmt.span))?;
+                    let full = resolve_in_workspace(&agent_workspace, path, Some(stmt.span))?;
                     if !full.exists() {
                         return Err(Error::runtime(
                             format!(
@@ -319,6 +356,22 @@ fn read_artifact(workspace: &Path, path: &str, span: Span) -> Result<Option<Stri
             Some(span),
         )),
     }
+}
+
+fn resolve_workspace(base: &Path, rel: &str, span: Option<Span>, what: &str) -> Result<PathBuf> {
+    let path = Path::new(rel);
+    if path.is_absolute()
+        || rel.starts_with('/')
+        || rel.starts_with('\\')
+        || rel.starts_with('~')
+        || has_parent_component(rel)
+    {
+        return Err(Error::runtime(
+            format!("{what}: недопустимый путь рабочей директории '{rel}'"),
+            span,
+        ));
+    }
+    Ok(base.join(path))
 }
 
 fn resolve_in_workspace(workspace: &Path, rel: &str, span: Option<Span>) -> Result<PathBuf> {

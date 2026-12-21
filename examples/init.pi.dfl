@@ -2,9 +2,11 @@
 
 ;; Пример конфига DFL для работы через pi.
 ;; Скопируй в ~/.config/dfl/init.dfl (поправь путь к репозиторию при необходимости).
+;; Базовая рабочая директория по умолчанию — та, из которой запущен dfl.
+;; Глобально переопределить её можно так:
+;; (set :workspace "~/code/project")
 
-(set :workspace "."
-     :agent-command "$HOME/code/dfl/scripts/pi-agent.sh"
+(set :agent-command "$HOME/code/dfl/scripts/pi-agent.sh"
      :meta-agent-command "$HOME/code/dfl/scripts/pi-meta-agent.sh")
 
 (log "DFL + pi config loaded")

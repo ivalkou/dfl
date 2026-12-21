@@ -67,9 +67,45 @@ fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
         ));
     }
     let name = parse_name(&items[1], "process: имя")?;
+    let mut workspace: Option<String> = None;
+    let mut i = 2;
+    while i < items.len() {
+        let kw_sexp = &items[i];
+        let Some(kw) = kw_sexp.keyword() else {
+            break;
+        };
+        let value = items.get(i + 1).ok_or_else(|| {
+            Error::parse(
+                format!("process: ключ :{kw} без значения"),
+                Some(kw_sexp.span),
+            )
+        })?;
+        match kw {
+            "workspace" => workspace = Some(as_string(value, "process :workspace")?.to_string()),
+            other => {
+                return Err(Error::parse(
+                    format!("process: неизвестный ключ :{other}; доступен :workspace"),
+                    Some(kw_sexp.span),
+                ))
+            }
+        }
+        i += 2;
+    }
+    if i >= items.len() {
+        return Err(Error::parse(
+            "process: нужна хотя бы одна форма (agent или шаг)",
+            Some(span),
+        ));
+    }
     let mut agents = Vec::new();
     let mut body = Vec::new();
-    for item in &items[2..] {
+    for item in &items[i..] {
+        if let Some(kw) = item.keyword() {
+            return Err(Error::parse(
+                format!("process: ключ :{kw} должен идти до форм"),
+                Some(item.span),
+            ));
+        }
         let inner = as_list(item, "тело process")?;
         let head = head_symbol(inner, "форма процесса", item.span)?;
         if head == "agent" {
@@ -80,6 +116,7 @@ fn parse_process(items: &[Sexp], span: Span) -> Result<Process> {
     }
     Ok(Process {
         name,
+        workspace,
         agents,
         body,
         span,
@@ -92,6 +129,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         .ok_or_else(|| Error::parse("agent: нужно имя агента", Some(span)))?;
     let name = as_symbol(name_sexp, "agent: имя")?.to_string();
     let mut prompt: Option<String> = None;
+    let mut workspace: Option<String> = None;
     let mut reads = Vec::new();
     let mut writes = Vec::new();
     let mut tools = Vec::new();
@@ -101,7 +139,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         let kw_sexp = &items[i];
         let kw = kw_sexp.keyword().ok_or_else(|| {
             Error::parse(
-                "agent: ожидался ключ :prompt, :reads, :writes или :tools",
+                "agent: ожидался ключ :prompt, :workspace, :reads, :writes или :tools",
                 Some(kw_sexp.span),
             )
         })?;
@@ -113,6 +151,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         })?;
         match kw {
             "prompt" => prompt = Some(as_string(value, "agent :prompt")?.to_string()),
+            "workspace" => workspace = Some(as_string(value, "agent :workspace")?.to_string()),
             "reads" => reads = parse_string_list(value, "agent :reads")?,
             "writes" => writes = parse_string_list(value, "agent :writes")?,
             "tools" => tools = parse_tool_list(value, "agent :tools")?,
@@ -132,6 +171,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
     Ok(AgentSpec {
         name,
         prompt,
+        workspace,
         reads,
         writes,
         tools,

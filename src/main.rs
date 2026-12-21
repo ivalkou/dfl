@@ -99,15 +99,22 @@ fn run_cli() -> Result<()> {
         .or(env_meta_agent_command)
         .or(config.meta_agent_command);
     let effective_process = process_arg.or(config.process);
-    let effective_workspace =
-        workspace_arg
-            .or(config.workspace)
-            .unwrap_or(env::current_dir().map_err(|err| {
-                Error::runtime(
-                    format!("не удалось определить текущую директорию: {err}"),
-                    None,
-                )
-            })?);
+    let launch_dir = env::current_dir().map_err(|err| {
+        Error::runtime(
+            format!("не удалось определить текущую директорию: {err}"),
+            None,
+        )
+    })?;
+    let effective_workspace = workspace_arg
+        .or(config.workspace)
+        .map(|path| {
+            if path.is_absolute() {
+                path
+            } else {
+                launch_dir.join(path)
+            }
+        })
+        .unwrap_or(launch_dir);
     let effective_dry_run = dry_run_arg || config.dry_run;
 
     let source = fs::read_to_string(&file).map_err(|err| {
@@ -197,6 +204,11 @@ DFL — Dark Factory Language
 Команды:
   check  разобрать и провалидировать процесс
   run    исполнить процесс
+
+Рабочая директория:
+  по умолчанию — cwd, из которой запущен dfl;
+  --workspace <dir> или (set :workspace ...) в конфиге — глобальное переопределение;
+  process :workspace \"sub\" и agent :workspace \"sub\" — вложенные переопределения.
 
 Конфиг:
   --config <path> или $DFL_CONFIG, иначе

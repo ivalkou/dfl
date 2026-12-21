@@ -10,6 +10,8 @@ pub struct Program {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
     pub name: String,
+    /// Рабочая директория процесса относительно базовой (по умолчанию cwd).
+    pub workspace: Option<String>,
     pub agents: Vec<AgentSpec>,
     pub body: Vec<Stmt>,
     pub span: Span,
@@ -19,6 +21,8 @@ pub struct Process {
 pub struct AgentSpec {
     pub name: String,
     pub prompt: String,
+    /// Рабочая директория агента относительно рабочей директории процесса.
+    pub workspace: Option<String>,
     pub reads: Vec<String>,
     pub writes: Vec<String>,
     pub tools: Vec<String>,

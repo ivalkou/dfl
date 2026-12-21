@@ -238,6 +238,94 @@ fn ask_human_is_rejected() {
     assert!(err.message.contains("неизвестная форма"));
 }
 
+struct WorkspaceRunner {
+    seen: Vec<PathBuf>,
+}
+
+impl AgentRunner for WorkspaceRunner {
+    fn run(&mut self, _process: &str, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+        self.seen.push(workspace.to_path_buf());
+        let filename = if agent.name == "a" {
+            "out.txt"
+        } else {
+            "other.txt"
+        };
+        fs::write(workspace.join(filename), "ok").expect("write output");
+        Ok(())
+    }
+}
+
+#[test]
+fn workspaces_can_be_overridden_for_process_and_agent() {
+    let temp = TempDir::new("workspaces");
+    fs::create_dir_all(temp.path.join("work").join("agent")).unwrap();
+    let source = r#"
+        (dfl 1)
+        (process "p"
+          :workspace "work"
+          (agent a
+            :prompt "x"
+            :workspace "agent"
+            :writes ("out.txt"))
+          (agent b
+            :prompt "y"
+            :writes ("other.txt"))
+          (run a)
+          (run b))
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = WorkspaceRunner { seen: Vec::new() };
+    run_process(&program, None, &temp.path, &mut runner).unwrap();
+    assert_eq!(runner.seen.len(), 2);
+    assert_eq!(runner.seen[0], temp.path.join("work").join("agent"));
+    assert_eq!(runner.seen[1], temp.path.join("work"));
+    assert!(temp
+        .path
+        .join("work")
+        .join("agent")
+        .join("out.txt")
+        .exists());
+    assert!(temp.path.join("work").join("other.txt").exists());
+}
+
+#[test]
+fn missing_agent_workspace_is_an_error() {
+    let temp = TempDir::new("workspace-missing");
+    fs::create_dir_all(temp.path.join("work")).unwrap();
+    let source = r#"
+        (dfl 1)
+        (process "p"
+          :workspace "work"
+          (agent a
+            :prompt "x"
+            :workspace "missing"
+            :writes ("out.txt"))
+          (run a))
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = WorkspaceRunner { seen: Vec::new() };
+    let err = run_process(&program, None, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("рабочая директория"));
+}
+
+#[test]
+fn workspace_paths_must_stay_inside_base() {
+    let bad_process = r#"
+        (dfl 1)
+        (process "p"
+          :workspace "../escape"
+          (log "x"))
+    "#;
+    assert!(dfl::check_source(bad_process).is_err());
+    let bad_agent = r#"
+        (dfl 1)
+        (process "p"
+          (agent a :prompt "x" :workspace "/tmp" :writes ("o.txt"))
+          (run a))
+    "#;
+    assert!(dfl::check_source(bad_agent).is_err());
+}
+
 #[test]
 fn generate_rejects_non_dfl_target() {
     let source = r#"

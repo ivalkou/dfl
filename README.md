@@ -36,7 +36,7 @@ cargo run -- run examples/build.dfl --dry-run
 | `DFL_AGENT_READS`    | входные пути, по одному на строку         |
 | `DFL_AGENT_WRITES`   | выходные пути, по одному на строку        |
 | `DFL_AGENT_TOOLS`    | инструменты через запятую                 |
-| `DFL_WORKSPACE`      | абсолютный путь рабочей директории         |
+| `DFL_WORKSPACE`      | абсолютный путь рабочей директории (шага)  |
 
 После завершения агента интерпретатор проверяет, что все объявленные `:writes`
 существуют. Пример:
@@ -73,8 +73,11 @@ DFL_AGENT_CMD='my-agent "$DFL_AGENT_PROMPT"' \
 `:meta-agent-command`, `:process`, `:dry-run`) и `log`. Формы исполняются
 сверху вниз; повторный `set` переопределяет значение. Приоритет настроек:
 аргументы CLI → переменные окружения (`DFL_AGENT_CMD`,
-`DFL_META_AGENT_CMD`) → конфиг → значения по умолчанию. Пример лежит в
-[examples/init.dfl](examples/init.dfl), полное описание — в
+`DFL_META_AGENT_CMD`) → конфиг → значения по умолчанию. Рабочая директория
+по умолчанию — cwd, из которой запущен `dfl`; `:workspace` в конфиге и
+`--workspace` переопределяют её глобально, а `:workspace` у процесса и
+агента — вложенно (см. [docs/language.md](docs/language.md#рабочие-директории)).
+Пример лежит в [examples/init.dfl](examples/init.dfl), полное описание — в
 [docs/language.md](docs/language.md#конфигурация).
 
 ### Мета-агент и форма `generate`

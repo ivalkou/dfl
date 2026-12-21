@@ -55,6 +55,13 @@ fn validate_process(process: &Process) -> Result<()> {
             Some(process.span),
         ));
     }
+    if let Some(workspace) = &process.workspace {
+        validate_workspace_path(
+            workspace,
+            &format!("process '{}': :workspace", process.name),
+            process.span,
+        )?;
+    }
 
     let mut agent_names = HashSet::new();
     for agent in &process.agents {
@@ -92,6 +99,13 @@ fn validate_agent(process: &Process, agent: &AgentSpec) -> Result<()> {
             Some(agent.span),
         ));
     }
+    if let Some(workspace) = &agent.workspace {
+        validate_workspace_path(
+            workspace,
+            &format!("агент '{}': :workspace", agent.name),
+            agent.span,
+        )?;
+    }
     for path in &agent.reads {
         validate_artifact_path(path, "reads", &agent.name, agent.span)?;
     }
@@ -114,6 +128,28 @@ pub(crate) fn has_parent_component(path: &str) -> bool {
     path.split('/')
         .chain(path.split('\\'))
         .any(|part| part == "..")
+}
+
+fn validate_workspace_path(path: &str, what: &str, span: Span) -> Result<()> {
+    if path.trim().is_empty() {
+        return Err(Error::validate(
+            format!("{what}: путь не может быть пустым"),
+            Some(span),
+        ));
+    }
+    if path.starts_with('/') || path.starts_with('\\') || path.starts_with('~') {
+        return Err(Error::validate(
+            format!("{what}: путь '{path}' должен быть относительным"),
+            Some(span),
+        ));
+    }
+    if has_parent_component(path) {
+        return Err(Error::validate(
+            format!("{what}: путь '{path}' не должен содержать '..'"),
+            Some(span),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_artifact_path(path: &str, field: &str, agent: &str, span: Span) -> Result<()> {
