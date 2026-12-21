@@ -1,0 +1,26 @@
+(dfl 1)
+
+;; Условная логика: seq, if, exists?, contains?, not, and, log.
+;;
+;; Запуск из корня репозитория:
+;;   dfl run examples/control-flow.dfl --workspace /tmp/dfl-control
+;;
+;; writer создаёт note.md со STATUS: approved; если статуса нет, reviser
+;; дописывает его. Второй if логирует итог.
+
+(agent writer
+  :prompt "Создай в текущей директории файл note.md с текстом: STATUS: approved"
+  :writes ("note.md"))
+
+(agent reviser
+  :prompt "Файл note.md не содержит STATUS: approved. Добавь в него строку STATUS: approved."
+  :reads ("note.md")
+  :writes ("note.md"))
+
+(seq
+  (run writer)
+  (if (and (exists? "note.md") (not (contains? "note.md" "STATUS: approved")))
+    (run reviser))
+  (if (contains? "note.md" "STATUS: approved")
+    (log "note.md approved")
+    (log "note.md is not approved")))

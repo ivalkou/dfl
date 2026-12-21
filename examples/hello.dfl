@@ -1,9 +1,13 @@
 (dfl 1)
 
-;; Самый простой пример для проверки связки DFL + pi:
-;;   mkdir -p /tmp/dfl-hello && cd /tmp/dfl-hello
-;;   dfl run /home/niambo/code/dfl/examples/hello.dfl
-;; или без реального агента:
+;; Минимальный рабочий процесс: один агент создаёт файл в workspace.
+;;
+;; Запуск из корня репозитория:
+;;   mkdir -p /tmp/dfl-hello
+;;   dfl run examples/hello.dfl --workspace /tmp/dfl-hello
+;;   cat /tmp/dfl-hello/hello.txt
+;;
+;; Проверка без реального агента:
 ;;   dfl run examples/hello.dfl --dry-run
 
 (agent writer

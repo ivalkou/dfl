@@ -100,10 +100,10 @@ fn example_is_valid() {
     dfl::check_source(build).expect("build example must validate");
     let hello = include_str!("../examples/hello.dfl");
     dfl::check_source(hello).expect("hello example must validate");
-    let simple = include_str!("../examples/simple-generate.dfl");
-    dfl::check_source(simple).expect("simple generate example must validate");
     let options = include_str!("../examples/file-options.dfl");
     dfl::check_source(options).expect("file options example must validate");
+    let control = include_str!("../examples/control-flow.dfl");
+    dfl::check_source(control).expect("control flow example must validate");
     let external_prompt = include_str!("../examples/external-prompt.dfl");
     dfl::check_source(external_prompt).expect("external prompt example must validate");
     let run_file = include_str!("../examples/run-file.dfl");

@@ -1,8 +1,17 @@
 (dfl 1)
 
+;; Процесс с ревью и циклом до STATUS: approved.
+;;
+;; Handoff-файлы plan.md, task.md и review.md живут в artifacts/ текущего
+;; запуска (см. (artifact ...)); исходники пишутся в обычную директорию src/.
+;; coder не объявляет review.md во :reads, потому что на первой итерации
+;; review.md ещё нет; замечания ревью передаются через его промпт.
+;;
+;; Запуск из корня репозитория:
+;;   dfl run examples/feature-with-review.dfl --workspace /tmp/dfl-feature
+
 (agent planner
   :prompt "Составь подробный план реализации задачи. Запиши его в plan.md."
-  :reads ()
   :writes ((artifact "plan.md")))
 
 (agent coder

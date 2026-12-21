@@ -21,7 +21,9 @@ cargo test
 cargo run -- check examples/feature-with-review.dfl
 cargo run -- check examples/hello.dfl
 cargo run -- check examples/file-options.dfl
+cargo run -- check examples/external-prompt.dfl
 cargo run -- check examples/run-file.dfl
+cargo run -- check examples/control-flow.dfl
 cargo run -- run examples/hello.dfl --dry-run
 cargo run -- run examples/build.dfl --dry-run
 ```
@@ -90,6 +92,20 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 [examples/external-prompt.dfl](examples/external-prompt.dfl) и
 [examples/run-file.dfl](examples/run-file.dfl).
 
+## Примеры
+
+| Файл | Что показывает |
+| ---- | -------------- |
+| [hello.dfl](examples/hello.dfl) | минимальный агент и `:writes` в workspace |
+| [file-options.dfl](examples/file-options.dfl) | файловые `:workspace` и `:log-dir` |
+| [feature-with-review.dfl](examples/feature-with-review.dfl) | `(artifact ...)`, `:reads`/`:writes`, `until`, `approved?`, `:on-limit` |
+| [external-prompt.dfl](examples/external-prompt.dfl) | `{{prompt}}` и `--prompt` |
+| [run-file.dfl](examples/run-file.dfl) | `run-file` с внешним промптом |
+| [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `contains?`, `not`, `and`, `log` |
+| [build.dfl](examples/build.dfl) | `generate` и мета-агент |
+| [init.dfl](examples/init.dfl) | шаблон `init.dfl` со всеми ключами конфига (это конфиг, не workflow) |
+| [init.pi.dfl](examples/init.pi.dfl) | готовый конфиг для работы через pi |
+
 ## Конфигурация на самом DFL
 
 При старте CLI (для `check` и `run`) исполняется файл конфигурации на DFL.
@@ -119,7 +135,8 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 `--workspace` переопределяют её глобально, `(dfl 1 :workspace ...)` — для
 файла, а `:workspace` агента — вложенно (см. [docs/language.md](docs/language.md#рабочие-директории)).
 Пример лежит в [examples/init.dfl](examples/init.dfl), полное описание — в
-[docs/language.md](docs/language.md#конфигурация).
+[docs/language.md](docs/language.md#конфигурация). Конфиги не проверяются
+командой `check` как workflow; их загрузку проверяют тесты.
 
 ### Мета-агент и форма `generate`
 
