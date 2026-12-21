@@ -1,7 +1,10 @@
 //! Agent runner implementations for the CLI.
 
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ast::AgentSpec;
 use crate::error::{Error, Result};
@@ -40,21 +43,97 @@ impl AgentRunner for DryRunRunner {
 ///
 /// This is not a sandbox: isolation (container, separate user, limits)
 /// remains the responsibility of the command and environment.
+///
+/// Each step is recorded in `<log_dir>/<run_id>/run.jsonl`. The full path to
+/// the step JSONL file is passed as `DFL_STEP_LOG`, which the pi adapters use
+/// with `pi --mode json`.
 pub struct SubprocessRunner {
     pub command: Option<String>,
     pub meta_command: Option<String>,
+    pub log_dir: PathBuf,
+    run_id: String,
+    next_step: usize,
+    run_log: Option<PathBuf>,
 }
 
 impl SubprocessRunner {
+    pub fn new(command: Option<String>, meta_command: Option<String>, log_dir: PathBuf) -> Self {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let run_id = format!("{millis}-{}", std::process::id());
+        Self {
+            command,
+            meta_command,
+            log_dir,
+            run_id,
+            next_step: 0,
+            run_log: None,
+        }
+    }
+
+    fn run_dir(&self) -> PathBuf {
+        self.log_dir.join(&self.run_id)
+    }
+
+    fn prepare_step(&mut self, kind: &str) -> Result<(usize, PathBuf, PathBuf)> {
+        let dir = self.run_dir();
+        if self.run_log.is_none() {
+            fs::create_dir_all(&dir).map_err(|err| {
+                Error::runtime(
+                    format!("failed to create log directory '{}': {err}", dir.display()),
+                    None,
+                )
+            })?;
+            let run_log = dir.join("run.jsonl");
+            let line = format!(
+                "{{\"type\":\"run_start\",\"ts\":{},\"run_id\":{},\"pid\":{},\"log_dir\":{}}}",
+                unix_millis(),
+                json_string(&self.run_id),
+                std::process::id(),
+                json_string(&dir.display().to_string())
+            );
+            Self::append_line(&run_log, &line)?;
+            self.run_log = Some(run_log);
+            println!("[dfl] run_id={} logs={}", self.run_id, dir.display());
+        }
+
+        self.next_step += 1;
+        let step = self.next_step;
+        let run_log = self.run_log.clone().expect("run_log is initialized above");
+        let step_log = dir.join(format!("{step:03}-{kind}.jsonl"));
+        Ok((step, run_log, step_log))
+    }
+
+    fn append_line(path: &Path, line: &str) -> Result<()> {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|err| {
+                Error::runtime(
+                    format!("failed to open log '{}': {err}", path.display()),
+                    None,
+                )
+            })?;
+        writeln!(file, "{line}").map_err(|err| {
+            Error::runtime(
+                format!("failed to write log '{}': {err}", path.display()),
+                None,
+            )
+        })
+    }
+
     fn spawn_shell(
         command: &str,
         workspace: &Path,
-        envs: &[(&str, &str)],
+        envs: &[(String, String)],
         what: &str,
     ) -> Result<()> {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(command).current_dir(workspace);
-        for &(key, value) in envs {
+        for (key, value) in envs {
             cmd.env(key, value);
         }
         let status = cmd
@@ -68,50 +147,176 @@ impl SubprocessRunner {
         }
         Ok(())
     }
+
+    fn log_environment(
+        &self,
+        run_dir: &Path,
+        run_log: &Path,
+        step: usize,
+        step_log: &Path,
+    ) -> Vec<(String, String)> {
+        vec![
+            ("DFL_LOG_DIR".into(), run_dir.display().to_string()),
+            ("DFL_RUN_ID".into(), self.run_id.clone()),
+            ("DFL_STEP".into(), step.to_string()),
+            ("DFL_STEP_LOG".into(), step_log.display().to_string()),
+            ("DFL_RUN_LOG".into(), run_log.display().to_string()),
+        ]
+    }
+
+    fn log_step_end(
+        run_log: &Path,
+        run_id: &str,
+        step: usize,
+        kind: &str,
+        step_log: &Path,
+        duration_ms: u128,
+        result: &Result<()>,
+    ) -> Result<()> {
+        let error = match result {
+            Ok(()) => "null".to_string(),
+            Err(err) => json_string(&err.message),
+        };
+        let line = format!(
+            "{{\"type\":\"step_end\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":{},\"ok\":{},\"duration_ms\":{},\"step_log\":{},\"error\":{}}}",
+            unix_millis(),
+            json_string(run_id),
+            step,
+            json_string(kind),
+            result.is_ok(),
+            duration_ms,
+            json_string(&step_log.display().to_string()),
+            error
+        );
+        Self::append_line(run_log, &line)
+    }
 }
 
 impl AgentRunner for SubprocessRunner {
     fn run(&mut self, process: &str, agent: &AgentSpec, workspace: &Path) -> Result<()> {
-        let command = self.command.as_deref().ok_or_else(|| {
+        let command = self.command.clone().ok_or_else(|| {
             Error::runtime(
                 "agent command is not configured: set --agent-command, DFL_AGENT_CMD, or :agent-command in init.dfl",
                 None,
             )
         })?;
-        let reads = agent.reads.join("\n");
-        let writes = agent.writes.join("\n");
-        let tools = agent.tools.join(",");
-        let workspace_text = workspace.display().to_string();
-        let envs: [(&str, &str); 7] = [
-            ("DFL_PROCESS", process),
-            ("DFL_AGENT_NAME", agent.name.as_str()),
-            ("DFL_AGENT_PROMPT", agent.prompt.as_str()),
-            ("DFL_AGENT_READS", reads.as_str()),
-            ("DFL_AGENT_WRITES", writes.as_str()),
-            ("DFL_AGENT_TOOLS", tools.as_str()),
-            ("DFL_WORKSPACE", workspace_text.as_str()),
+        let (step, run_log, step_log) = self.prepare_step("agent")?;
+        let run_dir = self.run_dir();
+        let step_log_text = step_log.display().to_string();
+        let start_line = format!(
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"process\":{},\"agent\":{},\"workspace\":{},\"prompt\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
+            unix_millis(),
+            json_string(&self.run_id),
+            step,
+            json_string(process),
+            json_string(&agent.name),
+            json_string(&workspace.display().to_string()),
+            json_string(&agent.prompt),
+            json_string(&agent.reads.join("\n")),
+            json_string(&agent.writes.join("\n")),
+            json_string(&step_log_text)
+        );
+        Self::append_line(&run_log, &start_line)?;
+
+        let mut envs = vec![
+            ("DFL_PROCESS".into(), process.to_string()),
+            ("DFL_AGENT_NAME".into(), agent.name.clone()),
+            ("DFL_AGENT_PROMPT".into(), agent.prompt.clone()),
+            ("DFL_AGENT_READS".into(), agent.reads.join("\n")),
+            ("DFL_AGENT_WRITES".into(), agent.writes.join("\n")),
+            ("DFL_AGENT_TOOLS".into(), agent.tools.join(",")),
+            ("DFL_WORKSPACE".into(), workspace.display().to_string()),
         ];
-        Self::spawn_shell(
-            command,
+        envs.extend(self.log_environment(&run_dir, &run_log, step, &step_log));
+
+        let started = Instant::now();
+        let result = Self::spawn_shell(
+            &command,
             workspace,
             &envs,
             &format!("agent '{}'", agent.name),
-        )
+        );
+        let duration_ms = started.elapsed().as_millis();
+        Self::log_step_end(
+            &run_log,
+            &self.run_id,
+            step,
+            "agent",
+            &step_log,
+            duration_ms,
+            &result,
+        )?;
+        result
     }
 
     fn run_meta(&mut self, target: &str, prompt: &str, workspace: &Path) -> Result<()> {
-        let command = self.meta_command.as_deref().ok_or_else(|| {
+        let command = self.meta_command.clone().ok_or_else(|| {
             Error::runtime(
                 "meta-agent is not configured: set :meta-agent-command in init.dfl, DFL_META_AGENT_CMD, or --meta-agent-command",
                 None,
             )
         })?;
-        let workspace_text = workspace.display().to_string();
-        let envs: [(&str, &str); 3] = [
-            ("DFL_META_TARGET", target),
-            ("DFL_META_PROMPT", prompt),
-            ("DFL_WORKSPACE", workspace_text.as_str()),
+        let (step, run_log, step_log) = self.prepare_step("meta")?;
+        let run_dir = self.run_dir();
+        let step_log_text = step_log.display().to_string();
+        let start_line = format!(
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"meta\",\"target\":{},\"workspace\":{},\"prompt\":{},\"step_log\":{}}}",
+            unix_millis(),
+            json_string(&self.run_id),
+            step,
+            json_string(target),
+            json_string(&workspace.display().to_string()),
+            json_string(prompt),
+            json_string(&step_log_text)
+        );
+        Self::append_line(&run_log, &start_line)?;
+
+        let mut envs = vec![
+            ("DFL_META_TARGET".into(), target.to_string()),
+            ("DFL_META_PROMPT".into(), prompt.to_string()),
+            ("DFL_WORKSPACE".into(), workspace.display().to_string()),
         ];
-        Self::spawn_shell(command, workspace, &envs, "meta-agent")
+        envs.extend(self.log_environment(&run_dir, &run_log, step, &step_log));
+
+        let started = Instant::now();
+        let result = Self::spawn_shell(&command, workspace, &envs, "meta-agent");
+        let duration_ms = started.elapsed().as_millis();
+        Self::log_step_end(
+            &run_log,
+            &self.run_id,
+            step,
+            "meta",
+            &step_log,
+            duration_ms,
+            &result,
+        )?;
+        result
     }
+}
+
+fn unix_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+fn json_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }

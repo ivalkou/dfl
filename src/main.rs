@@ -35,6 +35,7 @@ fn run_cli() -> Result<()> {
     let mut config_arg: Option<PathBuf> = None;
     let mut agent_command_arg: Option<String> = None;
     let mut meta_agent_command_arg: Option<String> = None;
+    let mut log_dir_arg: Option<PathBuf> = None;
     let mut dry_run_arg = false;
 
     let mut i = 1;
@@ -59,6 +60,10 @@ fn run_cli() -> Result<()> {
             "--meta-agent-command" => {
                 i += 1;
                 meta_agent_command_arg = Some(take_arg(&args, i, "--meta-agent-command")?);
+            }
+            "--log-dir" => {
+                i += 1;
+                log_dir_arg = Some(config::expand_tilde(&take_arg(&args, i, "--log-dir")?));
             }
             "--dry-run" => dry_run_arg = true,
             "-h" | "--help" => {
@@ -114,7 +119,20 @@ fn run_cli() -> Result<()> {
                 launch_dir.join(path)
             }
         })
-        .unwrap_or(launch_dir);
+        .unwrap_or_else(|| launch_dir.clone());
+    let env_log_dir = env::var_os("DFL_LOG_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let effective_log_dir = match log_dir_arg.or(env_log_dir) {
+        Some(path) => {
+            if path.is_absolute() {
+                path
+            } else {
+                launch_dir.join(path)
+            }
+        }
+        None => effective_workspace.join(".dfl").join("logs"),
+    };
     let effective_dry_run = dry_run_arg || config.dry_run;
 
     let source = fs::read_to_string(&file).map_err(|err| {
@@ -154,10 +172,11 @@ fn run_cli() -> Result<()> {
                     &mut runner,
                 )
             } else {
-                let mut runner = SubprocessRunner {
-                    command: effective_agent_command,
-                    meta_command: effective_meta_agent_command,
-                };
+                let mut runner = SubprocessRunner::new(
+                    effective_agent_command,
+                    effective_meta_agent_command,
+                    effective_log_dir,
+                );
                 interp::run_process(
                     &program,
                     effective_process.as_deref(),
@@ -196,7 +215,8 @@ Usage:
   dfl check <file.dfl> [--config <path>]
   dfl run <file.dfl> [--process <name>] [--workspace <dir>]
                      [--config <path>] [--agent-command <cmd>]
-                     [--meta-agent-command <cmd>] [--dry-run]
+                     [--meta-agent-command <cmd>] [--log-dir <dir>]
+                     [--dry-run]
 
 Commands:
   check  parse and validate a process
@@ -215,6 +235,11 @@ Config:
 Environment:
   DFL_AGENT_CMD       overrides :agent-command from the config
   DFL_META_AGENT_CMD  overrides :meta-agent-command from the config
+  DFL_LOG_DIR         overrides the default log directory
+
+Logs:
+  default: <workspace>/.dfl/logs/<run_id>/
+  run.jsonl is the DFL step log; pi JSON streams go to <step>-agent.jsonl / <step>-meta.jsonl
 "
     );
 }

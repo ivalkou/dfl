@@ -127,6 +127,30 @@ cat /tmp/dfl-hello/hello.txt
 `~/.config/dfl/init.dfl`. В адаптерах можно переопределить бинарник pi
 переменной `PI_BIN` (удобно для тестов).
 
+## Наблюдаемость
+
+При реальном запуске (не `--dry-run`) каждое выполнение получает `run_id` и
+пишет логи в `<workspace>/.dfl/logs/<run_id>/` (переопределяется `--log-dir` или
+`DFL_LOG_DIR`):
+
+- `run.jsonl` — события самого DFL: `run_start`, `step_start`, `step_end` с
+  процессом, агентом, рабочей директорией, промптом, `reads`/`writes`, временем
+  выполнения и ошибкой;
+- `001-agent.jsonl` / `001-meta.jsonl` — полный JSONL-поток `pi --mode json` для
+  каждого шага;
+- `*.stderr.log` — stderr соответствующего запуска pi.
+
+В терминал при этом выводятся короткая сводка (вызванные инструменты, финальный
+текст) и путь к trace-файлу.
+
+```sh
+ls -t .dfl/logs | head -1
+# последний шаг pi
+jq -r 'select(.type=="tool_execution_end") | [.toolName, .isError] | @tsv' .dfl/logs/<run>/001-agent.jsonl
+# финальный текст ассистента
+jq -rs '[.[] | select(.type=="message_end" and .message.role=="assistant") | .message.content[]? | select(.type=="text") | .text] | last' .dfl/logs/<run>/001-agent.jsonl
+```
+
 ## Структура репозитория
 
 ```
