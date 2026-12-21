@@ -8,7 +8,7 @@
 ;; Поддерживается ~ в начале пути.
 ;; (set :workspace ".")
 
-;; Директория логов по умолчанию — <workspace>/.dfl/logs.
+;; Директория логов по умолчанию — <workspace>/.dfl/runs/<run_id>/logs.
 ;; (set :log-dir "~/.local/state/dfl/logs")
 
 ;; Команда запуска обычного агента. Переопределяется через DFL_AGENT_CMD

@@ -54,7 +54,7 @@ cargo run -- run examples/build.dfl --dry-run
   (run reviewer))
 ```
 
-`artifacts/` создаётся заново для каждого `run_id`, поэтому старые файлы не проходят проверки нового запуска. Промежуточные файлы агентов можно складывать в `$DFL_TMP_DIR` — эта директория не проверяется. Финальные результаты, которые нужны после запуска, пишите в обычные пути workspace. Пример:
+`artifacts/` создаётся заново для каждого `run_id`, поэтому старые файлы не проходят проверки нового запуска. Промежуточные файлы агентов можно складывать в `$DFL_TMP_DIR` — эта директория не проверяется. Логи запуска по умолчанию лежат рядом, в `.dfl/runs/<run_id>/logs/`. Финальные результаты, которые нужны после запуска, пишите в обычные пути workspace. Пример:
 
 ```sh
 DFL_AGENT_CMD='my-agent "$DFL_AGENT_PROMPT"' \
@@ -144,9 +144,11 @@ cat /tmp/dfl-hello/hello.txt
 ## Наблюдаемость
 
 При реальном запуске (не `--dry-run`) каждое выполнение получает `run_id` и
-пишет логи в `<workspace>/.dfl/logs/<run_id>/` (переопределяется `--log-dir`,
-`$DFL_LOG_DIR`, `(dfl 1 :log-dir ...)` в файле или `:log-dir` в `init.dfl`;
-приоритет: `--log-dir` > `$DFL_LOG_DIR` > файл > конфиг > значение по умолчанию):
+пишет логи в `<workspace>/.dfl/runs/<run_id>/logs/` по умолчанию. Явный
+`--log-dir`, `$DFL_LOG_DIR`, `(dfl 1 :log-dir ...)` в файле или `:log-dir`
+в `init.dfl` переопределяет место логов на `<log-dir>/<run_id>/`
+(приоритет: `--log-dir` > `$DFL_LOG_DIR` > файл > конфиг > run-директория
+по умолчанию):
 
 - `run.jsonl` — события самого DFL: `run_start`, `step_start`, `step_end` с
   агентом, рабочей директорией, промптом, `reads`/`writes`, временем
@@ -159,11 +161,11 @@ cat /tmp/dfl-hello/hello.txt
 текст) и путь к trace-файлу.
 
 ```sh
-ls -t .dfl/logs | head -1
+ls -t .dfl/runs | head -1
 # последний шаг pi
-jq -r 'select(.type=="tool_execution_end") | [.toolName, .isError] | @tsv' .dfl/logs/<run>/001-agent.jsonl
+jq -r 'select(.type=="tool_execution_end") | [.toolName, .isError] | @tsv' .dfl/runs/<run>/logs/001-agent.jsonl
 # финальный текст ассистента
-jq -rs '[.[] | select(.type=="message_end" and .message.role=="assistant") | .message.content[]? | select(.type=="text") | .text] | last' .dfl/logs/<run>/001-agent.jsonl
+jq -rs '[.[] | select(.type=="message_end" and .message.role=="assistant") | .message.content[]? | select(.type=="text") | .text] | last' .dfl/runs/<run>/logs/001-agent.jsonl
 ```
 
 ## Структура репозитория

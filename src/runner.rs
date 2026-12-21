@@ -64,13 +64,14 @@ impl AgentRunner for DryRunRunner {
 /// This is not a sandbox: isolation (container, separate user, limits)
 /// remains the responsibility of the command and environment.
 ///
-/// Each step is recorded in `<log_dir>/<run_id>/run.jsonl`. The full path to
-/// the step JSONL file is passed as `DFL_STEP_LOG`, which the pi adapters use
-/// with `pi --mode json`.
+/// Each step is recorded in the run log directory: by default
+/// `<workspace>/.dfl/runs/<run_id>/logs/`, or `<log-dir>/<run_id>/` when a
+/// log-dir override is configured. The full path to the step JSONL file is
+/// passed as `DFL_STEP_LOG`, which the pi adapters use with `pi --mode json`.
 pub struct SubprocessRunner {
     pub command: Option<String>,
     pub meta_command: Option<String>,
-    pub log_dir: PathBuf,
+    pub log_dir: Option<PathBuf>,
     run_id: String,
     run_dirs: Option<RunDirs>,
     next_step: usize,
@@ -78,7 +79,11 @@ pub struct SubprocessRunner {
 }
 
 impl SubprocessRunner {
-    pub fn new(command: Option<String>, meta_command: Option<String>, log_dir: PathBuf) -> Self {
+    pub fn new(
+        command: Option<String>,
+        meta_command: Option<String>,
+        log_dir: Option<PathBuf>,
+    ) -> Self {
         Self {
             command,
             meta_command,
@@ -91,7 +96,16 @@ impl SubprocessRunner {
     }
 
     fn run_dir(&self) -> PathBuf {
-        self.log_dir.join(&self.run_id)
+        if let Some(log_dir) = &self.log_dir {
+            return log_dir.join(&self.run_id);
+        }
+        match &self.run_dirs {
+            Some(dirs) => dirs.run_dir.join("logs"),
+            None => PathBuf::from(".dfl")
+                .join("runs")
+                .join(&self.run_id)
+                .join("logs"),
+        }
     }
 
     fn prepare_step(&mut self, kind: &str) -> Result<(usize, PathBuf, PathBuf)> {

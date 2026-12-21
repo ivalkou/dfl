@@ -153,21 +153,21 @@ fn run_cli() -> Result<()> {
                 interp::run_program(&program, &effective_workspace, &mut runner)
             } else {
                 let effective_log_dir = if let Some(path) = cli_or_env_log_dir {
-                    if path.is_absolute() {
+                    Some(if path.is_absolute() {
                         path
                     } else {
                         launch_dir.join(path)
-                    }
+                    })
                 } else if let Some(rel) = program.log_dir.as_deref() {
-                    effective_workspace.join(rel)
-                } else if let Some(path) = config_log_dir {
-                    if path.is_absolute() {
-                        path
-                    } else {
-                        effective_workspace.join(path)
-                    }
+                    Some(effective_workspace.join(rel))
                 } else {
-                    effective_workspace.join(".dfl").join("logs")
+                    config_log_dir.map(|path| {
+                        if path.is_absolute() {
+                            path
+                        } else {
+                            effective_workspace.join(path)
+                        }
+                    })
                 };
                 let mut runner = SubprocessRunner::new(
                     effective_agent_command,
@@ -231,9 +231,10 @@ Environment:
   DFL_LOG_DIR         overrides the default log directory
 
 Logs:
-  default: <workspace>/.dfl/logs/<run_id>/
+  default: <workspace>/.dfl/runs/<run_id>/logs/
   precedence: --log-dir > $DFL_LOG_DIR > file (dfl 1 :log-dir ...) >
               config :log-dir > default
+  explicit log-dir overrides use <log-dir>/<run_id>/
   run.jsonl is the DFL step log; pi JSON streams go to <step>-agent.jsonl / <step>-meta.jsonl
 "
     );

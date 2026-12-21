@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use dfl::ast::AgentSpec;
 use dfl::interp::{run_program, AgentRunner, RunDirs};
+use dfl::runner::SubprocessRunner;
 use dfl::{parse_program, Result};
 
 struct TempDir {
@@ -288,6 +289,36 @@ fn stale_artifacts_do_not_satisfy_checks() {
     let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("did not create declared output"));
     assert!(err.message.contains("review.md"));
+}
+
+#[test]
+fn default_logs_live_inside_run_dir() {
+    let temp = TempDir::new("default-logs");
+    let source = r#"
+        (dfl 1)
+        (agent a
+          :prompt "x"
+          :writes ("out.md" "logdir.txt"))
+        (run a)
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = SubprocessRunner::new(
+        Some("printf ok > out.md; printf '%s\n' \"$DFL_LOG_DIR\" > logdir.txt".into()),
+        None,
+        None,
+    );
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    let run_dir = fs::read_dir(temp.path.join(".dfl/runs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let logs_dir = run_dir.join("logs");
+    assert!(logs_dir.join("run.jsonl").is_file());
+    assert!(!temp.path.join(".dfl/logs").exists());
+    let env_log_dir = fs::read_to_string(temp.path.join("logdir.txt")).unwrap();
+    assert_eq!(Path::new(env_log_dir.trim()), logs_dir);
 }
 
 #[test]

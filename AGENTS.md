@@ -71,12 +71,12 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 - Приоритет workspace: `--workspace` / `:workspace` в конфиге →
   `(dfl 1 :workspace ...)` → `agent :workspace`.
 - Приоритет логов: `--log-dir` → `$DFL_LOG_DIR` →
-  `(dfl 1 :log-dir ...)` → `:log-dir` в `init.dfl` →
-  `<workspace>/.dfl/logs`.
-- Логи запуска: `<log_dir>/<run_id>/run.jsonl` (события DFL) и
-  `NNN-agent.jsonl` / `NNN-meta.jsonl` (JSONL-поток `pi --mode json`),
-  `*.stderr.log`.
-- Run-директории: `<workspace>/.dfl/runs/<run_id>/{artifacts,tmp}`;
+  `(dfl 1 :log-dir ...)` → `:log-dir` в `init.dfl` → по умолчанию
+  `<workspace>/.dfl/runs/<run_id>/logs` (при явном override — `<log_dir>/<run_id>`).
+- Логи запуска: по умолчанию `<workspace>/.dfl/runs/<run_id>/logs/`;
+  внутри `run.jsonl` (события DFL) и `NNN-agent.jsonl` / `NNN-meta.jsonl`
+  (JSONL-поток `pi --mode json`), `*.stderr.log`.
+- Run-директории: `<workspace>/.dfl/runs/<run_id>/{artifacts,tmp,logs}`;
   агент получает `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR`.
 
 ## Конфигурация и pi
