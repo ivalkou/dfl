@@ -44,6 +44,7 @@ struct TitleStep {
 
 struct StdoutState {
     activities: Vec<Activity>,
+    live_blocks: Vec<(String, Vec<String>)>,
     status_lines: usize,
     cursor_hidden: bool,
     footer_hint: String,
@@ -55,6 +56,7 @@ struct StdoutState {
 
 static STDOUT_STATE: Mutex<StdoutState> = Mutex::new(StdoutState {
     activities: Vec::new(),
+    live_blocks: Vec::new(),
     status_lines: 0,
     cursor_hidden: false,
     footer_hint: String::new(),
@@ -360,6 +362,11 @@ pub fn spinner_enabled() -> bool {
     decorations_enabled()
 }
 
+/// Whether transient live tool previews may be redrawn on stdout.
+pub fn live_output_enabled() -> bool {
+    decorations_enabled()
+}
+
 /// Whether a text-mode run may update the terminal title on stdout.
 pub fn title_enabled(text_mode: bool) -> bool {
     let term = term_value();
@@ -630,10 +637,50 @@ impl Drop for ActivityGuard {
         let mut state = lock_stdout_state();
         state.activities.retain(|activity| activity.id != self.id);
         if state.activities.is_empty() {
+            state.live_blocks.clear();
             clear_status(&mut state);
         } else if spinner_enabled() {
             draw_status(&mut state);
         }
+    }
+}
+
+/// Replaces the transient live preview block identified by `key`.
+/// An empty line list removes the block.
+pub fn set_live_block(key: &str, lines: Vec<String>) {
+    let mut state = lock_stdout_state();
+    if let Some(existing) = state
+        .live_blocks
+        .iter_mut()
+        .find(|(existing_key, _)| existing_key == key)
+    {
+        if lines.is_empty() {
+            state
+                .live_blocks
+                .retain(|(existing_key, _)| existing_key != key);
+        } else {
+            existing.1 = lines;
+        }
+    } else if !lines.is_empty() {
+        state.live_blocks.push((key.to_string(), lines));
+    }
+    if state.activities.is_empty() {
+        clear_status(&mut state);
+    } else if spinner_enabled() {
+        draw_status(&mut state);
+    }
+}
+
+/// Removes the transient live preview block identified by `key`.
+pub fn clear_live_block(key: &str) {
+    let mut state = lock_stdout_state();
+    state
+        .live_blocks
+        .retain(|(existing_key, _)| existing_key != key);
+    if state.activities.is_empty() {
+        clear_status(&mut state);
+    } else if spinner_enabled() {
+        draw_status(&mut state);
     }
 }
 
@@ -821,6 +868,11 @@ fn render_spinner_line(state: &StdoutState) -> String {
 
 fn render_status_lines(state: &StdoutState) -> Vec<String> {
     let mut lines = vec![fit_output_line(&render_spinner_line(state))];
+    for (_, block) in &state.live_blocks {
+        for line in block {
+            lines.push(fit_output_line(line));
+        }
+    }
     if !state.footer_hint.is_empty() {
         lines.push(fit_output_line(&state.footer_hint));
     }
@@ -1047,6 +1099,36 @@ mod tests {
         assert_eq!(visible_width("a\tb"), 9);
         let osc = "\x1b]8;;http://example.com\x1b\\link\x1b]8;;\x1b\\";
         assert_eq!(truncate_visible(osc, 3, "…"), osc);
+    }
+
+    #[test]
+    fn status_lines_include_live_blocks_before_footer() {
+        let mut state = StdoutState {
+            activities: vec![Activity {
+                id: 1,
+                step: 1,
+                agent: "a".to_string(),
+                started: Instant::now(),
+            }],
+            live_blocks: vec![(
+                "k".to_string(),
+                vec!["line one".to_string(), "line two".to_string()],
+            )],
+            status_lines: 0,
+            cursor_hidden: false,
+            footer_hint: "Ctrl+C to interrupt".to_string(),
+            ticker_started: false,
+            title_base: None,
+            title_steps: Vec::new(),
+            title_run_id: None,
+        };
+        let lines = render_status_lines(&state);
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(lines[1].contains("line one"), "{lines:?}");
+        assert!(lines[2].contains("line two"), "{lines:?}");
+        assert!(lines[3].contains("Ctrl+C"), "{lines:?}");
+        state.live_blocks.clear();
+        assert_eq!(render_status_lines(&state).len(), 2);
     }
 
     #[test]

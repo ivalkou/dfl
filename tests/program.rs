@@ -3768,7 +3768,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("  > bash\n    \"cargo test --all-targets\"\n"),
+        stdout.contains("  > bash\n    cargo test\n      --all-targets\n"),
         "stdout: {stdout}"
     );
     assert!(
@@ -3815,7 +3815,8 @@ fn cli_tool_output_caps_lines_and_verbose_expands() {
     let script = r#"#!/bin/sh
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
 printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"echo ok"}}'
-printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"l1\nl2\nl3\nl4\nl5\nl6\nl7"}]}}'
+printf '%s\n' '{"type":"tool_execution_update","toolCallId":"c1","toolName":"bash","partialResult":{"content":[{"type":"text","text":"partial"}]}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 "#;
     write_executable(&stub, script);
@@ -3833,14 +3834,17 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("  > bash\n    \"echo ok\"\n    l1\n    l2\n    l3\n"),
+        stdout.contains("  > bash\n    echo ok\n    l1\n    l2\n    l3\n"),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("    ... 1 line omitted (use --verbose)\n    l5\n    l6\n    l7\n"),
+        stdout.contains(
+            "    ... 2 lines omitted (use --verbose)\n    l6\n    l7\n    l8\n    l9\n    l10\n"
+        ),
         "stdout: {stdout}"
     );
     assert!(!stdout.contains("    l4"), "stdout: {stdout}");
+    assert!(!stdout.contains("    l5"), "stdout: {stdout}");
 
     let verbose_logs = temp.path.join("logs-verbose");
     let output = cli_run(&program, &temp.path, Some(&verbose_logs), &config)
@@ -3856,7 +3860,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("    l4\n    l5\n    l6\n    l7\n"),
+        stdout.contains("    l4\n    l5\n    l6\n    l7\n    l8\n    l9\n    l10\n"),
         "stdout: {stdout}"
     );
     assert!(!stdout.contains("omitted"), "stdout: {stdout}");
@@ -4505,7 +4509,8 @@ fn cli_resume_verbose_shows_full_tool_output() {
     let script = r#"#!/bin/sh
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
 printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"echo ok"}}'
-printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"l1\nl2\nl3\nl4\nl5\nl6\nl7"}]}}'
+printf '%s\n' '{"type":"tool_execution_update","toolCallId":"c1","toolName":"bash","partialResult":{"content":[{"type":"text","text":"partial"}]}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 if [ -f allow ]; then printf ok > out.txt; else exit 1; fi
 "#;

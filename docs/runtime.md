@@ -506,9 +506,17 @@ Real runs print:
   followed by the tool input on the next line, indented four spaces and dimmed
   on a terminal. Result preview lines are printed below the input in normal
   (non-dim) color, also indented four spaces, so input and output are
-  color-separated. Errors use `x` (`✗`) and a red header. The input line(s):
-  - `bash`/`shell`: the whitespace-collapsed command in quotes (`"..."`),
-    truncated to 80 characters unless `--verbose`; a timeout is appended as
+  color-separated. On an interactive text-mode terminal, the header and input
+  are printed as soon as `tool_execution_start` arrives; `tool_execution_update`
+  partial output is redrawn in place as a transient status block (the last 5
+  lines) below the spinner, and `tool_execution_end` clears that block and
+  prints the final result permanently. In non-TTY text output and JSONL mode
+  the combined call+result is still emitted once on `tool_execution_end`, and
+  update events do not add extra output. Errors use `x` (`✗`) and a red header
+  in one-shot rendering; when the call was already printed live, the error
+  result text is printed in the result block. The input line(s):
+  - `bash`/`shell`: command lines preserving line breaks (dimmed), following
+    the 3+5 preview rule below; a timeout is appended to the last line as
     `(timeout Ns)`; `$` is not used and the tool name stays `bash`.
   - `read`/`read_file`: `<path>[:start-end]` computed from `offset`/`limit`.
   - `edit`/`edit_file`: `<path>` followed by diff lines (`-` red, `+` green,
@@ -528,11 +536,12 @@ Real runs print:
     capped at 160 characters unless `--verbose` (which lists arguments on
     separate indented lines).
   Tool paths are relative to the workspace (a leading `.dfl/runs/<run_id>/` is
-  stripped so artifacts/tmp appear as such). Call previews (write content,
-  edit diff) and result previews use the same rule: at most 3 first and 3 last
-  lines with `... <N> line|lines omitted (use --verbose)` between them
-  (singular `line` for 1); 6 lines or fewer print in full, and `--verbose`
-  prints everything with no omission line. Result text is taken from
+  stripped so artifacts/tmp appear as such). Tool input previews (bash
+  command lines, write content, edit diff) and result previews use the same
+  rule: at most 3 first and 5 last lines with
+  `... <N> line|lines omitted (use --verbose)` between them (singular `line`
+  for 1); 8 lines or fewer print in full, and `--verbose` prints everything
+  with no omission line. Result text is taken from
   `tool_execution_end.result.content` items of type `text`. In parallel
   execution, when more than one step is active, tool headers carry a dim
   `[step <n> <agent>]` tag before the tool name.
