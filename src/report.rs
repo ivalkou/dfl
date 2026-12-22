@@ -49,6 +49,15 @@ pub fn emit_block(format: OutputFormat, text: &str, event: impl FnOnce() -> Stri
     }
 }
 
+/// Like [`emit_block`], but text-mode long lines are wrapped to the terminal
+/// width instead of truncated (used for tool blocks).
+pub fn emit_wrapped_block(format: OutputFormat, text: &str, event: impl FnOnce() -> String) {
+    match format {
+        OutputFormat::Text => console::stdout_wrapped_block(text),
+        OutputFormat::Jsonl => console::stdout_jsonl(&event()),
+    }
+}
+
 /// Like [`emit_block`], but text-mode lines are not truncated to the terminal
 /// width (used for full agent responses).
 pub fn emit_unlimited_block(format: OutputFormat, text: &str, event: impl FnOnce() -> String) {

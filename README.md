@@ -80,10 +80,11 @@ call+result block is printed permanently (so parallel calls stay grouped).
 Results show `bash` last 5 output lines, `read` hides successful content,
 `edit` shows its diff, `grep` shows the first 15 lines, `find`/`ls` the first
 20, and other tools the first 10, with an omission marker where lines are
-hidden. Piped text output and JSONL emit the tool once at completion.
-`--verbose` switches to the expanded view (full
-results and inputs), echoes all pi stderr, expands dry-run prompt fields, and
-disables terminal-width line truncation. Agent `final:` responses and the `resume` command hint are never
+hidden. On a TTY, long tool input lines wrap onto continuation lines with
+their indentation preserved instead of being cut with an ellipsis. Piped text
+output and JSONL emit the tool once at completion. `--verbose` switches to the
+expanded view (full results and inputs), echoes all pi stderr, expands dry-run
+prompt fields, and disables terminal-width truncation/wrapping. Agent `final:` responses and the `resume` command hint are never
 width-truncated (see [docs/runtime.md](docs/runtime.md)). Failed or interrupted
 runs print a copy-paste `dfl resume` hint at the bottom when a journal exists.
 The interactive `dfl run` picker lists workflows compactly on stderr with the

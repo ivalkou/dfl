@@ -4551,6 +4551,56 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_long_bash_input_wraps_in_pty() {
+    if Command::new("script").arg("--version").output().is_err() {
+        return;
+    }
+    let temp = TempDir::new("pi-long-bash-input-wrap");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent w :prompt \"x\")\n(run w)\n").unwrap();
+    let command = format!("echo {}", "x".repeat(140));
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"@COMMAND@"}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"ok"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#
+    .replace("@COMMAND@", &command);
+    write_executable(&stub, &script);
+    let script_command =
+        "stty cols 80 rows 24; exec \"$DFL_BIN\" run task.dfl --config init.dfl --pi-command ./fake-pi";
+    let output = Command::new("script")
+        .arg("-qefc")
+        .arg(script_command)
+        .arg("/dev/null")
+        .current_dir(&temp.path)
+        .env("DFL_BIN", env!("CARGO_BIN_EXE_dfl"))
+        .env("TERM", "xterm-256color")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let raw = String::from_utf8_lossy(&output.stdout)
+        .replace("\r\n", "\n")
+        .replace('\r', "");
+    let expected = format!(
+        "  ▸ bash\n    echo {}\n    {}\n    ok\n",
+        "x".repeat(71),
+        "x".repeat(69)
+    );
+    assert!(raw.contains(&expected), "missing wrapped input: {raw:?}");
+    assert!(!raw.contains("x…"), "long input was truncated: {raw:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn cli_resume_verbose_shows_full_tool_output() {

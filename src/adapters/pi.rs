@@ -889,7 +889,7 @@ impl PiStreamSummary {
                         result_details,
                         self.verbose,
                     );
-                    console::stdout_block(&text);
+                    console::stdout_wrapped_block(&text);
                 } else {
                     let detail_event = entry
                         .as_ref()
@@ -906,7 +906,7 @@ impl PiStreamSummary {
                         result_details,
                         self.verbose,
                     );
-                    report::emit_line(self.output_format, &text, || {
+                    report::emit_wrapped_block(self.output_format, &text, || {
                         format!(
                             "{{\"type\":\"tool\",\"run_id\":{},\"step\":{},\"agent\":{},\"tool\":{},\"ok\":{},\"detail\":{}}}",
                             json_string(&self.run_id),

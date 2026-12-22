@@ -571,9 +571,12 @@ Real runs print:
     - `find`/`glob` and `ls`/`list`: first 20 lines.
     - `subagent`/`task` and other/MCP tools: first 10 lines.
   Tool paths are relative to the workspace (a leading `.dfl/runs/<run_id>/` is
-  stripped so artifacts/tmp appear as such). The 3+5 input preview rule (at
-  most 3 first and 5 last lines; 8 lines or fewer print in full) applies to
-  bash command lines. Result text is taken from
+  stripped so artifacts/tmp appear as such). On a TTY, long tool lines are
+  wrapped to the terminal width with the original leading indentation kept
+  on continuation lines (in both the permanent block and the transient status
+  block) instead of being truncated with an ellipsis; piped output stays
+  unwrapped. The 3+5 input preview rule (at most 3 first and 5 last lines; 8
+  lines or fewer print in full) applies to bash command lines. Result text is taken from
   `tool_execution_end.result.content` items of type `text`. In parallel
   execution, when more than one step is active, tool headers carry a dim
   `[step <n> <agent>]` tag before the tool name.
@@ -620,12 +623,12 @@ Real runs print:
   drawn in plain output or in `jsonl` mode.
 
 `--verbose` is text-mode only and does not depend on TTY detection (piped
-output can be verbose). It disables console truncation: terminal-width line
-truncation, tool result omission (all lines are printed, with untruncated
-details), pi stderr tail limiting (all lines are echoed), and dry-run prompt
-field truncation. The `final:` agent response is always printed in full (never
-width-truncated even without `--verbose`). JSONL events and schema are
-unaffected by `--verbose`.
+output can be verbose). It switches tool rendering to the expanded view and
+disables console truncation: terminal-width line truncation/wrapping, tool
+result omission (all lines are printed, with untruncated details), pi stderr
+tail limiting (all lines are echoed), and dry-run prompt field truncation. The
+`final:` agent response is always printed in full (never width-truncated even
+without `--verbose`). JSONL events and schema are unaffected by `--verbose`.
 
 Dry-run text output emits one block per executed agent statement:
 

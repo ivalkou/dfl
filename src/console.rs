@@ -319,6 +319,168 @@ fn truncate_visible(line: &str, width: usize, ellipsis: &str) -> String {
     out
 }
 
+fn sgr_effects(body: &str) -> (bool, bool) {
+    let mut resets = body.is_empty();
+    let mut sets_style = false;
+    let mut parameters = body.split(';');
+    while let Some(parameter) = parameters.next() {
+        if parameter.is_empty() || parameter == "0" {
+            resets = true;
+            continue;
+        }
+        let code = parameter.split(':').next().unwrap_or(parameter);
+        if matches!(code, "38" | "48" | "58") && !parameter.contains(':') {
+            sets_style = true;
+            match parameters.next() {
+                Some("5") => {
+                    let _ = parameters.next();
+                }
+                Some("2") => {
+                    for _ in 0..3 {
+                        let _ = parameters.next();
+                    }
+                }
+                Some(_) => {}
+                None => {}
+            }
+            continue;
+        }
+        sets_style = true;
+    }
+    (resets, sets_style)
+}
+
+fn push_wrapped_chunk(
+    lines: &mut Vec<String>,
+    prefix: &str,
+    current: &mut String,
+    active_sgr: &str,
+) {
+    if current.is_empty() {
+        return;
+    }
+    let mut chunk = std::mem::take(current);
+    if !active_sgr.is_empty() && !chunk.ends_with("\x1b[0m") {
+        chunk.push_str("\x1b[0m");
+    }
+    let mut line = String::with_capacity(prefix.len() + chunk.len());
+    line.push_str(prefix);
+    line.push_str(&chunk);
+    lines.push(line);
+    if !active_sgr.is_empty() {
+        current.push_str(active_sgr);
+    }
+}
+
+fn wrap_visible_line(line: &str, width: usize) -> Vec<String> {
+    if width == 0 || line.contains("\x1b]") || visible_width(line) <= width {
+        return vec![line.to_string()];
+    }
+    let mut prefix_end = 0usize;
+    for (index, ch) in line.char_indices() {
+        if ch == ' ' {
+            prefix_end = index + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let raw_prefix = &line[..prefix_end];
+    let mut prefix: String = raw_prefix.chars().take(width.saturating_sub(1)).collect();
+    let mut prefix_width = prefix.chars().count();
+    if prefix_width >= width {
+        prefix.clear();
+        prefix_width = 0;
+    }
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut active_sgr = String::new();
+    let mut used = prefix_width;
+    let mut chars = line[prefix_end..].chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            let mut sequence = String::from(ch);
+            match chars.next() {
+                Some('[') => {
+                    sequence.push('[');
+                    for escape_char in chars.by_ref() {
+                        sequence.push(escape_char);
+                        if ('@'..='~').contains(&escape_char) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    sequence.push(']');
+                    let mut previous_escape = false;
+                    for escape_char in chars.by_ref() {
+                        sequence.push(escape_char);
+                        if escape_char == '\x07' || (previous_escape && escape_char == '\\') {
+                            break;
+                        }
+                        previous_escape = escape_char == '\x1b';
+                    }
+                }
+                Some(other) => sequence.push(other),
+                None => {}
+            }
+            if let Some(body) = sequence
+                .strip_prefix("\x1b[")
+                .and_then(|value| value.strip_suffix('m'))
+            {
+                let (resets, sets_style) = sgr_effects(body);
+                if resets {
+                    active_sgr.clear();
+                }
+                if sets_style {
+                    active_sgr.push_str(&sequence);
+                }
+            }
+            current.push_str(&sequence);
+            continue;
+        }
+        let mut char_width = next_width(ch, used);
+        if char_width > 0 && used + char_width > width {
+            if used > prefix_width {
+                push_wrapped_chunk(&mut lines, &prefix, &mut current, &active_sgr);
+                used = prefix_width;
+                char_width = next_width(ch, used);
+            }
+            while used + char_width > width && used == prefix_width && prefix_width > 0 {
+                let overflow = (used + char_width - width).min(prefix_width);
+                for _ in 0..overflow {
+                    prefix.pop();
+                }
+                prefix_width -= overflow;
+                used = prefix_width;
+                char_width = next_width(ch, used);
+            }
+        }
+        current.push(ch);
+        used += char_width;
+    }
+    push_wrapped_chunk(&mut lines, &prefix, &mut current, &active_sgr);
+    if lines.is_empty() {
+        lines.push(line.to_string());
+    }
+    lines
+}
+
+fn wrap_output_block(block: &str, width: usize) -> String {
+    let mut out = String::with_capacity(block.len());
+    for (line_index, line) in block.split('\n').enumerate() {
+        if line_index > 0 {
+            out.push('\n');
+        }
+        for (part_index, part) in wrap_visible_line(line, width).iter().enumerate() {
+            if part_index > 0 {
+                out.push('\n');
+            }
+            out.push_str(part);
+        }
+    }
+    out
+}
+
 fn fit_output_line(line: &str) -> String {
     // Status-area lines are redrawn in place with cursor-up sequences, so they
     // must never wrap even in verbose mode. Leave one spare column so a
@@ -884,9 +1046,18 @@ fn render_spinner_line(state: &StdoutState) -> String {
 
 fn render_status_lines(state: &StdoutState) -> Vec<String> {
     let mut live_lines = Vec::new();
+    let wrap_width = if stdout_tty() && !VERBOSE.load(Ordering::Relaxed) {
+        terminal_width(1).map(|width| width.saturating_sub(1).max(1))
+    } else {
+        None
+    };
     for (_, block) in &state.live_blocks {
         for line in block {
-            live_lines.push(fit_output_line(line));
+            if let Some(width) = wrap_width {
+                live_lines.extend(wrap_visible_line(line, width));
+            } else {
+                live_lines.push(fit_output_line(line));
+            }
         }
     }
     if let Some(rows) = terminal_height(1) {
@@ -998,6 +1169,22 @@ pub fn stdout_block(block: &str) {
         out.push('\n');
     }
     write_stdout(out.as_bytes());
+}
+
+/// Writes a stdout block, wrapping long lines to the terminal width for a TTY
+/// instead of truncating them with an ellipsis. Non-TTY output and `--verbose`
+/// keep the original lines unchanged.
+pub fn stdout_wrapped_block(block: &str) {
+    if VERBOSE.load(Ordering::Relaxed) || !stdout_tty() {
+        stdout_block(block);
+        return;
+    }
+    let Some(width) = terminal_width(1) else {
+        stdout_block(block);
+        return;
+    };
+    let wrapped = wrap_output_block(block, width.max(1));
+    stdout_block(&wrapped);
 }
 
 /// Writes one NDJSON line (the caller provides a serialized single-line JSON
@@ -1127,6 +1314,44 @@ mod tests {
         assert_eq!(visible_width("a\tb"), 9);
         let osc = "\x1b]8;;http://example.com\x1b\\link\x1b]8;;\x1b\\";
         assert_eq!(truncate_visible(osc, 3, "…"), osc);
+    }
+
+    #[test]
+    fn wraps_visible_width_preserving_ansi_and_indent() {
+        assert_eq!(wrap_visible_line("short", 10), vec!["short"]);
+        let wrapped = wrap_visible_line("      abcdefghij", 8);
+        assert_eq!(
+            wrapped,
+            vec!["      ab", "      cd", "      ef", "      gh", "      ij"]
+        );
+        let styled = "    \x1b[2mabcdefghij\x1b[0m";
+        let wrapped = wrap_visible_line(styled, 8);
+        assert_eq!(wrapped.len(), 3);
+        for part in &wrapped {
+            assert!(visible_width(part) <= 8, "{part:?}");
+            assert!(part.starts_with("    \x1b[2m"), "{part:?}");
+            assert!(part.ends_with("\x1b[0m"), "{part:?}");
+        }
+        for prefix_codes in ["\x1b[1m\x1b[38;5;0m", "\x1b[38;2;255;0;0m"] {
+            let styled = format!("    {prefix_codes}abcdefghij\x1b[0m");
+            let wrapped = wrap_visible_line(&styled, 8);
+            assert_eq!(wrapped.len(), 3, "{wrapped:?}");
+            for part in &wrapped {
+                assert!(visible_width(part) <= 8, "{part:?}");
+                assert!(part.starts_with(&format!("    {prefix_codes}")), "{part:?}");
+                assert!(part.ends_with("\x1b[0m"), "{part:?}");
+            }
+        }
+        let wide = wrap_visible_line("    界", 5);
+        assert_eq!(wide, vec!["   界"]);
+        assert!(wide.iter().all(|part| visible_width(part) <= 5));
+        let narrow = wrap_visible_line("    abc", 4);
+        assert_eq!(narrow, vec!["   a", "   b", "   c"]);
+        let tabbed = wrap_visible_line("    a\tb", 8);
+        assert!(tabbed.iter().all(|part| visible_width(part) <= 8));
+        assert_eq!(tabbed.join("").replace(' ', ""), "a\tb");
+        let block = wrap_output_block("a\n   0123456789\nb", 8);
+        assert_eq!(block, "a\n   01234\n   56789\nb");
     }
 
     #[test]
