@@ -13,11 +13,10 @@
 ;; (set :models (default "provider/model" "medium"))
 ;; (set :models (review "provider/reviewer" "high"))
 
-;; Значения по умолчанию для всех агентов и для мета-агента:
+;; Значения по умолчанию для всех агентов:
 ;; (set :agent-vars (model "default" thinking "medium"))
-;; (set :meta-vars (model "review" thinking "high"))
 
-;; Редкие дополнительные флаги pi (глобально для агентов и мета-агента):
+;; Редкие дополнительные флаги pi (глобально для агентов):
 ;; (set :pi-flags ("--no-approve" "--offline"))
 
 ;; Встроенный нативный адаптер pi (без bash/jq).

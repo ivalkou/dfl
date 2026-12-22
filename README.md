@@ -10,9 +10,10 @@ DFL — это небольшой S-выражение DSL для описани
 ## Статус
 
 Ранний bootstrap (`0.1.0`): парсер S-выражений, типизированный AST, валидатор,
-интерпретатор с подключаемым запуском агентов, CLI, конфиг на самом DFL и
-мета-агент для генерации DFL-файлов. Язык намеренно маленький: без
-пользовательских функций, макросов и `eval`.
+интерпретатор с подключаемым запуском агентов, CLI и конфиг на самом DFL.
+Язык намеренно маленький: без пользовательских функций, макросов и `eval`.
+Для авторинга workflow внешним ИИ-агентом в репозитории есть skill
+`.agents/skills/dfl/SKILL.md`.
 
 ## Быстрый старт
 
@@ -29,7 +30,6 @@ cargo run -- check examples/parallel.dfl
 cargo run -- check examples/control-flow.dfl
 cargo run -- check examples/init.pi.dfl
 cargo run -- run examples/hello.dfl --dry-run
-cargo run -- run examples/build.dfl --dry-run
 ```
 
 Длинные строки в `.dfl` можно визуально переносить через `\` в конце
@@ -45,7 +45,6 @@ cargo run -- run examples/build.dfl --dry-run
 
 | Переменная           | Значение                                  |
 | -------------------- | ----------------------------------------- |
-| `DFL_MODE`           | `agent` (у `generate` — `meta`)           |
 | `DFL_AGENT_NAME`     | имя агента                                |
 | `DFL_AGENT_PROMPT`   | промпт агента (задача шага)               |
 | `DFL_AGENT_SYSTEM_PROMPT` | системный промпт из `:system-prompt` (может быть пусто) |
@@ -105,9 +104,9 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 dfl run examples/params.dfl --param service=api --param env=prod
 ```
 
-`--prompt` — специальный параметр `prompt`. Во всех агентских промптах, а
-также в промптах `generate` и значениях параметров `run-file` поддерживаются
-плейсхолдеры `{{name}}` — они заменяются значениями переданных параметров.
+`--prompt` — специальный параметр `prompt`. В агентских промптах и
+значениях параметров `run-file` поддерживаются плейсхолдеры `{{name}}` — они
+заменяются значениями переданных параметров.
 Замена не рекурсивная; отсутствие нужного параметра — ошибка исполнения.
 
 Шапка `(dfl 1 ...)` может нести метаданные (`:name`, `:description`,
@@ -154,7 +153,7 @@ dfl info examples/params.dfl
 
 ## Ошибки шагов, `:on-fail` и параллельные ветки
 
-У `run`, `generate` и `run-file` можно указать `:on-fail <statement>`: если
+У `run` и `run-file` можно указать `:on-fail <statement>`: если
 шаг упал (ошибка агента, отсутствие `:reads`/`:writes`, ошибка чтения или
 валидации), выполняется fallback-инструкция, после чего процесс
 продолжается. Ошибка внутри fallback фатальна:
@@ -192,7 +191,6 @@ dfl info examples/params.dfl
 | [run-file.dfl](examples/run-file.dfl) | `run-file` с параметром `:prompt` и контрактом родителя/ребёнка |
 | [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `contains?`, `not`, `and`, `log` |
 | [parallel.dfl](examples/parallel.dfl) | `parallel`, `read-file`, `starts-with?`, `:on-fail` |
-| [build.dfl](examples/build.dfl) | `generate`: workflow по описанию обычными словами |
 | [init.dfl](examples/init.dfl) | шаблон `init.dfl` со всеми ключами конфига (это конфиг, не workflow) |
 | [init.pi.dfl](examples/init.pi.dfl) | готовый конфиг для работы через pi |
 
@@ -210,7 +208,6 @@ dfl info examples/params.dfl
 (set :workspace "~/code/project"
      :log-dir "~/.local/state/dfl/logs"
      :agent-vars (model "default")
-     :meta-vars (model "review")
      :adapter "pi"
      :pi-flags ("--no-approve")
      :dry-run #f)
@@ -221,8 +218,8 @@ dfl info examples/params.dfl
 ```
 
 Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:models`,
-`:agent-vars`, `:meta-vars`, `:adapter`, `:pi-command`, `:pi-flags`,
-`:agent-command`, `:dry-run`) и `log`. Формы исполняются сверху вниз; повторный `set`
+`:agent-vars`, `:adapter`, `:pi-command`, `:pi-flags`, `:agent-command`,
+`:dry-run`) и `log`. Формы исполняются сверху вниз; повторный `set`
 переопределяет значение (а `set :models` добавляет или заменяет профиль по
 имени).
 
@@ -236,26 +233,21 @@ dfl info examples/params.dfl
   `(agent reviewer :model "review" ...)` или переопределяет thinking:
   `(agent reviewer :model ("review" "max") ...)`; конкретные модели остаются
   в `init.dfl`. Приоритет thinking: у агента `:model ("профиль" "уровень")` →
-  thinking профиля → thinking из `:agent-vars`; у мета-агента thinking из
-  `:meta-vars` (если задан) → thinking профиля.
+  thinking профиля → thinking из `:agent-vars`.
 - `:agent-vars` задаёт значения по умолчанию для всех агентов одним списком:
   ```scheme
   (set :agent-vars (model "default" thinking "medium"))
   ```
   Агентский `:model` переопределяет профиль и/или thinking; defaults
   наследуются и агентами из `run-file`.
-- `:meta-vars` задаёт модель/thinking мета-агента `generate` в той же форме:
-  ```scheme
-  (set :meta-vars (model "review" thinking "high"))
-  ```
-- `:pi-flags` задаёт редкие флаги pi глобально для агентов и мета-агента
+- `:pi-flags` задаёт редкие флаги pi глобально для агентов
   из узкого allowlist (`--no-context-files`/`-nc`, `--no-extensions`/`-ne`,
   `--no-prompt-templates`/`-np`, `--no-approve`/`-na`, `--approve`/`-a`,
   `--offline`, `--provider <name>`), например
   `(set :pi-flags ("--no-context-files" "--no-extensions" "--offline"))`.
   Остальные флаги, позиционные аргументы и adapter-owned флаги отклоняются;
   хвост `:pi-command` проверяется тем же allowlist. `--provider <name>`
-  требует эффективной модели (`:model`/`:agent-vars` или `:meta-vars`).
+  требует эффективной модели (`:model`/`:agent-vars`).
   `--no-extensions`/`-ne` отключает и встроенный MCP/codemode, поэтому
   несовместим с `:mcp`.
 - `:adapter` выбирает встроенный адаптер (сейчас `"pi"`); CLI-флаг
@@ -266,7 +258,7 @@ dfl info examples/params.dfl
   проверяется allowlist `:pi-flags` (например, `"pi --offline"`).
 - `:agent-command` (`--agent-command`, `$DFL_AGENT_CMD`) — внешний адаптер;
   применяется, только если `:adapter` не выбран. Он запускается через
-  `sh -c` и получает `DFL_MODE=agent|meta` и остальные env-переменные.
+  `sh -c` и получает `DFL_AGENT_*` и остальные env-переменные.
 
 Рабочая директория
 по умолчанию — cwd, из которой запущен `dfl`; `:workspace` в конфиге и
@@ -278,26 +270,29 @@ dfl info examples/params.dfl
 конфиг по форме `set` и проверяет его как конфиг (парсинг, ключи, типы,
 ссылки на профили моделей).
 
-### Мета-агент и форма `generate`
+### Авторинг workflow ИИ-агентом (skill)
 
-Мета-агент пишет DFL сам. Его вызывает форма `(generate "run.dfl" "промпт")`:
-промпт — обычное описание задачи, знание синтаксиса DFL не требуется.
+Встроенного мета-агента и формы `generate` нет: DFL только исполняет
+workflow, а создаёт и правит `.dfl` внешний ИИ-агент. Для этого в
+репозитории лежит skill по стандарту Agent Skills:
 
-```scheme
-(dfl 1)
-(generate "run.dfl"
-  "Создай процесс: планировщик пишет план, разработчик его реализует, ревьюер проверяет результат до одобрения.")
+```text
+.agents/skills/dfl/
+├── SKILL.md
+└── references/
+    ├── authoring.md   # чеклист авторинга
+    └── language.md    # копия docs/language.md (сверяется тестом)
 ```
 
-Мета-агент запускается тем же адаптером или внешней командой, что и обычные
-агенты: `generate` передаёт `DFL_MODE=meta`, `DFL_META_TARGET`,
-`DFL_META_PROMPT`, а также `DFL_META_MODEL`/`DFL_META_THINKING` из
-`(set :meta-vars (model "профиль" thinking "уровень"))`. Встроенный адаптер
-`pi` сам добавляет системный промпт
-мета-агента и ограниченный набор инструментов. После завершения DFL
-проверяет, что файл создан, и прогоняет его через парсер и валидатор;
-невалидный сгенерированный DFL — ошибка. Пример:
-[examples/build.dfl](examples/build.dfl).
+Для `pi`, запущенного из репозитория или его подкаталога, установка не
+требуется: проектный `.agents/skills/` обнаруживается автоматически, skill
+доступен как `/skill:dfl`. Другим агентам нужно включить эту директорию в
+свои skill-локации или просто прочитать `SKILL.md` и следовать ему. Skill
+описывает цикл авторинга: прочитать `references/language.md` и примеры,
+написать `.dfl`, прогнать `dfl check <file.dfl>` и исправлять ошибки до
+чистого результата; для проверки и инспекции доступны `dfl check`,
+`dfl info <file.dfl>` и `dfl run <file.dfl> --dry-run`. Бинарник `dfl` при
+этом должен быть установлен или запускаться через `cargo run --`.
 
 ## Работа через pi
 
@@ -308,20 +303,15 @@ dfl info examples/params.dfl
 (set :adapter "pi")
 ```
 
-Адаптер сам обслуживает оба режима:
-
-- обычный агент — `pi --mode json --no-session`, заголовок с именами
-  входных/выходных файлов и каталогов artifacts/scratch, `:instructions`
-  через `--append-system-prompt` (или полная замена через `:system-prompt`),
-  `:tools`/`:exclude-tools` через `--tools`/`--exclude-tools`, `:mcp` через
-  нормализованные паттерны `mcp__<server>__*` (+ `codemode`, `tool_search`;
-  по умолчанию `--no-mcp`), `:skills` через `--no-skills`/`--skill`,
-  `:pi-flags` как дополнительные аргументы из узкого allowlist, `:model`
-  (разрешённые через `:models` модель и thinking) через `--model`/`--thinking`;
-- `generate` — `DFL_MODE=meta`, системные промпты мета-агента и спецификации
-  языка, ограниченный набор инструментов, `--no-mcp --no-skills
-  --no-context-files --no-extensions --no-prompt-templates`, `:meta-vars`
-  через `--model`/`--thinking`; глобальные `:pi-flags` также применяются.
+Адаптер запускает агента как `pi --mode json --no-session`, добавляет
+заголовок с именами входных/выходных файлов и каталогов artifacts/scratch,
+`:instructions` через `--append-system-prompt` (или полную замену через
+`:system-prompt`), `:tools`/`:exclude-tools` через
+`--tools`/`--exclude-tools`, `:mcp` через нормализованные паттерны
+`mcp__<server>__*` (+ `codemode`, `tool_search`; по умолчанию `--no-mcp`),
+`:skills` через `--no-skills`/`--skill`, `:pi-flags` как дополнительные
+аргументы из узкого allowlist, `:model` (разрешённые через `:models` модель
+и thinking) через `--model`/`--thinking`.
 
 JSONL-поток и stderr пишутся в логи, в терминал выводится краткая сводка
 средствами Rust.
@@ -339,8 +329,7 @@ JSONL-поток и stderr пишутся в логи, в терминал вы�
 
 Внешний адаптер (на любом языке) можно по-прежнему задать через
 `:agent-command` / `$DFL_AGENT_CMD` / `--agent-command`; он запускается
-через `sh -c`, получает `DFL_MODE`, `DFL_AGENT_*` или `DFL_META_*` и
-лог-переменные. Он используется только если `:adapter` не выбран.
+через `sh -c`, получает `DFL_AGENT_*` и лог-переменные. Он используется только если `:adapter` не выбран.
 
 Пример конфига — [examples/init.pi.dfl](examples/init.pi.dfl):
 
@@ -370,8 +359,7 @@ cat /tmp/dfl-hello/hello.txt
 - `run.jsonl` — события самого DFL: `run_start`, `step_start`, `step_end` с
   агентом, рабочей директорией, промптом, `reads`/`writes`, временем
   выполнения и ошибкой;
-- `001-agent.jsonl` / `001-meta.jsonl` — полный JSONL-поток `pi --mode json` для
-  каждого шага;
+- `001-agent.jsonl` — полный JSONL-поток `pi --mode json` для каждого шага;
 - `*.stderr.log` — stderr соответствующего запуска pi.
 
 В терминал при этом выводятся короткая сводка (вызванные инструменты, финальный
@@ -397,7 +385,8 @@ src/config.rs    парсер и исполнитель init.dfl
 src/runner.rs    реализации AgentRunner: dry-run, внешний процесс и выбор адаптера
 src/adapters/    встроенные адаптеры (pi: запуск, JSONL-логи и сводка)
 examples/        примеры DFL-файлов и конфигов
-docs/            черновик дизайна, спецификация, промпт мета-агента
+docs/            черновик дизайна и спецификация языка
+.agents/skills/  skill dfl для авторинга workflow внешним ИИ-агентом
 editors/         минимальная поддержка .dfl в Emacs и Neovim
 tests/           интеграционные тесты
 ```
@@ -409,7 +398,6 @@ tests/           интеграционные тесты
 - [ ] бюджеты на токены/время и подтверждение человеком перед запуском
   (формы `ask-human` сейчас нет);
 - [ ] строгая проверка потока артефактов (кто пишет и кто читает файл);
-- [ ] автоповтор генерации с передачей ошибки валидатора мета-агенту;
 - [ ] условные формы и `include` в init.dfl, библиотека шаблонов процессов;
 - [ ] LSP/диагностика валидатора в редакторе;
 - [ ] собственная Tree-sitter грамматика для `.dfl`.

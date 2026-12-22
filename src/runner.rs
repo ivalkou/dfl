@@ -7,8 +7,8 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::adapters::pi::{agent_flags, format_pi_argv, meta_flags, PiAdapter};
-use crate::ast::{AgentPath, AgentSpec, AgentVars};
+use crate::adapters::pi::{agent_flags, format_pi_argv, PiAdapter};
+use crate::ast::{AgentPath, AgentSpec};
 use crate::error::{Error, Result};
 use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, RunDirs};
 
@@ -111,34 +111,9 @@ impl AgentRunner for DryRunRunner {
         println!("  prompt: {}", agent.prompt.lines().next().unwrap_or(""));
         Ok(())
     }
-
-    fn run_meta(
-        &self,
-        target: &str,
-        prompt: &str,
-        _workspace: &Path,
-        vars: &AgentVars,
-    ) -> Result<()> {
-        println!("[dry-run] generate {target}");
-        if let Some(tokens) = &self.pi_tokens {
-            let flags = meta_flags(tokens, vars)?;
-            println!(
-                "  pi argv: {} -- <prompt>",
-                format_pi_argv(&tokens[0], &flags)
-            );
-        }
-        if let Some(model) = &vars.model {
-            println!("  model: {model}");
-        }
-        if let Some(thinking) = &vars.thinking {
-            println!("  thinking: {thinking}");
-        }
-        println!("  prompt: {}", prompt.lines().next().unwrap_or(""));
-        Ok(())
-    }
 }
 
-/// Runs agents and the meta-agent as external processes via `sh -c`.
+/// Runs agents as external processes via `sh -c`.
 ///
 /// This is not a sandbox: isolation (container, separate user, limits)
 /// remains the responsibility of the command and environment.
@@ -503,7 +478,6 @@ impl AgentRunner for SubprocessRunner {
         self.append_line(&run_log, &start_line)?;
 
         let mut envs = vec![
-            ("DFL_MODE".into(), "agent".into()),
             ("DFL_AGENT_NAME".into(), agent.name.clone()),
             ("DFL_AGENT_PROMPT".into(), agent.prompt.clone()),
             (
@@ -595,78 +569,6 @@ impl AgentRunner for SubprocessRunner {
             &self.run_id,
             step,
             "agent",
-            &step_log,
-            duration_ms,
-            &result,
-        )?;
-        result
-    }
-
-    fn run_meta(
-        &self,
-        target: &str,
-        prompt: &str,
-        workspace: &Path,
-        vars: &AgentVars,
-    ) -> Result<()> {
-        let command = self.configured_command()?;
-        let (step, run_log, step_log) = self.prepare_step("meta")?;
-        let run_dir = self.run_dir()?;
-        let step_log_text = step_log.display().to_string();
-        let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"meta\",\"target\":{},\"workspace\":{},\"prompt\":{},\"model\":{},\"thinking\":{},\"step_log\":{}}}",
-            unix_millis(),
-            json_string(&self.run_id),
-            step,
-            json_string(target),
-            json_string(&workspace.display().to_string()),
-            json_string(prompt),
-            json_string(vars.model.as_deref().unwrap_or("")),
-            json_string(vars.thinking.as_deref().unwrap_or("")),
-            json_string(&step_log_text)
-        );
-        self.append_line(&run_log, &start_line)?;
-
-        let mut envs = vec![
-            ("DFL_MODE".into(), "meta".into()),
-            ("DFL_META_TARGET".into(), target.to_string()),
-            ("DFL_META_PROMPT".into(), prompt.to_string()),
-            (
-                "DFL_META_MODEL".into(),
-                vars.model.clone().unwrap_or_default(),
-            ),
-            (
-                "DFL_META_THINKING".into(),
-                vars.thinking.clone().unwrap_or_default(),
-            ),
-            ("DFL_WORKSPACE".into(), workspace.display().to_string()),
-        ];
-        envs.extend(self.log_environment(&run_dir, &run_log, step, &step_log));
-
-        let started = Instant::now();
-        let result = match &command {
-            RunnerCommand::Shell(command) => {
-                Self::spawn_shell(command, workspace, &envs, "meta-agent")
-            }
-            RunnerCommand::Pi(adapter) => {
-                let stderr_log = Self::stderr_log_path(&step_log);
-                adapter.run_meta(
-                    target,
-                    prompt,
-                    workspace,
-                    vars,
-                    &envs,
-                    &step_log,
-                    &stderr_log,
-                )
-            }
-        };
-        let duration_ms = started.elapsed().as_millis();
-        self.log_step_end(
-            &run_log,
-            &self.run_id,
-            step,
-            "meta",
             &step_log,
             duration_ms,
             &result,

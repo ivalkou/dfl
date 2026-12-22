@@ -53,8 +53,8 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   переводом строки — line continuation (перевод строки и пробелы/табы вокруг
   него игнорируются, пробел перед `\` сохраняется). Примеры используют его
   для визуального переноса длинных строк.
-- Агенты и шаги (`run`, `generate`, `run-file`, `log`, `seq`, `parallel`,
-  `if`, `until`) объявляются на верхнем уровне файла.
+- Агенты и шаги (`run`, `run-file`, `log`, `seq`, `parallel`, `if`,
+  `until`) объявляются на верхнем уровне файла.
 - `agent` обязателен `:prompt`; остальные опции опциональны:
   - `:system-prompt` заменяет системный промпт pi (`--system-prompt`), не
     раскрывает `{{prompt}}`; `:instructions` добавляется через
@@ -63,9 +63,9 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
     модель: `:model review` или `:model ("review" "high")` (второй элемент —
     thinking из `off|minimal|low|medium|high|xhigh|max`). Разрешённые значения
     передаются как `DFL_AGENT_MODEL`/`DFL_AGENT_THINKING`. Глобальные defaults —
-    `(set :agent-vars (model "profile" thinking "level"))`, для мета-агента —
-    `(set :meta-vars ...)`; при заданных `:models` неизвестный профиль — ошибка.
-    Defaults наследуются и агентами из `run-file`;
+    `(set :agent-vars (model "profile" thinking "level"))`; при заданных
+    `:models` неизвестный профиль — ошибка. Defaults наследуются и агентами
+    из `run-file`;
   - `:tools` — allowlist инструментов; не указан — дефолт pi; `:tools ()` —
     `--no-tools`; `:exclude-tools` — `--exclude-tools`;
   - `:mcp` — allowlist MCP-серверов по именам: `mcp__<server>__*` с заменой
@@ -87,12 +87,9 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
     `--list-models` и т.п.) запрещены; хвост `:pi-command` проверяется тем же
     allowlist; `--provider` требует эффективной модели; для внешнего
     `:agent-command` `:pi-flags` не применяются.
-- `generate` создаёт `.dfl` файл через мета-агента; целевой путь
-  относительный, без `..`, оканчивается на `.dfl`. Сгенерированный файл
-  обязательно парсится и валидируется.
 - Внешний промпт: CLI `dfl run file.dfl --prompt <text>` и форма
   `(run-file "other.dfl" ["prompt"])` в DFL. В строках промптов
-  (`agent :prompt`, `generate`, `run-file`) `{{prompt}}` заменяется на
+  (`agent :prompt`, `run-file`) `{{prompt}}` заменяется на
   внешний промпт; без переданного промпта плейсхолдер — ошибка исполнения.
   `run-file` запускает другой `.dfl` в том же `run_id`/`artifacts`/`tmp`/
   логах, путь относительный от директории текущей программы, без `..`;
@@ -112,11 +109,12 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   относительные, без `..` и `~`. В `init.dfl`, `--workspace`, `--log-dir`
   и переменных окружения допустимы абсолютные пути и `~`.
 - Все пути, разрешаемые DFL (workspace, агенты, артефакты, предикаты,
-  `generate`, `run-file`, run-директории), проверяются канонически:
+  `run-file`, run-директории), проверяются канонически:
   симлинк, ведущий за пределы разрешённой базы, — ошибка. `(artifact "...")`
   в выражениях возвращает абсолютный путь внутри `artifacts/` запуска.
-- Встроенные чистые функции: `approved?`, `exists?`, `contains?`, `not`,
-  `and`, `or`, `string-append`.
+- Встроенные чистые функции: `approved?`, `exists?`, `contains?`,
+  `read-file`, `string=?`, `starts-with?`, `string-contains?`, `not`, `and`,
+  `or`, `string-append`, `(artifact ...)`.
 
 ## Рабочие директории и логи
 
@@ -127,7 +125,7 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   `(dfl 1 :log-dir ...)` → `:log-dir` в `init.dfl` → по умолчанию
   `<workspace>/.dfl/runs/<run_id>/logs` (при явном override — `<log_dir>/<run_id>`).
 - Логи запуска: по умолчанию `<workspace>/.dfl/runs/<run_id>/logs/`;
-  внутри `run.jsonl` (события DFL) и `NNN-agent.jsonl` / `NNN-meta.jsonl`
+  внутри `run.jsonl` (события DFL) и `NNN-agent.jsonl`
   (JSONL-поток `pi --mode json`), `*.stderr.log`.
 - Run-директории: `<workspace>/.dfl/runs/<run_id>/{artifacts,tmp,logs}`;
   агент получает `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR`.
@@ -135,15 +133,14 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 ## Конфигурация и pi
 
 - Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` и `log`. Ключи `set`:
-  `:workspace`, `:log-dir`, `:models`, `:agent-vars`, `:meta-vars`,
-  `:adapter`, `:pi-command`, `:pi-flags`, `:agent-command`, `:dry-run`.
-  `:pi-flags` — глобальные редкие флаги pi из allowlist для агентов и
-  мета-агента. `:models` — запись профиля `(имя "конкретная-модель"
-  ["thinking"])`; повторный `set :models` добавляет профиль. Конкретные
-  модели и thinking по умолчанию держатся в `init.dfl`, а workflow ссылается
-  на имена профилей. Приоритет thinking: у агента явный `:model ("имя"
-  "уровень")` → thinking профиля → thinking из `:agent-vars`; у мета-агента
-  thinking из `:meta-vars` (если задан) → thinking профиля.
+  `:workspace`, `:log-dir`, `:models`, `:agent-vars`, `:adapter`,
+  `:pi-command`, `:pi-flags`, `:agent-command`, `:dry-run`.
+  `:pi-flags` — глобальные редкие флаги pi из allowlist для агентов.
+  `:models` — запись профиля `(имя "конкретная-модель" ["thinking"])`;
+  повторный `set :models` добавляет профиль. Конкретные модели и thinking по
+  умолчанию держатся в `init.dfl`, а workflow ссылается на имена профилей.
+  Приоритет thinking: у агента явный `:model ("имя" "уровень")` → thinking
+  профиля → thinking из `:agent-vars`.
 - Встроенные адаптеры пишутся на Rust (`src/adapters/<name>.rs`), без
   bash/jq и внешних crates; сейчас есть `pi`. `:agent-command` — внешний
   адаптер через `sh -c`, используется только если `:adapter` не выбран.
@@ -151,21 +148,14 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   CLI `--pi-command` → `$DFL_PI_CMD` → `:pi-command` → `$PI_BIN` → `"pi"`;
   строка разбирается на аргументы без shell; хвост после бинарника
   проверяется allowlist `:pi-flags`.
-- Отдельного ключа/флага для мета-агента нет: `generate` использует тот же
-  адаптер/команду, передавая `DFL_MODE=meta` (у обычных агентов
-  `DFL_MODE=agent`), `DFL_META_TARGET`/`DFL_META_PROMPT`, а также
-  `DFL_META_MODEL`/`DFL_META_THINKING` из `(set :meta-vars ...)`.
-  Мета-агент всегда получает `--no-mcp --no-skills --no-context-files
-  --no-extensions --no-prompt-templates`.
 - Конфиг исполняется при старте `dfl`; путь: `--config` → `$DFL_CONFIG` →
   `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
 - Приоритет настроек: CLI → переменные окружения (`DFL_ADAPTER`,
   `DFL_PI_CMD`, `DFL_AGENT_CMD`, `DFL_LOG_DIR`) → конфиг.
 - Встроенный адаптер `pi` сам запускает `pi` напрямую с `--mode json
   --no-session`, добавляет системные промпты/инструкции/инструменты,
-  пишет JSONL и stderr в логи и печатает сводку без jq. Мета-агент получает
-  `DFL_MODE=meta`, `DFL_META_TARGET`, `DFL_META_PROMPT`, `DFL_WORKSPACE`;
-  обычный агент — `DFL_MODE=agent`, `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`,
+  пишет JSONL и stderr в логи и печатает сводку без jq. Агент получает
+  `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`,
   `DFL_AGENT_SYSTEM_PROMPT`, `DFL_AGENT_INSTRUCTIONS`, `DFL_AGENT_MODEL`,
   `DFL_AGENT_THINKING`, `DFL_AGENT_READS`, `DFL_AGENT_WRITES` (разрешённые
   абсолютные пути), `DFL_AGENT_TOOLS`, `DFL_AGENT_EXCLUDE_TOOLS`,
@@ -189,10 +179,15 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   ```
 - Тесты: юнит-тесты в модулях, интеграционные — `tests/program.rs`.
   Меняешь поведение — обновляй/добавляй тесты, включая негативные случаи.
+- Авторинг workflow выполняется внешним ИИ-агентом по skill
+  `.agents/skills/dfl/SKILL.md` (стандарт Agent Skills); встроенного
+  мета-агента и формы `generate` нет.
 - Меняешь язык/CLI/конфиг — синхронно обновляй:
   `docs/language.md`, `README.md`, `examples/*.dfl`,
-  `docs/meta-agent-system.md` (промпт мета-агента), `editors/emacs/dfl-mode.el`
-  и `editors/nvim/`, а также тесты.
+  `.agents/skills/dfl/SKILL.md`, `.agents/skills/dfl/references/authoring.md`
+  и `.agents/skills/dfl/references/language.md` (копия `docs/language.md`,
+  сверяется тестом), `editors/emacs/dfl-mode.el` и `editors/nvim/`, а также
+  тесты.
 - Локальная установка бинарника после изменений:
   `cargo install --path . --root "$HOME/.local" --force`.
 - Пользовательская подсветка Neovim лежит в `~/.config/nvim` (ftdetect/

@@ -145,14 +145,6 @@ fn check_stmt_placeholders(stmt: &Stmt, declared: &HashSet<&str>) -> Result<()> 
                 check_stmt_placeholders(fallback, declared)?;
             }
         }
-        StmtKind::Generate {
-            prompt, on_fail, ..
-        } => {
-            check_template_placeholders(prompt, declared, "generate: prompt", stmt.span)?;
-            if let Some(fallback) = on_fail {
-                check_stmt_placeholders(fallback, declared)?;
-            }
-        }
         StmtKind::RunFile {
             params, on_fail, ..
         } => {
@@ -473,23 +465,6 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
             if !agents.contains(agent.as_str()) {
                 return Err(Error::validate(
                     format!("run: agent '{agent}' is not declared in this file"),
-                    Some(stmt.span),
-                ));
-            }
-            if let Some(fallback) = on_fail {
-                validate_stmt(fallback, agents)?;
-            }
-            Ok(())
-        }
-        StmtKind::Generate {
-            target,
-            prompt,
-            on_fail,
-        } => {
-            validate_dfl_target(target, "generate", stmt.span)?;
-            if prompt.trim().is_empty() {
-                return Err(Error::validate(
-                    "generate: prompt must not be empty",
                     Some(stmt.span),
                 ));
             }

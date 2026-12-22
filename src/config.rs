@@ -7,7 +7,6 @@
 //!
 //! (set :workspace "~/code/project"
 //!      :agent-vars (model "default" thinking "high")
-//!      :meta-vars (model "smart" thinking "high")
 //!      :adapter "pi"
 //!      :pi-command "pi --offline"
 //!      :dry-run #f)
@@ -32,7 +31,6 @@ use crate::sexp::{self, Sexp, SexpKind, Span};
 pub struct Config {
     pub models: ModelProfiles,
     pub agent_vars: AgentVars,
-    pub meta_vars: AgentVars,
     pub adapter: Option<String>,
     pub pi_command: Option<String>,
     pub agent_command: Option<String>,
@@ -47,7 +45,6 @@ pub enum ConfigKey {
     PiFlags,
     Models,
     AgentVars,
-    MetaVars,
     Adapter,
     PiCommand,
     AgentCommand,
@@ -62,7 +59,6 @@ impl ConfigKey {
             "pi-flags" => Some(ConfigKey::PiFlags),
             "models" => Some(ConfigKey::Models),
             "agent-vars" => Some(ConfigKey::AgentVars),
-            "meta-vars" => Some(ConfigKey::MetaVars),
             "adapter" => Some(ConfigKey::Adapter),
             "pi-command" => Some(ConfigKey::PiCommand),
             "agent-command" => Some(ConfigKey::AgentCommand),
@@ -77,9 +73,7 @@ impl ConfigKey {
         match self {
             ConfigKey::PiFlags => "list of strings",
             ConfigKey::Models => "(profile \"model\" [\"thinking\"])",
-            ConfigKey::AgentVars | ConfigKey::MetaVars => {
-                "list (model \"profile-or-name\" thinking \"level\")"
-            }
+            ConfigKey::AgentVars => "list (model \"profile-or-name\" thinking \"level\")",
             ConfigKey::Adapter
             | ConfigKey::PiCommand
             | ConfigKey::AgentCommand
@@ -201,7 +195,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :models, :agent-vars, :meta-vars, :adapter, :pi-command, :pi-flags, :agent-command, :workspace, :log-dir, :dry-run"
+                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :workspace, :log-dir, :dry-run"
                 ),
                 Some(kw_sexp.span),
             )
@@ -219,7 +213,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
                 let profiles = crate::parser::parse_model_profiles(value_sexp, "set :models")?;
                 ConfigValue::Profiles(profiles)
             }
-            (ConfigKey::AgentVars | ConfigKey::MetaVars, SexpKind::List(_)) => {
+            (ConfigKey::AgentVars, SexpKind::List(_)) => {
                 let label = config_key_name(key);
                 let vars = crate::parser::parse_agent_vars(value_sexp, &format!("set :{label}"))?;
                 vars.validate().map_err(|message| {
@@ -269,7 +263,6 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
                     config.models.extend(profiles.clone())
                 }
                 (ConfigKey::AgentVars, ConfigValue::Vars(vars)) => config.agent_vars = vars.clone(),
-                (ConfigKey::MetaVars, ConfigValue::Vars(vars)) => config.meta_vars = vars.clone(),
                 (ConfigKey::Adapter, ConfigValue::Str(s)) => config.adapter = Some(s.clone()),
                 (ConfigKey::PiCommand, ConfigValue::Str(s)) => config.pi_command = Some(s.clone()),
                 (ConfigKey::AgentCommand, ConfigValue::Str(s)) => {
@@ -298,19 +291,14 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
     }
     if !config.models.is_empty() {
         let available = config.models.keys().cloned().collect::<Vec<_>>().join(", ");
-        for (key, vars) in [
-            ("agent-vars", &config.agent_vars),
-            ("meta-vars", &config.meta_vars),
-        ] {
-            if let Some(model) = &vars.model {
-                if !config.models.contains_key(model) {
-                    return Err(Error::config(
-                        format!(
-                            "key :{key} references unknown model profile '{model}'; available profiles: {available}"
-                        ),
-                        None,
-                    ));
-                }
+        if let Some(model) = &config.agent_vars.model {
+            if !config.models.contains_key(model) {
+                return Err(Error::config(
+                    format!(
+                        "key :agent-vars references unknown model profile '{model}'; available profiles: {available}"
+                    ),
+                    None,
+                ));
             }
         }
     }
@@ -322,7 +310,6 @@ fn config_key_name(key: ConfigKey) -> &'static str {
         ConfigKey::PiFlags => "pi-flags",
         ConfigKey::Models => "models",
         ConfigKey::AgentVars => "agent-vars",
-        ConfigKey::MetaVars => "meta-vars",
         ConfigKey::Adapter => "adapter",
         ConfigKey::PiCommand => "pi-command",
         ConfigKey::AgentCommand => "agent-command",
@@ -404,7 +391,6 @@ mod tests {
             (set :models (smart "provider/smart" "high"))
             (set :pi-flags ("--no-approve" "--offline"))
             (set :agent-vars (model "default" thinking "high")
-                 :meta-vars (model "smart" thinking "medium")
                  :adapter "pi" :pi-command "pi --offline"
                  :agent-command "my-agent" :log-dir "/tmp/dfl-logs")
         "#;
@@ -428,8 +414,6 @@ mod tests {
         assert_eq!(config.pi_flags, vec!["--no-approve", "--offline"]);
         assert_eq!(config.agent_vars.model.as_deref(), Some("default"));
         assert_eq!(config.agent_vars.thinking.as_deref(), Some("high"));
-        assert_eq!(config.meta_vars.model.as_deref(), Some("smart"));
-        assert_eq!(config.meta_vars.thinking.as_deref(), Some("medium"));
         assert_eq!(config.adapter.as_deref(), Some("pi"));
         assert_eq!(config.pi_command.as_deref(), Some("pi --offline"));
         assert_eq!(config.agent_command.as_deref(), Some("my-agent"));
@@ -450,9 +434,16 @@ mod tests {
     }
 
     #[test]
-    fn meta_agent_command_is_not_a_config_key() {
-        let err = parse_config("(dfl 1)\n(set :meta-agent-command \"x\")").unwrap_err();
-        assert!(err.message.contains("unknown key"));
+    fn meta_keys_are_not_config_keys() {
+        for key in [":meta-vars", ":meta-agent-command"] {
+            let source = format!("(dfl 1)\n(set {key} \"x\")");
+            let err = parse_config(&source).unwrap_err();
+            assert!(
+                err.message.contains("unknown key"),
+                "{key}: {}",
+                err.message
+            );
+        }
     }
 
     #[test]

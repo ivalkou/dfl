@@ -9,7 +9,7 @@
 (require 'lisp-mode)
 
 (defconst dfl-keywords
-  '("dfl" "agent" "run" "run-file" "generate" "until" "seq" "parallel" "if"
+  '("dfl" "agent" "run" "run-file" "until" "seq" "parallel" "if"
     "log" "set" "optional"
     "approved?" "exists?" "contains?" "read-file" "string=?"
     "starts-with?" "string-contains?" "not" "and" "or" "string-append"
@@ -19,7 +19,7 @@
   '(":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":max"
     ":on-limit" ":on-fail" ":workspace" ":log-dir" ":models" ":agent-vars"
-    ":meta-vars" ":adapter" ":pi-command" ":agent-command" ":dry-run"
+    ":adapter" ":pi-command" ":agent-command" ":dry-run"
     ":name" ":description" ":author" ":params" ":default"))
 
 (defun dfl--match-keyword-args (limit)

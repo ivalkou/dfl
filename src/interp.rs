@@ -60,20 +60,6 @@ pub trait AgentRunner: Send + Sync {
     }
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()>;
-
-    /// Runs the meta-agent for the `generate` form.
-    fn run_meta(
-        &self,
-        _target: &str,
-        _prompt: &str,
-        _workspace: &Path,
-        _vars: &AgentVars,
-    ) -> Result<()> {
-        Err(Error::runtime(
-            "agent adapter or command is not configured: set :adapter or :agent-command in init.dfl, --adapter/--agent-command, DFL_ADAPTER, or DFL_AGENT_CMD",
-            None,
-        ))
-    }
 }
 
 /// Runs a program without a known source file; root-file cycle detection is
@@ -110,10 +96,7 @@ pub fn run_program_with_params(
 ) -> Result<()> {
     let models = ModelProfiles::new();
     let defaults = AgentVars::default();
-    let meta_vars = AgentVars::default();
-    run_program_with_source(
-        program, workspace, runner, params, None, &models, &defaults, &meta_vars,
-    )
+    run_program_with_source(program, workspace, runner, params, None, &models, &defaults)
 }
 
 /// Runs a program loaded from `source_file`; the source file is included in
@@ -128,7 +111,6 @@ pub fn run_program_from_file(
 ) -> Result<()> {
     let models = ModelProfiles::new();
     let defaults = AgentVars::default();
-    let meta_vars = AgentVars::default();
     run_program_from_file_with_config(
         program,
         workspace,
@@ -137,12 +119,11 @@ pub fn run_program_from_file(
         source_file,
         &models,
         &defaults,
-        &meta_vars,
     )
 }
 
 /// Like [`run_program_from_file`], with model profiles (`:models`) and
-/// defaults from `init.dfl` (`:agent-vars`, `:meta-vars`).
+/// agent defaults from `init.dfl` (`:agent-vars`).
 #[allow(clippy::too_many_arguments)]
 pub fn run_program_from_file_with_config(
     program: &Program,
@@ -152,7 +133,6 @@ pub fn run_program_from_file_with_config(
     source_file: &Path,
     models: &ModelProfiles,
     default_vars: &AgentVars,
-    meta_vars: &AgentVars,
 ) -> Result<()> {
     let mut params = Params::new();
     if let Some(prompt) = external_prompt {
@@ -166,7 +146,6 @@ pub fn run_program_from_file_with_config(
         source_file,
         models,
         default_vars,
-        meta_vars,
     )
 }
 
@@ -180,7 +159,6 @@ pub fn run_program_from_file_with_config_and_params(
     source_file: &Path,
     models: &ModelProfiles,
     default_vars: &AgentVars,
-    meta_vars: &AgentVars,
 ) -> Result<()> {
     run_program_with_source(
         program,
@@ -190,7 +168,6 @@ pub fn run_program_from_file_with_config_and_params(
         Some(source_file),
         models,
         default_vars,
-        meta_vars,
     )
 }
 
@@ -237,7 +214,6 @@ fn run_program_with_source(
     source_file: Option<&Path>,
     models: &ModelProfiles,
     default_vars: &AgentVars,
-    meta_vars: &AgentVars,
 ) -> Result<()> {
     validate(program)?;
     for key in params.keys() {
@@ -305,7 +281,6 @@ fn run_program_with_source(
         &run_dirs,
         models,
         default_vars,
-        meta_vars,
         0,
         stack,
     )
@@ -339,7 +314,6 @@ fn exec_program(
     run_dirs: &RunDirs,
     models: &ModelProfiles,
     default_vars: &AgentVars,
-    meta_vars: &AgentVars,
     depth: usize,
     stack: Vec<PathBuf>,
 ) -> Result<()> {
@@ -356,7 +330,6 @@ fn exec_program(
         params,
         models,
         default_vars,
-        meta_vars,
         depth,
         stack,
         runner,
@@ -374,7 +347,6 @@ struct ExecCtx<'a> {
     params: &'a Params,
     models: &'a ModelProfiles,
     default_vars: &'a AgentVars,
-    meta_vars: &'a AgentVars,
     depth: usize,
     stack: Vec<PathBuf>,
     runner: &'a dyn AgentRunner,
@@ -502,14 +474,6 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             let result = exec_run(agent, ctx, stmt.span);
             handle_on_fail(result, on_fail.as_deref(), ctx)
         }
-        StmtKind::Generate {
-            target,
-            prompt,
-            on_fail,
-        } => {
-            let result = exec_generate(target, prompt, ctx, stmt.span);
-            handle_on_fail(result, on_fail.as_deref(), ctx)
-        }
         StmtKind::RunFile {
             target,
             params,
@@ -530,7 +494,6 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             let params = ctx.params;
             let models = ctx.models;
             let default_vars = ctx.default_vars;
-            let meta_vars = ctx.meta_vars;
             let depth = ctx.depth;
             let runner = ctx.runner;
             let base_stack = ctx.stack.clone();
@@ -546,7 +509,6 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                         params,
                         models,
                         default_vars,
-                        meta_vars,
                         depth,
                         stack: base_stack.clone(),
                         runner,
@@ -715,73 +677,6 @@ fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
     Ok(())
 }
 
-fn exec_generate(target: &str, prompt: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
-    let full = resolve_in_workspace(ctx.workspace, target, Some(span))?;
-    let expanded_prompt = expand_template(prompt, ctx.params, span)?;
-    let workspace = ctx.workspace;
-    if !ctx.runner.is_dry_run() {
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent).map_err(|err| {
-                Error::runtime(
-                    format!("failed to create directory for '{target}': {err}"),
-                    Some(span),
-                )
-            })?;
-        }
-    }
-    let meta_vars = resolve_vars(
-        "meta-agent",
-        ctx.meta_vars.model.as_deref(),
-        ctx.meta_vars.thinking.as_deref(),
-        None,
-        ctx.models,
-        span,
-    )?;
-    ctx.runner
-        .run_meta(target, &expanded_prompt, workspace, &meta_vars)?;
-    if !ctx.runner.is_dry_run() {
-        let full = resolve_in_workspace(ctx.workspace, target, Some(span))?;
-        if !full.exists() {
-            return Err(Error::runtime(
-                format!("meta-agent finished but did not create file '{target}'"),
-                Some(span),
-            ));
-        }
-        let source = fs::read_to_string(&full).map_err(|err| {
-            Error::runtime(format!("failed to read '{target}': {err}"), Some(span))
-        })?;
-        let generated = parse_program(&source).map_err(|mut err| {
-            err.message = format!("generated file '{target}' failed to parse: {}", err.message);
-            err
-        })?;
-        validate(&generated).map_err(|mut err| {
-            err.message = format!(
-                "generated file '{target}' failed validation: {}",
-                err.message
-            );
-            err
-        })?;
-        if !ctx.models.is_empty() {
-            for agent in &generated.agents {
-                if let Some(model) = &agent.model {
-                    if !ctx.models.contains_key(&model.name) {
-                        let available = ctx.models.keys().cloned().collect::<Vec<_>>().join(", ");
-                        return Err(Error::runtime(
-                            format!(
-                                "generated file '{target}': agent '{}': unknown model profile '{}'; available profiles: {available}",
-                                agent.name, model.name
-                            ),
-                            Some(span),
-                        ));
-                    }
-                }
-            }
-        }
-        println!("[dfl] generated DFL file: {target}");
-    }
-    Ok(())
-}
-
 fn exec_run_file(target: &str, params: &Params, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
     let full = resolve_in_workspace(ctx.workspace, target, Some(span))?;
     let source = fs::read_to_string(&full).map_err(|err| {
@@ -831,7 +726,6 @@ fn exec_run_file(target: &str, params: &Params, ctx: &mut ExecCtx<'_>, span: Spa
         ctx.run_dirs,
         ctx.models,
         ctx.default_vars,
-        ctx.meta_vars,
         ctx.depth + 1,
         child_stack,
     )

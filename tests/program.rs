@@ -117,9 +117,6 @@ fn example_is_valid() {
     let program = dfl::check_source(source).expect("example must validate");
     assert_eq!(program.agents.len(), 3);
     assert_described(&program, "feature-with-review.dfl");
-    let build = include_str!("../examples/build.dfl");
-    let program = dfl::check_source(build).expect("build example must validate");
-    assert_described(&program, "build.dfl");
     let hello = include_str!("../examples/hello.dfl");
     let program = dfl::check_source(hello).expect("hello example must validate");
     assert_described(&program, "hello.dfl");
@@ -360,7 +357,7 @@ fn default_logs_live_inside_run_dir() {
     let command = concat!(
         "printf ok > out.md; ",
         "printf '%s\\n' \"$DFL_LOG_DIR\" > logdir.txt; ",
-        "printf '%s\\n' \"$DFL_MODE\" > mode.txt; ",
+        "printf '%s\\n' \"${DFL_MODE-unset}\" > mode.txt; ",
         "printf '%s\\n' \"$DFL_AGENT_INSTRUCTIONS\" > instructions.txt; ",
         "printf '%s\\n' \"$DFL_AGENT_MODEL\" > model.txt; ",
         "printf '%s\\n' \"$DFL_AGENT_THINKING\" > thinking.txt"
@@ -382,7 +379,7 @@ fn default_logs_live_inside_run_dir() {
         fs::read_to_string(temp.path.join("mode.txt"))
             .unwrap()
             .trim(),
-        "agent"
+        "unset"
     );
     assert_eq!(
         fs::read_to_string(temp.path.join("instructions.txt"))
@@ -443,28 +440,16 @@ fn instructions_are_validated() {
 }
 
 #[test]
-fn generate_uses_the_same_agent_command_in_meta_mode() {
-    let temp = TempDir::new("meta-mode");
+fn generate_form_is_rejected() {
     let source = r#"
         (dfl 1)
         (generate "run.dfl" "make a workflow")
     "#;
-    let program = parse_program(source).unwrap();
-    let command = "printf '(dfl 1)\n(log \"generated\")\n' > \"$DFL_META_TARGET\"; printf '%s\n' \"$DFL_MODE\" > meta_mode.txt; printf '%s\n' \"$DFL_META_PROMPT\" > meta_prompt.txt";
-    let mut runner = SubprocessRunner::new(Some(command.into()), None);
-    run_program(&program, &temp.path, &mut runner).unwrap();
-    assert!(temp.path.join("run.dfl").is_file());
-    assert_eq!(
-        fs::read_to_string(temp.path.join("meta_mode.txt"))
-            .unwrap()
-            .trim(),
-        "meta"
-    );
-    assert_eq!(
-        fs::read_to_string(temp.path.join("meta_prompt.txt"))
-            .unwrap()
-            .trim(),
-        "make a workflow"
+    let err = parse_program(source).unwrap_err();
+    assert!(
+        err.message.contains("unknown form 'generate'"),
+        "error: {}",
+        err.message
     );
 }
 
@@ -693,19 +678,6 @@ fn symlink_escapes_are_rejected() {
         (run a)
     "#;
     let program = parse_program(workspace_escape).unwrap();
-    let mut runner = EmptyRunner;
-    let err = run_program(&program, &work, &mut runner).unwrap_err();
-    assert!(
-        err.message.contains("outside"),
-        "unexpected: {}",
-        err.message
-    );
-
-    let generate_escape = r#"
-        (dfl 1)
-        (generate "link/out.dfl" "x")
-    "#;
-    let program = parse_program(generate_escape).unwrap();
     let mut runner = EmptyRunner;
     let err = run_program(&program, &work, &mut runner).unwrap_err();
     assert!(
@@ -1064,21 +1036,16 @@ fn write_executable(path: &Path, content: &str) {
 
 #[cfg(unix)]
 #[test]
-fn native_pi_adapter_runs_agent_and_meta() {
+fn native_pi_adapter_runs_agent() {
     let temp = TempDir::new("native-pi");
     let args_file = temp.path.join("args.log");
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
 {
-  printf 'MODE=%s\n' "$DFL_MODE"
   printf 'ARGS=%s\n' "$*"
 } >> "__ARGS__"
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
-if [ "$DFL_MODE" = "meta" ]; then
-  printf '(dfl 1)\n(log "generated")\n' > "$DFL_META_TARGET"
-else
-  printf ok > out.md
-fi
+printf ok > out.md
 printf '%s\n' '{"type":"tool_execution_end","toolName":"read","isError":false}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
@@ -1100,11 +1067,10 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     )
     .unwrap();
     let tokens = vec![stub.display().to_string()];
-    let mut runner = SubprocessRunner::pi(tokens.clone(), None).unwrap();
+    let mut runner = SubprocessRunner::pi(tokens, None).unwrap();
     run_program(&agent_program, &temp.path, &mut runner).unwrap();
     assert!(temp.path.join("out.md").exists());
     let args = fs::read_to_string(&args_file).unwrap();
-    assert!(args.contains("MODE=agent"));
     assert!(args.contains("--mode json --no-session"));
     assert!(args.contains("--append-system-prompt"));
     assert!(args.contains("You are a careful worker."));
@@ -1113,25 +1079,6 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     assert!(args.contains("--model provider/model"));
     assert!(args.contains("--thinking high"));
     assert!(args.contains("do task"));
-
-    let meta_program = parse_program(
-        r#"
-            (dfl 1)
-            (generate "run.dfl" "{{prompt}}")
-        "#,
-    )
-    .unwrap();
-    let mut meta_runner = SubprocessRunner::pi(tokens, None).unwrap();
-    run_program_with_prompt(&meta_program, &temp.path, &mut meta_runner, Some("")).unwrap();
-    assert!(temp.path.join("run.dfl").exists());
-    let args = fs::read_to_string(&args_file).unwrap();
-    assert!(args.contains("MODE=meta"));
-    assert!(args.contains("--tools read,write,edit,grep,find,ls"));
-    assert!(args
-        .contains("--no-mcp --no-skills --no-context-files --no-extensions --no-prompt-templates"));
-    assert!(args.contains("DFL Meta-Agent"));
-    assert!(args.contains("DFL Language Specification"));
-    assert!(args.contains("Task:"));
 
     let logs_root = temp.path.join(".dfl/runs");
     let run_dir = fs::read_dir(&logs_root)
@@ -1281,14 +1228,6 @@ fn agent_vars_config_defaults_merge_and_inherit_run_file() {
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
-if [ "$DFL_MODE" = "meta" ]; then
-  printf 'meta|' >> "__ARGS__"
-  printf '%s' "$*" | tr '\n' ' ' >> "__ARGS__"
-  printf '\n' >> "__ARGS__"
-  printf '(dfl 1)\n(log "generated")\n' > "$DFL_META_TARGET"
-  printf '%s\n' '{"type":"agent_settled","aborted":false}'
-  exit 0
-fi
 printf '%s|' "$DFL_AGENT_NAME" >> "__ARGS__"
 printf '%s' "$*" | tr '\n' ' ' >> "__ARGS__"
 printf '\n' >> "__ARGS__"
@@ -1303,7 +1242,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     fs::write(
         &config,
         format!(
-            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\" :pi-flags (\"--no-approve\"))\n(set :models (global \"global/model\"))\n(set :models (large \"provider/large\" \"high\"))\n(set :agent-vars (model \"global\" thinking \"low\"))\n(set :meta-vars (model \"large\" thinking \"low\"))\n",
+            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\" :pi-flags (\"--no-approve\"))\n(set :models (global \"global/model\"))\n(set :models (large \"provider/large\" \"high\"))\n(set :agent-vars (model \"global\" thinking \"low\"))\n",
             stub.display()
         ),
     )
@@ -1322,11 +1261,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     )
     .unwrap();
     let parent = temp.path.join("parent.dfl");
-    fs::write(
-        &parent,
-        "(dfl 1)\n(run-file \"child.dfl\" \"x\")\n(generate \"meta.dfl\" \"make\")\n",
-    )
-    .unwrap();
+    fs::write(&parent, "(dfl 1)\n(run-file \"child.dfl\" \"x\")\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
         .arg("run")
         .arg(&parent)
@@ -1351,7 +1286,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     let args = fs::read_to_string(&args_file).unwrap();
     let lines: Vec<&str> = args.lines().collect();
-    assert_eq!(lines.len(), 4, "args: {args}");
+    assert_eq!(lines.len(), 3, "args: {args}");
     assert!(lines[0].starts_with("a|"));
     assert!(lines[0].contains("--no-approve"));
     assert!(lines[0].contains("--model global/model"));
@@ -1364,11 +1299,6 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     assert!(lines[2].contains("--no-approve"));
     assert!(lines[2].contains("--model provider/large"));
     assert!(lines[2].contains("--thinking high"));
-    assert!(lines[3].starts_with("meta|"));
-    assert!(lines[3].contains("--no-approve"));
-    assert!(lines[3].contains("--model provider/large"));
-    assert!(lines[3].contains("--thinking low"));
-    assert!(temp.path.join("meta.dfl").is_file());
 
     assert!(
         dfl::config::parse_config("(dfl 1)\n(set :agent-vars (thinking \"ultra\"))\n").is_err()
@@ -1690,7 +1620,6 @@ fn dry_run_renders_effective_pi_argv() {
               :model ("provider/model" "high")
               :prompt "do")
             (run a)
-            (generate "out.dfl" "make")
         "#,
     )
     .unwrap();
@@ -1730,12 +1659,6 @@ fn dry_run_renders_effective_pi_argv() {
         .expect("agent argv line");
     assert!(!agent_argv.contains("SYS"), "argv: {agent_argv}");
     assert!(!agent_argv.contains("INS"), "argv: {agent_argv}");
-    assert!(
-        stdout.contains(
-            "pi argv: pi --offline --mode json --no-session --tools read,write,edit,grep,find,ls --no-mcp --no-skills --no-context-files --no-extensions --no-prompt-templates --append-system-prompt <elided> --append-system-prompt <elided> -- <prompt>"
-        ),
-        "stdout: {stdout}"
-    );
 }
 
 #[cfg(unix)]
@@ -1804,53 +1727,6 @@ fn provider_flag_requires_model_in_dry_run() {
         output.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
-    );
-
-    // Meta path also requires a model when --provider is configured.
-    let meta_program = temp.path.join("meta-task.dfl");
-    fs::write(&meta_program, "(dfl 1)\n(generate \"out.dfl\" \"make\")\n").unwrap();
-    fs::write(
-        &config,
-        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"pi --provider anthropic\")\n",
-    )
-    .unwrap();
-    let meta_run = |config: &Path| {
-        Command::new(env!("CARGO_BIN_EXE_dfl"))
-            .arg("run")
-            .arg(&meta_program)
-            .arg("--config")
-            .arg(config)
-            .arg("--workspace")
-            .arg(&temp.path)
-            .arg("--dry-run")
-            .env_remove("DFL_ADAPTER")
-            .env_remove("DFL_PI_CMD")
-            .env_remove("PI_BIN")
-            .output()
-            .unwrap()
-    };
-    let output = meta_run(&config);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("meta-agent: --provider requires a model"),
-        "stderr: {stderr}"
-    );
-    fs::write(
-        &config,
-        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"pi --provider anthropic\" :meta-vars (model \"claude\"))\n",
-    )
-    .unwrap();
-    let output = meta_run(&config);
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("--provider anthropic") && stdout.contains("--model claude"),
-        "stdout: {stdout}"
     );
 }
 
@@ -1998,111 +1874,14 @@ fn cli_flags_env_and_config_precedence() {
     assert!(fallback_logs.is_dir());
 }
 
-const BUILD_PROGRAM: &str = r#"
-(dfl 1)
-
-(generate "run.dfl" "generate a process")
-"#;
-
-struct MetaRunner {
-    content: Option<&'static str>,
-}
-
-impl AgentRunner for MetaRunner {
-    fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
-        Err(dfl::Error::runtime("unexpected regular agent", None))
-    }
-
-    fn run_meta(
-        &self,
-        target: &str,
-        _prompt: &str,
-        workspace: &Path,
-        _vars: &dfl::ast::AgentVars,
-    ) -> Result<()> {
-        if let Some(content) = self.content {
-            let full = workspace.join(target);
-            if let Some(parent) = full.parent() {
-                fs::create_dir_all(parent).expect("create parent dir");
-            }
-            fs::write(full, content).expect("write generated file");
-        }
-        Ok(())
-    }
-}
-
 #[test]
-fn generated_file_cannot_reference_unknown_model_profile() {
-    let temp = TempDir::new("generated-model-profile");
-    let source = "(dfl 1)\n(generate \"run.dfl\" \"make\")\n";
-    let program = parse_program(source).unwrap();
-    let mut runner = MetaRunner {
-        content: Some("(dfl 1)\n(agent a :prompt \"x\" :model \"missing\")\n(run a)\n"),
-    };
-    let mut models = std::collections::BTreeMap::new();
-    models.insert(
-        "default".to_string(),
-        dfl::ast::ModelProfile {
-            model: "provider/model".to_string(),
-            thinking: None,
-        },
+fn skill_language_reference_matches_spec() {
+    let spec = include_str!("../docs/language.md");
+    let reference = include_str!("../.agents/skills/dfl/references/language.md");
+    assert_eq!(
+        reference, spec,
+        "update .agents/skills/dfl/references/language.md from docs/language.md"
     );
-    let defaults = dfl::ast::AgentVars::default();
-    let source_file = temp.path.join("parent.dfl");
-    fs::write(&source_file, source).unwrap();
-    let err = dfl::interp::run_program_from_file_with_config(
-        &program,
-        &temp.path,
-        &mut runner,
-        None,
-        &source_file,
-        &models,
-        &defaults,
-        &defaults,
-    )
-    .unwrap_err();
-    assert!(
-        err.message.contains("unknown model profile 'missing'"),
-        "error: {}",
-        err.message
-    );
-}
-
-const GENERATED_VALID: &str = r#"
-(dfl 1)
-(agent planner :prompt "plan" :writes ("plan.md"))
-(run planner)
-"#;
-
-#[test]
-fn generate_writes_and_validates_dfl() {
-    let temp = TempDir::new("generate-ok");
-    let program = parse_program(BUILD_PROGRAM).unwrap();
-    let mut runner = MetaRunner {
-        content: Some(GENERATED_VALID),
-    };
-    run_program(&program, &temp.path, &mut runner).unwrap();
-    assert!(temp.path.join("run.dfl").exists());
-}
-
-#[test]
-fn generate_rejects_invalid_dfl() {
-    let temp = TempDir::new("generate-invalid");
-    let program = parse_program(BUILD_PROGRAM).unwrap();
-    let mut runner = MetaRunner {
-        content: Some("(dfl 1)\n(run missing)\n"),
-    };
-    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
-    assert!(err.message.contains("validation"));
-}
-
-#[test]
-fn generate_requires_output_file() {
-    let temp = TempDir::new("generate-missing");
-    let program = parse_program(BUILD_PROGRAM).unwrap();
-    let mut runner = MetaRunner { content: None };
-    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
-    assert!(err.message.contains("did not create"));
 }
 
 #[test]
@@ -2218,15 +1997,6 @@ fn log_dir_overrides_parse_and_validate() {
     assert!(dfl::check_source(bad_file).is_err());
 }
 
-#[test]
-fn generate_rejects_non_dfl_target() {
-    let source = r#"
-        (dfl 1)
-        (generate "run.txt" "prompt")
-    "#;
-    assert!(dfl::check_source(source).is_err());
-}
-
 struct RecordingRunner {
     calls: Mutex<Vec<String>>,
     prompts: Mutex<Vec<String>>,
@@ -2256,19 +2026,6 @@ impl AgentRunner for RecordingRunner {
         if self.fail_on == Some(agent.name.as_str()) {
             return Err(dfl::Error::runtime(format!("boom: {}", agent.name), None));
         }
-        Ok(())
-    }
-
-    fn run_meta(
-        &self,
-        target: &str,
-        prompt: &str,
-        workspace: &Path,
-        _vars: &dfl::ast::AgentVars,
-    ) -> Result<()> {
-        self.prompts.lock().unwrap().push(prompt.to_string());
-        fs::write(workspace.join(target), "(dfl 1)\n(log \"generated\")\n")
-            .expect("write generated file");
         Ok(())
     }
 }
@@ -2419,15 +2176,14 @@ fn on_fail_fallback_failure_is_propagated() {
 }
 
 #[test]
-fn on_fail_works_for_generate_and_run_file() {
-    let temp = TempDir::new("on-fail-forms");
+fn on_fail_works_for_run_file() {
+    let temp = TempDir::new("on-fail-run-file");
     let source = r#"
         (dfl 1)
-        (generate "run.dfl" "make" :on-fail (log "generate failed"))
         (run-file "missing.dfl" :on-fail (log "run-file failed"))
     "#;
     let program = parse_program(source).unwrap();
-    let mut runner = MetaRunner { content: None };
+    let mut runner = EmptyRunner;
     run_program(&program, &temp.path, &mut runner).unwrap();
 }
 
@@ -2637,23 +2393,6 @@ fn cli_param_flag_expands_placeholders() {
     assert!(!conflict.status.success());
     let stderr = String::from_utf8_lossy(&conflict.stderr);
     assert!(stderr.contains("duplicate parameter 'prompt'"), "{stderr}");
-}
-
-#[test]
-fn named_params_expand_in_generate_prompt() {
-    let temp = TempDir::new("params-generate");
-    let source = r#"
-        (dfl 1)
-        (generate "run.dfl" "Make {{service}} in {{env}}")
-    "#;
-    let program = parse_program(source).unwrap();
-    let mut params = dfl::ast::Params::new();
-    params.insert("service".to_string(), "api".to_string());
-    params.insert("env".to_string(), "prod".to_string());
-    let mut runner = RecordingRunner::new(None, false);
-    dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params).unwrap();
-    assert_eq!(*runner.prompts.lock().unwrap(), vec!["Make api in prod"]);
-    assert!(temp.path.join("run.dfl").exists());
 }
 
 #[test]
@@ -3119,10 +2858,6 @@ fn invalid_header_metadata_and_param_contracts_are_rejected() {
         ("(dfl 1 :params (()))\n(log \"x\")\n", "dfl :params entry"),
         (
             "(dfl 1 :params ((a)))\n(agent w :prompt \"{{b}}\")\n(run w)\n",
-            "placeholder {{b}} is not declared",
-        ),
-        (
-            "(dfl 1 :params ((a)))\n(generate \"out.dfl\" \"{{b}}\")\n",
             "placeholder {{b}} is not declared",
         ),
         (

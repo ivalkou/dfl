@@ -1,0 +1,40 @@
+---
+name: dfl
+description: "Write, edit, validate, and review DFL (Dark Factory Language) workflow files and init.dfl configs using the dfl CLI. Use when creating, changing, debugging, or reviewing .dfl files or turning a plain-language process description into a DFL workflow."
+compatibility: "Requires the dfl CLI (an installed dfl binary or `cargo run --` in the DFL repository) for validation."
+metadata:
+  version: "0.1.0"
+---
+
+# DFL
+
+Author, edit, and validate DFL workflow files (`.dfl`) and configuration files
+(`init.dfl`). Workflow authoring is done here by the external agent; DFL
+itself has no runtime meta-agent or `generate` form.
+
+## When to use
+
+- The user asks to create, modify, review, or debug a `.dfl` workflow or
+  `init.dfl` config.
+- The user describes a multi-agent process and wants it expressed as a DFL
+  workflow.
+- You need to validate or inspect an existing `.dfl` file or its parameters.
+
+## Instructions
+
+1. Read `references/authoring.md` for the authoring checklist and
+   `references/language.md` for the language specification. Use
+   `../../../examples/` (relative to this skill directory) as patterns.
+2. For review-only requests, do not modify files. Validate the existing
+   file(s) with `dfl check <file.dfl>` (or `cargo run -- check <file.dfl>`
+   from the DFL repository root), report the actual validation outcome and
+   any authoring issues, and stop here unless the user also asked for edits.
+3. For create or edit requests, write the requested `.dfl` file directly with
+   file tools, then validate it and fix every static error until `dfl check`
+   reports `OK`.
+4. When relevant, inspect metadata and parameters with `dfl info <file.dfl>`
+   and check runtime readiness with `dfl run <file.dfl> --dry-run` in an
+   isolated workspace; read `references/authoring.md` for dry-run caveats.
+5. Report which files changed and confirm that `dfl check` passed. Static
+   check success is not proof of runtime readiness when workflows reference
+   configured models, skills, or `run-file` children.

@@ -5,12 +5,9 @@ use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::ast::{AgentSpec, AgentVars};
+use crate::ast::AgentSpec;
 use crate::error::{Error, Result};
 use crate::interp::RunDirs;
-
-const PI_META_SYSTEM: &str = include_str!("../../docs/meta-agent-system.md");
-const PI_LANGUAGE_SPEC: &str = include_str!("../../docs/language.md");
 
 #[derive(Clone)]
 pub struct PiAdapter {
@@ -58,25 +55,6 @@ impl PiAdapter {
             stderr_log,
             &format!("agent '{}'", agent.name),
         )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn run_meta(
-        &self,
-        target: &str,
-        prompt: &str,
-        workspace: &Path,
-        vars: &AgentVars,
-        envs: &[(String, String)],
-        step_log: &Path,
-        stderr_log: &Path,
-    ) -> Result<()> {
-        let mut args = meta_flags(&self.tokens, vars)?;
-        args.extend([
-            "--".to_string(),
-            format!("Create the DFL file {target} in the current directory.\n\nTask:\n{prompt}\n"),
-        ]);
-        self.execute(&args, workspace, envs, step_log, stderr_log, "meta-agent")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -198,43 +176,11 @@ pub(crate) fn agent_flags(tokens: &[String], agent: &AgentSpec) -> Result<Vec<St
 fn ensure_provider_has_model(provider_requested: bool, has_model: bool, owner: &str) -> Result<()> {
     if provider_requested && !has_model {
         return Err(Error::runtime(
-            format!("{owner}: --provider requires a model (set :model/:agent-vars or :meta-vars)"),
+            format!("{owner}: --provider requires a model (set :model or :agent-vars)"),
             None,
         ));
     }
     Ok(())
-}
-
-pub(crate) fn meta_flags(tokens: &[String], vars: &AgentVars) -> Result<Vec<String>> {
-    let mut args = Vec::new();
-    args.extend_from_slice(&tokens[1..]);
-    args.extend([
-        "--mode".to_string(),
-        "json".to_string(),
-        "--no-session".to_string(),
-        "--tools".to_string(),
-        "read,write,edit,grep,find,ls".to_string(),
-        "--no-mcp".to_string(),
-        "--no-skills".to_string(),
-        "--no-context-files".to_string(),
-        "--no-extensions".to_string(),
-        "--no-prompt-templates".to_string(),
-        "--append-system-prompt".to_string(),
-        PI_META_SYSTEM.to_string(),
-        "--append-system-prompt".to_string(),
-        PI_LANGUAGE_SPEC.to_string(),
-    ]);
-    if let Some(model) = &vars.model {
-        args.push("--model".to_string());
-        args.push(model.clone());
-    }
-    if let Some(thinking) = &vars.thinking {
-        args.push("--thinking".to_string());
-        args.push(thinking.clone());
-    }
-    let provider_requested = tokens[1..].iter().any(|flag| flag == "--provider");
-    ensure_provider_has_model(provider_requested, vars.model.is_some(), "meta-agent")?;
-    Ok(args)
 }
 
 pub(crate) fn format_pi_argv(executable: &str, flags: &[String]) -> String {

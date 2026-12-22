@@ -306,12 +306,6 @@ pub enum StmtKind {
         agent: String,
         on_fail: Option<Box<Stmt>>,
     },
-    /// Run the meta-agent that creates the DFL file `target` from `prompt`.
-    Generate {
-        target: String,
-        prompt: String,
-        on_fail: Option<Box<Stmt>>,
-    },
     /// Run another `.dfl` file with named parameters (the legacy positional
     /// prompt is stored under the `prompt` key).
     RunFile {

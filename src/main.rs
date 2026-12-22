@@ -174,7 +174,6 @@ fn run_cli() -> Result<()> {
         .or(config.agent_command);
     let config_models = config.models.clone();
     let config_agent_vars = config.agent_vars.clone();
-    let config_meta_vars = config.meta_vars.clone();
     let config_pi_flags = config.pi_flags.clone();
     let config_log_dir = config.log_dir;
     let launch_dir = env::current_dir().map_err(|err| {
@@ -264,7 +263,6 @@ fn run_cli() -> Result<()> {
                     &file,
                     &config_models,
                     &config_agent_vars,
-                    &config_meta_vars,
                 )
             } else {
                 let (effective_log_dir, effective_log_base) = if let Some(path) = cli_or_env_log_dir
@@ -312,7 +310,6 @@ fn run_cli() -> Result<()> {
                     &file,
                     &config_models,
                     &config_agent_vars,
-                    &config_meta_vars,
                 )
             }
         }
@@ -417,8 +414,6 @@ Commands:
   run    execute a DFL file; --prompt and --param expand {{name}} in prompts
   --adapter selects a built-in adapter (pi); --pi-command overrides the pi
   invocation command; --agent-command is the external command fallback.
-  Both regular agents and generate use the same selected adapter/command;
-  DFL_MODE is set to agent or meta
 
 Working directory:
   defaults to the cwd where dfl was launched;
@@ -429,7 +424,7 @@ Working directory:
 Prompt and parameters:
   --prompt <text> sets the special `prompt` parameter;
   --param name=value passes a named workflow parameter (repeatable).
-  {{name}} in agent :prompt, generate prompt, and run-file parameter values
+  {{name}} in agent :prompt and run-file parameter values
   is replaced with the corresponding parameter; missing parameters are errors.
   If the file declares (dfl 1 :params (...)), missing required and unknown
   parameters are errors before the first step, and defaults are applied.
@@ -451,7 +446,7 @@ Logs:
   precedence: --log-dir > $DFL_LOG_DIR > file (dfl 1 :log-dir ...) >
               config :log-dir > default
   explicit log-dir overrides use <log-dir>/<run_id>/
-  run.jsonl is the DFL step log; pi JSON streams go to <step>-agent.jsonl / <step>-meta.jsonl
+  run.jsonl is the DFL step log; pi JSON streams go to <step>-agent.jsonl
 "
     );
 }

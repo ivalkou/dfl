@@ -3,7 +3,7 @@
 ; DFL forms and declarations.
 ((symbol) @keyword
   (#any-of? @keyword
-    "dfl" "agent" "run" "run-file" "generate" "until" "seq"
+    "dfl" "agent" "run" "run-file" "until" "seq"
     "parallel" "if" "log" "set" "optional"))
 
 ; Built-in pure predicates and functions.
@@ -19,7 +19,7 @@
     ":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":max"
     ":on-limit" ":on-fail" ":workspace" ":log-dir" ":models" ":agent-vars"
-    ":meta-vars" ":adapter" ":pi-command" ":agent-command" ":dry-run"
+    ":adapter" ":pi-command" ":agent-command" ":dry-run"
     ":name" ":description" ":author" ":params" ":default"))
 
 ; Named run-file parameters and other keyword-like options.

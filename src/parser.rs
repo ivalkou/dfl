@@ -299,25 +299,6 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
                 span,
             })
         }
-        "generate" => {
-            if items.len() < 3 {
-                return Err(Error::parse(
-                    "generate: expected (generate \"path.dfl\" \"prompt\" [:on-fail <statement>])",
-                    Some(span),
-                ));
-            }
-            let target = as_string(&items[1], "generate: path")?.to_string();
-            let prompt = as_string(&items[2], "generate: prompt")?.to_string();
-            let on_fail = parse_on_fail_options(items, 3, "generate")?;
-            Ok(Stmt {
-                kind: StmtKind::Generate {
-                    target,
-                    prompt,
-                    on_fail,
-                },
-                span,
-            })
-        }
         "run-file" => {
             if items.len() < 2 {
                 return Err(Error::parse(
@@ -444,7 +425,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "until" => parse_until(items, span),
         other => Err(Error::parse(
             format!(
-                "unknown form '{other}'; expected run, generate, run-file, log, seq, parallel, if, or until"
+                "unknown form '{other}'; expected run, run-file, log, seq, parallel, if, or until"
             ),
             Some(span),
         )),
