@@ -1,8 +1,8 @@
 //! Converts S-expressions into a typed DFL AST.
 
 use crate::ast::{
-    AgentPath, AgentSpec, AgentVars, Expr, ExprKind, ModelProfile, ModelProfiles, ModelRef,
-    Program, Stmt, StmtKind,
+    is_valid_param_name, AgentPath, AgentSpec, AgentVars, Expr, ExprKind, ModelProfile,
+    ModelProfiles, ModelRef, ParamSpec, Params, Program, Stmt, StmtKind,
 };
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
@@ -35,6 +35,10 @@ pub fn parse_program(source: &str) -> Result<Program> {
     }
     let mut workspace: Option<String> = None;
     let mut log_dir: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut description: Option<String> = None;
+    let mut author: Option<String> = None;
+    let mut params: Option<Vec<ParamSpec>> = None;
     let mut i = 2;
     while i < version_form.len() {
         let kw_sexp = &version_form[i];
@@ -48,12 +52,49 @@ pub fn parse_program(source: &str) -> Result<Program> {
             Error::parse(format!("dfl: key :{kw} has no value"), Some(kw_sexp.span))
         })?;
         match kw {
-            "workspace" => workspace = Some(as_string(value, "dfl :workspace")?.to_string()),
-            "log-dir" => log_dir = Some(as_string(value, "dfl :log-dir")?.to_string()),
+            "workspace" => {
+                if workspace.is_some() {
+                    return Err(Error::parse("dfl: duplicate key :workspace", Some(kw_sexp.span)));
+                }
+                workspace = Some(as_string(value, "dfl :workspace")?.to_string());
+            }
+            "log-dir" => {
+                if log_dir.is_some() {
+                    return Err(Error::parse("dfl: duplicate key :log-dir", Some(kw_sexp.span)));
+                }
+                log_dir = Some(as_string(value, "dfl :log-dir")?.to_string());
+            }
+            "name" => {
+                if name.is_some() {
+                    return Err(Error::parse("dfl: duplicate key :name", Some(kw_sexp.span)));
+                }
+                name = Some(as_string(value, "dfl :name")?.to_string());
+            }
+            "description" => {
+                if description.is_some() {
+                    return Err(Error::parse(
+                        "dfl: duplicate key :description",
+                        Some(kw_sexp.span),
+                    ));
+                }
+                description = Some(as_string(value, "dfl :description")?.to_string());
+            }
+            "author" => {
+                if author.is_some() {
+                    return Err(Error::parse("dfl: duplicate key :author", Some(kw_sexp.span)));
+                }
+                author = Some(as_string(value, "dfl :author")?.to_string());
+            }
+            "params" => {
+                if params.is_some() {
+                    return Err(Error::parse("dfl: duplicate key :params", Some(kw_sexp.span)));
+                }
+                params = Some(parse_params(value)?);
+            }
             other => {
                 return Err(Error::parse(
                     format!(
-                        "dfl: unknown key :{other}; only :workspace and :log-dir are supported"
+                        "dfl: unknown key :{other}; supported keys are :workspace, :log-dir, :name, :description, :author, and :params"
                     ),
                     Some(kw_sexp.span),
                 ))
@@ -78,10 +119,83 @@ pub fn parse_program(source: &str) -> Result<Program> {
         version: version as u32,
         workspace,
         log_dir,
+        name,
+        description,
+        author,
+        params,
         agents,
         body,
         span: first.span,
     })
+}
+
+fn parse_params(value: &Sexp) -> Result<Vec<ParamSpec>> {
+    let items = as_list(value, "dfl :params")?;
+    let mut specs = Vec::with_capacity(items.len());
+    for item in items {
+        let decl = as_list(item, "dfl :params entry")?;
+        let name_sexp = decl.first().ok_or_else(|| {
+            Error::parse(
+                "dfl :params entry must be (name [:default \"value\"] [:description \"text\"])",
+                Some(item.span),
+            )
+        })?;
+        let name = as_symbol(name_sexp, "dfl :params name")?.to_string();
+        let mut default: Option<String> = None;
+        let mut description: Option<String> = None;
+        let mut i = 1;
+        while i < decl.len() {
+            let kw_sexp = &decl[i];
+            let kw = kw_sexp.keyword().ok_or_else(|| {
+                Error::parse(
+                    "dfl :params entry: expected keyword :default or :description",
+                    Some(kw_sexp.span),
+                )
+            })?;
+            let value = decl.get(i + 1).ok_or_else(|| {
+                Error::parse(
+                    format!("dfl :params entry: key :{kw} has no value"),
+                    Some(kw_sexp.span),
+                )
+            })?;
+            match kw {
+                "default" => {
+                    if default.is_some() {
+                        return Err(Error::parse(
+                            "dfl :params entry: duplicate key :default",
+                            Some(kw_sexp.span),
+                        ));
+                    }
+                    default = Some(as_string(value, "dfl :params :default")?.to_string());
+                }
+                "description" => {
+                    if description.is_some() {
+                        return Err(Error::parse(
+                            "dfl :params entry: duplicate key :description",
+                            Some(kw_sexp.span),
+                        ));
+                    }
+                    description = Some(as_string(value, "dfl :params :description")?.to_string());
+                }
+                other => {
+                    return Err(Error::parse(
+                        format!(
+                            "dfl :params entry: unknown key :{other}; supported keys are :default and :description"
+                        ),
+                        Some(kw_sexp.span),
+                    ))
+                }
+            }
+            i += 2;
+        }
+        specs.push(ParamSpec {
+            name,
+            default,
+            description,
+            span: item.span,
+        });
+    }
+    Ok(specs)
 }
 
 fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
@@ -124,8 +238,8 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
             }
             "model" => model = Some(parse_model_ref(value, "agent :model")?),
             "workspace" => workspace = Some(as_string(value, "agent :workspace")?.to_string()),
-            "reads" => reads = parse_path_list(value, "agent :reads")?,
-            "writes" => writes = parse_path_list(value, "agent :writes")?,
+            "reads" => reads = parse_path_list(value, "agent :reads", true)?,
+            "writes" => writes = parse_path_list(value, "agent :writes", false)?,
             "tools" => tools = Some(parse_tool_list(value, "agent :tools")?),
             "exclude-tools" => exclude_tools = parse_tool_list(value, "agent :exclude-tools")?,
             "mcp" => mcp = Some(parse_tool_list(value, "agent :mcp")?),
@@ -172,44 +286,113 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
     let head = head_symbol(items, "statement", span)?;
     match head {
         "run" => {
-            if items.len() != 2 {
-                return Err(Error::parse("run: expected (run <agent>)", Some(span)));
+            if items.len() < 2 {
+                return Err(Error::parse(
+                    "run: expected (run <agent> [:on-fail <statement>])",
+                    Some(span),
+                ));
             }
             let agent = as_symbol(&items[1], "run: agent name")?.to_string();
+            let on_fail = parse_on_fail_options(items, 2, "run")?;
             Ok(Stmt {
-                kind: StmtKind::Run { agent },
+                kind: StmtKind::Run { agent, on_fail },
                 span,
             })
         }
         "generate" => {
-            if items.len() != 3 {
+            if items.len() < 3 {
                 return Err(Error::parse(
-                    "generate: expected (generate \"path.dfl\" \"prompt\")",
+                    "generate: expected (generate \"path.dfl\" \"prompt\" [:on-fail <statement>])",
                     Some(span),
                 ));
             }
             let target = as_string(&items[1], "generate: path")?.to_string();
             let prompt = as_string(&items[2], "generate: prompt")?.to_string();
+            let on_fail = parse_on_fail_options(items, 3, "generate")?;
             Ok(Stmt {
-                kind: StmtKind::Generate { target, prompt },
+                kind: StmtKind::Generate {
+                    target,
+                    prompt,
+                    on_fail,
+                },
                 span,
             })
         }
         "run-file" => {
-            if items.len() < 2 || items.len() > 3 {
+            if items.len() < 2 {
                 return Err(Error::parse(
-                    "run-file: expected (run-file \"path.dfl\" [\"prompt\"])",
+                    "run-file: expected (run-file \"path.dfl\" [\"prompt\" | :param \"value\"]... [:on-fail <statement>])",
                     Some(span),
                 ));
             }
             let target = as_string(&items[1], "run-file: path")?.to_string();
-            let prompt = if items.len() == 3 {
-                Some(as_string(&items[2], "run-file: prompt")?.to_string())
-            } else {
-                None
-            };
+            let mut params = Params::new();
+            let mut on_fail = None;
+            let mut i = 2;
+            // Backwards-compatible positional prompt becomes the `prompt` param.
+            if let Some(sexp) = items.get(i) {
+                if matches!(sexp.kind, SexpKind::String(_)) {
+                    let prompt = as_string(sexp, "run-file: prompt")?.to_string();
+                    params.insert("prompt".to_string(), prompt);
+                    i += 1;
+                }
+            }
+            while i < items.len() {
+                let kw_sexp = &items[i];
+                let kw = kw_sexp.keyword().ok_or_else(|| {
+                    Error::parse(
+                        "run-file: expected keyword parameter or :on-fail",
+                        Some(kw_sexp.span),
+                    )
+                })?;
+                if kw == "on-fail" {
+                    if on_fail.is_some() {
+                        return Err(Error::parse(
+                            "run-file: duplicate :on-fail",
+                            Some(kw_sexp.span),
+                        ));
+                    }
+                    let value = items.get(i + 1).ok_or_else(|| {
+                        Error::parse("run-file: key :on-fail has no value", Some(kw_sexp.span))
+                    })?;
+                    if matches!(value.kind, SexpKind::String(_)) {
+                        return Err(Error::parse(
+                            "run-file: 'on-fail' is reserved for the fallback clause and cannot be used as a parameter name",
+                            Some(kw_sexp.span),
+                        ));
+                    }
+                    on_fail = Some(Box::new(parse_stmt_node(value)?));
+                    i += 2;
+                    continue;
+                }
+                if !is_valid_param_name(kw) {
+                    return Err(Error::parse(
+                        format!("run-file: invalid parameter name '{kw}'"),
+                        Some(kw_sexp.span),
+                    ));
+                }
+                let value = items.get(i + 1).ok_or_else(|| {
+                    Error::parse(
+                        format!("run-file: key :{kw} has no value"),
+                        Some(kw_sexp.span),
+                    )
+                })?;
+                let value = as_string(value, &format!("run-file: parameter :{kw}"))?.to_string();
+                if params.contains_key(kw) {
+                    return Err(Error::parse(
+                        format!("run-file: duplicate parameter :{kw}"),
+                        Some(kw_sexp.span),
+                    ));
+                }
+                params.insert(kw.to_string(), value);
+                i += 2;
+            }
             Ok(Stmt {
-                kind: StmtKind::RunFile { target, prompt },
+                kind: StmtKind::RunFile {
+                    target,
+                    params,
+                    on_fail,
+                },
                 span,
             })
         }
@@ -266,6 +449,41 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
             Some(span),
         )),
     }
+}
+
+fn parse_on_fail_options(items: &[Sexp], start: usize, form: &str) -> Result<Option<Box<Stmt>>> {
+    let mut on_fail = None;
+    let mut i = start;
+    while i < items.len() {
+        let kw_sexp = &items[i];
+        let kw = kw_sexp.keyword().ok_or_else(|| {
+            Error::parse(
+                format!("{form}: expected keyword :on-fail"),
+                Some(kw_sexp.span),
+            )
+        })?;
+        if kw != "on-fail" {
+            return Err(Error::parse(
+                format!("{form}: unknown key :{kw}"),
+                Some(kw_sexp.span),
+            ));
+        }
+        if on_fail.is_some() {
+            return Err(Error::parse(
+                format!("{form}: duplicate :on-fail"),
+                Some(kw_sexp.span),
+            ));
+        }
+        let value = items.get(i + 1).ok_or_else(|| {
+            Error::parse(
+                format!("{form}: key :on-fail has no value"),
+                Some(kw_sexp.span),
+            )
+        })?;
+        on_fail = Some(Box::new(parse_stmt_node(value)?));
+        i += 2;
+    }
+    Ok(on_fail)
 }
 
 fn parse_until(items: &[Sexp], span: Span) -> Result<Stmt> {
@@ -538,38 +756,68 @@ pub(crate) fn parse_agent_vars(sexp: &Sexp, what: &str) -> Result<AgentVars> {
     Ok(vars)
 }
 
-fn parse_path_list(sexp: &Sexp, what: &str) -> Result<Vec<AgentPath>> {
+fn parse_path_list(sexp: &Sexp, what: &str, allow_optional: bool) -> Result<Vec<AgentPath>> {
     let items = as_list(sexp, what)?;
     let mut out = Vec::new();
     for item in items {
-        match &item.kind {
-            SexpKind::String(path) => out.push(AgentPath::Workspace(path.clone())),
-            SexpKind::List(parts) => {
-                let head = head_symbol(parts, what, item.span)?;
-                if head != "artifact" {
-                    return Err(Error::parse(
-                        format!("{what}: expected path string or (artifact \"path\")"),
-                        Some(item.span),
-                    ));
-                }
-                if parts.len() != 2 {
-                    return Err(Error::parse(
-                        format!("{what}: artifact path must be (artifact \"path\")"),
-                        Some(item.span),
-                    ));
-                }
-                let path = as_string(&parts[1], &format!("{what}: artifact path"))?.to_string();
-                out.push(AgentPath::Artifact(path));
-            }
-            _ => {
-                return Err(Error::parse(
-                    format!("{what}: expected path string or (artifact \"path\")"),
-                    Some(item.span),
-                ))
-            }
-        }
+        out.push(parse_path_item(item, what, allow_optional)?);
     }
     Ok(out)
+}
+
+fn parse_path_item(item: &Sexp, what: &str, allow_optional: bool) -> Result<AgentPath> {
+    match &item.kind {
+        SexpKind::String(path) => Ok(AgentPath::workspace(path.clone(), false)),
+        SexpKind::List(parts) => {
+            let head = head_symbol(parts, what, item.span)?;
+            match head {
+                "artifact" => {
+                    if parts.len() != 2 {
+                        return Err(Error::parse(
+                            format!("{what}: artifact path must be (artifact \"path\")"),
+                            Some(item.span),
+                        ));
+                    }
+                    let path = as_string(&parts[1], &format!("{what}: artifact path"))?.to_string();
+                    Ok(AgentPath::artifact(path, false))
+                }
+                "optional" if allow_optional => {
+                    if parts.len() != 2 {
+                        return Err(Error::parse(
+                            format!(
+                                "{what}: optional path must be (optional \"path\") or (optional (artifact \"path\"))"
+                            ),
+                            Some(item.span),
+                        ));
+                    }
+                    let inner = &parts[1];
+                    if let SexpKind::List(inner_parts) = &inner.kind {
+                        if head_symbol(inner_parts, what, inner.span)? == "optional" {
+                            return Err(Error::parse(
+                                format!("{what}: nested (optional ...) is not allowed"),
+                                Some(inner.span),
+                            ));
+                        }
+                    }
+                    let mut path = parse_path_item(inner, what, false)?;
+                    path.optional = true;
+                    Ok(path)
+                }
+                "optional" => Err(Error::parse(
+                    format!("{what}: (optional ...) is only allowed in :reads"),
+                    Some(item.span),
+                )),
+                _ => Err(Error::parse(
+                    format!("{what}: expected path string or (artifact \"path\")"),
+                    Some(item.span),
+                )),
+            }
+        }
+        _ => Err(Error::parse(
+            format!("{what}: expected path string or (artifact \"path\")"),
+            Some(item.span),
+        )),
+    }
 }
 
 pub(crate) fn parse_string_list(sexp: &Sexp, what: &str) -> Result<Vec<String>> {

@@ -1,0 +1,27 @@
+(dfl 1
+  :name "service-report"
+  :description "Готовит отчёт по сервису в выбранном окружении."
+  :author "dfl-examples"
+  :params (
+    (service :description "Имя сервиса")
+    (env :default "dev" :description "Окружение: dev или prod")))
+
+;; Именованные параметры workflow.
+;;
+;; Запуск из корня репозитория:
+;;   dfl info examples/params.dfl
+;;   dfl run examples/params.dfl --workspace /tmp/dfl-params \
+;;     --param service=api --param env=prod
+;;   dfl run examples/params.dfl --workspace /tmp/dfl-params \
+;;     --param service=api
+;;
+;; :params объявляет контракт входных параметров: service обязателен,
+;; env необязателен и по умолчанию равен "dev". check проверяет, что все
+;; плейсхолдеры {{...}} объявлены, а run — что обязательные параметры
+;; переданы и неизвестные не переданы.
+
+(agent reporter
+  :prompt "Подготовь отчёт по сервису {{service}} в окружении {{env}}."
+  :writes ("service-report.md"))
+
+(run reporter)

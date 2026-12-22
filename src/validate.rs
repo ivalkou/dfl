@@ -2,7 +2,10 @@
 
 use std::collections::HashSet;
 
-use crate::ast::{AgentSpec, Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::ast::{
+    is_valid_param_name, parse_template, AgentSpec, Expr, ExprKind, ParamSpec, Program, Stmt,
+    StmtKind, TemplatePart,
+};
 use crate::error::{Error, Result};
 use crate::sexp::Span;
 
@@ -31,6 +34,24 @@ pub fn validate(program: &Program) -> Result<()> {
     if let Some(log_dir) = &program.log_dir {
         validate_workspace_path(log_dir, "dfl :log-dir", program.span)?;
     }
+    for (key, value) in [
+        (":name", &program.name),
+        (":description", &program.description),
+        (":author", &program.author),
+    ] {
+        if let Some(value) = value {
+            if value.trim().is_empty() {
+                return Err(Error::validate(
+                    format!("dfl {key} must not be empty"),
+                    Some(program.span),
+                ));
+            }
+        }
+    }
+    if let Some(params) = &program.params {
+        validate_params(params)?;
+        validate_template_placeholders(program, params)?;
+    }
 
     let mut agent_names = HashSet::new();
     for agent in &program.agents {
@@ -45,6 +66,132 @@ pub fn validate(program: &Program) -> Result<()> {
 
     for stmt in &program.body {
         validate_stmt(stmt, &agent_names)?;
+    }
+    Ok(())
+}
+
+fn validate_params(params: &[ParamSpec]) -> Result<()> {
+    let mut names = HashSet::new();
+    for param in params {
+        if !is_valid_param_name(&param.name) {
+            return Err(Error::validate(
+                format!(
+                    "dfl :params: invalid parameter name '{}' (use letters, digits, '_' or '-', not starting with a digit; 'on-fail' is reserved)",
+                    param.name
+                ),
+                Some(param.span),
+            ));
+        }
+        if !names.insert(param.name.as_str()) {
+            return Err(Error::validate(
+                format!("dfl :params: duplicate parameter '{}'", param.name),
+                Some(param.span),
+            ));
+        }
+        if let Some(description) = &param.description {
+            if description.trim().is_empty() {
+                return Err(Error::validate(
+                    format!(
+                        "dfl :params: parameter '{}': :description must not be empty",
+                        param.name
+                    ),
+                    Some(param.span),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_template_placeholders(program: &Program, params: &[ParamSpec]) -> Result<()> {
+    let declared: HashSet<&str> = params.iter().map(|param| param.name.as_str()).collect();
+    for agent in &program.agents {
+        check_template_placeholders(
+            &agent.prompt,
+            &declared,
+            &format!("agent '{}': :prompt", agent.name),
+            agent.span,
+        )?;
+    }
+    for stmt in &program.body {
+        check_stmt_placeholders(stmt, &declared)?;
+    }
+    Ok(())
+}
+
+fn check_template_placeholders(
+    template: &str,
+    declared: &HashSet<&str>,
+    what: &str,
+    span: Span,
+) -> Result<()> {
+    for part in parse_template(template) {
+        if let TemplatePart::Placeholder(name) = part {
+            if !declared.contains(name) {
+                return Err(Error::validate(
+                    format!("{what}: placeholder {{{{{name}}}}} is not declared in (dfl :params)"),
+                    Some(span),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_stmt_placeholders(stmt: &Stmt, declared: &HashSet<&str>) -> Result<()> {
+    match &stmt.kind {
+        StmtKind::Run { on_fail, .. } => {
+            if let Some(fallback) = on_fail {
+                check_stmt_placeholders(fallback, declared)?;
+            }
+        }
+        StmtKind::Generate {
+            prompt, on_fail, ..
+        } => {
+            check_template_placeholders(prompt, declared, "generate: prompt", stmt.span)?;
+            if let Some(fallback) = on_fail {
+                check_stmt_placeholders(fallback, declared)?;
+            }
+        }
+        StmtKind::RunFile {
+            params, on_fail, ..
+        } => {
+            for (key, value) in params {
+                check_template_placeholders(
+                    value,
+                    declared,
+                    &format!("run-file: parameter :{key}"),
+                    stmt.span,
+                )?;
+            }
+            if let Some(fallback) = on_fail {
+                check_stmt_placeholders(fallback, declared)?;
+            }
+        }
+        StmtKind::Log { .. } => {}
+        StmtKind::Seq { body } | StmtKind::Parallel { body } => {
+            for child in body {
+                check_stmt_placeholders(child, declared)?;
+            }
+        }
+        StmtKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            check_stmt_placeholders(then_branch, declared)?;
+            if let Some(otherwise) = else_branch {
+                check_stmt_placeholders(otherwise, declared)?;
+            }
+        }
+        StmtKind::Until { on_limit, body, .. } => {
+            if let Some(limit) = on_limit {
+                check_stmt_placeholders(limit, declared)?;
+            }
+            for child in body {
+                check_stmt_placeholders(child, declared)?;
+            }
+        }
     }
     Ok(())
 }
@@ -97,6 +244,15 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
         validate_agent_path(path.path(), "reads", &agent.name, agent.span)?;
     }
     for path in &agent.writes {
+        if path.optional {
+            return Err(Error::validate(
+                format!(
+                    "agent '{}': (optional ...) is only allowed in :reads",
+                    agent.name
+                ),
+                Some(agent.span),
+            ));
+        }
         validate_agent_path(path.path(), "writes", &agent.name, agent.span)?;
     }
     if let Some(tools) = &agent.tools {
@@ -313,16 +469,23 @@ fn validate_dfl_target(target: &str, form: &str, span: Span) -> Result<()> {
 
 fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
     match &stmt.kind {
-        StmtKind::Run { agent } => {
+        StmtKind::Run { agent, on_fail } => {
             if !agents.contains(agent.as_str()) {
                 return Err(Error::validate(
                     format!("run: agent '{agent}' is not declared in this file"),
                     Some(stmt.span),
                 ));
             }
+            if let Some(fallback) = on_fail {
+                validate_stmt(fallback, agents)?;
+            }
             Ok(())
         }
-        StmtKind::Generate { target, prompt } => {
+        StmtKind::Generate {
+            target,
+            prompt,
+            on_fail,
+        } => {
             validate_dfl_target(target, "generate", stmt.span)?;
             if prompt.trim().is_empty() {
                 return Err(Error::validate(
@@ -330,10 +493,28 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
                     Some(stmt.span),
                 ));
             }
+            if let Some(fallback) = on_fail {
+                validate_stmt(fallback, agents)?;
+            }
             Ok(())
         }
-        StmtKind::RunFile { target, .. } => {
+        StmtKind::RunFile {
+            target,
+            params,
+            on_fail,
+        } => {
             validate_dfl_target(target, "run-file", stmt.span)?;
+            for key in params.keys() {
+                if !is_valid_param_name(key) {
+                    return Err(Error::validate(
+                        format!("run-file: invalid parameter name '{key}'"),
+                        Some(stmt.span),
+                    ));
+                }
+            }
+            if let Some(fallback) = on_fail {
+                validate_stmt(fallback, agents)?;
+            }
             Ok(())
         }
         StmtKind::Log { message } => {
@@ -457,6 +638,17 @@ fn validate_expr(expr: &Expr) -> Result<ExprType> {
                 Ok(ExprType::Bool)
             }
             "contains?" => {
+                expect_arity(name, args, 2, expr.span)?;
+                expect_arg_type(&args[0], ExprType::Str, name)?;
+                expect_arg_type(&args[1], ExprType::Str, name)?;
+                Ok(ExprType::Bool)
+            }
+            "read-file" => {
+                expect_arity(name, args, 1, expr.span)?;
+                expect_arg_type(&args[0], ExprType::Str, name)?;
+                Ok(ExprType::Str)
+            }
+            "string=?" | "starts-with?" | "string-contains?" => {
                 expect_arity(name, args, 2, expr.span)?;
                 expect_arg_type(&args[0], ExprType::Str, name)?;
                 expect_arg_type(&args[1], ExprType::Str, name)?;

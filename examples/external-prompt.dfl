@@ -1,12 +1,18 @@
-(dfl 1)
+(dfl 1
+  :name "external-prompt-demo"
+  :description "Планирует, реализует и проверяет задачу из внешнего промпта."
+  :params (
+    (prompt :description "Задача, которую должен выполнить процесс.")))
 
 ;; Универсальный процесс с внешним промптом.
 ;;
 ;; Запуск из корня репозитория:
+;;   dfl info examples/external-prompt.dfl
 ;;   dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X"
 ;;
 ;; {{prompt}} в промптах агентов заменяется на внешний промпт.
-;; Если плейсхолдер есть, а --prompt не передан — ошибка исполнения.
+;; Параметр prompt объявлен в :params, поэтому check проверяет
+;; плейсхолдер, а run требует передать --prompt или --param prompt=...
 
 (agent planner
   :instructions "Ты планировщик. Составляй конкретный \

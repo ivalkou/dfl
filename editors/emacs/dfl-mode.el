@@ -10,14 +10,17 @@
 
 (defconst dfl-keywords
   '("dfl" "agent" "run" "run-file" "generate" "until" "seq" "parallel" "if"
-    "log" "set"
-    "approved?" "exists?" "contains?" "not" "and" "or" "string-append" "artifact"))
+    "log" "set" "optional"
+    "approved?" "exists?" "contains?" "read-file" "string=?"
+    "starts-with?" "string-contains?" "not" "and" "or" "string-append"
+    "artifact"))
 
 (defconst dfl-keyword-args
   '(":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":max"
-    ":on-limit" ":workspace" ":log-dir" ":models" ":agent-vars" ":meta-vars"
-    ":adapter" ":pi-command" ":agent-command" ":dry-run"))
+    ":on-limit" ":on-fail" ":workspace" ":log-dir" ":models" ":agent-vars"
+    ":meta-vars" ":adapter" ":pi-command" ":agent-command" ":dry-run"
+    ":name" ":description" ":author" ":params" ":default"))
 
 (defun dfl--match-keyword-args (limit)
   (re-search-forward
@@ -25,7 +28,8 @@
 
 (defvar dfl-font-lock-keywords
   `((,(regexp-opt dfl-keywords 'symbols) . font-lock-keyword-face)
-    (dfl--match-keyword-args . font-lock-builtin-face)))
+    (dfl--match-keyword-args . font-lock-builtin-face)
+    (":[A-Za-z_][A-Za-z0-9_-]*\\_>" . font-lock-builtin-face)))
 
 ;;;###autoload
 (define-derived-mode dfl-mode lisp-data-mode "DFL"

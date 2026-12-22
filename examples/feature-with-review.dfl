@@ -1,29 +1,36 @@
-(dfl 1)
+(dfl 1
+  :name "feature-with-review"
+  :description "Планирует, реализует и ревьюит задачу из :task до STATUS: approved (до 5 итераций)."
+  :params (
+    (task :default "добавить в приложение экспорт отчёта в CSV" :description "Задача, которую реализует процесс")))
 
 ;; Процесс с ревью и циклом до STATUS: approved.
 ;;
 ;; Handoff-файлы plan.md, task.md и review.md живут в artifacts/ текущего
 ;; запуска (см. (artifact ...)); исходники пишутся в обычную директорию src/.
-;; coder не объявляет review.md во :reads, потому что на первой итерации
-;; review.md ещё нет. Начиная со второй итерации reviewer создаёт review.md
-;; в artifacts/, а coder может прочитать его из Artifacts directory
-;; (передаётся адаптером) и учесть замечания.
+;; review.md объявлен в :reads как (optional ...): на первой итерации файла
+;; ещё нет, а начиная со второй reviewer создаёт его в artifacts/, и coder
+;; получает его как обычный вход.
 ;;
-;; Запуск из корня репозитория:
+;; Запуск из корня репозитория (задача по умолчанию — экспорт отчёта в CSV;
+;; её можно переопределить через --param task=...):
+;;   dfl info examples/feature-with-review.dfl
 ;;   dfl run examples/feature-with-review.dfl --workspace /tmp/dfl-feature
 
 (agent planner
   :instructions "Ты планировщик. Составляй конкретный \
                  пошаговый план реализации задачи."
-  :prompt "Составь план и запиши его в plan.md."
+  :prompt "Задача: {{task}}.\n\n\
+           Составь пошаговый план реализации и запиши его в plan.md."
   :writes ((artifact "plan.md")))
 
 (agent coder
   :instructions "Ты разработчик. Реализуй план в src/, \
                  фиксируй шаги в task.md и учитывай \
                  замечания review.md, если он есть."
-  :prompt "Реализуй plan.md и запиши task.md."
-  :reads ((artifact "plan.md"))
+  :prompt "Задача: {{task}}.\n\n\
+           Реализуй план из plan.md в src/ и запиши task.md."
+  :reads ((artifact "plan.md") (optional (artifact "review.md")))
   :writes ((artifact "task.md") "src/"))
 
 (agent reviewer
@@ -31,7 +38,8 @@
                  В review.md первой строкой строго пиши STATUS: approved \
                  или STATUS: changes-requested, затем замечания."
   :model "review"
-  :prompt "Проверь текущую итерацию и запиши review.md."
+  :prompt "Задача: {{task}}.\n\n\
+           Проверь текущую итерацию по plan.md и task.md и запиши review.md."
   :reads ((artifact "plan.md") (artifact "task.md") "src/")
   :writes ((artifact "review.md")))
 

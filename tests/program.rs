@@ -1,6 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use dfl::ast::AgentSpec;
 use dfl::interp::{
@@ -30,20 +33,20 @@ impl Drop for TempDir {
 
 struct MockRunner {
     approve_on: Option<usize>,
-    reviewer_calls: usize,
+    reviewer_calls: AtomicUsize,
 }
 
 impl MockRunner {
     fn new(approve_on: Option<usize>) -> Self {
         MockRunner {
             approve_on,
-            reviewer_calls: 0,
+            reviewer_calls: AtomicUsize::new(0),
         }
     }
 }
 
 impl AgentRunner for MockRunner {
-    fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
         match agent.name.as_str() {
             "planner" => {
                 fs::write(workspace.join("plan.md"), "# plan\n").expect("write plan");
@@ -53,11 +56,8 @@ impl AgentRunner for MockRunner {
                 fs::create_dir_all(workspace.join("src")).expect("create src");
             }
             "reviewer" => {
-                self.reviewer_calls += 1;
-                let approved = self
-                    .approve_on
-                    .map(|n| self.reviewer_calls >= n)
-                    .unwrap_or(false);
+                let calls = self.reviewer_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                let approved = self.approve_on.map(|n| calls >= n).unwrap_or(false);
                 let status = if approved {
                     "STATUS: approved"
                 } else {
@@ -94,23 +94,54 @@ const LOOP_PROGRAM: &str = r#"
   (run reviewer))
 "#;
 
+fn assert_described(program: &dfl::ast::Program, file: &str) {
+    assert!(
+        program
+            .name
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty()),
+        "{file}: missing non-empty :name"
+    );
+    assert!(
+        program
+            .description
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty()),
+        "{file}: missing non-empty :description"
+    );
+}
+
 #[test]
 fn example_is_valid() {
     let source = include_str!("../examples/feature-with-review.dfl");
     let program = dfl::check_source(source).expect("example must validate");
     assert_eq!(program.agents.len(), 3);
+    assert_described(&program, "feature-with-review.dfl");
     let build = include_str!("../examples/build.dfl");
-    dfl::check_source(build).expect("build example must validate");
+    let program = dfl::check_source(build).expect("build example must validate");
+    assert_described(&program, "build.dfl");
     let hello = include_str!("../examples/hello.dfl");
-    dfl::check_source(hello).expect("hello example must validate");
+    let program = dfl::check_source(hello).expect("hello example must validate");
+    assert_described(&program, "hello.dfl");
     let options = include_str!("../examples/file-options.dfl");
-    dfl::check_source(options).expect("file options example must validate");
+    let program = dfl::check_source(options).expect("file options example must validate");
+    assert_described(&program, "file-options.dfl");
     let control = include_str!("../examples/control-flow.dfl");
-    dfl::check_source(control).expect("control flow example must validate");
+    let program = dfl::check_source(control).expect("control flow example must validate");
+    assert_described(&program, "control-flow.dfl");
     let external_prompt = include_str!("../examples/external-prompt.dfl");
-    dfl::check_source(external_prompt).expect("external prompt example must validate");
+    let program =
+        dfl::check_source(external_prompt).expect("external prompt example must validate");
+    assert_described(&program, "external-prompt.dfl");
     let run_file = include_str!("../examples/run-file.dfl");
-    dfl::check_source(run_file).expect("run-file example must validate");
+    let program = dfl::check_source(run_file).expect("run-file example must validate");
+    assert_described(&program, "run-file.dfl");
+    let params = include_str!("../examples/params.dfl");
+    let program = dfl::check_source(params).expect("params example must validate");
+    assert_described(&program, "params.dfl");
+    let parallel = include_str!("../examples/parallel.dfl");
+    let program = dfl::check_source(parallel).expect("parallel example must validate");
+    assert_described(&program, "parallel.dfl");
     let init = include_str!("../examples/init.dfl");
     let actions = dfl::config::parse_config(init).expect("init example must parse");
     dfl::config::evaluate(&actions).expect("init example must evaluate");
@@ -125,7 +156,7 @@ fn until_stops_when_approved() {
     let program = parse_program(LOOP_PROGRAM).unwrap();
     let mut runner = MockRunner::new(Some(2));
     run_program(&program, &temp.path, &mut runner).unwrap();
-    assert_eq!(runner.reviewer_calls, 2);
+    assert_eq!(runner.reviewer_calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -136,7 +167,7 @@ fn until_fails_when_limit_exhausted() {
     let mut runner = MockRunner::new(None);
     let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("limit"));
-    assert_eq!(runner.reviewer_calls, 2);
+    assert_eq!(runner.reviewer_calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -146,13 +177,13 @@ fn on_limit_runs_instead_of_error() {
     let program = parse_program(&source).unwrap();
     let mut runner = MockRunner::new(None);
     run_program(&program, &temp.path, &mut runner).unwrap();
-    assert_eq!(runner.reviewer_calls, 2);
+    assert_eq!(runner.reviewer_calls.load(Ordering::SeqCst), 2);
 }
 
 struct EmptyRunner;
 
 impl AgentRunner for EmptyRunner {
-    fn run(&mut self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
         Ok(())
     }
 }
@@ -187,17 +218,22 @@ fn missing_declared_input_is_an_error() {
 }
 
 struct ArtifactRunner {
-    run_dirs: Option<RunDirs>,
-    calls: usize,
+    run_dirs: Mutex<Option<RunDirs>>,
+    calls: AtomicUsize,
 }
 
 impl AgentRunner for ArtifactRunner {
-    fn configure_run(&mut self, dirs: &RunDirs) {
-        self.run_dirs = Some(dirs.clone());
+    fn configure_run(&self, dirs: &RunDirs) {
+        *self.run_dirs.lock().unwrap() = Some(dirs.clone());
     }
 
-    fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
-        let dirs = self.run_dirs.as_ref().expect("run dirs configured");
+    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+        let dirs = self
+            .run_dirs
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("run dirs configured");
         match agent.name.as_str() {
             "planner" => {
                 fs::write(dirs.artifacts_dir.join("plan.md"), "# plan\n").expect("write plan");
@@ -209,7 +245,7 @@ impl AgentRunner for ArtifactRunner {
             }
             other => panic!("unexpected agent: {other}"),
         }
-        self.calls += 1;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -234,12 +270,17 @@ fn artifacts_are_run_scoped() {
     let temp = TempDir::new("artifacts");
     let program = parse_program(ARTIFACT_PROGRAM).unwrap();
     let mut first = ArtifactRunner {
-        run_dirs: None,
-        calls: 0,
+        run_dirs: Mutex::new(None),
+        calls: AtomicUsize::new(0),
     };
     run_program(&program, &temp.path, &mut first).unwrap();
-    let first_dirs = first.run_dirs.clone().expect("configured first");
-    assert_eq!(first.calls, 2);
+    let first_dirs = first
+        .run_dirs
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("configured first");
+    assert_eq!(first.calls.load(Ordering::SeqCst), 2);
     assert!(first_dirs.artifacts_dir.join("plan.md").exists());
     assert!(first_dirs.artifacts_dir.join("review.md").exists());
     assert!(temp.path.join("task.md").exists());
@@ -249,11 +290,16 @@ fn artifacts_are_run_scoped() {
     );
 
     let mut second = ArtifactRunner {
-        run_dirs: None,
-        calls: 0,
+        run_dirs: Mutex::new(None),
+        calls: AtomicUsize::new(0),
     };
     run_program(&program, &temp.path, &mut second).unwrap();
-    let second_dirs = second.run_dirs.clone().expect("configured second");
+    let second_dirs = second
+        .run_dirs
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("configured second");
     assert_ne!(first_dirs.run_dir, second_dirs.run_dir);
     assert!(first_dirs.artifacts_dir.join("review.md").exists());
     assert!(second_dirs.artifacts_dir.join("review.md").exists());
@@ -445,18 +491,23 @@ fn artifact_paths_must_be_safe() {
 }
 
 struct PromptRunner {
-    dirs: Option<RunDirs>,
-    prompts: Vec<String>,
+    dirs: Mutex<Option<RunDirs>>,
+    prompts: Mutex<Vec<String>>,
 }
 
 impl AgentRunner for PromptRunner {
-    fn configure_run(&mut self, dirs: &RunDirs) {
-        self.dirs = Some(dirs.clone());
+    fn configure_run(&self, dirs: &RunDirs) {
+        *self.dirs.lock().unwrap() = Some(dirs.clone());
     }
 
-    fn run(&mut self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
-        let dirs = self.dirs.as_ref().expect("run dirs configured");
-        self.prompts.push(agent.prompt.clone());
+    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+        let dirs = self
+            .dirs
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("run dirs configured");
+        self.prompts.lock().unwrap().push(agent.prompt.clone());
         match agent.name.as_str() {
             "setup" => {
                 fs::write(dirs.artifacts_dir.join("in.md"), "input\n").expect("write input");
@@ -495,12 +546,15 @@ fn external_prompt_expands_in_agents_and_run_file() {
 "#;
     let program = parse_program(source).unwrap();
     let mut runner = PromptRunner {
-        dirs: None,
-        prompts: Vec::new(),
+        dirs: Mutex::new(None),
+        prompts: Mutex::new(Vec::new()),
     };
     run_program_with_prompt(&program, &temp.path, &mut runner, Some("parent-task")).unwrap();
-    assert_eq!(runner.prompts, vec!["setup", "Child: do parent-task"]);
-    let dirs = runner.dirs.expect("configured");
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        vec!["setup", "Child: do parent-task"]
+    );
+    let dirs = runner.dirs.lock().unwrap().clone().expect("configured");
     assert!(dirs.artifacts_dir.join("out.md").exists());
 }
 
@@ -547,12 +601,12 @@ fn run_file_rejects_bad_paths_and_cycles() {
 }
 
 struct ActionRunner {
-    calls: usize,
+    calls: AtomicUsize,
 }
 
 impl AgentRunner for ActionRunner {
-    fn run(&mut self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
-        self.calls += 1;
+    fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -569,10 +623,12 @@ fn root_self_include_is_rejected_before_reexecution() {
     let root = temp.path.join("root.dfl");
     fs::write(&root, source).unwrap();
     let program = parse_program(source).unwrap();
-    let mut runner = ActionRunner { calls: 0 };
+    let mut runner = ActionRunner {
+        calls: AtomicUsize::new(0),
+    };
     let err = run_program_from_file(&program, &temp.path, &mut runner, None, &root).unwrap_err();
     assert!(err.message.contains("recursive inclusion"));
-    assert_eq!(runner.calls, 1);
+    assert_eq!(runner.calls.load(Ordering::SeqCst), 1);
 }
 
 #[cfg(unix)]
@@ -659,15 +715,15 @@ fn symlink_escapes_are_rejected() {
     );
 
     struct SymlinkArtifactRunner {
-        dirs: Option<RunDirs>,
+        dirs: Mutex<Option<RunDirs>>,
         target: PathBuf,
     }
     impl AgentRunner for SymlinkArtifactRunner {
-        fn configure_run(&mut self, dirs: &RunDirs) {
-            self.dirs = Some(dirs.clone());
+        fn configure_run(&self, dirs: &RunDirs) {
+            *self.dirs.lock().unwrap() = Some(dirs.clone());
         }
-        fn run(&mut self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
-            let dirs = self.dirs.as_ref().expect("run dirs");
+        fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+            let dirs = self.dirs.lock().unwrap().clone().expect("run dirs");
             std::os::unix::fs::symlink(&self.target, dirs.artifacts_dir.join("out.md"))
                 .expect("create artifact symlink");
             Ok(())
@@ -681,7 +737,7 @@ fn symlink_escapes_are_rejected() {
     "#;
     let program = parse_program(artifact_escape).unwrap();
     let mut runner = SymlinkArtifactRunner {
-        dirs: None,
+        dirs: Mutex::new(None),
         target: outside.join("stolen.md"),
     };
     let err = run_program(&program, &work, &mut runner).unwrap_err();
@@ -937,8 +993,8 @@ fn relative_workspace_artifact_predicates_work() {
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = ArtifactRunner {
-        run_dirs: None,
-        calls: 0,
+        run_dirs: Mutex::new(None),
+        calls: AtomicUsize::new(0),
     };
     let result = run_program(&program, &rel, &mut runner);
     let _ = fs::remove_dir_all(&abs);
@@ -1953,12 +2009,12 @@ struct MetaRunner {
 }
 
 impl AgentRunner for MetaRunner {
-    fn run(&mut self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
         Err(dfl::Error::runtime("unexpected regular agent", None))
     }
 
     fn run_meta(
-        &mut self,
+        &self,
         target: &str,
         _prompt: &str,
         workspace: &Path,
@@ -2060,12 +2116,12 @@ fn ask_human_is_rejected() {
 }
 
 struct WorkspaceRunner {
-    seen: Vec<PathBuf>,
+    seen: Mutex<Vec<PathBuf>>,
 }
 
 impl AgentRunner for WorkspaceRunner {
-    fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
-        self.seen.push(workspace.to_path_buf());
+    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+        self.seen.lock().unwrap().push(workspace.to_path_buf());
         let filename = if agent.name == "a" {
             "out.txt"
         } else {
@@ -2093,11 +2149,14 @@ fn workspaces_can_be_overridden_for_file_and_agent() {
         (run b)
     "#;
     let program = parse_program(source).unwrap();
-    let mut runner = WorkspaceRunner { seen: Vec::new() };
+    let mut runner = WorkspaceRunner {
+        seen: Mutex::new(Vec::new()),
+    };
     run_program(&program, &temp.path, &mut runner).unwrap();
-    assert_eq!(runner.seen.len(), 2);
-    assert_eq!(runner.seen[0], temp.path.join("work").join("agent"));
-    assert_eq!(runner.seen[1], temp.path.join("work"));
+    let seen = runner.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], temp.path.join("work").join("agent"));
+    assert_eq!(seen[1], temp.path.join("work"));
     assert!(temp
         .path
         .join("work")
@@ -2120,7 +2179,9 @@ fn missing_agent_workspace_is_an_error() {
         (run a)
     "#;
     let program = parse_program(source).unwrap();
-    let mut runner = WorkspaceRunner { seen: Vec::new() };
+    let mut runner = WorkspaceRunner {
+        seen: Mutex::new(Vec::new()),
+    };
     let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("working directory"));
 }
@@ -2164,4 +2225,1185 @@ fn generate_rejects_non_dfl_target() {
         (generate "run.txt" "prompt")
     "#;
     assert!(dfl::check_source(source).is_err());
+}
+
+struct RecordingRunner {
+    calls: Mutex<Vec<String>>,
+    prompts: Mutex<Vec<String>>,
+    fail_on: Option<&'static str>,
+    dry_run: bool,
+}
+
+impl RecordingRunner {
+    fn new(fail_on: Option<&'static str>, dry_run: bool) -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            prompts: Mutex::new(Vec::new()),
+            fail_on,
+            dry_run,
+        }
+    }
+}
+
+impl AgentRunner for RecordingRunner {
+    fn is_dry_run(&self) -> bool {
+        self.dry_run
+    }
+
+    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+        self.calls.lock().unwrap().push(agent.name.clone());
+        self.prompts.lock().unwrap().push(agent.prompt.clone());
+        if self.fail_on == Some(agent.name.as_str()) {
+            return Err(dfl::Error::runtime(format!("boom: {}", agent.name), None));
+        }
+        Ok(())
+    }
+
+    fn run_meta(
+        &self,
+        target: &str,
+        prompt: &str,
+        workspace: &Path,
+        _vars: &dfl::ast::AgentVars,
+    ) -> Result<()> {
+        self.prompts.lock().unwrap().push(prompt.to_string());
+        fs::write(workspace.join(target), "(dfl 1)\n(log \"generated\")\n")
+            .expect("write generated file");
+        Ok(())
+    }
+}
+
+#[test]
+fn named_params_expand_in_agents_and_run_file() {
+    let temp = TempDir::new("params");
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+(dfl 1)
+(agent worker :prompt "service={{service}} env={{env}}")
+(run worker)
+"#,
+    )
+    .unwrap();
+    let source = r#"
+(dfl 1)
+(run-file "child.dfl" :service "{{service}}" :env "prod")
+"#;
+    let program = parse_program(source).unwrap();
+    let mut params = dfl::ast::Params::new();
+    params.insert("service".to_string(), "api".to_string());
+    let mut runner = RecordingRunner::new(None, true);
+    dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params).unwrap();
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        vec!["service=api env=prod"]
+    );
+}
+
+#[test]
+fn named_params_are_not_expanded_recursively() {
+    let temp = TempDir::new("params-non-recursive");
+    let source = r#"
+        (dfl 1)
+        (agent worker :prompt "value={{service}}")
+        (run worker)
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut params = dfl::ast::Params::new();
+    params.insert("service".to_string(), "{{env}}".to_string());
+    params.insert("env".to_string(), "prod".to_string());
+    let mut runner = RecordingRunner::new(None, true);
+    dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params).unwrap();
+    assert_eq!(*runner.prompts.lock().unwrap(), vec!["value={{env}}"]);
+}
+
+#[test]
+fn missing_named_param_is_an_error() {
+    let temp = TempDir::new("params-missing");
+    let source = r#"
+        (dfl 1)
+        (agent a :prompt "Task: {{missing}}")
+        (run a)
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = RecordingRunner::new(None, true);
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(
+        err.message.contains("parameter 'missing'"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn run_file_params_and_on_fail_options_are_validated() {
+    let duplicate = "(dfl 1)\n(run-file \"x.dfl\" :service \"a\" :service \"b\")\n";
+    let err = dfl::check_source(duplicate).unwrap_err();
+    assert!(err.message.contains("duplicate parameter"));
+
+    let invalid_name = "(dfl 1)\n(run-file \"x.dfl\" :bad.name \"a\")\n";
+    let err = dfl::check_source(invalid_name).unwrap_err();
+    assert!(err.message.contains("invalid parameter name"));
+
+    let missing_value = "(dfl 1)\n(run-file \"x.dfl\" :service)\n";
+    let err = dfl::check_source(missing_value).unwrap_err();
+    assert!(err.message.contains("has no value"));
+
+    let unknown_run_key = r#"
+        (dfl 1)
+        (agent a :prompt "x")
+        (run a :bogus (log "x"))
+    "#;
+    let err = dfl::check_source(unknown_run_key).unwrap_err();
+    assert!(err.message.contains("unknown key"));
+
+    let duplicate_on_fail = r#"
+        (dfl 1)
+        (agent a :prompt "x")
+        (run a :on-fail (log "x") :on-fail (log "y"))
+    "#;
+    let err = dfl::check_source(duplicate_on_fail).unwrap_err();
+    assert!(err.message.contains("duplicate :on-fail"));
+
+    let bad_fallback = r#"
+        (dfl 1)
+        (agent a :prompt "x")
+        (run a :on-fail (run missing))
+    "#;
+    let err = dfl::check_source(bad_fallback).unwrap_err();
+    assert!(err.message.contains("not declared"));
+}
+
+#[test]
+fn on_fail_runs_fallback_and_continues() {
+    let temp = TempDir::new("on-fail");
+    let source = r#"
+        (dfl 1)
+        (agent fail :prompt "x")
+        (agent ok :prompt "y")
+        (run fail :on-fail (log "recovered"))
+        (run ok)
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = RecordingRunner::new(Some("fail"), true);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(*runner.calls.lock().unwrap(), vec!["fail", "ok"]);
+}
+
+#[test]
+fn on_fail_catches_missing_declared_output() {
+    let temp = TempDir::new("on-fail-output");
+    let source = r#"
+        (dfl 1)
+        (agent a :prompt "x" :writes ("out.md"))
+        (run a :on-fail (log "missing output handled"))
+        (log "continued")
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = EmptyRunner;
+    run_program(&program, &temp.path, &mut runner).unwrap();
+}
+
+#[test]
+fn on_fail_fallback_failure_is_propagated() {
+    let temp = TempDir::new("on-fail-fallback");
+    let source = r#"
+        (dfl 1)
+        (agent fail :prompt "x")
+        (run fail :on-fail (run fail))
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = RecordingRunner::new(Some("fail"), true);
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("boom: fail"), "{}", err.message);
+}
+
+#[test]
+fn on_fail_works_for_generate_and_run_file() {
+    let temp = TempDir::new("on-fail-forms");
+    let source = r#"
+        (dfl 1)
+        (generate "run.dfl" "make" :on-fail (log "generate failed"))
+        (run-file "missing.dfl" :on-fail (log "run-file failed"))
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = MetaRunner { content: None };
+    run_program(&program, &temp.path, &mut runner).unwrap();
+}
+
+struct ParallelRunner {
+    active: AtomicUsize,
+    max_active: AtomicUsize,
+    started: AtomicUsize,
+    finished: AtomicUsize,
+    fail_on: &'static [&'static str],
+    fast_agent: Option<&'static str>,
+}
+
+impl AgentRunner for ParallelRunner {
+    fn is_dry_run(&self) -> bool {
+        true
+    }
+
+    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_active.fetch_max(active, Ordering::SeqCst);
+        let delay = if self.fast_agent == Some(agent.name.as_str()) {
+            10
+        } else {
+            120
+        };
+        std::thread::sleep(Duration::from_millis(delay));
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        self.finished.fetch_add(1, Ordering::SeqCst);
+        if self.fail_on.contains(&agent.name.as_str()) {
+            return Err(dfl::Error::runtime(format!("boom: {}", agent.name), None));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn parallel_runs_branches_concurrently() {
+    let temp = TempDir::new("parallel");
+    let source = r#"
+        (dfl 1)
+        (agent a :prompt "x")
+        (agent b :prompt "y")
+        (agent c :prompt "z")
+        (parallel (run a) (run b) (run c))
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = ParallelRunner {
+        active: AtomicUsize::new(0),
+        max_active: AtomicUsize::new(0),
+        started: AtomicUsize::new(0),
+        finished: AtomicUsize::new(0),
+        fail_on: &[],
+        fast_agent: None,
+    };
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(runner.started.load(Ordering::SeqCst), 3);
+    assert_eq!(runner.finished.load(Ordering::SeqCst), 3);
+    assert_eq!(runner.active.load(Ordering::SeqCst), 0);
+    assert!(
+        runner.max_active.load(Ordering::SeqCst) >= 2,
+        "parallel branches did not overlap"
+    );
+}
+
+#[test]
+fn parallel_waits_for_all_branches_and_reports_error() {
+    let temp = TempDir::new("parallel-error");
+    let source = r#"
+        (dfl 1)
+        (agent bad :prompt "x")
+        (agent good :prompt "y")
+        (parallel (run bad) (run good))
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = ParallelRunner {
+        active: AtomicUsize::new(0),
+        max_active: AtomicUsize::new(0),
+        started: AtomicUsize::new(0),
+        finished: AtomicUsize::new(0),
+        fail_on: &["bad"],
+        fast_agent: None,
+    };
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("boom: bad"), "{}", err.message);
+    assert_eq!(runner.started.load(Ordering::SeqCst), 2);
+    assert_eq!(runner.finished.load(Ordering::SeqCst), 2);
+    assert_eq!(runner.active.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn parallel_reports_first_error_in_source_order() {
+    let temp = TempDir::new("parallel-error-order");
+    let source = r#"
+        (dfl 1)
+        (agent first_bad :prompt "x")
+        (agent second_bad :prompt "y")
+        (parallel (run first_bad) (run second_bad))
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = ParallelRunner {
+        active: AtomicUsize::new(0),
+        max_active: AtomicUsize::new(0),
+        started: AtomicUsize::new(0),
+        finished: AtomicUsize::new(0),
+        fail_on: &["first_bad", "second_bad"],
+        fast_agent: Some("second_bad"),
+    };
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("boom: first_bad"), "{}", err.message);
+    assert_eq!(runner.finished.load(Ordering::SeqCst), 2);
+    assert_eq!(runner.active.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn read_file_and_string_predicates_work() {
+    let temp = TempDir::new("read-file");
+    fs::write(temp.path.join("kind.md"), "BUG\n").unwrap();
+    let source = r#"
+        (dfl 1)
+        (agent trap :prompt "x" :writes ("never.md"))
+        (if (string=? (read-file "kind.md") "BUG\n") (log "equal") (run trap))
+        (if (starts-with? (read-file "kind.md") "BU") (log "prefix") (run trap))
+        (if (string-contains? (read-file "kind.md") "UG") (log "sub") (run trap))
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = EmptyRunner;
+    run_program(&program, &temp.path, &mut runner).unwrap();
+}
+
+#[test]
+fn read_file_missing_or_escaping_is_an_error() {
+    let temp = TempDir::new("read-file-error");
+    let missing = "(dfl 1)\n(if (string=? (read-file \"missing.md\") \"x\") (log \"x\"))\n";
+    let program = parse_program(missing).unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("read-file"), "{}", err.message);
+
+    let escaping = "(dfl 1)\n(if (string=? (read-file \"../x\") \"y\") (log \"x\"))\n";
+    let program = parse_program(escaping).unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains(".."), "{}", err.message);
+}
+
+#[test]
+fn read_file_and_string_predicates_are_validated() {
+    let bad_type = "(dfl 1)\n(if (string=? \"a\" #t) (log \"x\"))\n";
+    let err = dfl::check_source(bad_type).unwrap_err();
+    assert!(err.message.contains("wrong argument type"));
+
+    let bad_arity = "(dfl 1)\n(if (starts-with? \"a\") (log \"x\"))\n";
+    let err = dfl::check_source(bad_arity).unwrap_err();
+    assert!(err.message.contains("expects 2 argument"));
+
+    let bad_condition = "(dfl 1)\n(if (read-file \"a\") (log \"x\"))\n";
+    let err = dfl::check_source(bad_condition).unwrap_err();
+    assert!(err.message.contains("boolean"));
+}
+
+#[test]
+fn cli_param_flag_expands_placeholders() {
+    let temp = TempDir::new("cli-param");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("param.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent a :prompt \"Task: {{task}}\")\n(run a)\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--dry-run")
+        .arg("--param")
+        .arg("task=hello")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("prompt: Task: hello"), "stdout: {stdout}");
+
+    let conflict = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--dry-run")
+        .arg("--prompt")
+        .arg("one")
+        .arg("--param")
+        .arg("prompt=two")
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
+    let stderr = String::from_utf8_lossy(&conflict.stderr);
+    assert!(stderr.contains("duplicate parameter 'prompt'"), "{stderr}");
+}
+
+#[test]
+fn named_params_expand_in_generate_prompt() {
+    let temp = TempDir::new("params-generate");
+    let source = r#"
+        (dfl 1)
+        (generate "run.dfl" "Make {{service}} in {{env}}")
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut params = dfl::ast::Params::new();
+    params.insert("service".to_string(), "api".to_string());
+    params.insert("env".to_string(), "prod".to_string());
+    let mut runner = RecordingRunner::new(None, false);
+    dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params).unwrap();
+    assert_eq!(*runner.prompts.lock().unwrap(), vec!["Make api in prod"]);
+    assert!(temp.path.join("run.dfl").exists());
+}
+
+#[test]
+fn run_file_params_handle_empty_equals_and_errors() {
+    let temp = TempDir::new("params-edge");
+    fs::write(
+        temp.path.join("child.dfl"),
+        "(dfl 1)\n(agent worker :prompt \"s=[{{service}}] t={{token}}\")\n(run worker)\n",
+    )
+    .unwrap();
+    let source = "(dfl 1)\n(run-file \"child.dfl\" :service \"\" :token \"a=b\")\n";
+    let program = parse_program(source).unwrap();
+    let mut runner = RecordingRunner::new(None, true);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(*runner.prompts.lock().unwrap(), vec!["s=[] t=a=b"]);
+
+    let missing = "(dfl 1)\n(run-file \"child.dfl\" :service \"{{missing}}\")\n";
+    let program = parse_program(missing).unwrap();
+    let mut runner = RecordingRunner::new(None, true);
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(
+        err.message.contains("parameter 'missing'"),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message
+            .contains("run-file 'child.dfl': parameter :service:"),
+        "{}",
+        err.message
+    );
+
+    let duplicate = "(dfl 1)\n(run-file \"child.dfl\" \"x\" :prompt \"y\")\n";
+    let err = dfl::check_source(duplicate).unwrap_err();
+    assert!(err.message.contains("duplicate parameter :prompt"));
+
+    let reserved = "(dfl 1)\n(run-file \"child.dfl\" :on-fail \"x\")\n";
+    let err = dfl::check_source(reserved).unwrap_err();
+    assert!(err.message.contains("reserved"), "{}", err.message);
+}
+
+#[test]
+fn read_file_accepts_artifact_paths() {
+    let temp = TempDir::new("read-file-artifact");
+    let source = r##"
+        (dfl 1)
+        (agent planner :prompt "plan" :writes ((artifact "plan.md")))
+        (agent trap :prompt "x" :writes ("never.md"))
+        (run planner)
+        (if (string=? (read-file (artifact "plan.md")) "# plan\n")
+          (log "ok")
+          (run trap))
+    "##;
+    let program = parse_program(source).unwrap();
+    let mut runner = ArtifactRunner {
+        run_dirs: Mutex::new(None),
+        calls: AtomicUsize::new(0),
+    };
+    run_program(&program, &temp.path, &mut runner).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn read_file_rejects_symlink_escape() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new("read-file-symlink");
+    let work = temp.path.join("work");
+    let outside = temp.path.join("outside");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.md"), "secret\n").unwrap();
+    symlink(outside.join("secret.md"), work.join("leak.md")).unwrap();
+    let source = "(dfl 1)\n(if (string=? (read-file \"leak.md\") \"secret\\n\") (log \"x\"))\n";
+    let program = parse_program(source).unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&program, &work, &mut runner).unwrap_err();
+    assert!(err.message.contains("outside"), "{}", err.message);
+}
+
+#[cfg(unix)]
+#[test]
+fn subprocess_runner_handles_parallel_steps_and_logs() {
+    let temp = TempDir::new("parallel-subprocess");
+    let source = r#"
+        (dfl 1)
+        (agent a :prompt "a" :writes ("a.out"))
+        (agent b :prompt "b" :writes ("b.out"))
+        (parallel (run a) (run b))
+    "#;
+    let program = parse_program(source).unwrap();
+    let command = "sleep 0.05; : > \"$DFL_AGENT_NAME.out\"".to_string();
+    let mut runner = SubprocessRunner::new(Some(command), None);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert!(temp.path.join("a.out").exists());
+    assert!(temp.path.join("b.out").exists());
+
+    let runs_dir = temp.path.join(".dfl").join("runs");
+    let run_dirs: Vec<PathBuf> = fs::read_dir(&runs_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(run_dirs.len(), 1);
+    let logs = run_dirs[0].join("logs");
+    let run_log = fs::read_to_string(logs.join("run.jsonl")).unwrap();
+    let lines: Vec<&str> = run_log.lines().collect();
+    assert!(lines
+        .iter()
+        .all(|line| line.starts_with('{') && line.ends_with('}')));
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains("\"type\":\"run_start\""))
+            .count(),
+        1
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains("\"type\":\"step_start\""))
+            .count(),
+        2
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains("\"type\":\"step_end\""))
+            .count(),
+        2
+    );
+    let mut step_logs: Vec<String> = fs::read_dir(&logs)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".jsonl") && name != "run.jsonl")
+        .collect();
+    step_logs.sort();
+    assert_eq!(step_logs, vec!["001-agent.jsonl", "002-agent.jsonl"]);
+}
+
+#[test]
+fn cli_param_flag_validates_names_and_duplicates() {
+    let temp = TempDir::new("cli-param-errors");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("param.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent a :prompt \"Value: {{a}}\")\n(run a)\n",
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
+        command
+            .arg("run")
+            .arg(&program)
+            .arg("--config")
+            .arg(&config)
+            .arg("--workspace")
+            .arg(&temp.path)
+            .arg("--dry-run");
+        for arg in extra {
+            command.arg(arg);
+        }
+        command.output().unwrap()
+    };
+
+    let output = run(&["--param", "a=1=2"]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("prompt: Value: 1=2"), "stdout: {stdout}");
+
+    let output = run(&["--param", "bad.name=x"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("invalid --param name"), "{stderr}");
+
+    let output = run(&["--param", "on-fail=x"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("reserved"), "{stderr}");
+
+    let output = run(&["--param", "a=1", "--param", "a=2"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("duplicate --param 'a'"), "{stderr}");
+}
+
+#[test]
+fn optional_reads_allow_missing_files() {
+    let temp = TempDir::new("optional-reads");
+    let source = r#"
+        (dfl 1)
+        (agent a
+          :prompt "x"
+          :reads ("present.md" (optional "review.md") (optional (artifact "review.md"))))
+        (run a)
+    "#;
+    fs::write(temp.path.join("present.md"), "ok\n").unwrap();
+    let program = parse_program(source).unwrap();
+    let mut runner = EmptyRunner;
+    run_program(&program, &temp.path, &mut runner).unwrap();
+
+    fs::write(temp.path.join("review.md"), "reviewed\n").unwrap();
+    let program = parse_program(source).unwrap();
+    let mut runner = EmptyRunner;
+    run_program(&program, &temp.path, &mut runner).unwrap();
+}
+
+#[test]
+fn optional_reads_are_validated_and_writes_reject_optional() {
+    let bad_escape = r#"
+        (dfl 1)
+        (agent a :prompt "x" :reads ((optional "../escape")))
+        (run a)
+    "#;
+    let err = dfl::check_source(bad_escape).unwrap_err();
+    assert!(err.message.contains(".."), "{}", err.message);
+
+    let bad_write = r#"
+        (dfl 1)
+        (agent a :prompt "x" :writes ((optional "out.md")))
+        (run a)
+    "#;
+    let err = dfl::check_source(bad_write).unwrap_err();
+    assert!(
+        err.message.contains("only allowed in :reads"),
+        "{}",
+        err.message
+    );
+
+    for bad in [
+        r#"(dfl 1)
+           (agent a :prompt "x" :reads ((optional)))
+           (run a)"#,
+        r#"(dfl 1)
+           (agent a :prompt "x" :reads ((optional "a" "b")))
+           (run a)"#,
+        r#"(dfl 1)
+           (agent a :prompt "x" :reads ((optional (optional "a"))))
+           (run a)"#,
+        r#"(dfl 1)
+           (agent a :prompt "x" :reads ((optional 1)))
+           (run a)"#,
+    ] {
+        assert!(dfl::check_source(bad).is_err(), "should reject: {bad}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn optional_reads_are_omitted_from_resolved_agent_reads_until_present() {
+    let temp = TempDir::new("optional-reads-env");
+    fs::write(temp.path.join("present.md"), "ok\n").unwrap();
+    let source = r#"
+        (dfl 1)
+        (agent a
+          :prompt "x"
+          :reads ("present.md" (optional "review.md"))
+          :writes ("out.txt"))
+        (run a)
+    "#;
+    let command = "printf '%s' \"$DFL_AGENT_READS\" > reads.txt; : > out.txt".to_string();
+
+    let program = parse_program(source).unwrap();
+    let mut runner = SubprocessRunner::new(Some(command.clone()), None);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    let reads = fs::read_to_string(temp.path.join("reads.txt")).unwrap();
+    let lines: Vec<&str> = reads.lines().collect();
+    assert_eq!(lines.len(), 1, "reads: {reads:?}");
+    assert!(lines[0].ends_with("present.md"), "reads: {reads:?}");
+
+    fs::write(temp.path.join("review.md"), "reviewed\n").unwrap();
+    let program = parse_program(source).unwrap();
+    let mut runner = SubprocessRunner::new(Some(command), None);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    let reads = fs::read_to_string(temp.path.join("reads.txt")).unwrap();
+    let lines: Vec<&str> = reads.lines().collect();
+    assert_eq!(lines.len(), 2, "reads: {reads:?}");
+    assert!(
+        lines.iter().any(|line| line.ends_with("present.md")),
+        "reads: {reads:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.ends_with("review.md")),
+        "reads: {reads:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_optional_artifact_is_passed_to_runner_and_logged() {
+    let temp = TempDir::new("optional-artifact-env");
+    let source = r#"
+        (dfl 1)
+        (agent setup :prompt "s" :writes ((artifact "review.md")))
+        (agent coder :prompt "c" :reads ((optional (artifact "review.md"))) :writes ("out.txt"))
+        (run setup)
+        (run coder)
+    "#;
+    let command = "if [ \"$DFL_AGENT_NAME\" = setup ]; then : > \"$DFL_ARTIFACTS_DIR/review.md\"; else printf '%s' \"$DFL_AGENT_READS\" > reads.txt; : > out.txt; fi".to_string();
+    let program = parse_program(source).unwrap();
+    let mut runner = SubprocessRunner::new(Some(command), None);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    let reads = fs::read_to_string(temp.path.join("reads.txt")).unwrap();
+    assert!(reads.ends_with("review.md"), "reads: {reads:?}");
+
+    let runs_dir = temp.path.join(".dfl").join("runs");
+    let run_dir = fs::read_dir(&runs_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let run_log = fs::read_to_string(run_dir.join("logs").join("run.jsonl")).unwrap();
+    let coder_line = run_log
+        .lines()
+        .find(|line| line.contains("\"agent\":\"coder\""))
+        .expect("coder step_start line");
+    assert!(coder_line.contains("review.md"), "line: {coder_line}");
+}
+
+#[cfg(unix)]
+#[test]
+fn optional_reads_reject_symlink_escapes() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new("optional-symlink");
+    let work = temp.path.join("work");
+    let outside = temp.path.join("outside");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.md"), "secret\n").unwrap();
+    symlink(outside.join("secret.md"), work.join("leak.md")).unwrap();
+    let source = r#"
+        (dfl 1)
+        (agent a :prompt "x" :reads ((optional "leak.md")))
+        (run a)
+    "#;
+    let program = parse_program(source).unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&program, &work, &mut runner).unwrap_err();
+    assert!(err.message.contains("outside"), "{}", err.message);
+
+    struct SymlinkOptionalArtifactRunner {
+        dirs: Mutex<Option<RunDirs>>,
+        target: PathBuf,
+    }
+    impl AgentRunner for SymlinkOptionalArtifactRunner {
+        fn configure_run(&self, dirs: &RunDirs) {
+            *self.dirs.lock().unwrap() = Some(dirs.clone());
+        }
+        fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+            if agent.name == "setup" {
+                let dirs = self.dirs.lock().unwrap().clone().expect("run dirs");
+                symlink(&self.target, dirs.artifacts_dir.join("leak.md"))
+                    .expect("create artifact symlink");
+            }
+            Ok(())
+        }
+    }
+    let artifact_source = r#"
+        (dfl 1)
+        (agent setup :prompt "s")
+        (agent coder :prompt "c" :reads ((optional (artifact "leak.md"))))
+        (run setup)
+        (run coder)
+    "#;
+    let program = parse_program(artifact_source).unwrap();
+    let mut runner = SymlinkOptionalArtifactRunner {
+        dirs: Mutex::new(None),
+        target: outside.join("secret.md"),
+    };
+    let err = run_program(&program, &work, &mut runner).unwrap_err();
+    assert!(err.message.contains("outside"), "{}", err.message);
+}
+
+#[test]
+fn header_metadata_and_param_contract_are_parsed_and_validated() {
+    let source = r#"
+(dfl 1
+  :name "report"
+  :description "Builds a report."
+  :author "team"
+  :params (
+    (service :description "Service name")
+    (env :default "dev" :description "Environment")))
+(agent worker
+  :prompt "{{service}} in {{env}}"
+  :writes ("out.txt"))
+(run worker)
+"#;
+    let program = dfl::check_source(source).expect("metadata and params must validate");
+    assert_eq!(program.name.as_deref(), Some("report"));
+    assert_eq!(program.description.as_deref(), Some("Builds a report."));
+    assert_eq!(program.author.as_deref(), Some("team"));
+    let params = program.params.as_ref().expect("params declared");
+    assert_eq!(params.len(), 2);
+    assert_eq!(params[0].name, "service");
+    assert!(params[0].default.is_none());
+    assert_eq!(params[0].description.as_deref(), Some("Service name"));
+    assert_eq!(params[1].name, "env");
+    assert_eq!(params[1].default.as_deref(), Some("dev"));
+
+    // Invalid placeholder names remain literal text even with a contract.
+    dfl::check_source(
+        r#"
+(dfl 1 :params ((a)))
+(agent worker :prompt "keep {{not valid}} literal and {{a}}{{a}} and {{unclosed {{a}}")
+(run worker)
+"#,
+    )
+    .expect("invalid placeholder name is not a placeholder");
+}
+
+#[test]
+fn invalid_header_metadata_and_param_contracts_are_rejected() {
+    let cases = [
+        ("(dfl 1 :bogus \"x\")\n(log \"x\")\n", "unknown key :bogus"),
+        (
+            "(dfl 1 :name \"a\" :name \"b\")\n(log \"x\")\n",
+            "duplicate key :name",
+        ),
+        (
+            "(dfl 1 :name \"   \")\n(log \"x\")\n",
+            ":name must not be empty",
+        ),
+        (
+            "(dfl 1 :description \"\")\n(log \"x\")\n",
+            ":description must not be empty",
+        ),
+        (
+            "(dfl 1 :author \" \")\n(log \"x\")\n",
+            ":author must not be empty",
+        ),
+        (
+            "(dfl 1 :params ((a) (a)))\n(log \"x\")\n",
+            "duplicate parameter 'a'",
+        ),
+        (
+            "(dfl 1 :params ((bad.name)))\n(log \"x\")\n",
+            "invalid parameter name 'bad.name'",
+        ),
+        (
+            "(dfl 1 :params ((on-fail)))\n(log \"x\")\n",
+            "invalid parameter name 'on-fail'",
+        ),
+        (
+            "(dfl 1 :params ((a :bogus \"x\")))\n(log \"x\")\n",
+            "unknown key :bogus",
+        ),
+        (
+            "(dfl 1 :params ((a :default \"x\" :default \"y\")))\n(log \"x\")\n",
+            "duplicate key :default",
+        ),
+        (
+            "(dfl 1 :params ((a :description \"\")))\n(log \"x\")\n",
+            ":description must not be empty",
+        ),
+        ("(dfl 1 :params (()))\n(log \"x\")\n", "dfl :params entry"),
+        (
+            "(dfl 1 :params ((a)))\n(agent w :prompt \"{{b}}\")\n(run w)\n",
+            "placeholder {{b}} is not declared",
+        ),
+        (
+            "(dfl 1 :params ((a)))\n(generate \"out.dfl\" \"{{b}}\")\n",
+            "placeholder {{b}} is not declared",
+        ),
+        (
+            "(dfl 1 :params ((a)))\n(run-file \"x.dfl\" :task \"{{b}}\")\n",
+            "placeholder {{b}} is not declared",
+        ),
+        (
+            "(dfl 1 :params ())\n(agent w :prompt \"{{a}}\")\n(run w)\n",
+            "placeholder {{a}} is not declared",
+        ),
+    ];
+    for (source, expected) in cases {
+        let err = match dfl::check_source(source) {
+            Ok(_) => panic!("expected error for: {source}"),
+            Err(err) => err,
+        };
+        assert!(
+            err.message.contains(expected),
+            "source: {source}\nexpected: {expected}\ngot: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn declared_params_are_checked_and_defaults_applied_before_steps() {
+    let temp = TempDir::new("param-contract");
+    let source = r#"
+(dfl 1
+  :name "contract"
+  :params (
+    (service :description "Service")
+    (env :default "dev" :description "Environment")))
+(agent worker :prompt "service={{service}} env={{env}}")
+(run worker)
+"#;
+    let program = parse_program(source).unwrap();
+
+    let mut runner = RecordingRunner::new(None, true);
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(
+        err.message
+            .contains("missing required workflow parameter(s): service"),
+        "{}",
+        err.message
+    );
+    assert!(runner.calls.lock().unwrap().is_empty());
+    assert!(!temp.path.join(".dfl").exists());
+
+    let mut params = dfl::ast::Params::new();
+    params.insert("service".to_string(), "api".to_string());
+    params.insert("extra".to_string(), "x".to_string());
+    let mut runner = RecordingRunner::new(None, true);
+    let err = dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params)
+        .unwrap_err();
+    assert!(
+        err.message.contains("unknown workflow parameter 'extra'"),
+        "{}",
+        err.message
+    );
+    assert!(runner.calls.lock().unwrap().is_empty());
+
+    let mut params = dfl::ast::Params::new();
+    params.insert("service".to_string(), "api".to_string());
+    let mut runner = RecordingRunner::new(None, true);
+    dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params).unwrap();
+    assert_eq!(*runner.prompts.lock().unwrap(), vec!["service=api env=dev"]);
+
+    params.insert("env".to_string(), "prod".to_string());
+    let mut runner = RecordingRunner::new(None, true);
+    dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params).unwrap();
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        vec!["service=api env=prod"]
+    );
+
+    let empty_contract =
+        parse_program("(dfl 1 :params ())\n(agent worker :prompt \"static\")\n(run worker)")
+            .unwrap();
+    let mut runner = RecordingRunner::new(None, true);
+    let err =
+        run_program_with_prompt(&empty_contract, &temp.path, &mut runner, Some("x")).unwrap_err();
+    assert!(
+        err.message.contains("unknown workflow parameter 'prompt'"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn run_file_checks_child_param_contract_before_body() {
+    let temp = TempDir::new("run-file-contract");
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+(dfl 1
+  :params (
+    (service :description "Service")
+    (owner :description "Owner")
+    (env :default "dev" :description "Environment")))
+(agent worker :prompt "service={{service}} owner={{owner}} env={{env}}")
+(run worker)
+"#,
+    )
+    .unwrap();
+
+    let missing_child = r#"
+(dfl 1
+  :params ((task)))
+(run-file "child.dfl" :service "{{task}}")
+"#;
+    let program = parse_program(missing_child).unwrap();
+    let mut params = dfl::ast::Params::new();
+    params.insert("task".to_string(), "api".to_string());
+    let mut runner = RecordingRunner::new(None, true);
+    let err = dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params)
+        .unwrap_err();
+    assert!(
+        err.message
+            .contains("run-file 'child.dfl': missing required workflow parameter(s): owner"),
+        "{}",
+        err.message
+    );
+    assert!(runner.calls.lock().unwrap().is_empty());
+
+    let unknown_child = r#"
+(dfl 1
+  :params ((task)))
+(run-file "child.dfl" :service "{{task}}" :bogus "x")
+"#;
+    let program = parse_program(unknown_child).unwrap();
+    let mut runner = RecordingRunner::new(None, true);
+    let err = dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params)
+        .unwrap_err();
+    assert!(
+        err.message
+            .contains("run-file 'child.dfl': unknown workflow parameter 'bogus'"),
+        "{}",
+        err.message
+    );
+    assert!(runner.calls.lock().unwrap().is_empty());
+
+    let default_child = r#"
+(dfl 1
+  :params ((task)))
+(run-file "child.dfl" :service "{{task}}" :owner "team")
+"#;
+    let program = parse_program(default_child).unwrap();
+    let mut runner = RecordingRunner::new(None, true);
+    dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params).unwrap();
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        vec!["service=api owner=team env=dev"]
+    );
+}
+
+#[test]
+fn cli_info_prints_metadata_and_declared_params() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/params.dfl");
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("info")
+        .arg(&path)
+        .env("DFL_CONFIG", "definitely/missing/config.dfl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("name: service-report"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("description: Готовит отчёт по сервису в выбранном окружении."),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("author: dfl-examples"), "stdout: {stdout}");
+    assert!(stdout.contains("params:"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("service  required  Имя сервиса"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("env  default=\"dev\"  Окружение: dev или prod"),
+        "stdout: {stdout}"
+    );
+
+    let temp = TempDir::new("info-legacy");
+    let legacy = temp.path.join("legacy.dfl");
+    fs::write(&legacy, "(dfl 1)\n(log \"x\")\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("info")
+        .arg(&legacy)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("params: (not declared)"),
+        "stdout: {stdout}"
+    );
+
+    let quoted = temp.path.join("quoted.dfl");
+    fs::write(
+        &quoted,
+        "(dfl 1 :params ((a :default \"q\\\"x\\n\")))\n(log \"x\")\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("info")
+        .arg(&quoted)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("a  default=\"q\\\"x\\n\""),
+        "stdout: {stdout}"
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("info")
+        .arg(&path)
+        .arg("--param")
+        .arg("service=api")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("info accepts only a DFL file"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn cli_check_validates_workflows_and_configs() {
+    let temp = TempDir::new("check-configs");
+    let empty_config = temp.path.join("empty.dfl");
+    fs::write(&empty_config, "(dfl 1)\n").unwrap();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("check")
+        .arg(examples.join("init.pi.dfl"))
+        .arg("--config")
+        .arg(&empty_config)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("OK:") && stdout.contains("(config)"),
+        "{stdout}"
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("check")
+        .arg(examples.join("params.dfl"))
+        .arg("--config")
+        .arg(&empty_config)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("agents 1, statements 1"), "{stdout}");
+
+    let bad_config = temp.path.join("bad-init.dfl");
+    fs::write(&bad_config, "(dfl 1)\n(set :bogus \"x\")\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("check")
+        .arg(&bad_config)
+        .arg("--config")
+        .arg(&empty_config)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown key :bogus"), "{stderr}");
 }

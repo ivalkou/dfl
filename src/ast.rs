@@ -10,33 +10,78 @@ pub struct Program {
     pub workspace: Option<String>,
     /// Log directory override from `(dfl 1 :log-dir "...")`.
     pub log_dir: Option<String>,
+    /// Human-readable workflow name from `(dfl 1 :name "...")`.
+    pub name: Option<String>,
+    /// Human-readable workflow purpose from `(dfl 1 :description "...")`.
+    pub description: Option<String>,
+    /// Optional workflow author from `(dfl 1 :author "...")`.
+    pub author: Option<String>,
+    /// Declared input parameter contract from `(dfl 1 :params (...))`.
+    /// `None` preserves the legacy open input behavior.
+    pub params: Option<Vec<ParamSpec>>,
     pub agents: Vec<AgentSpec>,
     pub body: Vec<Stmt>,
     pub span: Span,
 }
 
-/// A file path declared by an agent.
+/// A workflow input parameter declared in `(dfl 1 :params (...))`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentPath {
+pub struct ParamSpec {
+    pub name: String,
+    /// Default value makes the parameter optional.
+    pub default: Option<String>,
+    pub description: Option<String>,
+    pub span: Span,
+}
+
+/// The base directory of a path declared by an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentPathKind {
     /// Relative to the agent working directory.
     Workspace(String),
     /// Relative to the per-run artifacts directory.
     Artifact(String),
 }
 
+/// A file path declared by an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentPath {
+    pub kind: AgentPathKind,
+    /// Optional reads may be absent at run time.
+    pub optional: bool,
+}
+
 impl AgentPath {
+    pub fn workspace(path: String, optional: bool) -> Self {
+        Self {
+            kind: AgentPathKind::Workspace(path),
+            optional,
+        }
+    }
+
+    pub fn artifact(path: String, optional: bool) -> Self {
+        Self {
+            kind: AgentPathKind::Artifact(path),
+            optional,
+        }
+    }
+
     pub fn path(&self) -> &str {
-        match self {
-            AgentPath::Workspace(path) | AgentPath::Artifact(path) => path,
+        match &self.kind {
+            AgentPathKind::Workspace(path) | AgentPathKind::Artifact(path) => path,
         }
     }
 }
 
 impl fmt::Display for AgentPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            AgentPath::Workspace(path) => write!(f, "{path}"),
-            AgentPath::Artifact(path) => write!(f, "(artifact \"{path}\")"),
+        match (&self.kind, self.optional) {
+            (AgentPathKind::Workspace(path), false) => write!(f, "{path}"),
+            (AgentPathKind::Artifact(path), false) => write!(f, "(artifact \"{path}\")"),
+            (AgentPathKind::Workspace(path), true) => write!(f, "(optional \"{path}\")"),
+            (AgentPathKind::Artifact(path), true) => {
+                write!(f, "(optional (artifact \"{path}\"))")
+            }
         }
     }
 }
@@ -143,6 +188,58 @@ impl ModelProfile {
 /// Model profiles configured in `init.dfl`: abstract name -> model + thinking.
 pub type ModelProfiles = BTreeMap<String, ModelProfile>;
 
+/// Named workflow parameters passed from CLI (`--param`) or `run-file`.
+pub type Params = BTreeMap<String, String>;
+
+/// A piece of a template string split around valid `{{name}}` placeholders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplatePart<'a> {
+    Text(&'a str),
+    Placeholder(&'a str),
+}
+
+/// Splits a template into literal text and valid `{{name}}` placeholders.
+/// Invalid placeholder names and unmatched delimiters stay literal text.
+pub fn parse_template(template: &str) -> Vec<TemplatePart<'_>> {
+    let mut parts = Vec::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("}}") {
+            let name = &after[..end];
+            if is_valid_param_name(name) {
+                if start > 0 {
+                    parts.push(TemplatePart::Text(&rest[..start]));
+                }
+                parts.push(TemplatePart::Placeholder(name));
+                rest = &after[end + 2..];
+                continue;
+            }
+        }
+        // The opening "{{" is literal; keep scanning after it.
+        parts.push(TemplatePart::Text(&rest[..start + 2]));
+        rest = after;
+    }
+    if !rest.is_empty() {
+        parts.push(TemplatePart::Text(rest));
+    }
+    parts
+}
+
+/// Parameter and placeholder names use a small identifier-like alphabet so
+/// that `{{name}}` placeholders can be parsed unambiguously.
+pub fn is_valid_param_name(name: &str) -> bool {
+    if name == "on-fail" {
+        return false;
+    }
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() || first == '_' => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
 /// Reference to a model profile with an optional per-agent thinking override.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRef {
@@ -207,16 +304,20 @@ pub struct Stmt {
 pub enum StmtKind {
     Run {
         agent: String,
+        on_fail: Option<Box<Stmt>>,
     },
     /// Run the meta-agent that creates the DFL file `target` from `prompt`.
     Generate {
         target: String,
         prompt: String,
+        on_fail: Option<Box<Stmt>>,
     },
-    /// Run another `.dfl` file with an optional external prompt.
+    /// Run another `.dfl` file with named parameters (the legacy positional
+    /// prompt is stored under the `prompt` key).
     RunFile {
         target: String,
-        prompt: Option<String>,
+        params: Params,
+        on_fail: Option<Box<Stmt>>,
     },
     Log {
         message: String,

@@ -1,0 +1,37 @@
+(dfl 1
+  :name "parallel-audit-demo"
+  :description "Запускает security и performance параллельно с :on-fail и запускает reporter по STATUS из security.md.")
+
+;; Параллельные проверки, fallback через :on-fail и ветвление по содержимому.
+;;
+;; Запуск из корня репозитория:
+;;   mkdir -p /tmp/dfl-parallel
+;;   dfl run examples/parallel.dfl --workspace /tmp/dfl-parallel
+;;
+;; security и performance запускаются одновременно; каждая ветка при ошибке
+;; не роняет процесс благодаря :on-fail. reporter запускается только если
+;; отчёт security начинается с STATUS: approved.
+
+(agent security
+  :prompt "Проверь проект на уязвимости и запиши отчёт в security.md. \
+           Первой строкой укажи STATUS: approved или STATUS: rejected."
+  :writes ((artifact "security.md")))
+
+(agent performance
+  :prompt "Оцени производительность и запиши отчёт в performance.md."
+  :writes ((artifact "performance.md")))
+
+(agent reporter
+  :prompt "Собери итоговый отчёт по security.md и performance.md в summary.md."
+  :reads ((artifact "security.md") (artifact "performance.md"))
+  :writes ((artifact "summary.md")))
+
+(parallel
+  (run security :on-fail (log "security audit failed"))
+  (run performance :on-fail (log "performance audit failed")))
+
+(if (and (exists? (artifact "security.md"))
+         (exists? (artifact "performance.md"))
+         (starts-with? (read-file (artifact "security.md")) "STATUS: approved"))
+  (run reporter)
+  (log "audit reports are incomplete or not approved"))

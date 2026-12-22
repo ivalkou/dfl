@@ -23,7 +23,11 @@ cargo run -- check examples/hello.dfl
 cargo run -- check examples/file-options.dfl
 cargo run -- check examples/external-prompt.dfl
 cargo run -- check examples/run-file.dfl
+cargo run -- check examples/params.dfl
+cargo run -- info examples/params.dfl
+cargo run -- check examples/parallel.dfl
 cargo run -- check examples/control-flow.dfl
+cargo run -- check examples/init.pi.dfl
 cargo run -- run examples/hello.dfl --dry-run
 cargo run -- run examples/build.dfl --dry-run
 ```
@@ -62,7 +66,7 @@ cargo run -- run examples/build.dfl --dry-run
 
 Эти переменные передаются внешней команде через `:agent-command` (а также процессу `pi` при встроенном адаптере).
 
-Перед запуском агента интерпретатор проверяет, что все объявленные `:reads` существуют; после завершения — что все объявленные `:writes` существуют. В `--dry-run` проверка `:reads` и создание run-директорий (`artifacts/`, `tmp/`) сохраняются, логи не пишутся, а `:writes` не создаются и не проверяются, поэтому цепочка с handoff-входом может упасть в dry-run, если вход ещё не существует. Для `pi`-адаптера dry-run также валидирует эффективную команду и печатает эффективный argv шага (с сокращёнными системными промптами/промптом). Обычные пути считаются относительно рабочей директории агента. В `:reads`/`:writes` и выражениях можно использовать `(artifact "review.md")` — это путь внутри `artifacts/` текущего запуска:
+Перед запуском агента интерпретатор проверяет, что все объявленные `:reads` существуют (путь можно пометить `(optional ...)`, тогда отсутствие файла допустимо и такой путь не передаётся агенту); после завершения — что все объявленные `:writes` существуют. В `--dry-run` проверка `:reads` и создание run-директорий (`artifacts/`, `tmp/`) сохраняются, логи не пишутся, а `:writes` не создаются и не проверяются, поэтому цепочка с handoff-входом может упасть в dry-run, если вход ещё не существует. Для `pi`-адаптера dry-run также валидирует эффективную команду и печатает эффективный argv шага (с сокращёнными системными промптами/промптом). Обычные пути считаются относительно рабочей директории агента. В `:reads`/`:writes` и выражениях можно использовать `(artifact "review.md")` — это путь внутри `artifacts/` текущего запуска:
 
 ```scheme
 (agent reviewer
@@ -87,7 +91,7 @@ DFL отклоняет лексические выходы за workspace (аб�
 права. Изоляцию (контейнер, отдельный пользователь, лимиты) должен
 обеспечивать сам запускающий.
 
-## Внешний промпт и запуск другого файла
+## Внешний промпт, параметры и запуск другого файла
 
 Внешний промпт передаётся из CLI:
 
@@ -95,22 +99,86 @@ DFL отклоняет лексические выходы за workspace (аб�
 dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X"
 ```
 
-Во всех агентских промптах, а также в промптах `generate` и `run-file`
-поддерживается плейсхолдер `{{prompt}}` — он заменяется на внешний промпт.
-Если `{{prompt}}` есть, а промпт не передан, это ошибка исполнения.
+Именованные параметры передаются повторяемым `--param name=value`:
 
-Из DFL можно запустить другой `.dfl` файл с промптом:
+```sh
+dfl run examples/params.dfl --param service=api --param env=prod
+```
+
+`--prompt` — специальный параметр `prompt`. Во всех агентских промптах, а
+также в промптах `generate` и значениях параметров `run-file` поддерживаются
+плейсхолдеры `{{name}}` — они заменяются значениями переданных параметров.
+Замена не рекурсивная; отсутствие нужного параметра — ошибка исполнения.
+
+Шапка `(dfl 1 ...)` может нести метаданные (`:name`, `:description`,
+`:author`) и контракт входных параметров `:params`:
+
+```scheme
+(dfl 1
+  :name "service-report"
+  :description "Готовит отчёт по сервису в выбранном окружении."
+  :params (
+    (service :description "Имя сервиса")
+    (env :default "dev" :description "Окружение: dev или prod")))
+```
+
+Без `:default` параметр обязателен; с `:default` — необязателен. При
+объявленном `:params` команда `check` проверяет, что все плейсхолдеры
+`{{name}}` объявлены, а `run` до первого шага отклоняет неизвестные
+параметры, требует обязательные и подставляет значения по умолчанию.
+`run-file` проверяет параметры по контракту дочернего файла. Файлы без
+`:params` сохраняют прежнее открытое поведение. Метаданные и список
+параметров печатает команда `dfl info <file.dfl>` (она только парсит и
+валидирует файл, не загружая `init.dfl` и не запуская процесс):
+
+```sh
+dfl info examples/params.dfl
+```
+
+Из DFL можно запустить другой `.dfl` файл с промптом или именованными
+параметрами:
 
 ```scheme
 (run-file "examples/external-prompt.dfl" "{{prompt}}")
+(run-file "examples/params.dfl" :service "api" :env "prod")
 ```
 
 `run-file` принимает путь (относительно текущей рабочей директории программы,
-без `..`, только `.dfl`) и необязательный второй аргумент — промпт. Дочерний
-файл выполняется в том же запуске и разделяет `artifacts/`, `tmp/`, логи и
-`run_id`; рекурсивные включения запрещены. Примеры:
-[examples/external-prompt.dfl](examples/external-prompt.dfl) и
-[examples/run-file.dfl](examples/run-file.dfl).
+без `..`, только `.dfl`), необязательный строковый промпт (устаревшая форма,
+эквивалентная `:prompt "..."`) и/или именованные параметры `:имя "значение"`.
+Дочерний файл выполняется в том же запуске и разделяет `artifacts/`, `tmp/`,
+логи и `run_id`; рекурсивные включения запрещены. Примеры:
+[examples/external-prompt.dfl](examples/external-prompt.dfl),
+[examples/run-file.dfl](examples/run-file.dfl) и
+[examples/params.dfl](examples/params.dfl).
+
+## Ошибки шагов, `:on-fail` и параллельные ветки
+
+У `run`, `generate` и `run-file` можно указать `:on-fail <statement>`: если
+шаг упал (ошибка агента, отсутствие `:reads`/`:writes`, ошибка чтения или
+валидации), выполняется fallback-инструкция, после чего процесс
+продолжается. Ошибка внутри fallback фатальна:
+
+```scheme
+(run coder :on-fail (log "coder failed, continuing with fallback"))
+```
+
+Форма `parallel` теперь действительно запускает ветки одновременно в
+отдельных потоках и дожидается их завершения. Пример:
+[examples/parallel.dfl](examples/parallel.dfl).
+
+## Файлы в выражениях
+
+Кроме `approved?`, `exists?` и `contains?` доступны `(read-file path)`,
+`(string=? a b)`, `(starts-with? s prefix)` и `(string-contains? s needle)`.
+Они позволяют ветвиться по точному содержимому файлов, оставаясь в типах
+`string`/`bool`:
+
+```scheme
+(if (string=? (read-file (artifact "kind.md")) "BUG")
+  (run bugfix)
+  (run feature))
+```
 
 ## Примеры
 
@@ -118,10 +186,12 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 | ---- | -------------- |
 | [hello.dfl](examples/hello.dfl) | минимальный агент, `:instructions` и `:writes` в workspace |
 | [file-options.dfl](examples/file-options.dfl) | файловые `:workspace` и `:log-dir` |
-| [feature-with-review.dfl](examples/feature-with-review.dfl) | `(artifact ...)`, `:reads`/`:writes`, `until`, `approved?`, `:on-limit` |
-| [external-prompt.dfl](examples/external-prompt.dfl) | `{{prompt}}` и `--prompt` |
-| [run-file.dfl](examples/run-file.dfl) | `run-file` с внешним промптом |
+| [feature-with-review.dfl](examples/feature-with-review.dfl) | метаданные, `:params` с default, `(artifact ...)`, `:reads`/`:writes`, `until`, `approved?`, `:on-limit` |
+| [external-prompt.dfl](examples/external-prompt.dfl) | `{{prompt}}`, `--prompt` и контракт `:params` |
+| [params.dfl](examples/params.dfl) | метаданные, `:params` (обязательный/default), `--param`, `dfl info` |
+| [run-file.dfl](examples/run-file.dfl) | `run-file` с параметром `:prompt` и контрактом родителя/ребёнка |
 | [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `contains?`, `not`, `and`, `log` |
+| [parallel.dfl](examples/parallel.dfl) | `parallel`, `read-file`, `starts-with?`, `:on-fail` |
 | [build.dfl](examples/build.dfl) | `generate`: workflow по описанию обычными словами |
 | [init.dfl](examples/init.dfl) | шаблон `init.dfl` со всеми ключами конфига (это конфиг, не workflow) |
 | [init.pi.dfl](examples/init.pi.dfl) | готовый конфиг для работы через pi |
@@ -202,9 +272,11 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 по умолчанию — cwd, из которой запущен `dfl`; `:workspace` в конфиге и
 `--workspace` переопределяют её глобально, `(dfl 1 :workspace ...)` — для
 файла, а `:workspace` агента — вложенно (см. [docs/language.md](docs/language.md#рабочие-директории)).
-Пример лежит в [examples/init.dfl](examples/init.dfl), полное описание — в
-[docs/language.md](docs/language.md#конфигурация). Конфиги не проверяются
-командой `check` как workflow; их загрузку проверяют тесты.
+Примеры лежат в [examples/init.dfl](examples/init.dfl) и
+[examples/init.pi.dfl](examples/init.pi.dfl), полное описание — в
+[docs/language.md](docs/language.md#конфигурация). `dfl check` распознаёт
+конфиг по форме `set` и проверяет его как конфиг (парсинг, ключи, типы,
+ссылки на профили моделей).
 
 ### Мета-агент и форма `generate`
 
@@ -332,7 +404,7 @@ tests/           интеграционные тесты
 
 ## Дорожная карта
 
-- [ ] параллельное исполнение `parallel` (сейчас ветки выполняются последовательно);
+- [x] параллельное исполнение `parallel` (ветки запускаются одновременно);
 - [ ] чекпоинты и возобновление с шага (`.dfl/state.json`);
 - [ ] бюджеты на токены/время и подтверждение человеком перед запуском
   (формы `ask-human` сейчас нет);

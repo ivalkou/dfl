@@ -1,4 +1,6 @@
-(dfl 1)
+(dfl 1
+  :name "control-flow-demo"
+  :description "Демонстрирует seq, if, exists?, contains?, not, and и log: writer создаёт note.md, reviser добавляет STATUS: approved.")
 
 ;; Условная логика: seq, if, exists?, contains?, not, and, log.
 ;;
@@ -10,7 +12,7 @@
 
 (agent writer
   :prompt "Создай в текущей директории файл note.md \
-           с текстом: STATUS: approved"
+           с текстом: Черновик заметки."
   :writes ("note.md"))
 
 (agent reviser

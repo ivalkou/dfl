@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ast::{
-    AgentPath, AgentSpec, AgentVars, Expr, ExprKind, ModelProfiles, Program, Stmt, StmtKind,
+    is_valid_param_name, parse_template, AgentPath, AgentSpec, AgentVars, Expr, ExprKind,
+    ModelProfiles, Params, Program, Stmt, StmtKind, TemplatePart,
 };
 use crate::error::{Error, Result};
 use crate::parser::parse_program;
@@ -38,7 +39,7 @@ pub(crate) fn new_run_id() -> String {
     format!("{millis}-{}-{seq}", std::process::id())
 }
 
-pub trait AgentRunner {
+pub trait AgentRunner: Send + Sync {
     /// In dry-run mode the interpreter does not verify output files.
     fn is_dry_run(&self) -> bool {
         false
@@ -51,18 +52,18 @@ pub trait AgentRunner {
     }
 
     /// Called once before program statements are executed.
-    fn configure_run(&mut self, _dirs: &RunDirs) {}
+    fn configure_run(&self, _dirs: &RunDirs) {}
 
     /// Called after `configure_run` and before the first statement.
-    fn start_run(&mut self) -> Result<()> {
+    fn start_run(&self) -> Result<()> {
         Ok(())
     }
 
-    fn run(&mut self, agent: &AgentSpec, workspace: &Path) -> Result<()>;
+    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()>;
 
     /// Runs the meta-agent for the `generate` form.
     fn run_meta(
-        &mut self,
+        &self,
         _target: &str,
         _prompt: &str,
         _workspace: &Path,
@@ -82,7 +83,8 @@ pub fn run_program(
     workspace: &Path,
     runner: &mut dyn AgentRunner,
 ) -> Result<()> {
-    run_program_with_prompt(program, workspace, runner, None)
+    let params = Params::new();
+    run_program_with_params(program, workspace, runner, &params)
 }
 
 pub fn run_program_with_prompt(
@@ -91,18 +93,26 @@ pub fn run_program_with_prompt(
     runner: &mut dyn AgentRunner,
     external_prompt: Option<&str>,
 ) -> Result<()> {
+    let mut params = Params::new();
+    if let Some(prompt) = external_prompt {
+        params.insert("prompt".to_string(), prompt.to_string());
+    }
+    run_program_with_params(program, workspace, runner, &params)
+}
+
+/// Runs a program with named parameters (the CLI `--prompt` flag is the
+/// special `prompt` parameter).
+pub fn run_program_with_params(
+    program: &Program,
+    workspace: &Path,
+    runner: &mut dyn AgentRunner,
+    params: &Params,
+) -> Result<()> {
     let models = ModelProfiles::new();
     let defaults = AgentVars::default();
     let meta_vars = AgentVars::default();
     run_program_with_source(
-        program,
-        workspace,
-        runner,
-        external_prompt,
-        None,
-        &models,
-        &defaults,
-        &meta_vars,
+        program, workspace, runner, params, None, &models, &defaults, &meta_vars,
     )
 }
 
@@ -144,11 +154,39 @@ pub fn run_program_from_file_with_config(
     default_vars: &AgentVars,
     meta_vars: &AgentVars,
 ) -> Result<()> {
+    let mut params = Params::new();
+    if let Some(prompt) = external_prompt {
+        params.insert("prompt".to_string(), prompt.to_string());
+    }
+    run_program_from_file_with_config_and_params(
+        program,
+        workspace,
+        runner,
+        &params,
+        source_file,
+        models,
+        default_vars,
+        meta_vars,
+    )
+}
+
+/// Like [`run_program_from_file_with_config`], with named workflow params.
+#[allow(clippy::too_many_arguments)]
+pub fn run_program_from_file_with_config_and_params(
+    program: &Program,
+    workspace: &Path,
+    runner: &mut dyn AgentRunner,
+    params: &Params,
+    source_file: &Path,
+    models: &ModelProfiles,
+    default_vars: &AgentVars,
+    meta_vars: &AgentVars,
+) -> Result<()> {
     run_program_with_source(
         program,
         workspace,
         runner,
-        external_prompt,
+        params,
         Some(source_file),
         models,
         default_vars,
@@ -195,13 +233,22 @@ fn run_program_with_source(
     program: &Program,
     workspace: &Path,
     runner: &mut dyn AgentRunner,
-    external_prompt: Option<&str>,
+    params: &Params,
     source_file: Option<&Path>,
     models: &ModelProfiles,
     default_vars: &AgentVars,
     meta_vars: &AgentVars,
 ) -> Result<()> {
     validate(program)?;
+    for key in params.keys() {
+        if !is_valid_param_name(key) {
+            return Err(Error::validate(
+                format!("invalid workflow parameter name '{key}'"),
+                Some(program.span),
+            ));
+        }
+    }
+    let effective_params = resolve_runtime_params(program, params)?;
     let base_workspace = normalize_base_workspace(workspace)?;
     let program_workspace = resolve_program_workspace(program, &base_workspace)?;
     let run_id = runner
@@ -254,13 +301,13 @@ fn run_program_with_source(
         program,
         &program_workspace,
         runner,
-        external_prompt,
+        &effective_params,
         &run_dirs,
         models,
         default_vars,
         meta_vars,
         0,
-        &mut stack,
+        stack,
     )
 }
 
@@ -287,14 +334,14 @@ const MAX_RUN_FILE_DEPTH: usize = 16;
 fn exec_program(
     program: &Program,
     program_workspace: &Path,
-    runner: &mut dyn AgentRunner,
-    external_prompt: Option<&str>,
+    runner: &dyn AgentRunner,
+    params: &Params,
     run_dirs: &RunDirs,
     models: &ModelProfiles,
     default_vars: &AgentVars,
     meta_vars: &AgentVars,
     depth: usize,
-    stack: &mut Vec<PathBuf>,
+    stack: Vec<PathBuf>,
 ) -> Result<()> {
     if depth > MAX_RUN_FILE_DEPTH {
         return Err(Error::runtime(
@@ -306,7 +353,7 @@ fn exec_program(
         agents: &program.agents,
         workspace: program_workspace,
         run_dirs,
-        external_prompt,
+        params,
         models,
         default_vars,
         meta_vars,
@@ -324,13 +371,13 @@ struct ExecCtx<'a> {
     agents: &'a [AgentSpec],
     workspace: &'a Path,
     run_dirs: &'a RunDirs,
-    external_prompt: Option<&'a str>,
+    params: &'a Params,
     models: &'a ModelProfiles,
     default_vars: &'a AgentVars,
     meta_vars: &'a AgentVars,
     depth: usize,
-    stack: &'a mut Vec<PathBuf>,
-    runner: &'a mut dyn AgentRunner,
+    stack: Vec<PathBuf>,
+    runner: &'a dyn AgentRunner,
 }
 
 fn resolve_vars(
@@ -369,18 +416,77 @@ fn resolve_vars(
     Ok(vars)
 }
 
-fn expand_prompt(template: &str, external_prompt: Option<&str>, span: Span) -> Result<String> {
-    const PLACEHOLDER: &str = "{{prompt}}";
-    if !template.contains(PLACEHOLDER) {
-        return Ok(template.to_string());
+fn expand_template(template: &str, params: &Params, span: Span) -> Result<String> {
+    let mut out = String::with_capacity(template.len());
+    for part in parse_template(template) {
+        match part {
+            TemplatePart::Text(text) => out.push_str(text),
+            TemplatePart::Placeholder(name) => {
+                if let Some(value) = params.get(name) {
+                    out.push_str(value);
+                } else if name == "prompt" {
+                    return Err(Error::runtime(
+                        "prompt template uses {{prompt}}, but no external prompt was provided (use --prompt, --param prompt=..., or run-file)",
+                        Some(span),
+                    ));
+                } else {
+                    return Err(Error::runtime(
+                        format!(
+                            "prompt template uses {{{{{name}}}}}, but parameter '{name}' was not provided (use --param {name}=... or run-file)"
+                        ),
+                        Some(span),
+                    ));
+                }
+            }
+        }
     }
-    let Some(value) = external_prompt else {
-        return Err(Error::runtime(
-            "prompt template uses {{prompt}}, but no external prompt was provided (use --prompt or run-file)",
-            Some(span),
-        ));
+    Ok(out)
+}
+
+fn resolve_runtime_params(program: &Program, provided: &Params) -> Result<Params> {
+    let Some(declared) = &program.params else {
+        return Ok(provided.clone());
     };
-    Ok(template.replace(PLACEHOLDER, value))
+    let declared_names: Vec<&str> = declared.iter().map(|param| param.name.as_str()).collect();
+    for key in provided.keys() {
+        if !declared_names.contains(&key.as_str()) {
+            let available = if declared_names.is_empty() {
+                "none".to_string()
+            } else {
+                declared_names.join(", ")
+            };
+            return Err(Error::runtime(
+                format!("unknown workflow parameter '{key}'; declared parameters: {available}"),
+                Some(program.span),
+            ));
+        }
+    }
+    let mut effective = Params::new();
+    let mut missing = Vec::new();
+    for param in declared {
+        if let Some(value) = provided.get(&param.name) {
+            effective.insert(param.name.clone(), value.clone());
+        } else if let Some(default) = &param.default {
+            effective.insert(param.name.clone(), default.clone());
+        } else {
+            missing.push(param.name.as_str());
+        }
+    }
+    if !missing.is_empty() {
+        let hint = if missing.contains(&"prompt") {
+            "use --prompt/--param or run-file parameters"
+        } else {
+            "use --param name=value or run-file parameters"
+        };
+        return Err(Error::runtime(
+            format!(
+                "missing required workflow parameter(s): {} ({hint})",
+                missing.join(", ")
+            ),
+            Some(program.span),
+        ));
+    }
+    Ok(effective)
 }
 
 fn exec_body(body: &[Stmt], ctx: &mut ExecCtx<'_>) -> Result<()> {
@@ -392,228 +498,73 @@ fn exec_body(body: &[Stmt], ctx: &mut ExecCtx<'_>) -> Result<()> {
 
 fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
     match &stmt.kind {
-        StmtKind::Run { agent } => {
-            let mut spec = ctx
-                .agents
-                .iter()
-                .find(|a| a.name == *agent)
-                .cloned()
-                .ok_or_else(|| {
-                    Error::runtime(
-                        format!("agent '{agent}' is not declared in the file"),
-                        Some(stmt.span),
-                    )
-                })?;
-            let owner = format!("agent '{}'", spec.name);
-            spec.vars = resolve_vars(
-                &owner,
-                spec.model
-                    .as_ref()
-                    .map(|model| model.name.as_str())
-                    .or(ctx.default_vars.model.as_deref()),
-                spec.model
-                    .as_ref()
-                    .and_then(|model| model.thinking.as_deref()),
-                ctx.default_vars.thinking.as_deref(),
-                ctx.models,
-                stmt.span,
-            )?;
-            spec.prompt = expand_prompt(&spec.prompt, ctx.external_prompt, stmt.span)?;
-            let agent_workspace = match spec.workspace.as_deref() {
-                Some(rel) => resolve_workspace(
-                    ctx.workspace,
-                    rel,
-                    Some(stmt.span),
-                    &format!("agent '{}'", spec.name),
-                )?,
-                None => ctx.workspace.to_path_buf(),
-            };
-            if !agent_workspace.is_dir() {
-                return Err(Error::runtime(
-                    format!(
-                        "agent '{}': working directory '{}' does not exist or is not a directory",
-                        spec.name,
-                        agent_workspace.display()
-                    ),
-                    Some(stmt.span),
-                ));
-            }
-            spec.resolved_skills = match &spec.skills {
-                Some(skills) => {
-                    let mut resolved = Vec::with_capacity(skills.len());
-                    for skill in skills {
-                        let full = resolve_in_workspace(&agent_workspace, skill, Some(stmt.span))?;
-                        if !full.exists() {
-                            return Err(Error::runtime(
-                                format!(
-                                    "agent '{}': skill path '{skill}' does not exist",
-                                    spec.name
-                                ),
-                                Some(stmt.span),
-                            ));
-                        }
-                        resolved.push(full.display().to_string());
-                    }
-                    resolved
-                }
-                None => Vec::new(),
-            };
-            for path in &spec.reads {
-                let full =
-                    resolve_agent_path(path, &agent_workspace, ctx.run_dirs, Some(stmt.span))?;
-                if !full.exists() {
-                    return Err(Error::runtime(
-                        format!(
-                            "agent '{}': declared input '{}' does not exist",
-                            spec.name, path
-                        ),
-                        Some(stmt.span),
-                    ));
-                }
-            }
-            ctx.runner.run(&spec, &agent_workspace)?;
-
-            if !ctx.runner.is_dry_run() {
-                for path in &spec.writes {
-                    let full =
-                        resolve_agent_path(path, &agent_workspace, ctx.run_dirs, Some(stmt.span))?;
-                    if !full.exists() {
-                        return Err(Error::runtime(
-                            format!(
-                                "agent '{}' finished but did not create declared output '{}'",
-                                spec.name, path
-                            ),
-                            Some(stmt.span),
-                        ));
-                    }
-                }
-            }
-            Ok(())
+        StmtKind::Run { agent, on_fail } => {
+            let result = exec_run(agent, ctx, stmt.span);
+            handle_on_fail(result, on_fail.as_deref(), ctx)
         }
-        StmtKind::Generate { target, prompt } => {
-            let full = resolve_in_workspace(ctx.workspace, target, Some(stmt.span))?;
-            let expanded_prompt = expand_prompt(prompt, ctx.external_prompt, stmt.span)?;
-            let workspace = ctx.workspace;
-            if !ctx.runner.is_dry_run() {
-                if let Some(parent) = full.parent() {
-                    fs::create_dir_all(parent).map_err(|err| {
-                        Error::runtime(
-                            format!("failed to create directory for '{target}': {err}"),
-                            Some(stmt.span),
-                        )
-                    })?;
-                }
-            }
-            let meta_vars = resolve_vars(
-                "meta-agent",
-                ctx.meta_vars.model.as_deref(),
-                ctx.meta_vars.thinking.as_deref(),
-                None,
-                ctx.models,
-                stmt.span,
-            )?;
-            ctx.runner
-                .run_meta(target, &expanded_prompt, workspace, &meta_vars)?;
-            if !ctx.runner.is_dry_run() {
-                let full = resolve_in_workspace(ctx.workspace, target, Some(stmt.span))?;
-                if !full.exists() {
-                    return Err(Error::runtime(
-                        format!("meta-agent finished but did not create file '{target}'"),
-                        Some(stmt.span),
-                    ));
-                }
-                let source = fs::read_to_string(&full).map_err(|err| {
-                    Error::runtime(format!("failed to read '{target}': {err}"), Some(stmt.span))
-                })?;
-                let generated = parse_program(&source).map_err(|mut err| {
-                    err.message =
-                        format!("generated file '{target}' failed to parse: {}", err.message);
-                    err
-                })?;
-                validate(&generated).map_err(|mut err| {
-                    err.message = format!(
-                        "generated file '{target}' failed validation: {}",
-                        err.message
-                    );
-                    err
-                })?;
-                if !ctx.models.is_empty() {
-                    for agent in &generated.agents {
-                        if let Some(model) = &agent.model {
-                            if !ctx.models.contains_key(&model.name) {
-                                let available =
-                                    ctx.models.keys().cloned().collect::<Vec<_>>().join(", ");
-                                return Err(Error::runtime(
-                                    format!(
-                                        "generated file '{target}': agent '{}': unknown model profile '{}'; available profiles: {available}",
-                                        agent.name, model.name
-                                    ),
-                                    Some(stmt.span),
-                                ));
-                            }
-                        }
-                    }
-                }
-                println!("[dfl] generated DFL file: {target}");
-            }
-            Ok(())
+        StmtKind::Generate {
+            target,
+            prompt,
+            on_fail,
+        } => {
+            let result = exec_generate(target, prompt, ctx, stmt.span);
+            handle_on_fail(result, on_fail.as_deref(), ctx)
         }
-        StmtKind::RunFile { target, prompt } => {
-            let full = resolve_in_workspace(ctx.workspace, target, Some(stmt.span))?;
-            let source = fs::read_to_string(&full).map_err(|err| {
-                Error::runtime(
-                    format!("run-file: failed to read '{target}': {err}"),
-                    Some(stmt.span),
-                )
-            })?;
-            let child = parse_program(&source).map_err(|mut err| {
-                err.message = format!("run-file '{target}' failed to parse: {}", err.message);
-                err
-            })?;
-            validate(&child).map_err(|mut err| {
-                err.message = format!("run-file '{target}' failed validation: {}", err.message);
-                err
-            })?;
-            let child_workspace =
-                resolve_program_workspace(&child, ctx.workspace).map_err(|mut err| {
-                    err.message = format!("run-file '{target}': {}", err.message);
-                    err
-                })?;
-            let child_prompt = match prompt {
-                Some(template) => Some(expand_prompt(template, ctx.external_prompt, stmt.span)?),
-                None => None,
-            };
-            let canonical = full;
-            if ctx.stack.contains(&canonical) {
-                return Err(Error::runtime(
-                    format!("run-file: recursive inclusion of '{target}'"),
-                    Some(stmt.span),
-                ));
-            }
-            ctx.stack.push(canonical);
-            let result = exec_program(
-                &child,
-                &child_workspace,
-                &mut *ctx.runner,
-                child_prompt.as_deref(),
-                ctx.run_dirs,
-                ctx.models,
-                ctx.default_vars,
-                ctx.meta_vars,
-                ctx.depth + 1,
-                &mut *ctx.stack,
-            );
-            ctx.stack.pop();
-            result
+        StmtKind::RunFile {
+            target,
+            params,
+            on_fail,
+        } => {
+            let result = exec_run_file(target, params, ctx, stmt.span);
+            handle_on_fail(result, on_fail.as_deref(), ctx)
         }
         StmtKind::Log { message } => {
             println!("[dfl] {message}");
             Ok(())
         }
         StmtKind::Seq { body } => exec_body(body, ctx),
-        // MVP: parallel branches run sequentially. The form semantics and
-        // validation are ready for real parallel execution.
-        StmtKind::Parallel { body } => exec_body(body, ctx),
+        StmtKind::Parallel { body } => {
+            let agents = ctx.agents;
+            let workspace = ctx.workspace;
+            let run_dirs = ctx.run_dirs;
+            let params = ctx.params;
+            let models = ctx.models;
+            let default_vars = ctx.default_vars;
+            let meta_vars = ctx.meta_vars;
+            let depth = ctx.depth;
+            let runner = ctx.runner;
+            let base_stack = ctx.stack.clone();
+            let span = stmt.span;
+            let mut results = Vec::with_capacity(body.len());
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(body.len());
+                for child in body {
+                    let mut branch = ExecCtx {
+                        agents,
+                        workspace,
+                        run_dirs,
+                        params,
+                        models,
+                        default_vars,
+                        meta_vars,
+                        depth,
+                        stack: base_stack.clone(),
+                        runner,
+                    };
+                    handles.push(scope.spawn(move || exec_stmt(child, &mut branch)));
+                }
+                for handle in handles {
+                    results.push(match handle.join() {
+                        Ok(result) => result,
+                        Err(_) => Err(Error::runtime("parallel: branch panicked", Some(span))),
+                    });
+                }
+            });
+            for result in results {
+                result?;
+            }
+            Ok(())
+        }
         StmtKind::If {
             cond,
             then_branch,
@@ -658,6 +609,232 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             }
         }
     }
+}
+
+fn handle_on_fail(result: Result<()>, on_fail: Option<&Stmt>, ctx: &mut ExecCtx<'_>) -> Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(err) => match on_fail {
+            Some(fallback) => exec_stmt(fallback, ctx),
+            None => Err(err),
+        },
+    }
+}
+
+fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
+    let mut spec = ctx
+        .agents
+        .iter()
+        .find(|a| a.name == *agent)
+        .cloned()
+        .ok_or_else(|| {
+            Error::runtime(
+                format!("agent '{agent}' is not declared in the file"),
+                Some(span),
+            )
+        })?;
+    let owner = format!("agent '{}'", spec.name);
+    spec.vars = resolve_vars(
+        &owner,
+        spec.model
+            .as_ref()
+            .map(|model| model.name.as_str())
+            .or(ctx.default_vars.model.as_deref()),
+        spec.model
+            .as_ref()
+            .and_then(|model| model.thinking.as_deref()),
+        ctx.default_vars.thinking.as_deref(),
+        ctx.models,
+        span,
+    )?;
+    spec.prompt = expand_template(&spec.prompt, ctx.params, span)?;
+    let agent_workspace = match spec.workspace.as_deref() {
+        Some(rel) => resolve_workspace(
+            ctx.workspace,
+            rel,
+            Some(span),
+            &format!("agent '{}'", spec.name),
+        )?,
+        None => ctx.workspace.to_path_buf(),
+    };
+    if !agent_workspace.is_dir() {
+        return Err(Error::runtime(
+            format!(
+                "agent '{}': working directory '{}' does not exist or is not a directory",
+                spec.name,
+                agent_workspace.display()
+            ),
+            Some(span),
+        ));
+    }
+    spec.resolved_skills = match &spec.skills {
+        Some(skills) => {
+            let mut resolved = Vec::with_capacity(skills.len());
+            for skill in skills {
+                let full = resolve_in_workspace(&agent_workspace, skill, Some(span))?;
+                if !full.exists() {
+                    return Err(Error::runtime(
+                        format!("agent '{}': skill path '{skill}' does not exist", spec.name),
+                        Some(span),
+                    ));
+                }
+                resolved.push(full.display().to_string());
+            }
+            resolved
+        }
+        None => Vec::new(),
+    };
+    for path in &spec.reads {
+        let full = resolve_agent_path(path, &agent_workspace, ctx.run_dirs, Some(span))?;
+        if !path.optional && !full.exists() {
+            return Err(Error::runtime(
+                format!(
+                    "agent '{}': declared input '{}' does not exist",
+                    spec.name, path
+                ),
+                Some(span),
+            ));
+        }
+    }
+    ctx.runner.run(&spec, &agent_workspace)?;
+
+    if !ctx.runner.is_dry_run() {
+        for path in &spec.writes {
+            let full = resolve_agent_path(path, &agent_workspace, ctx.run_dirs, Some(span))?;
+            if !full.exists() {
+                return Err(Error::runtime(
+                    format!(
+                        "agent '{}' finished but did not create declared output '{}'",
+                        spec.name, path
+                    ),
+                    Some(span),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn exec_generate(target: &str, prompt: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
+    let full = resolve_in_workspace(ctx.workspace, target, Some(span))?;
+    let expanded_prompt = expand_template(prompt, ctx.params, span)?;
+    let workspace = ctx.workspace;
+    if !ctx.runner.is_dry_run() {
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                Error::runtime(
+                    format!("failed to create directory for '{target}': {err}"),
+                    Some(span),
+                )
+            })?;
+        }
+    }
+    let meta_vars = resolve_vars(
+        "meta-agent",
+        ctx.meta_vars.model.as_deref(),
+        ctx.meta_vars.thinking.as_deref(),
+        None,
+        ctx.models,
+        span,
+    )?;
+    ctx.runner
+        .run_meta(target, &expanded_prompt, workspace, &meta_vars)?;
+    if !ctx.runner.is_dry_run() {
+        let full = resolve_in_workspace(ctx.workspace, target, Some(span))?;
+        if !full.exists() {
+            return Err(Error::runtime(
+                format!("meta-agent finished but did not create file '{target}'"),
+                Some(span),
+            ));
+        }
+        let source = fs::read_to_string(&full).map_err(|err| {
+            Error::runtime(format!("failed to read '{target}': {err}"), Some(span))
+        })?;
+        let generated = parse_program(&source).map_err(|mut err| {
+            err.message = format!("generated file '{target}' failed to parse: {}", err.message);
+            err
+        })?;
+        validate(&generated).map_err(|mut err| {
+            err.message = format!(
+                "generated file '{target}' failed validation: {}",
+                err.message
+            );
+            err
+        })?;
+        if !ctx.models.is_empty() {
+            for agent in &generated.agents {
+                if let Some(model) = &agent.model {
+                    if !ctx.models.contains_key(&model.name) {
+                        let available = ctx.models.keys().cloned().collect::<Vec<_>>().join(", ");
+                        return Err(Error::runtime(
+                            format!(
+                                "generated file '{target}': agent '{}': unknown model profile '{}'; available profiles: {available}",
+                                agent.name, model.name
+                            ),
+                            Some(span),
+                        ));
+                    }
+                }
+            }
+        }
+        println!("[dfl] generated DFL file: {target}");
+    }
+    Ok(())
+}
+
+fn exec_run_file(target: &str, params: &Params, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
+    let full = resolve_in_workspace(ctx.workspace, target, Some(span))?;
+    let source = fs::read_to_string(&full).map_err(|err| {
+        Error::runtime(
+            format!("run-file: failed to read '{target}': {err}"),
+            Some(span),
+        )
+    })?;
+    let child = parse_program(&source).map_err(|mut err| {
+        err.message = format!("run-file '{target}' failed to parse: {}", err.message);
+        err
+    })?;
+    validate(&child).map_err(|mut err| {
+        err.message = format!("run-file '{target}' failed validation: {}", err.message);
+        err
+    })?;
+    let child_workspace = resolve_program_workspace(&child, ctx.workspace).map_err(|mut err| {
+        err.message = format!("run-file '{target}': {}", err.message);
+        err
+    })?;
+    let mut raw_child_params = Params::new();
+    for (key, value) in params {
+        let expanded = expand_template(value, ctx.params, span).map_err(|mut err| {
+            err.message = format!("run-file '{target}': parameter :{key}: {}", err.message);
+            err
+        })?;
+        raw_child_params.insert(key.clone(), expanded);
+    }
+    let child_params = resolve_runtime_params(&child, &raw_child_params).map_err(|mut err| {
+        err.message = format!("run-file '{target}': {}", err.message);
+        err
+    })?;
+    let canonical = full;
+    if ctx.stack.contains(&canonical) {
+        return Err(Error::runtime(
+            format!("run-file: recursive inclusion of '{target}'"),
+            Some(span),
+        ));
+    }
+    let mut child_stack = ctx.stack.clone();
+    child_stack.push(canonical);
+    exec_program(
+        &child,
+        &child_workspace,
+        ctx.runner,
+        &child_params,
+        ctx.run_dirs,
+        ctx.models,
+        ctx.default_vars,
+        ctx.meta_vars,
+        ctx.depth + 1,
+        child_stack,
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -742,6 +919,32 @@ fn eval_expr(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<Valu
                 Ok(Value::Bool(
                     content.map(|text| text.contains(&needle)).unwrap_or(false),
                 ))
+            }
+            "read-file" => {
+                let path = eval_str(&args[0], workspace, artifacts_dir)?;
+                let full = resolve_predicate_path(workspace, artifacts_dir, &path, expr.span)?;
+                let content = fs::read_to_string(&full).map_err(|err| {
+                    Error::runtime(
+                        format!("read-file: failed to read '{path}': {err}"),
+                        Some(expr.span),
+                    )
+                })?;
+                Ok(Value::Str(content))
+            }
+            "string=?" => {
+                let left = eval_str(&args[0], workspace, artifacts_dir)?;
+                let right = eval_str(&args[1], workspace, artifacts_dir)?;
+                Ok(Value::Bool(left == right))
+            }
+            "starts-with?" => {
+                let text = eval_str(&args[0], workspace, artifacts_dir)?;
+                let prefix = eval_str(&args[1], workspace, artifacts_dir)?;
+                Ok(Value::Bool(text.starts_with(&prefix)))
+            }
+            "string-contains?" => {
+                let text = eval_str(&args[0], workspace, artifacts_dir)?;
+                let needle = eval_str(&args[1], workspace, artifacts_dir)?;
+                Ok(Value::Bool(text.contains(&needle)))
             }
             other => Err(Error::runtime(
                 format!("unknown function '{other}'"),
@@ -904,9 +1107,13 @@ pub(crate) fn resolve_agent_path(
     run_dirs: &RunDirs,
     span: Option<Span>,
 ) -> Result<PathBuf> {
-    match path {
-        AgentPath::Workspace(rel) => resolve_in_workspace(agent_workspace, rel, span),
-        AgentPath::Artifact(rel) => resolve_in_workspace(&run_dirs.artifacts_dir, rel, span),
+    match &path.kind {
+        crate::ast::AgentPathKind::Workspace(rel) => {
+            resolve_in_workspace(agent_workspace, rel, span)
+        }
+        crate::ast::AgentPathKind::Artifact(rel) => {
+            resolve_in_workspace(&run_dirs.artifacts_dir, rel, span)
+        }
     }
 }
 
@@ -934,7 +1141,7 @@ pub fn resolve_in_workspace(workspace: &Path, rel: &str, span: Option<Span>) -> 
 pub struct NoopRunner;
 
 impl AgentRunner for NoopRunner {
-    fn run(&mut self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
         Ok(())
     }
 }
@@ -942,7 +1149,7 @@ impl AgentRunner for NoopRunner {
 /// Simple invocation counter, useful in tests and debugging.
 #[derive(Debug, Default)]
 pub struct CountingRunner {
-    pub counts: HashMap<String, usize>,
+    pub counts: std::sync::Mutex<HashMap<String, usize>>,
 }
 
 impl AgentRunner for CountingRunner {
@@ -950,8 +1157,12 @@ impl AgentRunner for CountingRunner {
         true
     }
 
-    fn run(&mut self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
-        *self.counts.entry(agent.name.clone()).or_insert(0) += 1;
+    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+        let mut counts = self
+            .counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *counts.entry(agent.name.clone()).or_insert(0) += 1;
         Ok(())
     }
 }

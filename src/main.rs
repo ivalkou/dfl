@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 
 use dfl::adapters::pi::{parse_command_line, validate_pi_command};
+use dfl::ast::Program;
 use dfl::config::{self, Config};
 use dfl::error::{Error, Result};
 use dfl::interp;
@@ -23,9 +25,9 @@ fn run_cli() -> Result<()> {
     }
 
     let command = args[0].as_str();
-    if command != "check" && command != "run" {
+    if command != "check" && command != "run" && command != "info" {
         return Err(Error::parse(
-            format!("unknown command '{command}'; available commands: check and run"),
+            format!("unknown command '{command}'; available commands: check, run, and info"),
             None,
         ));
     }
@@ -38,6 +40,7 @@ fn run_cli() -> Result<()> {
     let mut agent_command_arg: Option<String> = None;
     let mut log_dir_arg: Option<PathBuf> = None;
     let mut prompt_arg: Option<String> = None;
+    let mut cli_params: BTreeMap<String, String> = BTreeMap::new();
     let mut dry_run_arg = false;
 
     let mut i = 1;
@@ -71,6 +74,23 @@ fn run_cli() -> Result<()> {
                 i += 1;
                 prompt_arg = Some(take_arg(&args, i, "--prompt")?);
             }
+            "--param" => {
+                i += 1;
+                let raw = take_arg(&args, i, "--param")?;
+                let (key, value) = raw
+                    .split_once('=')
+                    .ok_or_else(|| Error::parse("--param expects name=value", None))?;
+                if key == "on-fail" {
+                    return Err(Error::parse("parameter name 'on-fail' is reserved", None));
+                }
+                if !dfl::ast::is_valid_param_name(key) {
+                    return Err(Error::parse(format!("invalid --param name '{key}'"), None));
+                }
+                if cli_params.contains_key(key) {
+                    return Err(Error::parse(format!("duplicate --param '{key}'"), None));
+                }
+                cli_params.insert(key.to_string(), value.to_string());
+            }
             "--dry-run" => dry_run_arg = true,
             "-h" | "--help" => {
                 print_usage();
@@ -90,8 +110,40 @@ fn run_cli() -> Result<()> {
     }
 
     let file = file.ok_or_else(|| Error::parse("DFL file (.dfl) was not specified", None))?;
+    if let Some(prompt) = prompt_arg {
+        if cli_params.contains_key("prompt") {
+            return Err(Error::parse(
+                "duplicate parameter 'prompt': use either --prompt or --param prompt=...",
+                None,
+            ));
+        }
+        cli_params.insert("prompt".to_string(), prompt);
+    }
 
-    // The config is executed at startup for any command.
+    if command == "info" {
+        if workspace_arg.is_some()
+            || config_arg.is_some()
+            || adapter_arg.is_some()
+            || pi_command_arg.is_some()
+            || agent_command_arg.is_some()
+            || log_dir_arg.is_some()
+            || !cli_params.is_empty()
+            || dry_run_arg
+        {
+            return Err(Error::parse(
+                "info accepts only a DFL file; run-only options are not allowed",
+                None,
+            ));
+        }
+        let source = fs::read_to_string(&file).map_err(|err| {
+            Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
+        })?;
+        let program = dfl::check_source(&source)?;
+        print_program_info(&file, &program);
+        return Ok(());
+    }
+
+    // The config is executed at startup for check and run.
     let (config, config_logs) = load_startup_config(config_arg.as_deref())?;
     for message in config_logs {
         println!("[dfl] {message}");
@@ -151,20 +203,34 @@ fn run_cli() -> Result<()> {
     let source = fs::read_to_string(&file).map_err(|err| {
         Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
     })?;
-    let program = dfl::check_source(&source)?;
 
     match command {
         "check" => {
-            println!(
-                "{}: agents {}, statements {}",
-                file.display(),
-                program.agents.len(),
-                program.body.len()
-            );
-            println!("OK: {}", file.display());
+            if looks_like_config(&source) {
+                let actions = dfl::config::parse_config(&source).map_err(|mut err| {
+                    err.message = format!("{}: {}", file.display(), err.message);
+                    err
+                })?;
+                dfl::config::evaluate(&actions).map_err(|mut err| {
+                    err.message = format!("{}: {}", file.display(), err.message);
+                    err
+                })?;
+                println!("{}: config forms {}", file.display(), actions.len());
+                println!("OK: {} (config)", file.display());
+            } else {
+                let program = dfl::check_source(&source)?;
+                println!(
+                    "{}: agents {}, statements {}",
+                    file.display(),
+                    program.agents.len(),
+                    program.body.len()
+                );
+                println!("OK: {}", file.display());
+            }
             Ok(())
         }
         "run" => {
+            let program = dfl::check_source(&source)?;
             if !effective_workspace.is_dir() {
                 return Err(Error::runtime(
                     format!(
@@ -190,11 +256,11 @@ fn run_cli() -> Result<()> {
             };
             if effective_dry_run {
                 let mut runner = DryRunRunner::new(pi_tokens);
-                interp::run_program_from_file_with_config(
+                interp::run_program_from_file_with_config_and_params(
                     &program,
                     &effective_workspace,
                     &mut runner,
-                    prompt_arg.as_deref(),
+                    &cli_params,
                     &file,
                     &config_models,
                     &config_agent_vars,
@@ -238,11 +304,11 @@ fn run_cli() -> Result<()> {
                 if let Some(base) = effective_log_base {
                     runner = runner.confine_log_to(base);
                 }
-                interp::run_program_from_file_with_config(
+                interp::run_program_from_file_with_config_and_params(
                     &program,
                     &effective_workspace,
                     &mut runner,
-                    prompt_arg.as_deref(),
+                    &cli_params,
                     &file,
                     &config_models,
                     &config_agent_vars,
@@ -251,6 +317,66 @@ fn run_cli() -> Result<()> {
             }
         }
         _ => unreachable!(),
+    }
+}
+
+fn looks_like_config(source: &str) -> bool {
+    let Ok(forms) = dfl::sexp::parse(source) else {
+        return false;
+    };
+    forms.iter().skip(1).any(|form| match &form.kind {
+        dfl::sexp::SexpKind::List(items) => {
+            items.first().and_then(|item| item.symbol()) == Some("set")
+        }
+        _ => false,
+    })
+}
+
+fn escape_info_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn print_program_info(path: &std::path::Path, program: &Program) {
+    println!("file: {}", path.display());
+    if let Some(name) = &program.name {
+        println!("name: {}", escape_info_value(name));
+    }
+    if let Some(description) = &program.description {
+        println!("description: {}", escape_info_value(description));
+    }
+    if let Some(author) = &program.author {
+        println!("author: {}", escape_info_value(author));
+    }
+    match &program.params {
+        None => println!("params: (not declared)"),
+        Some(params) if params.is_empty() => println!("params: (none)"),
+        Some(params) => {
+            println!("params:");
+            for param in params {
+                let mut line = format!("  {}", escape_info_value(&param.name));
+                match &param.default {
+                    Some(default) => {
+                        line.push_str(&format!("  default=\"{}\"", escape_info_value(default)))
+                    }
+                    None => line.push_str("  required"),
+                }
+                if let Some(description) = &param.description {
+                    line.push_str(&format!("  {}", escape_info_value(description)));
+                }
+                println!("{line}");
+            }
+        }
     }
 }
 
@@ -278,14 +404,17 @@ DFL — Dark Factory Language
 
 Usage:
   dfl check <file.dfl> [--config <path>]
+  dfl info <file.dfl>
   dfl run <file.dfl> [--workspace <dir>] [--prompt <text>]
+                     [--param <name=value>]...
                      [--config <path>] [--adapter pi]
                      [--pi-command <cmd>] [--agent-command <cmd>]
                      [--log-dir <dir>] [--dry-run]
 
 Commands:
-  check  parse and validate a DFL file
-  run    execute a DFL file; --prompt expands {{prompt}} in prompts
+  check  parse and validate a DFL workflow or config file
+  info   print workflow metadata and declared parameters
+  run    execute a DFL file; --prompt and --param expand {{name}} in prompts
   --adapter selects a built-in adapter (pi); --pi-command overrides the pi
   invocation command; --agent-command is the external command fallback.
   Both regular agents and generate use the same selected adapter/command;
@@ -297,9 +426,13 @@ Working directory:
   (dfl 1 :workspace \"sub\") overrides it for the file;
   agent :workspace \"sub\" overrides it for that agent.
 
-Prompt:
-  --prompt <text> sets the external prompt; {{prompt}} in agent :prompt,
-  generate prompt, and run-file prompt is replaced with it.
+Prompt and parameters:
+  --prompt <text> sets the special `prompt` parameter;
+  --param name=value passes a named workflow parameter (repeatable).
+  {{name}} in agent :prompt, generate prompt, and run-file parameter values
+  is replaced with the corresponding parameter; missing parameters are errors.
+  If the file declares (dfl 1 :params (...)), missing required and unknown
+  parameters are errors before the first step, and defaults are applied.
 
 Config:
   --config <path> or $DFL_CONFIG, otherwise

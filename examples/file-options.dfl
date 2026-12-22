@@ -1,4 +1,8 @@
-(dfl 1 :workspace "." :log-dir ".dfl/file-logs")
+(dfl 1
+  :workspace "."
+  :log-dir ".dfl/file-logs"
+  :name "file-options-demo"
+  :description "Показывает файловые :workspace и :log-dir: агент создаёт hello.txt в выбранной директории.")
 
 ;; Файловые опции:
 ;;   :workspace "."             — рабочая директория файла (здесь cwd);
