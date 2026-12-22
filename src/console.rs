@@ -102,7 +102,7 @@ struct Winsize {
 }
 
 #[cfg(unix)]
-fn terminal_width_for_fd(fd: i32) -> Option<usize> {
+fn terminal_size_for_fd(fd: i32) -> Option<(usize, usize)> {
     #[cfg(any(
         target_os = "macos",
         target_os = "freebsd",
@@ -146,24 +146,35 @@ fn terminal_width_for_fd(fd: i32) -> Option<usize> {
         ws_ypixel: 0,
     };
     let result = unsafe { ioctl(fd, TIOCGWINSZ, &mut winsize as *mut Winsize) };
-    if result == 0 && winsize.ws_col > 0 {
-        Some(winsize.ws_col as usize)
+    if result == 0 && winsize.ws_col > 0 && winsize.ws_row > 0 {
+        Some((winsize.ws_row as usize, winsize.ws_col as usize))
     } else {
         None
     }
 }
 
 #[cfg(not(unix))]
-fn terminal_width_for_fd(_fd: i32) -> Option<usize> {
+fn terminal_size_for_fd(_fd: i32) -> Option<(usize, usize)> {
     None
 }
 
 fn terminal_width(fd: i32) -> Option<usize> {
-    terminal_width_for_fd(fd).or_else(|| {
-        env::var("COLUMNS")
+    terminal_size_for_fd(fd)
+        .map(|(_, columns)| columns)
+        .or_else(|| {
+            env::var("COLUMNS")
+                .ok()
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .filter(|width| *width > 0)
+        })
+}
+
+fn terminal_height(fd: i32) -> Option<usize> {
+    terminal_size_for_fd(fd).map(|(rows, _)| rows).or_else(|| {
+        env::var("LINES")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
-            .filter(|width| *width > 0)
+            .filter(|height| *height > 0)
     })
 }
 
@@ -309,13 +320,18 @@ fn truncate_visible(line: &str, width: usize, ellipsis: &str) -> String {
 }
 
 fn fit_output_line(line: &str) -> String {
-    if VERBOSE.load(Ordering::Relaxed) || !stdout_tty() {
+    // Status-area lines are redrawn in place with cursor-up sequences, so they
+    // must never wrap even in verbose mode. Leave one spare column so a
+    // terminal that wraps eagerly at the last column cannot shift the cursor
+    // row counting used by clear_status_area.
+    if !stdout_tty() {
         return line.to_string();
     }
     let Some(width) = terminal_width(1) else {
         return line.to_string();
     };
-    truncate_visible(line, width, ellipsis())
+    let limit = width.saturating_sub(1).max(1);
+    truncate_visible(line, limit, ellipsis())
 }
 
 fn fit_output_lines(text: &str) -> String {
@@ -867,12 +883,24 @@ fn render_spinner_line(state: &StdoutState) -> String {
 }
 
 fn render_status_lines(state: &StdoutState) -> Vec<String> {
-    let mut lines = vec![fit_output_line(&render_spinner_line(state))];
+    let mut live_lines = Vec::new();
     for (_, block) in &state.live_blocks {
         for line in block {
-            lines.push(fit_output_line(line));
+            live_lines.push(fit_output_line(line));
         }
     }
+    if let Some(rows) = terminal_height(1) {
+        let max_rows = rows.saturating_sub(1).max(1);
+        let fixed = 1 + usize::from(!state.footer_hint.is_empty());
+        let available = max_rows.saturating_sub(fixed);
+        if live_lines.len() > available {
+            let keep_from = live_lines.len() - available;
+            live_lines = live_lines.split_off(keep_from);
+        }
+    }
+    let mut lines = Vec::with_capacity(live_lines.len() + 2);
+    lines.push(fit_output_line(&render_spinner_line(state)));
+    lines.extend(live_lines);
     if !state.footer_hint.is_empty() {
         lines.push(fit_output_line(&state.footer_hint));
     }

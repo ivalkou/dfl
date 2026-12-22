@@ -506,15 +506,17 @@ Real runs print:
   followed by the tool input on the next line, indented four spaces and dimmed
   on a terminal. Result preview lines are printed below the input in normal
   (non-dim) color, also indented four spaces, so input and output are
-  color-separated. On an interactive text-mode terminal, the header and input
-  are printed as soon as `tool_execution_start` arrives; `tool_execution_update`
-  partial output is redrawn in place as a transient status block (the last 5
-  lines) below the spinner, and `tool_execution_end` clears that block and
-  prints the final result permanently. In non-TTY text output and JSONL mode
-  the combined call+result is still emitted once on `tool_execution_end`, and
-  update events do not add extra output. Errors use `x` (`✗`) and a red header
-  in one-shot rendering; when the call was already printed live, the error
-  result text is printed in the result block. The input line(s):
+  color-separated. On an interactive text-mode terminal, each running tool is
+  shown as a transient block in the status area (below the spinner) as soon as
+  `tool_execution_start` arrives: its header, input, and the last 5 lines of
+  `tool_execution_update` partial output are redrawn in place on every update
+  (the transient area is capped to the terminal height). On
+  `tool_execution_end` the transient block is removed and the complete final
+  call+result block is printed permanently to the output, so parallel tools
+  keep their headers/input attached to their results. In non-TTY text output
+  and JSONL mode the combined call+result is still emitted once on
+  `tool_execution_end`, and update events do not add extra output. Errors use
+  `x` (`✗`) and a red header. The input line(s):
   - `bash`/`shell`: command lines preserving line breaks (dimmed), following
     the 3+5 preview rule below; a timeout is appended to the last line as
     `(timeout Ns)`; `$` is not used and the tool name stays `bash`.

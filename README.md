@@ -77,8 +77,9 @@ Tool events keep the tool name as-is on the header line, show the input
 (command, `path:range`, diff, write content, or `/pattern/ in path`) on the
 next dimmed line(s), and print the result preview separately below in normal
 color with the first 3 and last 5 lines and an omission marker in the middle.
-On an interactive text terminal the call appears at start and partial tool
-output (`tool_execution_update`) is redrawn in place until the final result;
+On an interactive text terminal each running tool block (call header, input,
+and partial `tool_execution_update` output) is redrawn in place in the status
+area until completion, when the full call+result block is printed permanently;
 piped output and JSONL still emit the tool once at completion.
 `--verbose` expands everything fully, echoes all pi stderr, expands dry-run
 prompt fields, and disables terminal-width line truncation. Agent `final:` responses and the `resume` command hint are never

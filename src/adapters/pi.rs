@@ -579,7 +579,7 @@ struct ToolCallEntry {
     event_detail: Option<String>,
     call: ToolCall,
     live_key: Option<String>,
-    suppress_success_result: bool,
+    live_prefix: Vec<String>,
 }
 
 struct ToolCall {
@@ -734,7 +734,7 @@ impl PiStreamSummary {
                     let call =
                         build_tool_call(tool, args, &self.workspace, &self.run_id, self.verbose);
                     let mut live_key = None;
-                    let mut suppress_success_result = false;
+                    let mut live_prefix = Vec::new();
                     if self.live_output {
                         let rendered = render_tool_call(
                             self.step,
@@ -745,9 +745,10 @@ impl PiStreamSummary {
                             None,
                             self.verbose,
                         );
-                        suppress_success_result = rendered.suppress_success_result;
-                        console::stdout_line(&rendered.text);
-                        live_key = Some(self.live_key(id));
+                        live_prefix = rendered.text.lines().map(str::to_string).collect();
+                        let key = self.live_key(id);
+                        console::set_live_block(&key, live_prefix.clone());
+                        live_key = Some(key);
                     }
                     self.tool_calls.insert(
                         id.to_string(),
@@ -755,7 +756,7 @@ impl PiStreamSummary {
                             event_detail,
                             call,
                             live_key,
-                            suppress_success_result,
+                            live_prefix,
                         },
                     );
                 }
@@ -770,13 +771,16 @@ impl PiStreamSummary {
                             if let Some(key) = entry.live_key.as_deref() {
                                 let text = extract_tool_result_text(partial_result);
                                 let indent = console::line_indent();
-                                let mut lines: Vec<String> = text
+                                let mut output_lines: Vec<String> = text
                                     .lines()
                                     .map(|line| format!("{indent}    {line}"))
                                     .collect();
-                                if lines.len() > TOOL_LIVE_PREVIEW_LINES {
-                                    lines = lines.split_off(lines.len() - TOOL_LIVE_PREVIEW_LINES);
+                                if output_lines.len() > TOOL_LIVE_PREVIEW_LINES {
+                                    output_lines = output_lines
+                                        .split_off(output_lines.len() - TOOL_LIVE_PREVIEW_LINES);
                                 }
+                                let mut lines = entry.live_prefix.clone();
+                                lines.extend(output_lines);
                                 console::set_live_block(key, lines);
                             }
                         }
@@ -808,19 +812,19 @@ impl PiStreamSummary {
                             console::clear_live_block(key);
                         }
                     }
-                    let suppress_result = !is_error
-                        && entry
-                            .as_ref()
-                            .is_some_and(|entry| entry.suppress_success_result);
-                    if !suppress_result {
-                        if let Some(block) = render_tool_result_block(
-                            &console::line_indent(),
-                            &result_text,
-                            self.verbose,
-                        ) {
-                            console::stdout_line(&block);
-                        }
-                    }
+                    let call = entry.as_ref().map(|entry| &entry.call);
+                    let result_details = result.and_then(|result| result.get("details"));
+                    let text = render_tool_event(
+                        self.step,
+                        &self.agent,
+                        call,
+                        tool,
+                        is_error,
+                        &result_text,
+                        result_details,
+                        self.verbose,
+                    );
+                    console::stdout_line(&text);
                 } else {
                     let detail_event = entry
                         .as_ref()
