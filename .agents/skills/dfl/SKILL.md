@@ -35,6 +35,8 @@ itself has no runtime meta-agent or `generate` form.
 4. When relevant, inspect metadata and parameters with `dfl info <file.dfl>`
    and check runtime readiness with `dfl run <file.dfl> --dry-run` in an
    isolated workspace; read `references/authoring.md` for dry-run caveats.
+   For scripts or pipelines, `dfl run <file.dfl> --output jsonl` emits one JSON
+   event per stdout line (see `references/language.md` for the event schema).
 5. Report which files changed and confirm that `dfl check` passed. Static
    check success is not proof of runtime readiness when workflows reference
    configured models, skills, or `run-file` children.

@@ -29,6 +29,15 @@ pub fn stdout_block(block: &str) {
     write_stdout(out.as_bytes());
 }
 
+/// Writes one NDJSON line (the caller provides a serialized single-line JSON
+/// object without a trailing newline) atomically under the stdout lock.
+pub(crate) fn stdout_jsonl(line: &str) {
+    let mut out = String::with_capacity(line.len() + 1);
+    out.push_str(line);
+    out.push('\n');
+    write_stdout(out.as_bytes());
+}
+
 fn write_stdout(bytes: &[u8]) {
     let _guard = lock(&STDOUT_LOCK);
     let stdout = io::stdout();

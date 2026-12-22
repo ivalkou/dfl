@@ -5,6 +5,7 @@ pub mod console;
 pub mod error;
 pub mod interp;
 pub mod parser;
+pub mod report;
 pub mod runner;
 pub mod sexp;
 pub mod validate;

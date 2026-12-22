@@ -4099,3 +4099,1053 @@ fn cli_until_reports_iterations_until_condition() {
         "{stdout}"
     );
 }
+
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq)]
+enum TestJson {
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    Array(Vec<TestJson>),
+    Object(Vec<(String, TestJson)>),
+}
+
+#[cfg(unix)]
+impl TestJson {
+    fn parse(line: &str) -> TestJson {
+        let mut parser = TestJsonParser {
+            bytes: line.as_bytes(),
+            pos: 0,
+        };
+        parser.skip_ws();
+        let value = parser
+            .value()
+            .unwrap_or_else(|err| panic!("invalid JSON line {line:?}: {err}"));
+        parser.skip_ws();
+        assert!(
+            parser.pos == parser.bytes.len(),
+            "trailing data in JSON line: {line:?}"
+        );
+        value
+    }
+
+    fn get(&self, key: &str) -> Option<&TestJson> {
+        match self {
+            TestJson::Object(entries) => entries
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            TestJson::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            TestJson::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            TestJson::Number(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn as_array(&self) -> Option<&[TestJson]> {
+        match self {
+            TestJson::Array(values) => Some(values),
+            _ => None,
+        }
+    }
+
+    fn kind(&self) -> &str {
+        self.get("type")
+            .and_then(TestJson::as_str)
+            .unwrap_or_else(|| panic!("event without string type: {self:?}"))
+    }
+
+    fn str_field(&self, key: &str) -> &str {
+        self.get(key)
+            .and_then(TestJson::as_str)
+            .unwrap_or_else(|| panic!("event '{}' missing string '{key}': {self:?}", self.kind()))
+    }
+
+    fn bool_field(&self, key: &str) -> bool {
+        self.get(key)
+            .and_then(TestJson::as_bool)
+            .unwrap_or_else(|| panic!("event '{}' missing bool '{key}': {self:?}", self.kind()))
+    }
+
+    fn u64_field(&self, key: &str) -> u64 {
+        let value = self
+            .get(key)
+            .and_then(TestJson::as_f64)
+            .unwrap_or_else(|| panic!("event '{}' missing number '{key}': {self:?}", self.kind()));
+        assert!(
+            value >= 0.0 && value.fract() == 0.0,
+            "event '{}' field '{key}' is not a non-negative integer: {value}",
+            self.kind()
+        );
+        value as u64
+    }
+
+    fn f64_field(&self, key: &str) -> f64 {
+        self.get(key)
+            .and_then(TestJson::as_f64)
+            .unwrap_or_else(|| panic!("event '{}' missing number '{key}': {self:?}", self.kind()))
+    }
+
+    fn null_field(&self, key: &str) -> bool {
+        let value = self
+            .get(key)
+            .unwrap_or_else(|| panic!("event '{}' missing field '{key}': {self:?}", self.kind()));
+        matches!(value, TestJson::Null)
+    }
+
+    fn array_field(&self, key: &str) -> &[TestJson] {
+        self.get(key)
+            .and_then(TestJson::as_array)
+            .unwrap_or_else(|| panic!("event '{}' missing array '{key}': {self:?}", self.kind()))
+    }
+
+    fn str_array_field(&self, key: &str) -> Vec<&str> {
+        self.array_field(key)
+            .iter()
+            .map(|item| {
+                item.as_str().unwrap_or_else(|| {
+                    panic!("event '{}' array '{key}' has non-string item", self.kind())
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(unix)]
+struct TestJsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+#[cfg(unix)]
+impl TestJsonParser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn next(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.pos += 1;
+        Some(byte)
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
+        }
+    }
+
+    fn expect(&mut self, byte: u8) -> std::result::Result<(), &'static str> {
+        if self.next() == Some(byte) {
+            Ok(())
+        } else {
+            Err("unexpected byte")
+        }
+    }
+
+    fn value(&mut self) -> std::result::Result<TestJson, &'static str> {
+        self.skip_ws();
+        match self.peek().ok_or("unexpected end of input")? {
+            b'{' => self.object(),
+            b'[' => self.array(),
+            b'"' => self.string().map(TestJson::String),
+            b't' => {
+                self.literal("true")?;
+                Ok(TestJson::Bool(true))
+            }
+            b'f' => {
+                self.literal("false")?;
+                Ok(TestJson::Bool(false))
+            }
+            b'n' => {
+                self.literal("null")?;
+                Ok(TestJson::Null)
+            }
+            b'-' | b'0'..=b'9' => self.number().map(TestJson::Number),
+            _ => Err("unexpected token"),
+        }
+    }
+
+    fn literal(&mut self, text: &str) -> std::result::Result<(), &'static str> {
+        for byte in text.bytes() {
+            self.expect(byte)?;
+        }
+        Ok(())
+    }
+
+    fn number(&mut self) -> std::result::Result<f64, &'static str> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err("leading zero in number");
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err("invalid number"),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            let frac = self.pos;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == frac {
+                return Err("invalid fraction");
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let exp = self.pos;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == exp {
+                return Err("invalid exponent");
+            }
+        }
+        let text =
+            std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "invalid number")?;
+        text.parse::<f64>().map_err(|_| "invalid number")
+    }
+
+    fn object(&mut self) -> std::result::Result<TestJson, &'static str> {
+        self.expect(b'{')?;
+        self.skip_ws();
+        let mut entries = Vec::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(TestJson::Object(entries));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.string()?;
+            self.skip_ws();
+            self.expect(b':')?;
+            let value = self.value()?;
+            entries.push((key, value));
+            self.skip_ws();
+            match self.next().ok_or("unexpected end of object")? {
+                b',' => continue,
+                b'}' => return Ok(TestJson::Object(entries)),
+                _ => return Err("expected ',' or '}'"),
+            }
+        }
+    }
+
+    fn array(&mut self) -> std::result::Result<TestJson, &'static str> {
+        self.expect(b'[')?;
+        self.skip_ws();
+        let mut values = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(TestJson::Array(values));
+        }
+        loop {
+            values.push(self.value()?);
+            self.skip_ws();
+            match self.next().ok_or("unexpected end of array")? {
+                b',' => continue,
+                b']' => return Ok(TestJson::Array(values)),
+                _ => return Err("expected ',' or ']'"),
+            }
+        }
+    }
+
+    fn string(&mut self) -> std::result::Result<String, &'static str> {
+        self.expect(b'"')?;
+        let mut out = String::new();
+        loop {
+            match self.next().ok_or("unterminated string")? {
+                b'"' => return Ok(out),
+                b'\\' => match self.next().ok_or("unterminated escape")? {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{08}'),
+                    b'f' => out.push('\u{0c}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = self.hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            self.expect(b'\\')?;
+                            self.expect(b'u')?;
+                            let low = self.hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("invalid surrogate pair");
+                            }
+                            let combined =
+                                0x10000 + (((code - 0xD800) as u32) << 10) + (low - 0xDC00) as u32;
+                            out.push(char::from_u32(combined).ok_or("invalid codepoint")?);
+                        } else {
+                            out.push(char::from_u32(code as u32).ok_or("invalid codepoint")?);
+                        }
+                    }
+                    _ => return Err("invalid escape"),
+                },
+                byte => {
+                    if byte < 0x20 {
+                        return Err("literal control character in string");
+                    }
+                    let start = self.pos - 1;
+                    let rest =
+                        std::str::from_utf8(&self.bytes[start..]).map_err(|_| "invalid utf8")?;
+                    let ch = rest.chars().next().ok_or("invalid utf8")?;
+                    out.push(ch);
+                    self.pos = start + ch.len_utf8();
+                }
+            }
+        }
+    }
+
+    fn hex4(&mut self) -> std::result::Result<u16, &'static str> {
+        let mut value = 0u16;
+        for _ in 0..4 {
+            let byte = self.next().ok_or("unterminated unicode escape")?;
+            let digit = match byte {
+                b'0'..=b'9' => (byte - b'0') as u16,
+                b'a'..=b'f' => (byte - b'a' + 10) as u16,
+                b'A'..=b'F' => (byte - b'A' + 10) as u16,
+                _ => return Err("invalid hex digit"),
+            };
+            value = (value << 4) | digit;
+        }
+        Ok(value)
+    }
+}
+
+#[cfg(unix)]
+fn parse_jsonl_stdout(stdout: &str) -> Vec<TestJson> {
+    let mut events = Vec::new();
+    for line in stdout.lines() {
+        assert!(!line.is_empty(), "blank line in JSONL stdout: {stdout:?}");
+        let value = TestJson::parse(line);
+        assert!(
+            matches!(value, TestJson::Object(_)),
+            "JSONL line is not an object: {line:?}"
+        );
+        events.push(value);
+    }
+    events
+}
+
+#[cfg(unix)]
+fn event_types(events: &[TestJson]) -> Vec<&str> {
+    events.iter().map(TestJson::kind).collect()
+}
+
+#[cfg(unix)]
+fn events_of<'a>(events: &'a [TestJson], kind: &str) -> Vec<&'a TestJson> {
+    events.iter().filter(|event| event.kind() == kind).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_output_rejects_invalid_and_non_run_usage() {
+    let temp = TempDir::new("output-cli-errors");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+
+    let missing = cli_run(&program, &temp.path, None, &config)
+        .arg("--output")
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stdout).is_empty());
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        stderr.contains("flag --output requires a value"),
+        "{stderr}"
+    );
+
+    let bogus = cli_run(&program, &temp.path, None, &config)
+        .arg("--output")
+        .arg("bogus")
+        .output()
+        .unwrap();
+    assert!(!bogus.status.success());
+    assert!(String::from_utf8_lossy(&bogus.stdout).is_empty());
+    let stderr = String::from_utf8_lossy(&bogus.stderr);
+    assert!(stderr.contains("unknown output format 'bogus'"), "{stderr}");
+    assert!(stderr.contains("text, jsonl"), "{stderr}");
+
+    for command in ["check", "info"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+            .arg(command)
+            .arg(&program)
+            .arg("--output")
+            .arg("jsonl")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{command}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("--output is only supported by the run command")
+                && stderr.contains(command),
+            "{command} stderr: {stderr}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_output_jsonl_reports_successful_pi_run() {
+    let temp = TempDir::new("jsonl-pi-success");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n",
+    )
+    .unwrap();
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"tool_execution_end","toolName":"read","isError":false}'
+printf '%s\n' '{"type":"turn_end","message":{"role":"assistant","usage":{"input":1000,"output":200,"cacheRead":300,"cacheWrite":0,"totalTokens":1500,"cost":{"total":0.0123}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#;
+    write_executable(&stub, script);
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("[dfl]"), "{stdout}");
+    assert!(!stdout.contains("[pi]"), "{stdout}");
+    let events = parse_jsonl_stdout(&stdout);
+    assert_eq!(
+        event_types(&events),
+        vec![
+            "run_start",
+            "step_start",
+            "tool",
+            "agent_final",
+            "trace",
+            "step_end",
+            "stats",
+            "done"
+        ],
+        "stdout: {stdout}"
+    );
+    let run_id = events[0].str_field("run_id");
+    assert!(!run_id.is_empty());
+    for event in &events {
+        assert_eq!(event.str_field("run_id"), run_id, "event: {event:?}");
+    }
+    let workspace = fs::canonicalize(&temp.path).unwrap().display().to_string();
+    let run_start = &events[0];
+    assert!(run_start
+        .str_field("logs")
+        .contains(&logs.display().to_string()));
+    assert!(run_start.str_field("artifacts").ends_with("artifacts"));
+    assert_eq!(run_start.str_field("workspace"), workspace);
+
+    let step_start = &events[1];
+    assert_eq!(step_start.u64_field("step"), 1);
+    assert_eq!(step_start.str_field("agent"), "worker");
+    assert_eq!(step_start.str_field("workspace"), workspace);
+    assert!(step_start.null_field("model"));
+    assert!(step_start.null_field("thinking"));
+
+    let tool = &events[2];
+    assert_eq!(tool.u64_field("step"), 1);
+    assert_eq!(tool.str_field("agent"), "worker");
+    assert_eq!(tool.str_field("tool"), "read");
+    assert!(tool.bool_field("ok"));
+
+    let final_event = &events[3];
+    assert_eq!(final_event.u64_field("step"), 1);
+    assert_eq!(final_event.str_field("agent"), "worker");
+    assert_eq!(final_event.str_field("text"), "done");
+
+    let trace = &events[4];
+    assert_eq!(trace.u64_field("step"), 1);
+    assert_eq!(trace.str_field("agent"), "worker");
+    assert!(trace.str_field("step_log").ends_with("001-agent.jsonl"));
+
+    let step_end = &events[5];
+    assert_eq!(step_end.u64_field("step"), 1);
+    assert_eq!(step_end.str_field("agent"), "worker");
+    assert!(step_end.bool_field("ok"));
+    assert!(step_end.u64_field("duration_ms") < u64::MAX);
+    assert!(step_end.null_field("error"));
+
+    let stats = &events[6];
+    assert_eq!(stats.u64_field("tools"), 1);
+    assert_eq!(stats.u64_field("tool_errors"), 0);
+    assert_eq!(stats.u64_field("turns"), 1);
+    assert_eq!(stats.u64_field("input_tokens"), 1000);
+    assert_eq!(stats.u64_field("output_tokens"), 200);
+    assert_eq!(stats.u64_field("cache_read_tokens"), 300);
+    assert_eq!(stats.u64_field("total_tokens"), 1500);
+    assert!(stats.bool_field("cost_reported"));
+    assert!((stats.f64_field("cost") - 0.0123).abs() < 1e-9);
+
+    let done = &events[7];
+    assert_eq!(done.str_field("status"), "ok");
+    assert_eq!(done.u64_field("steps"), 1);
+    assert_eq!(done.u64_field("ok"), 1);
+    assert_eq!(done.u64_field("failed"), 0);
+    assert!(done.u64_field("duration_ms") < u64::MAX);
+    assert!(done.str_field("logs").contains(&logs.display().to_string()));
+    assert!(done.str_field("artifacts").ends_with("artifacts"));
+    assert!(done.null_field("error"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_output_jsonl_escapes_agent_text() {
+    let temp = TempDir::new("jsonl-pi-escape");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"quote:\" slash:\\ newline:\n tab:\t ctrl:\u0001 unicode:привет"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#;
+    write_executable(&stub, script);
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let events = parse_jsonl_stdout(&stdout);
+    assert_eq!(events.len(), stdout.lines().count());
+    let finals = events_of(&events, "agent_final");
+    assert_eq!(finals.len(), 1, "stdout: {stdout}");
+    let expected = "quote:\" slash:\\ newline:\n tab:\t ctrl:\u{0001} unicode:привет";
+    assert_eq!(finals[0].str_field("text"), expected);
+    assert!(stdout.contains("\\n"), "{stdout}");
+    assert!(stdout.contains("\\u0001"), "{stdout}");
+    assert_eq!(events.last().unwrap().kind(), "done");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_output_jsonl_reports_step_failure_and_early_errors() {
+    let temp = TempDir::new("jsonl-failure");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg("exit 3")
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let events = parse_jsonl_stdout(&stdout);
+    assert_eq!(
+        event_types(&events),
+        vec!["run_start", "step_start", "step_end", "done"],
+        "stdout: {stdout}"
+    );
+    let step_end = events_of(&events, "step_end")[0];
+    assert!(!step_end.bool_field("ok"));
+    assert_eq!(step_end.u64_field("step"), 1);
+    assert_eq!(step_end.str_field("agent"), "a");
+    assert!(step_end.str_field("error").contains("exited with an error"));
+    let done = events.last().unwrap();
+    assert_eq!(done.kind(), "done");
+    assert_eq!(done.str_field("status"), "failed");
+    assert!(done.str_field("error").contains("exited with an error"));
+    assert_eq!(done.u64_field("steps"), 1);
+    assert_eq!(done.u64_field("ok"), 0);
+    assert_eq!(done.u64_field("failed"), 1);
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("error:"))
+            .count(),
+        1,
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("exited with an error"), "{stderr}");
+
+    let missing_param = temp.path.join("param.dfl");
+    fs::write(
+        &missing_param,
+        "(dfl 1 :params ((need)))\n(agent a :prompt \"{{need}}\")\n(run a)\n",
+    )
+    .unwrap();
+    let output = cli_run(
+        &missing_param,
+        &temp.path,
+        Some(&temp.path.join("logs2")),
+        &config,
+    )
+    .arg("--agent-command")
+    .arg(":")
+    .arg("--output")
+    .arg("jsonl")
+    .output()
+    .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("missing required workflow parameter"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_output_jsonl_redirects_external_agent_stdout() {
+    let temp = TempDir::new("jsonl-external-stdout");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let command = "printf agent-out; printf agent-err >&2";
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg(command)
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let events = parse_jsonl_stdout(&stdout);
+    assert_eq!(
+        event_types(&events),
+        vec!["run_start", "step_start", "step_end", "done"]
+    );
+    assert!(!stdout.contains("agent-out"), "{stdout}");
+    assert!(stderr.contains("agent-out"), "{stderr}");
+    assert!(stderr.contains("agent-err"), "{stderr}");
+
+    let text_output = cli_run(
+        &program,
+        &temp.path,
+        Some(&temp.path.join("text-logs")),
+        &config,
+    )
+    .arg("--agent-command")
+    .arg(command)
+    .arg("--output")
+    .arg("text")
+    .output()
+    .unwrap();
+    assert!(text_output.status.success());
+    let stdout = String::from_utf8_lossy(&text_output.stdout);
+    assert!(stdout.contains("agent-out"), "{stdout}");
+    assert!(stdout.contains("[dfl] run_id="), "{stdout}");
+    assert!(!stdout.contains("\"type\":\"run_start\""), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_output_jsonl_reports_log_until_and_run_file_events() {
+    let temp = TempDir::new("jsonl-run-file");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+            (dfl 1)
+            (agent a :prompt "x")
+            (run a)
+            (log "tick")
+            (log "tick")
+            (until (exists? "never") :max 2 :on-limit (log "limit") (log "loop"))
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("mid.dfl"),
+        "(dfl 1)\n(run-file \"child.dfl\")\n",
+    )
+    .unwrap();
+    let parent = temp.path.join("parent.dfl");
+    fs::write(&parent, "(dfl 1)\n(run-file \"mid.dfl\")\n").unwrap();
+    let logs = temp.path.join("logs");
+    let output = cli_run(&parent, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg(":")
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let events = parse_jsonl_stdout(&stdout);
+    assert_eq!(events_of(&events, "run_start").len(), 1);
+    let done = events.last().unwrap();
+    assert_eq!(done.kind(), "done");
+    assert_eq!(done.str_field("status"), "ok");
+    assert_eq!(done.u64_field("steps"), 1);
+    assert_eq!(events_of(&events, "done").len(), 1);
+    let run_id = events[0].str_field("run_id");
+    for event in &events {
+        assert_eq!(event.str_field("run_id"), run_id, "event: {event:?}");
+    }
+    let run_files = events_of(&events, "run_file");
+    assert_eq!(run_files.len(), 2, "stdout: {stdout}");
+    assert_eq!(run_files[0].str_field("target"), "mid.dfl");
+    assert_eq!(run_files[0].u64_field("depth"), 1);
+    assert_eq!(run_files[1].str_field("target"), "child.dfl");
+    assert_eq!(run_files[1].u64_field("depth"), 2);
+    let untils = events_of(&events, "until");
+    assert_eq!(untils.len(), 2);
+    assert_eq!(untils[0].u64_field("iteration"), 1);
+    assert_eq!(untils[0].u64_field("max"), 2);
+    assert_eq!(untils[1].u64_field("iteration"), 2);
+    assert_eq!(untils[1].u64_field("max"), 2);
+    let logs_events = events_of(&events, "log");
+    let messages: Vec<&str> = logs_events
+        .iter()
+        .map(|event| event.str_field("message"))
+        .collect();
+    assert_eq!(messages.iter().filter(|msg| **msg == "tick").count(), 2);
+    assert_eq!(messages.iter().filter(|msg| **msg == "loop").count(), 2);
+    assert_eq!(messages.iter().filter(|msg| **msg == "limit").count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_output_jsonl_parallel_events_are_valid() {
+    let temp = TempDir::new("jsonl-parallel");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+            (dfl 1)
+            (agent a :prompt "x")
+            (agent b :prompt "y")
+            (parallel (run a) (run b))
+        "#,
+    )
+    .unwrap();
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg("sleep 0.03")
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let events = parse_jsonl_stdout(&stdout);
+    let starts = events_of(&events, "step_start");
+    let ends = events_of(&events, "step_end");
+    assert_eq!(starts.len(), 2, "stdout: {stdout}");
+    assert_eq!(ends.len(), 2, "stdout: {stdout}");
+    let mut pairs: Vec<(u64, String)> = starts
+        .iter()
+        .map(|event| {
+            (
+                event.u64_field("step"),
+                event.str_field("agent").to_string(),
+            )
+        })
+        .collect();
+    pairs.sort();
+    let mut steps: Vec<u64> = pairs.iter().map(|(step, _)| *step).collect();
+    let mut agents: Vec<&str> = pairs.iter().map(|(_, agent)| agent.as_str()).collect();
+    steps.sort();
+    agents.sort();
+    assert_eq!(steps, vec![1, 2]);
+    assert_eq!(agents, vec!["a", "b"]);
+    for (step, agent) in &pairs {
+        let end = ends
+            .iter()
+            .find(|event| event.u64_field("step") == *step && event.str_field("agent") == agent)
+            .unwrap_or_else(|| panic!("missing step_end for {step} {agent}: {stdout}"));
+        assert!(end.bool_field("ok"));
+    }
+    let done = events.last().unwrap();
+    assert_eq!(done.kind(), "done");
+    assert_eq!(done.str_field("status"), "ok");
+    assert_eq!(done.u64_field("steps"), 2);
+    assert_eq!(done.u64_field("ok"), 2);
+    assert_eq!(done.u64_field("failed"), 0);
+    let run_id = events[0].str_field("run_id");
+    for event in &events {
+        assert_eq!(event.str_field("run_id"), run_id, "event: {event:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_output_jsonl_dry_run_emits_structured_events() {
+    let temp = TempDir::new("jsonl-dry-run");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::write(temp.path.join("in.md"), "input\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+            (dfl 1)
+            (agent minimal
+              :prompt "line one
+line two")
+            (agent full
+              :prompt "full prompt
+second line"
+              :system-prompt "sys prompt"
+              :instructions "inst"
+              :reads ("in.md")
+              :writes ("out.md")
+              :tools ()
+              :exclude-tools ("bash")
+              :mcp ()
+              :skills ()
+              :pi-flags ("--offline"))
+            (run minimal)
+            (log "dry log")
+            (run full)
+        "#,
+    )
+    .unwrap();
+    let output = cli_run(&program, &temp.path, None, &config)
+        .arg("--dry-run")
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("[dry-run]"), "{stdout}");
+    assert!(!stdout.contains("[dfl]"), "{stdout}");
+    let events = parse_jsonl_stdout(&stdout);
+    assert_eq!(
+        event_types(&events),
+        vec!["dry_run", "log", "dry_run"],
+        "stdout: {stdout}"
+    );
+    for kind in ["run_start", "step_start", "step_end", "stats", "done"] {
+        assert!(events_of(&events, kind).is_empty(), "unexpected {kind}");
+    }
+    let workspace = fs::canonicalize(&temp.path).unwrap().display().to_string();
+    let minimal = &events[0];
+    assert_eq!(minimal.u64_field("step"), 1);
+    assert_eq!(minimal.str_field("agent"), "minimal");
+    assert_eq!(minimal.str_field("workspace"), workspace);
+    let argv = minimal.str_array_field("argv");
+    assert_eq!(argv.first().copied(), Some("pi"));
+    assert!(argv.contains(&"--mode"));
+    assert!(argv.contains(&"--no-session"));
+    assert!(minimal.str_array_field("reads").is_empty());
+    assert!(minimal.str_array_field("writes").is_empty());
+    assert!(minimal.null_field("system_prompt"));
+    assert!(minimal.null_field("instructions"));
+    assert!(minimal.null_field("model"));
+    assert!(minimal.null_field("thinking"));
+    assert!(minimal.null_field("tools"));
+    assert!(minimal.str_array_field("exclude_tools").is_empty());
+    assert!(minimal.null_field("mcp"));
+    assert!(minimal.null_field("skills"));
+    assert!(minimal.str_array_field("pi_flags").is_empty());
+    assert_eq!(minimal.str_field("prompt"), "line one\nline two");
+
+    let log_event = &events[1];
+    assert_eq!(log_event.str_field("message"), "dry log");
+    assert!(!log_event.str_field("run_id").is_empty());
+
+    let full = &events[2];
+    assert_eq!(full.u64_field("step"), 2);
+    assert_eq!(full.str_field("agent"), "full");
+    let argv = full.str_array_field("argv");
+    assert!(argv.contains(&"--offline"), "argv: {argv:?}");
+    assert_eq!(full.str_array_field("reads"), vec!["in.md"]);
+    assert_eq!(full.str_array_field("writes"), vec!["out.md"]);
+    assert_eq!(full.str_field("system_prompt"), "sys prompt");
+    assert_eq!(full.str_field("instructions"), "inst");
+    assert!(full.null_field("model"));
+    assert!(full.null_field("thinking"));
+    assert!(full.str_array_field("tools").is_empty());
+    assert_eq!(full.str_array_field("exclude_tools"), vec!["bash"]);
+    assert!(full.str_array_field("mcp").is_empty());
+    assert!(full.str_array_field("skills").is_empty());
+    assert_eq!(full.str_array_field("pi_flags"), vec!["--offline"]);
+    assert_eq!(full.str_field("prompt"), "full prompt\nsecond line");
+
+    let text_default = cli_run(&program, &temp.path, None, &config)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    let text_explicit = cli_run(&program, &temp.path, None, &config)
+        .arg("--dry-run")
+        .arg("--output")
+        .arg("text")
+        .output()
+        .unwrap();
+    assert!(text_default.status.success());
+    assert!(text_explicit.status.success());
+    assert_eq!(text_default.stdout, text_explicit.stdout);
+    let text = String::from_utf8_lossy(&text_default.stdout);
+    assert!(text.contains("[dry-run] agent=minimal "), "{text}");
+    assert!(text.contains("[dfl] dry log"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_output_jsonl_streams_events_before_completion() {
+    let temp = TempDir::new("jsonl-stream");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let session = r#"{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}"#;
+    let tool = r#"{"type":"tool_execution_end","toolName":"read","isError":false}"#;
+    let message = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#;
+    let settled = r#"{"type":"agent_settled","aborted":false}"#;
+    let release = temp.path.join("release");
+    let stub = temp.path.join("fake-pi");
+    let script = format!(
+        "#!/bin/sh\n\
+         printf '%s\\n' '{session}'\n\
+         printf '%s\\n' '{tool}'\n\
+         while [ ! -f '{release}' ]; do sleep 0.05; done\n\
+         printf '%s\\n' '{message}'\n\
+         printf '%s\\n' '{settled}'\n",
+        release = release.display()
+    );
+    write_executable(&stub, &script);
+    let logs = temp.path.join("logs");
+    let mut child = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .arg("--output")
+        .arg("jsonl")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines() {
+            let line = line.unwrap();
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut lines = Vec::new();
+    let mut saw_tool_before_exit = false;
+    loop {
+        match receiver.recv_timeout(Duration::from_secs(5)) {
+            Ok(line) => {
+                let event = TestJson::parse(&line);
+                if event.kind() == "tool" && event.str_field("tool") == "read" {
+                    assert!(
+                        child.try_wait().unwrap().is_none(),
+                        "JSONL tool event appeared only after pi exited"
+                    );
+                    fs::write(&release, "go").unwrap();
+                    saw_tool_before_exit = true;
+                }
+                lines.push(line);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for dfl output"),
+        }
+    }
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(saw_tool_before_exit);
+    let combined = lines.join("\n");
+    let events = parse_jsonl_stdout(&combined);
+    assert_eq!(events_of(&events, "tool").len(), 1);
+    assert_eq!(events_of(&events, "tool")[0].str_field("agent"), "a");
+    assert_eq!(events.last().unwrap().kind(), "done");
+    assert_eq!(events.last().unwrap().str_field("status"), "ok");
+}

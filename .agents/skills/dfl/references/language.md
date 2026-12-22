@@ -211,12 +211,14 @@ model-ref   = symbol | string | "(" (symbol | string) string ")" ;
   `[dfl] run-file target=... depth=...`, а по завершении (включая ошибку)
   итог `[dfl] done ok|failed run_id=... steps=... ok=... failed=... duration=... logs=... artifacts=...`
   и для адаптера `pi` строка `[dfl] stats: tools=... errors=... turns=... tokens=... (in ..., out ..., cache ...) cost=...`
-  (статистика собирается из JSONL-потока `pi`; для внешнего адаптера не печатается).
-  Консольный вывод предназначен для человека и не является стабильным
-  машинным протоколом; подробности остаются в файлах логов, формат
-  `run.jsonl` и `NNN-agent.jsonl` не меняется. Внешний `:agent-command`
-  сохраняет наследованные stdout/stderr, а DFL добавляет только обрамление
-  шага.
+  (статистика собирается из JSONL-потока `pi`; для внешнего адаптера не
+  печатается). По умолчанию (и с `--output text`) это человекочитаемый
+  вывод; для интеграции с внешними инструментами `dfl run` поддерживает
+  `--output jsonl` (см. «Машинно-читаемый вывод»). Формат `run.jsonl` и
+  `NNN-agent.jsonl` при этом не меняется. В текстовом режиме внешний
+  `:agent-command` сохраняет наследованные stdout/stderr, а DFL добавляет
+  только обрамление шага; в режиме `jsonl` stdout внешнего агента
+  перенаправляется в stderr, чтобы не загрязнять NDJSON-поток.
 - Финальные результаты, которые нужны после завершения, записывайте в
   обычные пути workspace, а не только в artifacts.
 - `--dry-run` не создаёт и не проверяет `:writes`, не пишет логи, но всё
@@ -227,6 +229,62 @@ model-ref   = symbol | string | "(" (symbol | string) string ")" ;
   эффективную команду/флаги и печатает эффективный argv каждого шага (тексты
   `--system-prompt`/`--append-system-prompt` и промпт сокращаются); первая
   строка блока шага содержит его номер (`step=N`).
+
+### Машинно-читаемый вывод
+
+`dfl run <file.dfl> --output <text|jsonl>` выбирает формат stdout; это
+CLI-флаг только команды `run` (для `check` и `info` он отклоняется, в
+`init.dfl` и переменных окружения его нет). `text` — значение по умолчанию,
+прежний человекочитаемый вывод. `jsonl` — поток NDJSON: ровно один
+JSON-объект на строку в stdout, UTF-8, `\n` после каждого объекта и flush
+после каждой строки. В stdout нет префиксов `[dfl]`/`[pi]`/`[dry-run]` и
+произвольного вывода агентов; диагностика и ошибки остаются в stderr, коды
+выхода — `0` (успех) и `1` (ошибка). Файл результата создаётся
+shell-редирекцией (`> events.jsonl`); путь `--output` не принимает.
+
+Общие правила событий: обязательное строковое поле `type`; длительности —
+`duration_ms` в миллисекундах; счётчики, токены и `cost` — сырые числа (не
+человекочитаемые `1.5k`/`$...`); отсутствующие `model`, `thinking`, `cost`,
+`error` — `null`; многострочные строки экранируются внутри JSON-строки.
+Поле версии схемы пока не добавляется.
+
+| `type` | Поля |
+| --- | --- |
+| `run_start` | `run_id`, `logs`, `artifacts`, `workspace` |
+| `step_start` | `run_id`, `step`, `agent`, `workspace`, `model`, `thinking` |
+| `tool` | `run_id`, `step`, `agent`, `tool`, `ok` |
+| `agent_final` | `run_id`, `step`, `agent`, `text` (при непустом финальном тексте) |
+| `trace` | `run_id`, `step`, `agent`, `step_log` |
+| `step_end` | `run_id`, `step`, `agent`, `ok`, `duration_ms`, `error` |
+| `log` | `run_id`, `message` |
+| `until` | `run_id`, `iteration`, `max` |
+| `run_file` | `run_id`, `target`, `depth` |
+| `stats` | `run_id`, `tools`, `tool_errors`, `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `cost`, `cost_reported` |
+| `done` | `run_id`, `status` (`ok`/`failed`), `steps`, `ok`, `failed`, `duration_ms`, `logs`, `artifacts`, `error` |
+
+- `run_start` — первое событие реального запуска, `done` — последнее,
+  включая ошибку шага (`step_end.ok=false`, `done.status="failed"`,
+  ненулевой код выхода и `error: ...` в stderr). `stats` печатается перед
+  `done` и только если были pi-шаги; в текстовом режиме порядок прежний
+  (`done`, затем `stats:`). `cost` — число, если провайдер сообщил стоимость,
+  иначе `null`.
+- Ошибки CLI/конфига/чтения/парсинга/валидации/параметров до `start_run()`
+  дают пустой stdout, `error: ...` в stderr и код 1; отдельного события
+  `error` нет.
+- `--dry-run --output jsonl` печатает по одному событию `dry_run` на агента
+  (`step`, `agent`, `workspace`, `argv`, `reads`, `writes`,
+  `system_prompt`, `instructions`, `model`, `thinking`, `tools`,
+  `exclude_tools`, `mcp`, `skills`, `pi_flags`, `prompt`) и события
+  `log`/`until`/`run_file`, если соответствующие формы исполняются;
+  `run_start`, `step_start`, `step_end`, `stats`, `done` не печатаются, конец
+  потока определяется по EOF и коду выхода. `argv` — `null` для внешней
+  команды. Для опциональных списков `null` означает «опция не задана», `[]`
+  — «задан пустой список»; строки и массивы передаются полностью, не только
+  первой строкой.
+- В `parallel` порядок событий из разных веток не гарантируется;
+  корреляция — по `run_id`, `step`, `agent`; атомарна каждая строка целиком.
+- Формат файлов `run.jsonl` и `NNN-agent.jsonl` не меняется и не зависит от
+  `--output`; флаг управляет только stdout.
 
 ### Внешний промпт, параметры и шаблоны
 

@@ -12,6 +12,7 @@ use crate::ast::AgentSpec;
 use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::RunDirs;
+use crate::report::{self, json_string, OutputFormat};
 
 #[derive(Clone)]
 pub struct PiAdapter {
@@ -48,6 +49,8 @@ impl PiAdapter {
         envs: &[(String, String)],
         step_log: &Path,
         stderr_log: &Path,
+        run_id: &str,
+        output_format: OutputFormat,
         stats: &mut PiStats,
     ) -> Result<()> {
         let mut args = agent_flags(&self.tokens, agent)?;
@@ -62,6 +65,8 @@ impl PiAdapter {
             step_log,
             stderr_log,
             &format!("agent '{}'", agent.name),
+            run_id,
+            output_format,
             stats,
         )
     }
@@ -77,6 +82,8 @@ impl PiAdapter {
         step_log: &Path,
         stderr_log: &Path,
         what: &str,
+        run_id: &str,
+        output_format: OutputFormat,
         stats: &mut PiStats,
     ) -> Result<()> {
         let open = |path: &Path| {
@@ -119,7 +126,7 @@ impl PiAdapter {
                 ));
             }
         };
-        let mut summary = PiStreamSummary::new(step, agent_name);
+        let mut summary = PiStreamSummary::new(step, agent_name, run_id, output_format);
         let mut first_error: Option<String> = None;
         let mut total_bytes = 0usize;
         let mut ended_with_lf = false;
@@ -533,6 +540,8 @@ impl PiStats {
 struct PiStreamSummary {
     step: usize,
     agent: String,
+    run_id: String,
+    output_format: OutputFormat,
     line_number: usize,
     saw_event: bool,
     saw_terminal: bool,
@@ -541,10 +550,12 @@ struct PiStreamSummary {
 }
 
 impl PiStreamSummary {
-    fn new(step: usize, agent: &str) -> Self {
+    fn new(step: usize, agent: &str, run_id: &str, output_format: OutputFormat) -> Self {
         Self {
             step,
             agent: agent.to_string(),
+            run_id: run_id.to_string(),
+            output_format,
             line_number: 0,
             saw_event: false,
             saw_terminal: false,
@@ -604,13 +615,23 @@ impl PiStreamSummary {
                 if is_error {
                     self.stats.tool_errors += 1;
                 }
-                console::stdout_line(&format!(
+                let text = format!(
                     "[pi] tool {} {} step={} agent={}",
                     tool,
                     if is_error { "error" } else { "ok" },
                     self.step,
                     self.agent
-                ));
+                );
+                report::emit_line(self.output_format, &text, || {
+                    format!(
+                        "{{\"type\":\"tool\",\"run_id\":{},\"step\":{},\"agent\":{},\"tool\":{},\"ok\":{}}}",
+                        json_string(&self.run_id),
+                        self.step,
+                        json_string(&self.agent),
+                        json_string(tool),
+                        !is_error,
+                    )
+                });
             }
             "turn_end" => {
                 self.stats.turns += 1;
@@ -672,14 +693,31 @@ impl PiStreamSummary {
                 "[pi] step {} agent={} final:\n{}",
                 self.step, self.agent, self.last_text
             );
-            console::stdout_block(&block);
+            report::emit_block(self.output_format, &block, || {
+                format!(
+                    "{{\"type\":\"agent_final\",\"run_id\":{},\"step\":{},\"agent\":{},\"text\":{}}}",
+                    json_string(&self.run_id),
+                    self.step,
+                    json_string(&self.agent),
+                    json_string(&self.last_text),
+                )
+            });
         }
-        console::stdout_line(&format!(
+        let trace_text = format!(
             "[pi] trace: {} step={} agent={}",
             step_log.display(),
             self.step,
             self.agent
-        ));
+        );
+        report::emit_line(self.output_format, &trace_text, || {
+            format!(
+                "{{\"type\":\"trace\",\"run_id\":{},\"step\":{},\"agent\":{},\"step_log\":{}}}",
+                json_string(&self.run_id),
+                self.step,
+                json_string(&self.agent),
+                json_string(&step_log.display().to_string()),
+            )
+        });
         if let Ok(stderr) = fs::read_to_string(stderr_log) {
             let lines: Vec<&str> = stderr.lines().collect();
             let start = lines.len().saturating_sub(5);
@@ -992,7 +1030,7 @@ mod tests {
     #[test]
     fn stream_summary_validates_records_and_tracks_last_text() {
         let session = r#"{"type":"session","version":3}"#;
-        let mut summary = PiStreamSummary::new(1, "worker");
+        let mut summary = PiStreamSummary::new(1, "worker", "run-1", OutputFormat::Text);
         summary.feed_line(session).unwrap();
         assert!(summary
             .feed_line("[]")
@@ -1000,7 +1038,7 @@ mod tests {
             .contains("must be an object"));
         assert!(summary.feed_line(r#"{"type":"session"}"#).is_ok());
 
-        let mut summary = PiStreamSummary::new(1, "worker");
+        let mut summary = PiStreamSummary::new(1, "worker", "run-1", OutputFormat::Text);
         summary.feed_line(session).unwrap();
         summary
             .feed_line(r#"{"type":"tool_execution_end","toolName":"read","isError":true}"#)

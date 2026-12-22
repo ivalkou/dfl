@@ -8,6 +8,7 @@ use dfl::ast::Program;
 use dfl::config::{self, Config};
 use dfl::error::{Error, Result};
 use dfl::interp;
+use dfl::report::OutputFormat;
 use dfl::runner::{DryRunRunner, SubprocessRunner};
 
 fn main() {
@@ -42,6 +43,8 @@ fn run_cli() -> Result<()> {
     let mut prompt_arg: Option<String> = None;
     let mut cli_params: BTreeMap<String, String> = BTreeMap::new();
     let mut dry_run_arg = false;
+    let mut output_arg = OutputFormat::Text;
+    let mut output_flag = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -92,6 +95,11 @@ fn run_cli() -> Result<()> {
                 cli_params.insert(key.to_string(), value.to_string());
             }
             "--dry-run" => dry_run_arg = true,
+            "--output" => {
+                i += 1;
+                output_arg = OutputFormat::parse(&take_arg(&args, i, "--output")?)?;
+                output_flag = true;
+            }
             "-h" | "--help" => {
                 print_usage();
                 return Ok(());
@@ -118,6 +126,13 @@ fn run_cli() -> Result<()> {
             ));
         }
         cli_params.insert("prompt".to_string(), prompt);
+    }
+
+    if command != "run" && output_flag {
+        return Err(Error::parse(
+            format!("--output is only supported by the run command, not '{command}'"),
+            None,
+        ));
     }
 
     if command == "info" {
@@ -250,7 +265,7 @@ fn run_cli() -> Result<()> {
                 None
             };
             if dry_run_arg {
-                let mut runner = DryRunRunner::new(pi_tokens);
+                let mut runner = DryRunRunner::new(pi_tokens).with_output_format(output_arg);
                 interp::run_program_from_file_with_config_and_params(
                     &program,
                     &effective_workspace,
@@ -295,6 +310,7 @@ fn run_cli() -> Result<()> {
                 } else {
                     SubprocessRunner::new(effective_agent_command, effective_log_dir)
                 };
+                runner = runner.with_output_format(output_arg);
                 if let Some(base) = effective_log_base {
                     runner = runner.confine_log_to(base);
                 }
@@ -402,7 +418,7 @@ Usage:
                      [--param <name=value>]...
                      [--config <path>] [--adapter pi]
                      [--pi-command <cmd>] [--agent-command <cmd>]
-                     [--log-dir <dir>] [--dry-run]
+                     [--log-dir <dir>] [--dry-run] [--output <text|jsonl>]
 
 Commands:
   check  parse and validate a DFL workflow or config file
@@ -411,6 +427,10 @@ Commands:
   --adapter selects a built-in adapter (pi, the default); --pi-command
   overrides the pi invocation command; --agent-command is the external
   command used when no adapter is selected explicitly.
+  --output selects the stdout format for run: text (default, human-readable)
+  or jsonl (one JSON event object per line, flushed immediately). Diagnostics
+  and errors always go to stderr; exit codes remain 0 (ok) or 1 (error).
+  --output is not accepted by check or info.
 
 Working directory:
   defaults to the cwd where dfl was launched;

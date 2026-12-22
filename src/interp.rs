@@ -12,15 +12,17 @@ use crate::ast::{
     is_valid_param_name, parse_template, AgentPath, AgentSpec, AgentVars, Expr, ExprKind,
     ModelProfiles, Params, Program, Stmt, StmtKind, TemplatePart,
 };
-use crate::console;
 use crate::error::{Error, Result};
 use crate::parser::parse_program;
+use crate::report::{self, json_string, OutputFormat};
 use crate::sexp::Span;
 use crate::validate::{has_parent_component, validate};
 
 /// Run-scoped directories shared by the interpreter and the agent runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunDirs {
+    /// Program workspace that owns `.dfl/runs/<run_id>`.
+    pub workspace: PathBuf,
     /// `<program_workspace>/.dfl/runs/<run_id>`
     pub run_dir: PathBuf,
     /// `<run_dir>/artifacts`
@@ -50,6 +52,11 @@ pub trait AgentRunner: Send + Sync {
     /// run directories match the runner's logs.
     fn run_id(&self) -> Option<&str> {
         None
+    }
+
+    /// Console output format for interpreter events (text by default).
+    fn output_format(&self) -> OutputFormat {
+        OutputFormat::Text
     }
 
     /// Called once before program statements are executed.
@@ -258,6 +265,7 @@ fn run_program_with_source(
         })?;
     }
     let run_dirs = RunDirs {
+        workspace: program_workspace.clone(),
         run_dir,
         artifacts_dir,
         tmp_dir,
@@ -291,6 +299,7 @@ fn run_program_with_source(
             default_vars,
             0,
             stack,
+            &run_id,
         ),
         Err(err) => Err(err),
     };
@@ -328,6 +337,7 @@ fn exec_program(
     default_vars: &AgentVars,
     depth: usize,
     stack: Vec<PathBuf>,
+    run_id: &str,
 ) -> Result<()> {
     if depth > MAX_RUN_FILE_DEPTH {
         return Err(Error::runtime(
@@ -344,6 +354,7 @@ fn exec_program(
         default_vars,
         depth,
         stack,
+        run_id,
         runner,
     };
     for stmt in &program.body {
@@ -361,6 +372,7 @@ struct ExecCtx<'a> {
     default_vars: &'a AgentVars,
     depth: usize,
     stack: Vec<PathBuf>,
+    run_id: &'a str,
     runner: &'a dyn AgentRunner,
 }
 
@@ -498,7 +510,15 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             handle_on_fail(result, on_fail.as_deref(), ctx)
         }
         StmtKind::Log { message } => {
-            console::stdout_line(&format!("[dfl] {message}"));
+            let format = ctx.runner.output_format();
+            let text = format!("[dfl] {message}");
+            report::emit_line(format, &text, || {
+                format!(
+                    "{{\"type\":\"log\",\"run_id\":{},\"message\":{}}}",
+                    json_string(ctx.run_id),
+                    json_string(message),
+                )
+            });
             Ok(())
         }
         StmtKind::Seq { body } => exec_body(body, ctx),
@@ -510,6 +530,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             let models = ctx.models;
             let default_vars = ctx.default_vars;
             let depth = ctx.depth;
+            let run_id = ctx.run_id;
             let runner = ctx.runner;
             let base_stack = ctx.stack.clone();
             let span = stmt.span;
@@ -526,6 +547,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                         default_vars,
                         depth,
                         stack: base_stack.clone(),
+                        run_id,
                         runner,
                     };
                     handles.push(scope.spawn(move || exec_stmt(child, &mut branch)));
@@ -571,7 +593,14 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 }
             };
             for iteration in 1..=max {
-                console::stdout_line(&format!("[dfl] until iteration={iteration}/{max}"));
+                let format = ctx.runner.output_format();
+                let text = format!("[dfl] until iteration={iteration}/{max}");
+                report::emit_line(format, &text, || {
+                    format!(
+                        "{{\"type\":\"until\",\"run_id\":{},\"iteration\":{iteration},\"max\":{max}}}",
+                        json_string(ctx.run_id),
+                    )
+                });
                 exec_body(body, ctx)?;
                 if eval_bool(cond, ctx.workspace, &ctx.run_dirs.artifacts_dir)? {
                     return Ok(());
@@ -734,10 +763,16 @@ fn exec_run_file(target: &str, params: &Params, ctx: &mut ExecCtx<'_>, span: Spa
     }
     let mut child_stack = ctx.stack.clone();
     child_stack.push(canonical);
-    console::stdout_line(&format!(
-        "[dfl] run-file target={target} depth={}",
-        ctx.depth + 1
-    ));
+    let format = ctx.runner.output_format();
+    let depth = ctx.depth + 1;
+    let text = format!("[dfl] run-file target={target} depth={depth}");
+    report::emit_line(format, &text, || {
+        format!(
+            "{{\"type\":\"run_file\",\"run_id\":{},\"target\":{},\"depth\":{depth}}}",
+            json_string(ctx.run_id),
+            json_string(target),
+        )
+    });
     exec_program(
         &child,
         &child_workspace,
@@ -746,8 +781,9 @@ fn exec_run_file(target: &str, params: &Params, ctx: &mut ExecCtx<'_>, span: Spa
         ctx.run_dirs,
         ctx.models,
         ctx.default_vars,
-        ctx.depth + 1,
+        depth,
         child_stack,
+        ctx.run_id,
     )
 }
 

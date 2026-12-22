@@ -3,7 +3,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -13,11 +13,15 @@ use crate::ast::{AgentPath, AgentSpec};
 use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, RunDirs};
+use crate::report::{
+    self, json_optional_list, json_optional_string, json_string, json_string_array, OutputFormat,
+};
 
 #[derive(Default)]
 pub struct DryRunRunner {
     pub pi_tokens: Option<Vec<String>>,
     next_step: AtomicUsize,
+    output_format: OutputFormat,
 }
 
 impl DryRunRunner {
@@ -25,13 +29,23 @@ impl DryRunRunner {
         Self {
             pi_tokens,
             next_step: AtomicUsize::new(0),
+            output_format: OutputFormat::Text,
         }
+    }
+
+    pub fn with_output_format(mut self, format: OutputFormat) -> Self {
+        self.output_format = format;
+        self
     }
 }
 
 impl AgentRunner for DryRunRunner {
     fn is_dry_run(&self) -> bool {
         true
+    }
+
+    fn output_format(&self) -> OutputFormat {
+        self.output_format
     }
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
@@ -47,10 +61,10 @@ impl AgentRunner for DryRunRunner {
             workspace.display(),
             step
         ));
-        if let Some((tokens, flags)) = flags {
+        if let Some((tokens, flags)) = &flags {
             lines.push(format!(
                 "  pi argv: {} -- <prompt>",
-                format_pi_argv(&tokens[0], &flags)
+                format_pi_argv(&tokens[0], flags)
             ));
         }
         if !agent.reads.is_empty() {
@@ -127,7 +141,39 @@ impl AgentRunner for DryRunRunner {
             "  prompt: {}",
             agent.prompt.lines().next().unwrap_or("")
         ));
-        console::stdout_block(&lines.join("\n"));
+        let text = lines.join("\n");
+        report::emit_block(self.output_format, &text, || {
+            let argv: Option<Vec<String>> = flags.as_ref().map(|(tokens, flags)| {
+                let mut argv = Vec::with_capacity(flags.len() + 1);
+                argv.push(tokens[0].clone());
+                argv.extend(flags.iter().cloned());
+                argv
+            });
+            let reads: Vec<String> = agent.reads.iter().map(ToString::to_string).collect();
+            let writes: Vec<String> = agent.writes.iter().map(ToString::to_string).collect();
+            let skills: Option<&[String]> = agent
+                .skills
+                .as_ref()
+                .map(|_| agent.resolved_skills.as_slice());
+            format!(
+                "{{\"type\":\"dry_run\",\"step\":{step},\"agent\":{},\"workspace\":{},\"argv\":{},\"reads\":{},\"writes\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"pi_flags\":{},\"prompt\":{}}}",
+                json_string(&agent.name),
+                json_string(&workspace.display().to_string()),
+                json_optional_list(argv.as_deref()),
+                json_string_array(&reads),
+                json_string_array(&writes),
+                json_optional_string(agent.system_prompt.as_deref()),
+                json_optional_string(agent.instructions.as_deref()),
+                json_optional_string(agent.vars.model.as_deref()),
+                json_optional_string(agent.vars.thinking.as_deref()),
+                json_optional_list(agent.tools.as_deref()),
+                json_string_array(&agent.exclude_tools),
+                json_optional_list(agent.mcp.as_deref()),
+                json_optional_list(skills),
+                json_string_array(&agent.pi_flags),
+                json_string(&agent.prompt),
+            )
+        });
         Ok(())
     }
 }
@@ -164,6 +210,7 @@ pub struct SubprocessRunner {
     pub log_dir: Option<PathBuf>,
     log_base: Option<PathBuf>,
     run_id: String,
+    output_format: OutputFormat,
     state: Mutex<RunnerState>,
     write_lock: Mutex<()>,
 }
@@ -175,6 +222,7 @@ impl SubprocessRunner {
             log_dir,
             log_base: None,
             run_id: new_run_id(),
+            output_format: OutputFormat::Text,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
         }
@@ -187,6 +235,7 @@ impl SubprocessRunner {
             log_dir,
             log_base: None,
             run_id: new_run_id(),
+            output_format: OutputFormat::Text,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
         })
@@ -195,6 +244,12 @@ impl SubprocessRunner {
     /// Confines the log root (and its per-run subdirectory) to `base`.
     pub fn confine_log_to(mut self, base: PathBuf) -> Self {
         self.log_base = Some(base);
+        self
+    }
+
+    /// Selects the console output format (text by default).
+    pub fn with_output_format(mut self, format: OutputFormat) -> Self {
+        self.output_format = format;
         self
     }
 
@@ -285,13 +340,27 @@ impl SubprocessRunner {
                 None,
             )
         })?;
+        let run_dirs = state.run_dirs.clone();
         state.run_log = Some(run_log);
         drop(state);
-        console::stdout_line(&format!(
-            "[dfl] run_id={} logs={}",
-            self.run_id,
-            dir.display()
-        ));
+        let text = format!("[dfl] run_id={} logs={}", self.run_id, dir.display());
+        report::emit_line(self.output_format, &text, || {
+            let artifacts = run_dirs
+                .as_ref()
+                .map(|dirs| json_string(&dirs.artifacts_dir.display().to_string()))
+                .unwrap_or_else(|| "null".to_string());
+            let workspace = run_dirs
+                .as_ref()
+                .map(|dirs| json_string(&dirs.workspace.display().to_string()))
+                .unwrap_or_else(|| "null".to_string());
+            format!(
+                "{{\"type\":\"run_start\",\"run_id\":{},\"logs\":{},\"artifacts\":{},\"workspace\":{}}}",
+                json_string(&self.run_id),
+                json_string(&dir.display().to_string()),
+                artifacts,
+                workspace,
+            )
+        });
         Ok(())
     }
 
@@ -377,9 +446,15 @@ impl SubprocessRunner {
         workspace: &Path,
         envs: &[(String, String)],
         what: &str,
+        output_format: OutputFormat,
     ) -> Result<()> {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(command).current_dir(workspace);
+        if output_format.is_jsonl() {
+            // Keep stdout reserved for NDJSON events: route the external
+            // agent's stdout to stderr instead of inheriting our stdout.
+            cmd.stdout(Stdio::from(std::io::stderr()));
+        }
         for (key, value) in envs {
             cmd.env(key, value);
         }
@@ -450,6 +525,10 @@ impl AgentRunner for SubprocessRunner {
         Some(self.run_id.as_str())
     }
 
+    fn output_format(&self) -> OutputFormat {
+        self.output_format
+    }
+
     fn configure_run(&self, dirs: &RunDirs) {
         let mut state = self
             .state
@@ -486,21 +565,68 @@ impl AgentRunner for SubprocessRunner {
         };
         let steps_failed = steps.saturating_sub(steps_ok);
         let duration = started.map(|at| at.elapsed()).unwrap_or_default();
+        let duration_ms = duration.as_millis();
         let status = if result.is_ok() { "ok" } else { "failed" };
+        let logs_path = self.run_dir().ok();
         let mut line = format!(
             "[dfl] done {status} run_id={} steps={steps} ok={steps_ok} failed={steps_failed} duration={}",
             self.run_id,
             console::format_duration(duration)
         );
-        if let Ok(logs) = self.run_dir() {
+        if let Some(logs) = &logs_path {
             line.push_str(&format!(" logs={}", logs.display()));
         }
-        if let Some(dirs) = run_dirs {
+        if let Some(dirs) = &run_dirs {
             line.push_str(&format!(" artifacts={}", dirs.artifacts_dir.display()));
         }
-        console::stdout_line(&line);
-        if pi_steps > 0 {
-            console::stdout_line(&format_pi_stats_line(&pi_stats));
+        if self.output_format.is_jsonl() {
+            if pi_steps > 0 {
+                let cost = if pi_stats.cost_reported {
+                    report::json_f64(pi_stats.cost_total)
+                } else {
+                    "null".to_string()
+                };
+                let stats_event = format!(
+                    "{{\"type\":\"stats\",\"run_id\":{},\"tools\":{},\"tool_errors\":{},\"turns\":{},\"input_tokens\":{},\"output_tokens\":{},\"cache_read_tokens\":{},\"total_tokens\":{},\"cost\":{},\"cost_reported\":{}}}",
+                    json_string(&self.run_id),
+                    pi_stats.tools,
+                    pi_stats.tool_errors,
+                    pi_stats.turns,
+                    pi_stats.input_tokens,
+                    pi_stats.output_tokens,
+                    pi_stats.cache_read_tokens,
+                    pi_stats.total_tokens,
+                    cost,
+                    pi_stats.cost_reported,
+                );
+                console::stdout_jsonl(&stats_event);
+            }
+            let logs = logs_path
+                .as_ref()
+                .map(|logs| json_string(&logs.display().to_string()))
+                .unwrap_or_else(|| "null".to_string());
+            let artifacts = run_dirs
+                .as_ref()
+                .map(|dirs| json_string(&dirs.artifacts_dir.display().to_string()))
+                .unwrap_or_else(|| "null".to_string());
+            let error = match result {
+                Ok(()) => "null".to_string(),
+                Err(err) => json_string(&err.message),
+            };
+            let done_event = format!(
+                "{{\"type\":\"done\",\"run_id\":{},\"status\":{},\"steps\":{steps},\"ok\":{steps_ok},\"failed\":{steps_failed},\"duration_ms\":{duration_ms},\"logs\":{},\"artifacts\":{},\"error\":{}}}",
+                json_string(&self.run_id),
+                json_string(status),
+                logs,
+                artifacts,
+                error,
+            );
+            console::stdout_jsonl(&done_event);
+        } else {
+            console::stdout_line(&line);
+            if pi_steps > 0 {
+                console::stdout_line(&format_pi_stats_line(&pi_stats));
+            }
         }
     }
 
@@ -560,7 +686,15 @@ impl AgentRunner for SubprocessRunner {
         if let Some(thinking) = &agent.vars.thinking {
             step_start_line.push_str(&format!(" thinking={thinking}"));
         }
-        console::stdout_line(&step_start_line);
+        let step_start_event = format!(
+            "{{\"type\":\"step_start\",\"run_id\":{},\"step\":{step},\"agent\":{},\"workspace\":{},\"model\":{},\"thinking\":{}}}",
+            json_string(&self.run_id),
+            json_string(&agent.name),
+            json_string(&workspace.display().to_string()),
+            json_optional_string(agent.vars.model.as_deref()),
+            json_optional_string(agent.vars.thinking.as_deref()),
+        );
+        report::emit_line(self.output_format, &step_start_line, || step_start_event);
 
         let mut envs = vec![
             ("DFL_AGENT_NAME".into(), agent.name.clone()),
@@ -634,6 +768,7 @@ impl AgentRunner for SubprocessRunner {
                 workspace,
                 &envs,
                 &format!("agent '{}'", agent.name),
+                self.output_format,
             ),
             RunnerCommand::Pi(adapter) => {
                 let stderr_log = Self::stderr_log_path(&step_log);
@@ -648,6 +783,8 @@ impl AgentRunner for SubprocessRunner {
                     &envs,
                     &step_log,
                     &stderr_log,
+                    &self.run_id,
+                    self.output_format,
                     &mut stats,
                 );
                 pi_step_stats = Some(stats);
@@ -678,12 +815,25 @@ impl AgentRunner for SubprocessRunner {
                 state.pi_stats.merge(&stats);
             }
         }
-        console::stdout_line(&format!(
+        let step_end_text = format!(
             "[dfl] step {step} {} agent={} duration={}",
             if result.is_ok() { "ok" } else { "failed" },
             agent.name,
             console::format_duration(duration)
-        ));
+        );
+        report::emit_line(self.output_format, &step_end_text, || {
+            let error = match &result {
+                Ok(()) => "null".to_string(),
+                Err(err) => json_string(&err.message),
+            };
+            format!(
+                "{{\"type\":\"step_end\",\"run_id\":{},\"step\":{step},\"agent\":{},\"ok\":{},\"duration_ms\":{duration_ms},\"error\":{}}}",
+                json_string(&self.run_id),
+                json_string(&agent.name),
+                result.is_ok(),
+                error,
+            )
+        });
         log_result?;
         result
     }
@@ -711,36 +861,4 @@ fn unix_millis() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
-}
-
-fn json_string_array(values: &[String]) -> String {
-    let items: Vec<String> = values.iter().map(|value| json_string(value)).collect();
-    format!("[{}]", items.join(","))
-}
-
-fn json_optional_list(values: Option<&[String]>) -> String {
-    match values {
-        None => "null".to_string(),
-        Some(values) => json_string_array(values),
-    }
-}
-
-fn json_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
