@@ -808,10 +808,10 @@ impl PiStreamSummary {
                             Some(&call),
                             tool,
                             false,
-                            None,
                             self.verbose,
                         );
-                        live_prefix = rendered.text.lines().map(str::to_string).collect();
+                        console::stdout_block(&rendered);
+                        live_prefix = rendered.lines().map(str::to_string).collect();
                         let key = self.live_key(id);
                         console::set_live_block(&key, live_prefix.clone());
                         live_key = Some(key);
@@ -880,17 +880,30 @@ impl PiStreamSummary {
                     }
                     let call = entry.as_ref().map(|entry| &entry.call);
                     let result_details = result.and_then(|result| result.get("details"));
-                    let text = render_tool_event(
-                        self.step,
-                        &self.agent,
-                        call,
-                        tool,
-                        is_error,
-                        &result_text,
-                        result_details,
-                        self.verbose,
-                    );
-                    console::stdout_line(&text);
+                    if entry.is_some() {
+                        if let Some(text) = render_tool_result(
+                            &console::line_indent(),
+                            call,
+                            is_error,
+                            &result_text,
+                            result_details,
+                            self.verbose,
+                        ) {
+                            console::stdout_block(&text);
+                        }
+                    } else {
+                        let text = render_tool_event(
+                            self.step,
+                            &self.agent,
+                            call,
+                            tool,
+                            is_error,
+                            &result_text,
+                            result_details,
+                            self.verbose,
+                        );
+                        console::stdout_block(&text);
+                    }
                 } else {
                     let detail_event = entry
                         .as_ref()
@@ -1043,6 +1056,13 @@ const MAX_PATH_CHARS: usize = 72;
 const TOOL_OUTPUT_HEAD_LINES: usize = 3;
 const TOOL_OUTPUT_TAIL_LINES: usize = 5;
 const TOOL_LIVE_PREVIEW_LINES: usize = 5;
+const TOOL_WRITE_PREVIEW_LINES: usize = 10;
+const TOOL_BASH_RESULT_TAIL_LINES: usize = 5;
+const TOOL_ERROR_PREVIEW_LINES: usize = 10;
+const TOOL_GREP_RESULT_LINES: usize = 15;
+const TOOL_FIND_RESULT_LINES: usize = 20;
+const TOOL_LS_RESULT_LINES: usize = 20;
+const TOOL_DEFAULT_RESULT_LINES: usize = 10;
 
 fn extract_tool_result_text(result: &Json) -> String {
     if let Some(text) = result.as_str() {
@@ -1311,6 +1331,17 @@ fn push_tool_input_line(out: &mut String, indent: &str, text: &str) {
     out.push_str(&format!("\n{indent}    {}", console::dim(text)));
 }
 
+fn push_omitted_line(out: &mut String, indent: &str, omitted: usize) {
+    let noun = if omitted == 1 { "line" } else { "lines" };
+    out.push_str(&format!(
+        "\n{indent}    {}",
+        console::yellow(&format!(
+            "{} {omitted} {noun} omitted (use --verbose)",
+            console::ellipsis()
+        ))
+    ));
+}
+
 fn push_preview_lines<S>(out: &mut String, indent: &str, lines: &[&str], verbose: bool, style: S)
 where
     S: Fn(&str) -> String,
@@ -1331,22 +1362,72 @@ where
         out.push_str(&format!("\n{indent}    {}", style(line)));
     }
     let omitted = total - head - tail;
-    let noun = if omitted == 1 { "line" } else { "lines" };
-    out.push_str(&format!(
-        "\n{indent}    {}",
-        console::yellow(&format!(
-            "{} {omitted} {noun} omitted (use --verbose)",
-            console::ellipsis()
-        ))
-    ));
+    push_omitted_line(out, indent, omitted);
     for line in &lines[total - tail..] {
         out.push_str(&format!("\n{indent}    {}", style(line)));
     }
 }
 
-struct RenderedToolCall {
-    text: String,
-    suppress_success_result: bool,
+fn push_head_lines<S>(
+    out: &mut String,
+    indent: &str,
+    lines: &[&str],
+    max_lines: usize,
+    verbose: bool,
+    style: S,
+) where
+    S: Fn(&str) -> String,
+{
+    let total = lines.len();
+    if total == 0 {
+        return;
+    }
+    if verbose || total <= max_lines {
+        for line in lines {
+            out.push_str(&format!("\n{indent}    {}", style(line)));
+        }
+        return;
+    }
+    for line in &lines[..max_lines] {
+        out.push_str(&format!("\n{indent}    {}", style(line)));
+    }
+    push_omitted_line(out, indent, total - max_lines);
+}
+
+fn push_tail_lines<S>(
+    out: &mut String,
+    indent: &str,
+    lines: &[&str],
+    max_lines: usize,
+    verbose: bool,
+    style: S,
+) where
+    S: Fn(&str) -> String,
+{
+    let total = lines.len();
+    if total == 0 {
+        return;
+    }
+    if verbose || total <= max_lines {
+        for line in lines {
+            out.push_str(&format!("\n{indent}    {}", style(line)));
+        }
+        return;
+    }
+    let omitted = total - max_lines;
+    push_omitted_line(out, indent, omitted);
+    for line in &lines[omitted..] {
+        out.push_str(&format!("\n{indent}    {}", style(line)));
+    }
+}
+
+fn push_all_lines<S>(out: &mut String, indent: &str, lines: &[&str], style: S)
+where
+    S: Fn(&str) -> String,
+{
+    for line in lines {
+        out.push_str(&format!("\n{indent}    {}", style(line)));
+    }
 }
 
 fn render_tool_call(
@@ -1355,9 +1436,8 @@ fn render_tool_call(
     call: Option<&ToolCall>,
     fallback_tool: &str,
     is_error: bool,
-    result_details: Option<&Json>,
     verbose: bool,
-) -> RenderedToolCall {
+) -> String {
     let indent = console::line_indent();
     let marker = if is_error {
         console::red(console::marker_tool(false))
@@ -1376,7 +1456,6 @@ fn render_tool_call(
         console::bold(title_text)
     };
     let mut out = format!("{indent}  {marker} {tag}{title}");
-    let mut suppress_success_result = false;
     match call.map(|call| &call.render) {
         Some(ToolRender::Bash { command, timeout }) => {
             if let Some(command) = command {
@@ -1403,25 +1482,11 @@ fn render_tool_call(
             }
         }
         Some(ToolRender::Edit {
-            path,
-            fallback_diff,
+            path: Some(path), ..
         }) => {
-            if let Some(path) = path {
-                push_tool_input_line(&mut out, &indent, path);
-            }
-            if !is_error {
-                let details_diff = details_diff_lines(result_details);
-                let diff: Vec<&str> = if !details_diff.is_empty() {
-                    details_diff.iter().map(String::as_str).collect()
-                } else {
-                    fallback_diff.iter().map(String::as_str).collect()
-                };
-                if !diff.is_empty() {
-                    push_preview_lines(&mut out, &indent, &diff, verbose, diff_line_style);
-                    suppress_success_result = true;
-                }
-            }
+            push_tool_input_line(&mut out, &indent, path);
         }
+        Some(ToolRender::Edit { path: None, .. }) => {}
         Some(ToolRender::Write { path, content }) => {
             if let Some(path) = path {
                 push_tool_input_line(&mut out, &indent, path);
@@ -1430,10 +1495,14 @@ fn render_tool_call(
                 let lines = trimmed_lines(content);
                 if !lines.is_empty() {
                     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-                    push_preview_lines(&mut out, &indent, &refs, verbose, console::dim);
-                    if !is_error {
-                        suppress_success_result = true;
-                    }
+                    push_head_lines(
+                        &mut out,
+                        &indent,
+                        &refs,
+                        TOOL_WRITE_PREVIEW_LINES,
+                        verbose,
+                        console::dim,
+                    );
                 }
             }
         }
@@ -1496,19 +1565,114 @@ fn render_tool_call(
         }
         None => {}
     }
-    RenderedToolCall {
-        text: out,
-        suppress_success_result,
-    }
+    out
 }
 
-fn render_tool_result_block(indent: &str, result_text: &str, verbose: bool) -> Option<String> {
+fn render_tool_result(
+    indent: &str,
+    call: Option<&ToolCall>,
+    is_error: bool,
+    result_text: &str,
+    result_details: Option<&Json>,
+    verbose: bool,
+) -> Option<String> {
     let lines: Vec<&str> = result_text.lines().collect();
-    if lines.is_empty() {
-        return None;
-    }
     let mut out = String::new();
-    push_preview_lines(&mut out, indent, &lines, verbose, |line| line.to_string());
+    let style = |line: &str| {
+        if is_error {
+            console::red(line)
+        } else {
+            line.to_string()
+        }
+    };
+    match call.map(|call| &call.render) {
+        Some(ToolRender::Bash { .. }) => {
+            push_tail_lines(
+                &mut out,
+                indent,
+                &lines,
+                TOOL_BASH_RESULT_TAIL_LINES,
+                verbose,
+                style,
+            );
+        }
+        Some(ToolRender::Read { .. }) => {
+            if !is_error && !verbose {
+                return None;
+            }
+            if verbose {
+                push_all_lines(&mut out, indent, &lines, style);
+            } else {
+                push_head_lines(
+                    &mut out,
+                    indent,
+                    &lines,
+                    TOOL_ERROR_PREVIEW_LINES,
+                    false,
+                    style,
+                );
+            }
+        }
+        Some(ToolRender::Edit { fallback_diff, .. }) => {
+            if is_error {
+                push_all_lines(&mut out, indent, &lines, style);
+            } else {
+                let details_diff = details_diff_lines(result_details);
+                let diff: Vec<&str> = if !details_diff.is_empty() {
+                    details_diff.iter().map(String::as_str).collect()
+                } else {
+                    fallback_diff.iter().map(String::as_str).collect()
+                };
+                push_all_lines(&mut out, indent, &diff, diff_line_style);
+            }
+        }
+        Some(ToolRender::Write { .. }) => {
+            if !is_error {
+                return None;
+            }
+            push_all_lines(&mut out, indent, &lines, style);
+        }
+        Some(ToolRender::Grep { .. }) => {
+            push_head_lines(
+                &mut out,
+                indent,
+                &lines,
+                TOOL_GREP_RESULT_LINES,
+                verbose,
+                style,
+            );
+        }
+        Some(ToolRender::Find { .. }) => {
+            push_head_lines(
+                &mut out,
+                indent,
+                &lines,
+                TOOL_FIND_RESULT_LINES,
+                verbose,
+                style,
+            );
+        }
+        Some(ToolRender::Ls { .. }) => {
+            push_head_lines(
+                &mut out,
+                indent,
+                &lines,
+                TOOL_LS_RESULT_LINES,
+                verbose,
+                style,
+            );
+        }
+        _ => {
+            push_head_lines(
+                &mut out,
+                indent,
+                &lines,
+                TOOL_DEFAULT_RESULT_LINES,
+                verbose,
+                style,
+            );
+        }
+    }
     let block = out.trim_start_matches('\n').to_string();
     if block.is_empty() {
         None
@@ -1528,23 +1692,17 @@ fn render_tool_event(
     result_details: Option<&Json>,
     verbose: bool,
 ) -> String {
-    let rendered = render_tool_call(
-        step,
-        agent,
+    let mut out = render_tool_call(step, agent, call, fallback_tool, is_error, verbose);
+    if let Some(result) = render_tool_result(
+        &console::line_indent(),
         call,
-        fallback_tool,
         is_error,
+        result_text,
         result_details,
         verbose,
-    );
-    let mut out = rendered.text;
-    if is_error || !rendered.suppress_success_result {
-        if let Some(result) =
-            render_tool_result_block(&console::line_indent(), result_text, verbose)
-        {
-            out.push('\n');
-            out.push_str(&result);
-        }
+    ) {
+        out.push('\n');
+        out.push_str(&result);
     }
     out
 }
@@ -1905,16 +2063,13 @@ mod tests {
             None,
             false,
         );
-        assert!(
-            capped.contains("  > bash\n    echo ok\n    one"),
-            "{capped}"
-        );
-        assert!(capped.contains("\n    one\n    two\n    three\n"));
-        assert!(!capped.contains("\n    four"));
+        assert!(capped.contains("  > bash\n    echo ok"), "{capped}");
         assert!(capped.contains(&format!(
-            "\n    {} 1 line omitted (use --verbose)\n    five\n    six\n    seven\n    eight\n    nine",
+            "\n    {} 4 lines omitted (use --verbose)\n    five\n    six\n    seven\n    eight\n    nine",
             console::ellipsis()
         )));
+        assert!(!capped.contains("\n    one\n"), "{capped}");
+        assert!(!capped.contains("\n    four\n"), "{capped}");
         let full = render_tool_event(
             1,
             "worker",
@@ -1925,22 +2080,132 @@ mod tests {
             None,
             true,
         );
-        assert!(full.contains("\n    four\n    five\n    six\n    seven\n    eight\n    nine"));
+        assert!(full.contains("\n    one\n    two\n    three\n    four\n    five\n    six\n    seven\n    eight\n    nine"));
         assert!(!full.contains("omitted"));
-        let longer: String = (1..=10)
+        let longer: String = (1..=12)
             .map(|n| n.to_string())
             .collect::<Vec<_>>()
             .join("\n");
         let capped_long = render_tool_event(1, "worker", None, "read", false, &longer, None, false);
         assert!(capped_long.contains("\n    1\n    2\n    3\n"));
         assert!(capped_long.contains(&format!(
-            "\n    {} 2 lines omitted (use --verbose)\n    6\n    7\n    8\n    9\n    10",
+            "\n    {} 2 lines omitted (use --verbose)",
             console::ellipsis()
         )));
-        assert!(!capped_long.contains("\n    4"));
+        assert!(!capped_long.contains("\n    11\n"), "{capped_long}");
+        let verbose_long = render_tool_event(1, "worker", None, "read", false, &longer, None, true);
+        assert!(verbose_long.contains("\n    12"), "{verbose_long}");
+        assert!(!verbose_long.contains("omitted"));
         let failed = render_tool_event(1, "worker", None, "edit", true, "bad", None, false);
         assert!(failed.contains("bad"));
         assert!(failed.contains("edit"));
+    }
+
+    #[test]
+    fn collapsed_tool_results_follow_pi_preview_rules() {
+        let workspace = Path::new("/work/repo");
+        let read_args = parse_json_line(r#"{"path":"/work/repo/src/lib.rs"}"#).unwrap();
+        let read_call = build_tool_call("read", &read_args, workspace, "run-1", false);
+        let hidden = render_tool_event(
+            1,
+            "w",
+            Some(&read_call),
+            "read",
+            false,
+            "line one\nline two",
+            None,
+            false,
+        );
+        assert!(hidden.contains("  > read\n    src/lib.rs"), "{hidden}");
+        assert!(!hidden.contains("line one"), "{hidden}");
+        let expanded = render_tool_event(
+            1,
+            "w",
+            Some(&read_call),
+            "read",
+            false,
+            "line one\nline two",
+            None,
+            true,
+        );
+        assert!(
+            expanded.contains("\n    line one\n    line two"),
+            "{expanded}"
+        );
+        let read_error = render_tool_event(
+            1,
+            "w",
+            Some(&read_call),
+            "read",
+            true,
+            "permission denied",
+            None,
+            false,
+        );
+        assert!(read_error.contains("permission denied"), "{read_error}");
+
+        let grep_args = parse_json_line(r#"{"pattern":"fn main","path":"src"}"#).unwrap();
+        let grep_call = build_tool_call("grep", &grep_args, workspace, "run-1", false);
+        let matches: String = (1..=16)
+            .map(|n| format!("src/lib.rs:{n}: match {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let grep = render_tool_event(
+            1,
+            "w",
+            Some(&grep_call),
+            "grep",
+            false,
+            &matches,
+            None,
+            false,
+        );
+        assert!(grep.contains("src/lib.rs:15: match 15"), "{grep}");
+        assert!(grep.contains(&format!(
+            "\n    {} 1 line omitted (use --verbose)",
+            console::ellipsis()
+        )));
+        assert!(!grep.contains("src/lib.rs:16"), "{grep}");
+        let grep_verbose = render_tool_event(
+            1,
+            "w",
+            Some(&grep_call),
+            "grep",
+            false,
+            &matches,
+            None,
+            true,
+        );
+        assert!(
+            grep_verbose.contains("src/lib.rs:16: match 16"),
+            "{grep_verbose}"
+        );
+        assert!(!grep_verbose.contains("omitted"), "{grep_verbose}");
+
+        let write_args = parse_json_line(r#"{"path":"out.md","content":"hello"}"#).unwrap();
+        let write_call = build_tool_call("write", &write_args, workspace, "run-1", false);
+        let write_ok = render_tool_event(
+            1,
+            "w",
+            Some(&write_call),
+            "write",
+            false,
+            "Successfully wrote file",
+            None,
+            false,
+        );
+        assert!(!write_ok.contains("Successfully"), "{write_ok}");
+        let write_error = render_tool_event(
+            1,
+            "w",
+            Some(&write_call),
+            "write",
+            true,
+            "disk full",
+            None,
+            false,
+        );
+        assert!(write_error.contains("disk full"), "{write_error}");
     }
 
     #[test]
@@ -1992,7 +2257,7 @@ mod tests {
         assert!(!rendered.contains("- old line"), "{rendered}");
 
         let args = parse_json_line(
-            r#"{"path":"/work/repo/notes.md","content":"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten"}"#,
+            r#"{"path":"/work/repo/notes.md","content":"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve"}"#,
         )
         .unwrap();
         let call = build_tool_call("write", &args, workspace, "run-1", false);
@@ -2014,11 +2279,12 @@ mod tests {
             rendered.contains("\n    one\n    two\n    three\n"),
             "{rendered}"
         );
+        assert!(rendered.contains("\n    nine\n    ten\n"), "{rendered}");
         assert!(rendered.contains(&format!(
-            "\n    {} 2 lines omitted (use --verbose)\n    six\n    seven\n    eight\n    nine\n    ten",
+            "\n    {} 2 lines omitted (use --verbose)",
             console::ellipsis()
         )));
-        assert!(!rendered.contains("\n    four"), "{rendered}");
+        assert!(!rendered.contains("\n    eleven\n    twelve"), "{rendered}");
         assert!(!rendered.contains("Successfully"), "{rendered}");
 
         let args =

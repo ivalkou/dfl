@@ -522,46 +522,59 @@ Real runs print:
 - Built-in pi tool events use the tool name as-is: a header line with marker,
   optional parallel tag, and bold tool name two-space indented under the step,
   followed by the tool input on the next line, indented four spaces and dimmed
-  on a terminal. Result preview lines are printed below the input in normal
+  on a terminal. Result lines are printed below the input in normal
   (non-dim) color, also indented four spaces, so input and output are
-  color-separated. On an interactive text-mode terminal, each running tool is
-  shown as a transient block in the status area (below the spinner) as soon as
-  `tool_execution_start` arrives: its header, input, and the last 5 lines of
-  `tool_execution_update` partial output are redrawn in place on every update
-  (the transient area is capped to the terminal height). On
-  `tool_execution_end` the transient block is removed and the complete final
-  call+result block is printed permanently to the output, so parallel tools
-  keep their headers/input attached to their results. In non-TTY text output
-  and JSONL mode the combined call+result is still emitted once on
-  `tool_execution_end`, and update events do not add extra output. Errors use
-  `x` (`✗`) and a red header. The input line(s):
-  - `bash`/`shell`: command lines preserving line breaks (dimmed), following
-    the 3+5 preview rule below; a timeout is appended to the last line as
-    `(timeout Ns)`; `$` is not used and the tool name stays `bash`.
-  - `read`/`read_file`: `<path>[:start-end]` computed from `offset`/`limit`.
-  - `edit`/`edit_file`: `<path>` followed by diff lines (`-` red, `+` green,
-    context dim) taken from `result.details.diff` (or `patch`), falling back
-    to `- old`/`+ new` lines built from `args.edits`/`oldText`/`newText`. On
-    success the technical result text is suppressed when a diff is shown; on
-    error the error text is shown in the result block.
-  - `write`/`write_file`: `<path>` followed by a dim preview of
-    `args.content`. On success the technical result text is suppressed when a
-    content preview is shown; on error the error text is shown.
-  - `grep`/`search`: `/<pattern>/ in <path>` with optional `(glob)` and
-    `limit N`.
-  - `find`/`glob`: `<pattern> in <path>` with optional `(limit N)`.
-  - `ls`/`list`: `<path>` with optional `(limit N)`.
-  - `subagent`/`task`: `<summary>`.
-  - other/MCP tools: `key=value ...` with a compact JSON-like argument summary
-    capped at 160 characters unless `--verbose` (which lists arguments on
-    separate indented lines).
+  color-separated. Tool rendering follows pi's collapsed view by default
+  (`--verbose` switches to the expanded view):
+  - On an interactive text-mode terminal, the call block (header and input)
+    is printed permanently as soon as `tool_execution_start` arrives, so the
+    tool history is visible in the transcript immediately. While the tool
+    runs, a transient block in the status area (below the spinner) is redrawn
+    in place on every `tool_execution_update` with the call block and the last
+    5 lines of partial output (the transient area is capped to the terminal
+    height). On `tool_execution_end` the transient block is removed and only
+    the collapsed result lines are printed permanently below the already
+    printed call block; the call header and input are not repeated.
+  - In non-TTY text output the combined call+result block is emitted once on
+    `tool_execution_end`, and update events do not add extra output. JSONL mode
+    keeps its single `tool` event per call. Errors use `x` (`✗`) and a red
+    header; error result lines are red.
+  - The input line(s):
+    - `bash`/`shell`: command lines preserving line breaks (dimmed), following
+      the 3+5 preview rule below; a timeout is appended to the last line as
+      `(timeout Ns)`; `$` is not used and the tool name stays `bash`.
+    - `read`/`read_file`: `<path>[:start-end]` computed from `offset`/`limit`.
+    - `edit`/`edit_file`: `<path>`; the diff is printed in the result block.
+    - `write`/`write_file`: `<path>` followed by a dim preview of
+      `args.content` (first 10 lines by default, all with `--verbose`).
+    - `grep`/`search`: `/<pattern>/ in <path>` with optional `(glob)` and
+      `limit N`.
+    - `find`/`glob`: `<pattern> in <path>` with optional `(limit N)`.
+    - `ls`/`list`: `<path>` with optional `(limit N)`.
+    - `subagent`/`task`: `<summary>`.
+    - other/MCP tools: `key=value ...` with a compact JSON-like argument summary
+      capped at 160 characters unless `--verbose` (which lists arguments on
+      separate indented lines).
+  - Collapsed result previews follow pi's per-tool limits; truncation inserts
+    `... <N> line|lines omitted (use --verbose)` (singular `line` for 1), and
+    `--verbose` prints all lines without the omission line:
+    - `bash`/`shell`: last 5 lines (tail), with the omission line before them.
+    - `read`/`read_file`: empty output is hidden on success; errors show the
+      first 10 lines; `--verbose` shows the full result on success and error.
+    - `edit`/`edit_file`: diff lines (`-` red, `+` green, context dim) taken
+      from `result.details.diff` (or `patch`), falling back to `- old`/`+ new`
+      lines built from `args.edits`/`oldText`/`newText`, printed in full; the
+      technical success text is suppressed, while errors print their text in
+      red.
+    - `write`/`write_file`: the technical success result is suppressed; errors
+      print their text in red.
+    - `grep`/`search`: first 15 lines.
+    - `find`/`glob` and `ls`/`list`: first 20 lines.
+    - `subagent`/`task` and other/MCP tools: first 10 lines.
   Tool paths are relative to the workspace (a leading `.dfl/runs/<run_id>/` is
-  stripped so artifacts/tmp appear as such). Tool input previews (bash
-  command lines, write content, edit diff) and result previews use the same
-  rule: at most 3 first and 5 last lines with
-  `... <N> line|lines omitted (use --verbose)` between them (singular `line`
-  for 1); 8 lines or fewer print in full, and `--verbose` prints everything
-  with no omission line. Result text is taken from
+  stripped so artifacts/tmp appear as such). The 3+5 input preview rule (at
+  most 3 first and 5 last lines; 8 lines or fewer print in full) applies to
+  bash command lines. Result text is taken from
   `tool_execution_end.result.content` items of type `text`. In parallel
   execution, when more than one step is active, tool headers carry a dim
   `[step <n> <agent>]` tag before the tool name.

@@ -3834,17 +3834,18 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("  > bash\n    echo ok\n    l1\n    l2\n    l3\n"),
+        stdout.contains("  > bash\n    echo ok\n"),
         "stdout: {stdout}"
     );
     assert!(
         stdout.contains(
-            "    ... 2 lines omitted (use --verbose)\n    l6\n    l7\n    l8\n    l9\n    l10\n"
+            "    ... 5 lines omitted (use --verbose)\n    l6\n    l7\n    l8\n    l9\n    l10\n"
         ),
         "stdout: {stdout}"
     );
-    assert!(!stdout.contains("    l4"), "stdout: {stdout}");
-    assert!(!stdout.contains("    l5"), "stdout: {stdout}");
+    assert!(!stdout.contains("    l1\n"), "stdout: {stdout}");
+    assert!(!stdout.contains("    l4\n"), "stdout: {stdout}");
+    assert!(!stdout.contains("    l5\n"), "stdout: {stdout}");
 
     let verbose_logs = temp.path.join("logs-verbose");
     let output = cli_run(&program, &temp.path, Some(&verbose_logs), &config)
