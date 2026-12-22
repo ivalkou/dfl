@@ -13,7 +13,7 @@
     "log" "set" "optional"
     "approved?" "exists?" "contains?" "read-file" "string=?"
     "starts-with?" "string-contains?" "not" "and" "or" "string-append"
-    "artifact"))
+    "artifact" "output"))
 
 (defconst dfl-keyword-args
   '(":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"

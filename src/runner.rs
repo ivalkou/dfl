@@ -48,7 +48,7 @@ impl AgentRunner for DryRunRunner {
         self.output_format
     }
 
-    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
         let flags = match &self.pi_tokens {
             Some(tokens) => Some((tokens, agent_flags(tokens, agent)?)),
             None => None,
@@ -174,7 +174,7 @@ impl AgentRunner for DryRunRunner {
                 json_string(&agent.prompt),
             )
         });
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -491,7 +491,7 @@ impl SubprocessRunner {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn log_step_end(
+    fn log_step_end<T>(
         &self,
         run_log: &Path,
         run_id: &str,
@@ -499,10 +499,10 @@ impl SubprocessRunner {
         kind: &str,
         step_log: &Path,
         duration_ms: u128,
-        result: &Result<()>,
+        result: &Result<T>,
     ) -> Result<()> {
         let error = match result {
-            Ok(()) => "null".to_string(),
+            Ok(_) => "null".to_string(),
             Err(err) => json_string(&err.message),
         };
         let line = format!(
@@ -630,7 +630,7 @@ impl AgentRunner for SubprocessRunner {
         }
     }
 
-    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
         let command = self.configured_command()?;
         let run_dirs = {
             let state = self
@@ -769,7 +769,8 @@ impl AgentRunner for SubprocessRunner {
                 &envs,
                 &format!("agent '{}'", agent.name),
                 self.output_format,
-            ),
+            )
+            .map(|_| None),
             RunnerCommand::Pi(adapter) => {
                 let stderr_log = Self::stderr_log_path(&step_log);
                 let mut stats = PiStats::default();
@@ -823,7 +824,7 @@ impl AgentRunner for SubprocessRunner {
         );
         report::emit_line(self.output_format, &step_end_text, || {
             let error = match &result {
-                Ok(()) => "null".to_string(),
+                Ok(_) => "null".to_string(),
                 Err(err) => json_string(&err.message),
             };
             format!(

@@ -194,14 +194,19 @@ pub const REQUIRED_MODEL_PROFILES: [&str; 3] = ["fast", "default", "smart"];
 /// Named workflow parameters passed from CLI (`--param`) or `run-file`.
 pub type Params = BTreeMap<String, String>;
 
-/// A piece of a template string split around valid `{{name}}` placeholders.
+/// A piece of a template string split around valid placeholders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemplatePart<'a> {
     Text(&'a str),
     Placeholder(&'a str),
+    /// `{{output:name}}` or `{{output?:name}}` (optional).
+    Output {
+        name: &'a str,
+        optional: bool,
+    },
 }
 
-/// Splits a template into literal text and valid `{{name}}` placeholders.
+/// Splits a template into literal text and valid `{{name}}` / output placeholders.
 /// Invalid placeholder names and unmatched delimiters stay literal text.
 pub fn parse_template(template: &str) -> Vec<TemplatePart<'_>> {
     let mut parts = Vec::new();
@@ -210,6 +215,17 @@ pub fn parse_template(template: &str) -> Vec<TemplatePart<'_>> {
         let after = &rest[start + 2..];
         if let Some(end) = after.find("}}") {
             let name = &after[..end];
+            if let Some((output_name, optional)) = parse_output_reference(name) {
+                if start > 0 {
+                    parts.push(TemplatePart::Text(&rest[..start]));
+                }
+                parts.push(TemplatePart::Output {
+                    name: output_name,
+                    optional,
+                });
+                rest = &after[end + 2..];
+                continue;
+            }
             if is_valid_param_name(name) {
                 if start > 0 {
                     parts.push(TemplatePart::Text(&rest[..start]));
@@ -227,6 +243,19 @@ pub fn parse_template(template: &str) -> Vec<TemplatePart<'_>> {
         parts.push(TemplatePart::Text(rest));
     }
     parts
+}
+
+fn parse_output_reference(text: &str) -> Option<(&str, bool)> {
+    let (name, optional) = if let Some(rest) = text.strip_prefix("output?:") {
+        (rest, true)
+    } else {
+        (text.strip_prefix("output:")?, false)
+    };
+    if is_valid_param_name(name) {
+        Some((name, optional))
+    } else {
+        None
+    }
 }
 
 /// Parameter and placeholder names use a small identifier-like alphabet so
@@ -351,6 +380,8 @@ pub enum ExprKind {
     Str(String),
     /// Returns the path of a run-scoped artifact file as a string.
     Artifact(String),
+    /// Returns the captured final text output of a previously run agent.
+    Output(String),
     Call {
         name: String,
         args: Vec<Expr>,

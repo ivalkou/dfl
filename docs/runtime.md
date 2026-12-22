@@ -206,10 +206,14 @@ Dry-run differences: creates the run directory and `artifacts/`/`tmp/`,
 validates parameters/workspaces/models/skills/reads/prompt templates, and
 renders dry-run step output; does not execute adapters, does not check or
 create `:writes`, and does not write logs (no `run.jsonl`, no step logs, no
-`.stderr.log`). For the built-in pi adapter it also builds and validates each
-effective pi argv (including models, MCP conflicts, and `--provider`), and
-shows it in text/JSONL dry-run output. For an external `:agent-command` no
-argv is constructed or validated and JSONL `argv` is `null`.
+`.stderr.log`). Required agent-output placeholders and `(output "name")`
+evaluate to `<output:name>` in dry-run; external `:agent-command` output is
+not captured at runtime, so workflows must use the built-in `pi` adapter to
+refer to agent outputs. For the built-in pi adapter it also builds and
+validates each effective pi argv (including models, MCP conflicts, and
+`--provider`), and shows it in text/JSONL dry-run output. For an external
+`:agent-command` no argv is constructed or validated and JSONL `argv` is
+`null`.
 
 ## Path and log resolution
 

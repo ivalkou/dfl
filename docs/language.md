@@ -119,7 +119,7 @@ keys, missing values, and values of the wrong type are parse errors.
 
 | Option | Value | Rules and semantics |
 | --- | --- | --- |
-| `:prompt` | string | Required. Must not be empty after trimming. Template-expanded for each run. |
+| `:prompt` | string | Required. Must not be empty after trimming. Template-expanded for each run (parameters and agent outputs). |
 | `:system-prompt` | string | Must not be empty after trimming if present. Replaces pi's base system prompt. Not template-expanded. |
 | `:instructions` | string | Must not be empty after trimming if present. Appended persistent role/system instructions. Not template-expanded. |
 | `:model` | model-ref | Model-profile reference with optional thinking override (see Models and agent context controls). |
@@ -228,7 +228,7 @@ Expressions are string literals, boolean literals, or calls to the closed
 function set:
 
 ```ebnf
-expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" symbol expr* ")" ;
+expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" "output" string ")" | "(" symbol expr* ")" ;
 ```
 
 Strings in expressions are not template-expanded. The validator checks the
@@ -248,6 +248,7 @@ function name, arity, and argument types statically:
 | `(or e...)` | at least 1 bool | bool | Left-to-right disjunction with short-circuiting. |
 | `(string-append s...)` | at least 1 string | string | Concatenates all arguments. |
 | `(artifact "path")` | 1 string | string | Returns the absolute path of `path` inside the current run's artifacts directory without checking whether it exists. |
+| `(output "agent")` | 1 string | string | Returns the captured final text output of a previously run agent. The agent must be declared and its output must be available at this point; an empty/absent output is a runtime error. |
 
 An unknown function, wrong arity, or wrong argument type is a validation
 error. Predicate and `read-file` path arguments are resolved relative to the
@@ -336,8 +337,9 @@ CLI and `run-file` names are validated separately.
 When `:params` is present, the parameter contract is strict:
 
 - `:params ()` means no parameters are accepted: any provided parameter
-  (including `prompt`) is a runtime error, and no valid placeholder may appear
-  in a template-checked string.
+  (including `prompt`) is a runtime error, and no valid parameter placeholder
+  may appear in a template-checked string. Output placeholders are separate
+  and remain valid.
 - Before the first statement executes and before run directories are created,
   the interpreter rejects unknown provided parameters, fills defaults for
   missing optional parameters, and reports all missing required parameters as
@@ -356,23 +358,73 @@ and available only through template lookup, and missing parameters referenced
 by a template are runtime errors.
 
 Placeholders are recognized by scanning for `{{` followed by the next `}}`
-whose enclosed name satisfies the valid parameter-name grammar (and is not
-`on-fail`). Any invalid name, including `{{on-fail}}`, and any unmatched or
-unclosed delimiter remains literal text. A recognized placeholder is never
-literal in a template string: it must resolve to a parameter at runtime or
-execution fails (with a hint about `--prompt` for the special `prompt`
-parameter). An explicitly passed empty value is valid. Replacement is not
-recursive: inserted parameter values are not scanned again.
+whose enclosed text is either:
+
+- a valid parameter name (not `on-fail`) — `{{name}}`; or
+- `output:` or `output?:` followed by a valid parameter-name grammar identifier
+  — `{{output:name}}` (required) or `{{output?:name}}` (optional).
+
+Any other content, including invalid names and unmatched or unclosed
+delimiters, remains literal text. Parameter placeholders must resolve to a
+parameter at runtime or execution fails (with a hint about `--prompt` for the
+special `prompt` parameter). An explicitly passed empty parameter value is
+valid. Replacement is not recursive: inserted values are not scanned again.
+Output placeholders are described in the next section.
 
 Template expansion applies only to:
 
-- agent `:prompt` strings, using the current scope's effective parameters; and
-- `run-file` parameter values, using the parent scope's effective parameters.
+- agent `:prompt` strings, using the current scope's effective parameters and
+  captured agent outputs; and
+- `run-file` parameter values, using the parent scope's effective parameters
+  and captured agent outputs.
 
 For `run-file`, the expanded values become the passed values checked against
 the child's `:params` contract before the child body runs. If the child has no
 `:params`, those values are the child's open-mode parameters. Defaults and
 metadata are never template-expanded.
+
+## Agent outputs
+
+Every successful agent run may produce an in-memory text output keyed by the
+agent name. The output is the final text of the agent's last assistant message
+(for the built-in `pi` adapter, `text` content blocks joined with `\n`).
+Agents do not need `:writes` or file tools to produce output; `:tools ()` or a
+read-only allowlist works. Outputs are never written to files by this
+mechanism, and they are not available after the run finishes (the full pi
+JSONL log remains the trace of record).
+
+- `{{output:name}}` inserts the output of agent `name` into an agent `:prompt`
+  or a `run-file` parameter value. If no output is available, it is a runtime
+  error.
+- `{{output?:name}}` is optional: a missing output expands to an empty string.
+  It is useful in loops where an agent has not run yet on the first iteration.
+- `(output "name")` returns the output in expressions, so it can be used with
+  `starts-with?`, `string-contains?`, `string=?`, and `string-append` in
+  conditions. A missing output is a runtime error.
+- Outputs are inserted verbatim and are not template-expanded recursively. If
+  the final text is empty or whitespace-only, the agent is considered to have
+  no output: leaving it unused is allowed, while referencing it via
+  `{{output:name}}` or `(output "name")` is an error; `{{output?:name}}`
+  expands to an empty string.
+- A repeated successful run of the same agent overwrites its previous output
+  with the latest text. A failed step does not update the stored output.
+- Outputs are scoped to the current program execution; `run-file` starts with
+  its own empty output map. The parent can pass outputs to a child through
+  `run-file` parameter values; child outputs are not visible to the parent.
+- Outputs are available only after the producing step completes. The
+  validator checks this statically: sequential statements see outputs of
+  earlier runs; `if` makes an output available afterwards only when both
+  branches guarantee it; `parallel` branches do not see each other's outputs,
+  and outputs of all branches become available after the parallel statement;
+  an `until` condition and `on-limit` see outputs produced by the loop body,
+  and those outputs remain available after the loop; a `run` with `:on-fail`
+  makes its output available afterwards only if the fallback also guarantees
+  it. Optional placeholders only require the referenced agent to be declared.
+- The external `:agent-command` adapter does not capture output in this
+  release; referencing the output of such an agent is a runtime error.
+- In dry-run mode, required output placeholders and `(output "name")` evaluate
+  to the literal placeholder text `<output:name>` so workflows can be rendered
+  without executing agents.
 
 ## Models and agent context controls
 

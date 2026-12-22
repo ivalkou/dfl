@@ -11,7 +11,7 @@
   (#any-of? @function.builtin
     "approved?" "exists?" "contains?" "read-file" "string=?"
     "starts-with?" "string-contains?" "not" "and" "or" "string-append"
-    "artifact"))
+    "artifact" "output"))
 
 ; Keyword arguments such as :prompt, :model, :reads, :writes, :workspace.
 ((symbol) @property

@@ -70,7 +70,7 @@ pub trait AgentRunner: Send + Sync {
     /// Called once after the program finishes (successfully or with an error).
     fn finish_run(&self, _result: &Result<()>) {}
 
-    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()>;
+    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>>;
 }
 
 /// Runs a program without a known source file; root-file cycle detection is
@@ -350,6 +350,7 @@ fn exec_program(
         workspace: program_workspace,
         run_dirs,
         params,
+        outputs: HashMap::new(),
         models,
         default_vars,
         depth,
@@ -368,6 +369,7 @@ struct ExecCtx<'a> {
     workspace: &'a Path,
     run_dirs: &'a RunDirs,
     params: &'a Params,
+    outputs: HashMap<String, String>,
     models: &'a ModelProfiles,
     default_vars: &'a AgentVars,
     depth: usize,
@@ -415,7 +417,13 @@ fn resolve_vars(
     Ok(vars)
 }
 
-fn expand_template(template: &str, params: &Params, span: Span) -> Result<String> {
+fn expand_template(
+    template: &str,
+    params: &Params,
+    outputs: &HashMap<String, String>,
+    dry_run: bool,
+    span: Span,
+) -> Result<String> {
     let mut out = String::with_capacity(template.len());
     for part in parse_template(template) {
         match part {
@@ -432,6 +440,22 @@ fn expand_template(template: &str, params: &Params, span: Span) -> Result<String
                     return Err(Error::runtime(
                         format!(
                             "prompt template uses {{{{{name}}}}}, but parameter '{name}' was not provided (use --param {name}=... or run-file)"
+                        ),
+                        Some(span),
+                    ));
+                }
+            }
+            TemplatePart::Output { name, optional } => {
+                if let Some(value) = outputs.get(name) {
+                    out.push_str(value);
+                } else if optional {
+                    // Optional output placeholders expand to an empty string.
+                } else if dry_run {
+                    out.push_str(&format!("<output:{name}>"));
+                } else {
+                    return Err(Error::runtime(
+                        format!(
+                            "prompt template uses {{{{output:{name}}}}}, but agent '{name}' has no output yet (run agent '{name}' successfully first)"
                         ),
                         Some(span),
                     ));
@@ -533,6 +557,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             let run_id = ctx.run_id;
             let runner = ctx.runner;
             let base_stack = ctx.stack.clone();
+            let base_outputs = ctx.outputs.clone();
             let span = stmt.span;
             let mut results = Vec::with_capacity(body.len());
             std::thread::scope(|scope| {
@@ -543,6 +568,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                         workspace,
                         run_dirs,
                         params,
+                        outputs: base_outputs.clone(),
                         models,
                         default_vars,
                         depth,
@@ -550,26 +576,53 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                         run_id,
                         runner,
                     };
-                    handles.push(scope.spawn(move || exec_stmt(child, &mut branch)));
+                    handles.push(scope.spawn(move || {
+                        let result = exec_stmt(child, &mut branch);
+                        (result, branch.outputs)
+                    }));
                 }
                 for handle in handles {
                     results.push(match handle.join() {
                         Ok(result) => result,
-                        Err(_) => Err(Error::runtime("parallel: branch panicked", Some(span))),
+                        Err(_) => (
+                            Err(Error::runtime("parallel: branch panicked", Some(span))),
+                            HashMap::new(),
+                        ),
                     });
                 }
             });
-            for result in results {
-                result?;
+            let mut first_error = None;
+            let mut merged = base_outputs;
+            for (result, branch_outputs) in results {
+                match result {
+                    Ok(()) => merged.extend(branch_outputs),
+                    Err(err) => {
+                        if first_error.is_none() {
+                            first_error = Some(err);
+                        }
+                    }
+                }
             }
-            Ok(())
+            match first_error {
+                Some(err) => Err(err),
+                None => {
+                    ctx.outputs = merged;
+                    Ok(())
+                }
+            }
         }
         StmtKind::If {
             cond,
             then_branch,
             else_branch,
         } => {
-            if eval_bool(cond, ctx.workspace, &ctx.run_dirs.artifacts_dir)? {
+            if eval_bool(
+                cond,
+                ctx.workspace,
+                &ctx.run_dirs.artifacts_dir,
+                &ctx.outputs,
+                ctx.runner.is_dry_run(),
+            )? {
                 exec_stmt(then_branch, ctx)
             } else if let Some(otherwise) = else_branch {
                 exec_stmt(otherwise, ctx)
@@ -602,7 +655,13 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     )
                 });
                 exec_body(body, ctx)?;
-                if eval_bool(cond, ctx.workspace, &ctx.run_dirs.artifacts_dir)? {
+                if eval_bool(
+                    cond,
+                    ctx.workspace,
+                    &ctx.run_dirs.artifacts_dir,
+                    &ctx.outputs,
+                    ctx.runner.is_dry_run(),
+                )? {
                     return Ok(());
                 }
             }
@@ -654,7 +713,13 @@ fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
         ctx.models,
         span,
     )?;
-    spec.prompt = expand_template(&spec.prompt, ctx.params, span)?;
+    spec.prompt = expand_template(
+        &spec.prompt,
+        ctx.params,
+        &ctx.outputs,
+        ctx.runner.is_dry_run(),
+        span,
+    )?;
     let agent_workspace = match spec.workspace.as_deref() {
         Some(rel) => resolve_workspace(
             ctx.workspace,
@@ -703,7 +768,7 @@ fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
             ));
         }
     }
-    ctx.runner.run(&spec, &agent_workspace)?;
+    let output = ctx.runner.run(&spec, &agent_workspace)?;
 
     if !ctx.runner.is_dry_run() {
         for path in &spec.writes {
@@ -717,6 +782,11 @@ fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
                     Some(span),
                 ));
             }
+        }
+    }
+    if let Some(output) = output {
+        if !output.trim().is_empty() {
+            ctx.outputs.insert(spec.name.clone(), output);
         }
     }
     Ok(())
@@ -744,7 +814,14 @@ fn exec_run_file(target: &str, params: &Params, ctx: &mut ExecCtx<'_>, span: Spa
     })?;
     let mut raw_child_params = Params::new();
     for (key, value) in params {
-        let expanded = expand_template(value, ctx.params, span).map_err(|mut err| {
+        let expanded = expand_template(
+            value,
+            ctx.params,
+            &ctx.outputs,
+            ctx.runner.is_dry_run(),
+            span,
+        )
+        .map_err(|mut err| {
             err.message = format!("run-file '{target}': parameter :{key}: {}", err.message);
             err
         })?;
@@ -793,8 +870,14 @@ enum Value {
     Str(String),
 }
 
-fn eval_bool(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<bool> {
-    match eval_expr(expr, workspace, artifacts_dir)? {
+fn eval_bool(
+    expr: &Expr,
+    workspace: &Path,
+    artifacts_dir: &Path,
+    outputs: &HashMap<String, String>,
+    dry_run: bool,
+) -> Result<bool> {
+    match eval_expr(expr, workspace, artifacts_dir, outputs, dry_run)? {
         Value::Bool(b) => Ok(b),
         Value::Str(_) => Err(Error::runtime(
             "expected boolean expression, got string",
@@ -803,8 +886,14 @@ fn eval_bool(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<bool
     }
 }
 
-fn eval_str(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<String> {
-    match eval_expr(expr, workspace, artifacts_dir)? {
+fn eval_str(
+    expr: &Expr,
+    workspace: &Path,
+    artifacts_dir: &Path,
+    outputs: &HashMap<String, String>,
+    dry_run: bool,
+) -> Result<String> {
+    match eval_expr(expr, workspace, artifacts_dir, outputs, dry_run)? {
         Value::Str(s) => Ok(s),
         Value::Bool(_) => Err(Error::runtime(
             "expected string, got boolean expression",
@@ -813,18 +902,38 @@ fn eval_str(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<Strin
     }
 }
 
-fn eval_expr(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<Value> {
+fn eval_expr(
+    expr: &Expr,
+    workspace: &Path,
+    artifacts_dir: &Path,
+    outputs: &HashMap<String, String>,
+    dry_run: bool,
+) -> Result<Value> {
     match &expr.kind {
         ExprKind::Bool(b) => Ok(Value::Bool(*b)),
         ExprKind::Str(s) => Ok(Value::Str(s.clone())),
         ExprKind::Artifact(path) => Ok(Value::Str(
             artifacts_dir.join(path).to_string_lossy().into_owned(),
         )),
+        ExprKind::Output(name) => match outputs.get(name) {
+            Some(text) => Ok(Value::Str(text.clone())),
+            None if dry_run => Ok(Value::Str(format!("<output:{name}>"))),
+            None => Err(Error::runtime(
+                format!("output: agent '{name}' has not produced output"),
+                Some(expr.span),
+            )),
+        },
         ExprKind::Call { name, args } => match name.as_str() {
-            "not" => Ok(Value::Bool(!eval_bool(&args[0], workspace, artifacts_dir)?)),
+            "not" => Ok(Value::Bool(!eval_bool(
+                &args[0],
+                workspace,
+                artifacts_dir,
+                outputs,
+                dry_run,
+            )?)),
             "and" => {
                 for arg in args {
-                    if !eval_bool(arg, workspace, artifacts_dir)? {
+                    if !eval_bool(arg, workspace, artifacts_dir, outputs, dry_run)? {
                         return Ok(Value::Bool(false));
                     }
                 }
@@ -832,7 +941,7 @@ fn eval_expr(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<Valu
             }
             "or" => {
                 for arg in args {
-                    if eval_bool(arg, workspace, artifacts_dir)? {
+                    if eval_bool(arg, workspace, artifacts_dir, outputs, dry_run)? {
                         return Ok(Value::Bool(true));
                     }
                 }
@@ -841,12 +950,12 @@ fn eval_expr(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<Valu
             "string-append" => {
                 let mut out = String::new();
                 for arg in args {
-                    out.push_str(&eval_str(arg, workspace, artifacts_dir)?);
+                    out.push_str(&eval_str(arg, workspace, artifacts_dir, outputs, dry_run)?);
                 }
                 Ok(Value::Str(out))
             }
             "approved?" => {
-                let path = eval_str(&args[0], workspace, artifacts_dir)?;
+                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
                 let content = read_artifact(workspace, artifacts_dir, &path, expr.span)?;
                 let approved = content
                     .as_deref()
@@ -858,20 +967,20 @@ fn eval_expr(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<Valu
                 Ok(Value::Bool(approved))
             }
             "exists?" => {
-                let path = eval_str(&args[0], workspace, artifacts_dir)?;
+                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
                 let full = resolve_predicate_path(workspace, artifacts_dir, &path, expr.span)?;
                 Ok(Value::Bool(full.exists()))
             }
             "contains?" => {
-                let path = eval_str(&args[0], workspace, artifacts_dir)?;
-                let needle = eval_str(&args[1], workspace, artifacts_dir)?;
+                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
+                let needle = eval_str(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
                 let content = read_artifact(workspace, artifacts_dir, &path, expr.span)?;
                 Ok(Value::Bool(
                     content.map(|text| text.contains(&needle)).unwrap_or(false),
                 ))
             }
             "read-file" => {
-                let path = eval_str(&args[0], workspace, artifacts_dir)?;
+                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
                 let full = resolve_predicate_path(workspace, artifacts_dir, &path, expr.span)?;
                 let content = fs::read_to_string(&full).map_err(|err| {
                     Error::runtime(
@@ -882,18 +991,18 @@ fn eval_expr(expr: &Expr, workspace: &Path, artifacts_dir: &Path) -> Result<Valu
                 Ok(Value::Str(content))
             }
             "string=?" => {
-                let left = eval_str(&args[0], workspace, artifacts_dir)?;
-                let right = eval_str(&args[1], workspace, artifacts_dir)?;
+                let left = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
+                let right = eval_str(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
                 Ok(Value::Bool(left == right))
             }
             "starts-with?" => {
-                let text = eval_str(&args[0], workspace, artifacts_dir)?;
-                let prefix = eval_str(&args[1], workspace, artifacts_dir)?;
+                let text = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
+                let prefix = eval_str(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
                 Ok(Value::Bool(text.starts_with(&prefix)))
             }
             "string-contains?" => {
-                let text = eval_str(&args[0], workspace, artifacts_dir)?;
-                let needle = eval_str(&args[1], workspace, artifacts_dir)?;
+                let text = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
+                let needle = eval_str(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
                 Ok(Value::Bool(text.contains(&needle)))
             }
             other => Err(Error::runtime(
@@ -1091,8 +1200,8 @@ pub fn resolve_in_workspace(workspace: &Path, rel: &str, span: Option<Span>) -> 
 pub struct NoopRunner;
 
 impl AgentRunner for NoopRunner {
-    fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
-        Ok(())
+    fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
+        Ok(None)
     }
 }
 
@@ -1107,12 +1216,12 @@ impl AgentRunner for CountingRunner {
         true
     }
 
-    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
         let mut counts = self
             .counts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *counts.entry(agent.name.clone()).or_insert(0) += 1;
-        Ok(())
+        Ok(None)
     }
 }

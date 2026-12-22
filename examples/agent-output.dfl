@@ -1,0 +1,21 @@
+(dfl 1
+  :name "agent-output"
+  :description "Pass one agent's final answer to another agent without files."
+  :params (
+    (topic :default "Rust" :description "Topic for the writer and critic.")))
+
+(agent writer
+  :model "default"
+  :tools ()
+  :prompt "Write a short two-sentence explanation of {{topic}}. \
+           Return only the explanation.")
+
+(agent critic
+  :model "smart"
+  :tools ()
+  :prompt "Critique this explanation of {{topic}}:\n\n\
+           {{output:writer}}\n\n\
+           Return a short approval or a concrete correction.")
+
+(run writer)
+(run critic)

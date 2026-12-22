@@ -565,6 +565,19 @@ fn parse_expr(sexp: &Sexp) -> Result<Expr> {
                     span,
                 });
             }
+            if name == "output" {
+                if items.len() != 2 {
+                    return Err(Error::parse(
+                        "output: expected (output \"agent\")",
+                        Some(span),
+                    ));
+                }
+                let agent = as_string(&items[1], "output: agent name")?.to_string();
+                return Ok(Expr {
+                    kind: ExprKind::Output(agent),
+                    span,
+                });
+            }
             let mut args = Vec::new();
             for item in &items[1..] {
                 args.push(parse_expr(item)?);

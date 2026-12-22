@@ -35,6 +35,14 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   a workflow-header `:log-dir` is relative to the base workspace and confined.
 - Use `(artifact "name")` for run-scoped handoff files; write final results
   needed after the run to ordinary workspace paths.
+- Agents can also pass their final answer without files: after a successful
+  `(run writer)`, `{{output:writer}}` expands in later prompts or `run-file`
+  parameter values, `{{output?:writer}}` is the optional empty-if-missing
+  form, and `(output "writer")` works in expressions/conditions. Outputs are
+  keyed by agent name, scoped per file, last successful run wins, and empty
+  output errors only when referenced. Use `:tools ()` or a read-only
+  tool list plus no `:writes` for pure text agents. External `:agent-command`
+  does not capture output; use the built-in `pi` adapter for output handoff.
 - Non-optional declared `:reads` inputs must exist before running; a read path
   marked `(optional ...)` may be absent and is then omitted from the agent's
   inputs. Declared `:writes` are verified after the agent finishes.

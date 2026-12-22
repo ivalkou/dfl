@@ -53,7 +53,7 @@ impl PiAdapter {
         run_id: &str,
         output_format: OutputFormat,
         stats: &mut PiStats,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let mut args = agent_flags(&self.tokens, agent)?;
         args.push("--".to_string());
         args.push(build_agent_prompt(agent, reads, writes, run_dirs));
@@ -86,7 +86,7 @@ impl PiAdapter {
         run_id: &str,
         output_format: OutputFormat,
         stats: &mut PiStats,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let open = |path: &Path| {
             OpenOptions::new()
                 .write(true)
@@ -225,7 +225,12 @@ impl PiAdapter {
             ));
         }
         summary_result.map_err(|message| Error::runtime(format!("{what}: {message}"), None))?;
-        Ok(())
+        let output = if summary.last_text.is_empty() {
+            None
+        } else {
+            Some(summary.last_text)
+        };
+        Ok(output)
     }
 }
 
@@ -698,15 +703,17 @@ impl PiStreamSummary {
             "message_end" => {
                 if let Some(message) = value.get("message") {
                     if message.get("role").and_then(Json::as_str) == Some("assistant") {
+                        let mut texts = Vec::new();
                         if let Some(content) = message.get("content").and_then(Json::as_array) {
                             for item in content {
                                 if item.get("type").and_then(Json::as_str) == Some("text") {
                                     if let Some(text) = item.get("text").and_then(Json::as_str) {
-                                        self.last_text = text.to_string();
+                                        texts.push(text);
                                     }
                                 }
                             }
                         }
+                        self.last_text = texts.join("\n");
                     }
                 }
             }
@@ -1354,6 +1361,24 @@ mod tests {
         assert!(detail.ends_with("…\""));
         assert!(detail.chars().count() <= MAX_DETAIL_CHARS + 2);
         assert!(describe("read", "{}").is_none());
+    }
+
+    #[test]
+    fn joins_text_blocks_from_final_assistant_message() {
+        let workspace = Path::new("/tmp");
+        let mut summary = PiStreamSummary::new(1, "worker", "run-1", workspace, OutputFormat::Text);
+        summary
+            .feed_line(r#"{"type":"session","version":3}"#)
+            .unwrap();
+        summary
+            .feed_line(
+                r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first"},{"type":"text","text":"second"}]}}"#,
+            )
+            .unwrap();
+        summary
+            .feed_line(r#"{"type":"agent_settled","aborted":false}"#)
+            .unwrap();
+        assert_eq!(summary.last_text, "first\nsecond");
     }
 
     #[test]

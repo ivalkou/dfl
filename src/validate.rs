@@ -1,6 +1,6 @@
 //! Static validation of the DFL AST.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     is_valid_param_name, parse_template, AgentSpec, Expr, ExprKind, ParamSpec, Program, Stmt,
@@ -54,6 +54,7 @@ pub fn validate(program: &Program) -> Result<()> {
     }
 
     let mut agent_names = HashSet::new();
+    let mut agents: HashMap<&str, &AgentSpec> = HashMap::new();
     for agent in &program.agents {
         validate_agent(agent)?;
         if !agent_names.insert(agent.name.as_str()) {
@@ -62,10 +63,20 @@ pub fn validate(program: &Program) -> Result<()> {
                 Some(agent.span),
             ));
         }
+        agents.insert(agent.name.as_str(), agent);
+    }
+    for agent in &program.agents {
+        check_output_template_declarations(
+            &agent.prompt,
+            &agents,
+            &format!("agent '{}': :prompt", agent.name),
+            agent.span,
+        )?;
     }
 
+    let mut available = HashSet::new();
     for stmt in &program.body {
-        validate_stmt(stmt, &agent_names)?;
+        validate_stmt(stmt, &agents, &mut available)?;
     }
     Ok(())
 }
@@ -459,17 +470,37 @@ fn validate_dfl_target(target: &str, form: &str, span: Span) -> Result<()> {
     Ok(())
 }
 
-fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
+fn validate_stmt(
+    stmt: &Stmt,
+    agents: &HashMap<&str, &AgentSpec>,
+    available: &mut HashSet<String>,
+) -> Result<()> {
     match &stmt.kind {
         StmtKind::Run { agent, on_fail } => {
-            if !agents.contains(agent.as_str()) {
-                return Err(Error::validate(
+            let spec = agents.get(agent.as_str()).ok_or_else(|| {
+                Error::validate(
                     format!("run: agent '{agent}' is not declared in this file"),
                     Some(stmt.span),
-                ));
-            }
+                )
+            })?;
+            check_template_outputs(
+                &spec.prompt,
+                agents,
+                available,
+                &format!("agent '{}': :prompt", agent),
+                spec.span,
+            )?;
             if let Some(fallback) = on_fail {
-                validate_stmt(fallback, agents)?;
+                let mut fallback_available = available.clone();
+                validate_stmt(fallback, agents, &mut fallback_available)?;
+                let mut success_available = available.clone();
+                success_available.insert(agent.clone());
+                *available = success_available
+                    .into_iter()
+                    .filter(|name| fallback_available.contains(name))
+                    .collect();
+            } else {
+                available.insert(agent.clone());
             }
             Ok(())
         }
@@ -487,8 +518,18 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
                     ));
                 }
             }
+            for (key, value) in params {
+                check_template_outputs(
+                    value,
+                    agents,
+                    available,
+                    &format!("run-file: parameter :{key}"),
+                    stmt.span,
+                )?;
+            }
             if let Some(fallback) = on_fail {
-                validate_stmt(fallback, agents)?;
+                let mut fallback_available = available.clone();
+                validate_stmt(fallback, agents, &mut fallback_available)?;
             }
             Ok(())
         }
@@ -501,16 +542,33 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
             }
             Ok(())
         }
-        StmtKind::Seq { body } | StmtKind::Parallel { body } => {
+        StmtKind::Seq { body } => {
             if body.is_empty() {
                 return Err(Error::validate(
-                    "seq/parallel: at least one nested statement is required",
+                    "seq: at least one nested statement is required",
                     Some(stmt.span),
                 ));
             }
             for child in body {
-                validate_stmt(child, agents)?;
+                validate_stmt(child, agents, available)?;
             }
+            Ok(())
+        }
+        StmtKind::Parallel { body } => {
+            if body.is_empty() {
+                return Err(Error::validate(
+                    "parallel: at least one nested statement is required",
+                    Some(stmt.span),
+                ));
+            }
+            let base = available.clone();
+            let mut combined = base.clone();
+            for child in body {
+                let mut branch = base.clone();
+                validate_stmt(child, agents, &mut branch)?;
+                combined.extend(branch);
+            }
+            *available = combined;
             Ok(())
         }
         StmtKind::If {
@@ -518,10 +576,16 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
             then_branch,
             else_branch,
         } => {
-            expect_bool(cond, "if")?;
-            validate_stmt(then_branch, agents)?;
+            expect_bool(cond, "if", agents, available)?;
+            let mut then_available = available.clone();
+            validate_stmt(then_branch, agents, &mut then_available)?;
             if let Some(otherwise) = else_branch {
-                validate_stmt(otherwise, agents)?;
+                let mut else_available = available.clone();
+                validate_stmt(otherwise, agents, &mut else_available)?;
+                *available = then_available
+                    .into_iter()
+                    .filter(|name| else_available.contains(name))
+                    .collect();
             }
             Ok(())
         }
@@ -531,7 +595,6 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
             on_limit,
             body,
         } => {
-            expect_bool(cond, "until")?;
             match max {
                 None => {
                     return Err(Error::validate(
@@ -553,19 +616,28 @@ fn validate_stmt(stmt: &Stmt, agents: &HashSet<&str>) -> Result<()> {
                     Some(stmt.span),
                 ));
             }
+            let mut working = available.clone();
             for child in body {
-                validate_stmt(child, agents)?;
+                validate_stmt(child, agents, &mut working)?;
             }
+            expect_bool(cond, "until", agents, &working)?;
             if let Some(limit_stmt) = on_limit {
-                validate_stmt(limit_stmt, agents)?;
+                let mut limit_available = working.clone();
+                validate_stmt(limit_stmt, agents, &mut limit_available)?;
             }
+            *available = working;
             Ok(())
         }
     }
 }
 
-fn expect_bool(expr: &Expr, what: &str) -> Result<()> {
-    let ty = validate_expr(expr)?;
+fn expect_bool(
+    expr: &Expr,
+    what: &str,
+    agents: &HashMap<&str, &AgentSpec>,
+    available: &HashSet<String>,
+) -> Result<()> {
+    let ty = validate_expr(expr, agents, available)?;
     if ty != ExprType::Bool {
         return Err(Error::validate(
             format!("{what}: condition must be a boolean expression"),
@@ -575,7 +647,11 @@ fn expect_bool(expr: &Expr, what: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_expr(expr: &Expr) -> Result<ExprType> {
+fn validate_expr(
+    expr: &Expr,
+    agents: &HashMap<&str, &AgentSpec>,
+    available: &HashSet<String>,
+) -> Result<ExprType> {
     match &expr.kind {
         ExprKind::Bool(_) => Ok(ExprType::Bool),
         ExprKind::Str(_) => Ok(ExprType::Str),
@@ -589,10 +665,31 @@ fn validate_expr(expr: &Expr) -> Result<ExprType> {
             validate_artifact_path(path, "artifact: path", expr.span)?;
             Ok(ExprType::Str)
         }
+        ExprKind::Output(name) => {
+            if name.trim().is_empty() {
+                return Err(Error::validate(
+                    "output: agent name must not be empty",
+                    Some(expr.span),
+                ));
+            }
+            if !agents.contains_key(name.as_str()) {
+                return Err(Error::validate(
+                    format!("output: agent '{name}' is not declared in this file"),
+                    Some(expr.span),
+                ));
+            }
+            if !available.contains(name) {
+                return Err(Error::validate(
+                    format!("output: agent '{name}' has not produced output yet at this point"),
+                    Some(expr.span),
+                ));
+            }
+            Ok(ExprType::Str)
+        }
         ExprKind::Call { name, args } => match name.as_str() {
             "not" => {
                 expect_arity(name, args, 1, expr.span)?;
-                expect_arg_type(&args[0], ExprType::Bool, name)?;
+                expect_arg_type(&args[0], ExprType::Bool, name, agents, available)?;
                 Ok(ExprType::Bool)
             }
             "and" | "or" => {
@@ -603,30 +700,30 @@ fn validate_expr(expr: &Expr) -> Result<ExprType> {
                     ));
                 }
                 for arg in args {
-                    expect_arg_type(arg, ExprType::Bool, name)?;
+                    expect_arg_type(arg, ExprType::Bool, name, agents, available)?;
                 }
                 Ok(ExprType::Bool)
             }
             "approved?" | "exists?" => {
                 expect_arity(name, args, 1, expr.span)?;
-                expect_arg_type(&args[0], ExprType::Str, name)?;
+                expect_arg_type(&args[0], ExprType::Str, name, agents, available)?;
                 Ok(ExprType::Bool)
             }
             "contains?" => {
                 expect_arity(name, args, 2, expr.span)?;
-                expect_arg_type(&args[0], ExprType::Str, name)?;
-                expect_arg_type(&args[1], ExprType::Str, name)?;
+                expect_arg_type(&args[0], ExprType::Str, name, agents, available)?;
+                expect_arg_type(&args[1], ExprType::Str, name, agents, available)?;
                 Ok(ExprType::Bool)
             }
             "read-file" => {
                 expect_arity(name, args, 1, expr.span)?;
-                expect_arg_type(&args[0], ExprType::Str, name)?;
+                expect_arg_type(&args[0], ExprType::Str, name, agents, available)?;
                 Ok(ExprType::Str)
             }
             "string=?" | "starts-with?" | "string-contains?" => {
                 expect_arity(name, args, 2, expr.span)?;
-                expect_arg_type(&args[0], ExprType::Str, name)?;
-                expect_arg_type(&args[1], ExprType::Str, name)?;
+                expect_arg_type(&args[0], ExprType::Str, name, agents, available)?;
+                expect_arg_type(&args[1], ExprType::Str, name, agents, available)?;
                 Ok(ExprType::Bool)
             }
             "string-append" => {
@@ -637,7 +734,7 @@ fn validate_expr(expr: &Expr) -> Result<ExprType> {
                     ));
                 }
                 for arg in args {
-                    expect_arg_type(arg, ExprType::Str, name)?;
+                    expect_arg_type(arg, ExprType::Str, name, agents, available)?;
                 }
                 Ok(ExprType::Str)
             }
@@ -662,8 +759,14 @@ fn expect_arity(name: &str, args: &[Expr], expected: usize, span: Span) -> Resul
     Ok(())
 }
 
-fn expect_arg_type(arg: &Expr, expected: ExprType, func: &str) -> Result<()> {
-    let actual = validate_expr(arg)?;
+fn expect_arg_type(
+    arg: &Expr,
+    expected: ExprType,
+    func: &str,
+    agents: &HashMap<&str, &AgentSpec>,
+    available: &HashSet<String>,
+) -> Result<()> {
+    let actual = validate_expr(arg, agents, available)?;
     if actual != expected {
         let actual_name = match actual {
             ExprType::Bool => "boolean",
@@ -681,6 +784,68 @@ fn expect_arg_type(arg: &Expr, expected: ExprType, func: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn check_output_template_declarations(
+    template: &str,
+    agents: &HashMap<&str, &AgentSpec>,
+    what: &str,
+    span: Span,
+) -> Result<()> {
+    for part in parse_template(template) {
+        if let TemplatePart::Output { name, optional } = part {
+            if !agents.contains_key(name) {
+                return Err(Error::validate(
+                    format!(
+                        "{what}: placeholder {} references undeclared agent '{name}'",
+                        output_placeholder(name, optional)
+                    ),
+                    Some(span),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_template_outputs(
+    template: &str,
+    agents: &HashMap<&str, &AgentSpec>,
+    available: &HashSet<String>,
+    what: &str,
+    span: Span,
+) -> Result<()> {
+    for part in parse_template(template) {
+        if let TemplatePart::Output { name, optional } = part {
+            if !agents.contains_key(name) {
+                return Err(Error::validate(
+                    format!(
+                        "{what}: placeholder {} references undeclared agent '{name}'",
+                        output_placeholder(name, optional)
+                    ),
+                    Some(span),
+                ));
+            }
+            if !optional && !available.contains(name) {
+                return Err(Error::validate(
+                    format!(
+                        "{what}: placeholder {} requires output of agent '{name}', which has not run yet",
+                        output_placeholder(name, optional)
+                    ),
+                    Some(span),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn output_placeholder(name: &str, optional: bool) -> String {
+    if optional {
+        format!("{{{{output?:{name}}}}}")
+    } else {
+        format!("{{{{output:{name}}}}}")
+    }
 }
 
 #[cfg(test)]
@@ -740,5 +905,134 @@ mod tests {
         "#;
         let err = validate_source(source).unwrap_err();
         assert!(err.message.contains(".."));
+    }
+
+    #[test]
+    fn agent_outputs_must_be_declared_and_available() {
+        validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (agent b :prompt "{{output:a}}|{{output?:c}}")
+                (agent c :prompt "c")
+                (run a)
+                (run b)
+                (run c)
+            "#,
+        )
+        .unwrap();
+        validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (agent b :prompt "{{output?:a}}")
+                (run b)
+                (run a)
+            "#,
+        )
+        .unwrap();
+
+        let err = validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "{{output:b}}")
+                (run a)
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.message.contains("undeclared agent 'b'"));
+
+        let err = validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (agent b :prompt "{{output:a}}")
+                (run b)
+                (run a)
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.message.contains("has not run yet"));
+
+        let err = validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (if (starts-with? (output "a") "x") (log "y"))
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.message.contains("has not produced output yet"));
+
+        let err = validate_source(
+            r#"
+                (dfl 1)
+                (if (starts-with? (output "missing") "x") (log "y"))
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.message.contains("not declared"));
+    }
+
+    #[test]
+    fn agent_outputs_follow_control_flow() {
+        validate_source(
+            r#"
+                (dfl 1)
+                (agent reviewer :prompt "r")
+                (agent fixer :prompt "{{output:reviewer}}")
+                (until (starts-with? (output "reviewer") "STATUS: approved")
+                  :max 3
+                  (run reviewer)
+                  (if (not (starts-with? (output "reviewer") "STATUS: approved"))
+                    (run fixer)))
+            "#,
+        )
+        .unwrap();
+        validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (agent b :prompt "b")
+                (agent c :prompt "{{output:a}}{{output:b}}")
+                (if #t (seq (run a) (run b)) (seq (run a) (run b)))
+                (run c)
+            "#,
+        )
+        .unwrap();
+        validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (agent b :prompt "b")
+                (agent c :prompt "{{output:a}}{{output:b}}")
+                (parallel (run a) (run b))
+                (run c)
+            "#,
+        )
+        .unwrap();
+
+        let err = validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (agent b :prompt "{{output:a}}")
+                (if #t (run a))
+                (run b)
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.message.contains("has not run yet"));
+
+        let err = validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (agent b :prompt "{{output:a}}")
+                (parallel (run a) (run b))
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.message.contains("has not run yet"));
     }
 }

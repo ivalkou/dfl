@@ -46,6 +46,8 @@ has no runtime meta-agent or `generate` form.
    (`q`/EOF cancels; see `../../../docs/runtime.md` when available). For
    scripts or pipelines, `dfl run <file.dfl> --output jsonl` emits one JSON
    event per stdout line; the schema is in `../../../docs/runtime.md`.
+   Agents with `:tools ()` and no `:writes` can still hand off their final
+   text via `{{output:<agent>}}` and `(output "<agent>")` in later steps.
 5. Report which files changed and confirm that `dfl check` passed. Static
    check success is not proof of runtime readiness when workflows reference
    configured models, skills, or `run-file` children; `dfl check` also does

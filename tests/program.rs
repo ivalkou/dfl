@@ -47,7 +47,7 @@ impl MockRunner {
 }
 
 impl AgentRunner for MockRunner {
-    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
         match agent.name.as_str() {
             "planner" => {
                 fs::write(workspace.join("plan.md"), "# plan\n").expect("write plan");
@@ -69,7 +69,7 @@ impl AgentRunner for MockRunner {
             }
             other => panic!("unexpected agent: {other}"),
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -161,6 +161,9 @@ fn example_is_valid() {
     let parallel = include_str!("../examples/parallel.dfl");
     let program = dfl::check_source(parallel).expect("parallel example must validate");
     assert_described(&program, "parallel.dfl");
+    let agent_output = include_str!("../examples/agent-output.dfl");
+    let program = dfl::check_source(agent_output).expect("agent output example must validate");
+    assert_described(&program, "agent-output.dfl");
     let init = include_str!("../examples/init.dfl");
     let actions = dfl::config::parse_config(init).expect("init example must parse");
     dfl::config::evaluate(&actions).expect("init example must evaluate");
@@ -202,8 +205,8 @@ fn on_limit_runs_instead_of_error() {
 struct EmptyRunner;
 
 impl AgentRunner for EmptyRunner {
-    fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
-        Ok(())
+    fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
+        Ok(None)
     }
 }
 
@@ -246,7 +249,7 @@ impl AgentRunner for ArtifactRunner {
         *self.run_dirs.lock().unwrap() = Some(dirs.clone());
     }
 
-    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
         let dirs = self
             .run_dirs
             .lock()
@@ -265,7 +268,7 @@ impl AgentRunner for ArtifactRunner {
             other => panic!("unexpected agent: {other}"),
         }
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -578,7 +581,7 @@ impl AgentRunner for PromptRunner {
         *self.dirs.lock().unwrap() = Some(dirs.clone());
     }
 
-    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
         let dirs = self
             .dirs
             .lock()
@@ -595,7 +598,7 @@ impl AgentRunner for PromptRunner {
             }
             other => panic!("unexpected agent: {other}"),
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -683,9 +686,9 @@ struct ActionRunner {
 }
 
 impl AgentRunner for ActionRunner {
-    fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -787,11 +790,11 @@ fn symlink_escapes_are_rejected() {
         fn configure_run(&self, dirs: &RunDirs) {
             *self.dirs.lock().unwrap() = Some(dirs.clone());
         }
-        fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+        fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
             let dirs = self.dirs.lock().unwrap().clone().expect("run dirs");
             std::os::unix::fs::symlink(&self.target, dirs.artifacts_dir.join("out.md"))
                 .expect("create artifact symlink");
-            Ok(())
+            Ok(None)
         }
     }
     fs::write(outside.join("stolen.md"), "x").unwrap();
@@ -2125,7 +2128,7 @@ struct WorkspaceRunner {
 }
 
 impl AgentRunner for WorkspaceRunner {
-    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
+    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
         self.seen.lock().unwrap().push(workspace.to_path_buf());
         let filename = if agent.name == "a" {
             "out.txt"
@@ -2133,7 +2136,7 @@ impl AgentRunner for WorkspaceRunner {
             "other.txt"
         };
         fs::write(workspace.join(filename), "ok").expect("write output");
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -2246,13 +2249,13 @@ impl AgentRunner for RecordingRunner {
         self.dry_run
     }
 
-    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
         self.calls.lock().unwrap().push(agent.name.clone());
         self.prompts.lock().unwrap().push(agent.prompt.clone());
         if self.fail_on == Some(agent.name.as_str()) {
             return Err(dfl::Error::runtime(format!("boom: {}", agent.name), None));
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -2427,7 +2430,7 @@ impl AgentRunner for ParallelRunner {
         true
     }
 
-    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
         self.started.fetch_add(1, Ordering::SeqCst);
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_active.fetch_max(active, Ordering::SeqCst);
@@ -2442,7 +2445,7 @@ impl AgentRunner for ParallelRunner {
         if self.fail_on.contains(&agent.name.as_str()) {
             return Err(dfl::Error::runtime(format!("boom: {}", agent.name), None));
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -2974,13 +2977,13 @@ fn optional_reads_reject_symlink_escapes() {
         fn configure_run(&self, dirs: &RunDirs) {
             *self.dirs.lock().unwrap() = Some(dirs.clone());
         }
-        fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<()> {
+        fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
             if agent.name == "setup" {
                 let dirs = self.dirs.lock().unwrap().clone().expect("run dirs");
                 symlink(&self.target, dirs.artifacts_dir.join("leak.md"))
                     .expect("create artifact symlink");
             }
-            Ok(())
+            Ok(None)
         }
     }
     let artifact_source = r#"
@@ -5281,6 +5284,412 @@ fn cli_run_without_file_requires_tty_and_keeps_usage() {
     assert!(stdout.contains(".dfl/workflows"), "stdout: {stdout}");
     assert!(
         stdout.contains("$XDG_CONFIG_HOME/dfl/workflows"),
+        "stdout: {stdout}"
+    );
+}
+
+struct TextOutputRunner {
+    prompts: Mutex<Vec<(String, String)>>,
+}
+
+impl TextOutputRunner {
+    fn new() -> Self {
+        Self {
+            prompts: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl AgentRunner for TextOutputRunner {
+    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
+        self.prompts
+            .lock()
+            .unwrap()
+            .push((agent.name.clone(), agent.prompt.clone()));
+        let output = match agent.name.as_str() {
+            "writer" => "hello output",
+            "reviewer" => "STATUS: approved\nlooks good",
+            "fixer" => "fixed",
+            "reporter" => "report",
+            "a" => "parent output",
+            "b" => "child output",
+            other => panic!("unexpected agent: {other}"),
+        };
+        Ok(Some(output.to_string()))
+    }
+}
+
+#[test]
+fn agent_outputs_pass_between_agents_without_files() {
+    let temp = TempDir::new("agent-output-transfer");
+    let source = r#"
+        (dfl 1)
+        (agent writer
+          :prompt "write {{output?:fixer}}"
+          :tools ())
+        (agent reviewer
+          :prompt "review:\n{{output:writer}}\nprev:\n{{output?:fixer}}"
+          :tools ())
+        (agent fixer
+          :prompt "fix:\n{{output:reviewer}}"
+          :tools ())
+        (agent reporter
+          :prompt "report:\n{{output:writer}}\n---\n{{output:reviewer}}\n---\n{{output:fixer}}"
+          :tools ())
+        (run writer)
+        (run reviewer)
+        (run fixer)
+        (run reporter)
+    "#;
+    let program = dfl::check_source(source).unwrap();
+    let mut runner = TextOutputRunner::new();
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    let prompts = runner.prompts.lock().unwrap();
+    assert_eq!(prompts[0].0, "writer");
+    assert_eq!(prompts[0].1, "write ");
+    assert_eq!(prompts[1].0, "reviewer");
+    assert_eq!(prompts[1].1, "review:\nhello output\nprev:\n");
+    assert_eq!(prompts[2].0, "fixer");
+    assert_eq!(prompts[2].1, "fix:\nSTATUS: approved\nlooks good");
+    assert_eq!(prompts[3].0, "reporter");
+    assert_eq!(
+        prompts[3].1,
+        "report:\nhello output\n---\nSTATUS: approved\nlooks good\n---\nfixed"
+    );
+}
+
+struct LoopOutputRunner {
+    prompts: Mutex<Vec<(String, String)>>,
+    reviewer_calls: AtomicUsize,
+    approve_on: usize,
+}
+
+impl AgentRunner for LoopOutputRunner {
+    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
+        self.prompts
+            .lock()
+            .unwrap()
+            .push((agent.name.clone(), agent.prompt.clone()));
+        let output = match agent.name.as_str() {
+            "reviewer" => {
+                let calls = self.reviewer_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if calls >= self.approve_on {
+                    "STATUS: approved\ndone"
+                } else {
+                    "STATUS: changes-requested\nfix it"
+                }
+            }
+            "fixer" => "fixed it",
+            other => panic!("unexpected agent: {other}"),
+        };
+        Ok(Some(output.to_string()))
+    }
+}
+
+#[test]
+fn agent_output_condition_drives_until_loop() {
+    let temp = TempDir::new("agent-output-loop");
+    let source = r#"
+        (dfl 1)
+        (agent reviewer
+          :prompt "review {{output?:fixer}}"
+          :tools ())
+        (agent fixer
+          :prompt "fix {{output:reviewer}}"
+          :tools ())
+        (until (starts-with? (output "reviewer") "STATUS: approved")
+          :max 3
+          (run reviewer)
+          (if (not (starts-with? (output "reviewer") "STATUS: approved"))
+            (run fixer)))
+    "#;
+    let program = dfl::check_source(source).unwrap();
+    let mut runner = LoopOutputRunner {
+        prompts: Mutex::new(Vec::new()),
+        reviewer_calls: AtomicUsize::new(0),
+        approve_on: 2,
+    };
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(runner.reviewer_calls.load(Ordering::SeqCst), 2);
+    let prompts = runner.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(prompts[0], ("reviewer".into(), "review ".into()));
+    assert_eq!(
+        prompts[1],
+        (
+            "fixer".into(),
+            "fix STATUS: changes-requested\nfix it".into()
+        )
+    );
+    assert_eq!(prompts[2], ("reviewer".into(), "review fixed it".into()));
+}
+
+struct SequenceOutputRunner {
+    prompts: Mutex<Vec<String>>,
+    a_calls: AtomicUsize,
+    fail_second: bool,
+}
+
+impl SequenceOutputRunner {
+    fn new(fail_second: bool) -> Self {
+        Self {
+            prompts: Mutex::new(Vec::new()),
+            a_calls: AtomicUsize::new(0),
+            fail_second,
+        }
+    }
+}
+
+impl AgentRunner for SequenceOutputRunner {
+    fn run(&self, agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
+        match agent.name.as_str() {
+            "a" => {
+                let call = self.a_calls.fetch_add(1, Ordering::SeqCst);
+                if self.fail_second && call == 1 {
+                    Err(dfl::Error::runtime("boom", None))
+                } else if call == 0 {
+                    Ok(Some("one".to_string()))
+                } else {
+                    Ok(Some("two".to_string()))
+                }
+            }
+            "b" => {
+                self.prompts.lock().unwrap().push(agent.prompt.clone());
+                Ok(Some("b output".to_string()))
+            }
+            other => panic!("unexpected agent: {other}"),
+        }
+    }
+}
+
+#[test]
+fn agent_output_overwrites_on_success_and_survives_failed_rerun() {
+    let temp = TempDir::new("agent-output-overwrite");
+    let overwrite_source = r#"
+        (dfl 1)
+        (agent a :prompt "a")
+        (agent b :prompt "use {{output:a}}")
+        (run a)
+        (run a)
+        (run b)
+    "#;
+    let program = dfl::check_source(overwrite_source).unwrap();
+    let mut runner = SequenceOutputRunner::new(false);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(*runner.prompts.lock().unwrap(), vec!["use two"]);
+
+    let failure_source = r#"
+        (dfl 1)
+        (agent a :prompt "a")
+        (agent b :prompt "use {{output:a}}")
+        (run a)
+        (run a :on-fail (log "caught"))
+        (run b)
+    "#;
+    let program = dfl::check_source(failure_source).unwrap();
+    let mut runner = SequenceOutputRunner::new(true);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(*runner.prompts.lock().unwrap(), vec!["use one"]);
+}
+
+#[test]
+fn empty_agent_output_is_an_error_only_when_used() {
+    let temp = TempDir::new("agent-output-empty");
+    let unused_source = r#"
+        (dfl 1)
+        (agent a :prompt "x")
+        (run a)
+    "#;
+    let program = dfl::check_source(unused_source).unwrap();
+    let mut runner = RecordingRunner::new(None, false);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+
+    let optional_source = r#"
+        (dfl 1)
+        (agent a :prompt "x")
+        (agent b :prompt "before{{output?:a}}after")
+        (run a)
+        (run b)
+    "#;
+    let program = dfl::check_source(optional_source).unwrap();
+    let mut runner = RecordingRunner::new(None, false);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        vec!["x".to_string(), "beforeafter".to_string()]
+    );
+
+    let required_source = r#"
+        (dfl 1)
+        (agent a :prompt "x")
+        (agent b :prompt "use {{output:a}}")
+        (run a)
+        (run b)
+    "#;
+    let program = dfl::check_source(required_source).unwrap();
+    let mut runner = RecordingRunner::new(None, false);
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("no output yet"), "{}", err.message);
+
+    let expression_source = r#"
+        (dfl 1)
+        (agent a :prompt "x")
+        (run a)
+        (if (starts-with? (output "a") "x") (log "yes"))
+    "#;
+    let program = dfl::check_source(expression_source).unwrap();
+    let mut runner = RecordingRunner::new(None, false);
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(
+        err.message.contains("has not produced output"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn run_file_receives_parent_output_as_parameter() {
+    let temp = TempDir::new("agent-output-run-file");
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+            (dfl 1)
+            (agent b :prompt "child: {{value}}")
+            (run b)
+        "#,
+    )
+    .unwrap();
+    let source = r#"
+        (dfl 1)
+        (agent a :prompt "parent")
+        (run a)
+        (run-file "child.dfl" :value "{{output:a}}")
+    "#;
+    let program = dfl::check_source(source).unwrap();
+    let mut runner = TextOutputRunner::new();
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    let prompts = runner.prompts.lock().unwrap();
+    assert_eq!(prompts[0], ("a".into(), "parent".into()));
+    assert_eq!(prompts[1], ("b".into(), "child: parent output".into()));
+}
+
+#[cfg(unix)]
+#[test]
+fn pi_agent_output_is_captured_and_passed_to_next_prompt() {
+    let temp = TempDir::new("pi-agent-output");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+(dfl 1)
+(agent writer :prompt "Writer task" :tools ())
+(agent critic :prompt "Critic got:\n{{output:writer}}" :tools ())
+(run writer)
+(run critic)
+"#,
+    )
+    .unwrap();
+    let prompt_log = temp.path.join("prompts.log");
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s\n' "$DFL_AGENT_PROMPT" >> '@LOG@'
+case "$DFL_AGENT_NAME" in
+writer)
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hello"},{"type":"text","text":"world"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+;;
+critic)
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"critique"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+;;
+esac
+"#
+    .replace("@LOG@", &prompt_log.display().to_string());
+    write_executable(&stub, &script);
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let prompts = fs::read_to_string(&prompt_log).unwrap();
+    assert!(prompts.contains("Writer task"), "prompts: {prompts}");
+    assert!(
+        prompts.contains("Critic got:\nhello\nworld"),
+        "prompts: {prompts}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_output_reference_with_external_command_is_an_error() {
+    let temp = TempDir::new("external-output");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+(dfl 1)
+(agent a :prompt "first")
+(agent b :prompt "second {{output:a}}")
+(run a)
+(run b)
+"#,
+    )
+    .unwrap();
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg("true")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no output yet"), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_dry_run_renders_output_placeholders() {
+    let temp = TempDir::new("dry-run-output");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+(dfl 1)
+(agent writer :prompt "Writer task")
+(agent critic :prompt "Critic got {{output:writer}}\nmore")
+(run writer)
+(if (starts-with? (output "writer") "STATUS: approved") (log "yes"))
+(run critic)
+"#,
+    )
+    .unwrap();
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("prompt: Critic got <output:writer>"),
         "stdout: {stdout}"
     );
 }

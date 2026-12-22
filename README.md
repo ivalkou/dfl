@@ -89,6 +89,7 @@ from `--config`, `$DFL_CONFIG`, `$XDG_CONFIG_HOME/dfl/init.dfl`, or
 | [run-file.dfl](examples/run-file.dfl) | `run-file` with parent/child parameters. |
 | [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `contains?`, `not`, `and`, `log`. |
 | [parallel.dfl](examples/parallel.dfl) | `parallel`, `on-fail`, `read-file`, `starts-with?`. |
+| [agent-output.dfl](examples/agent-output.dfl) | Agent final-text outputs: `{{output:...}}`, `{{output?:...}}`, `(output "...")`, `:tools ()`, no handoff files. |
 | [init.dfl](examples/init.dfl) | Config template (not a workflow). |
 | [init.pi.dfl](examples/init.pi.dfl) | `init.dfl` example tuned for pi. |
 
