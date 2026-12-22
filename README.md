@@ -64,9 +64,13 @@ Runs are resumable: an interrupted or failed run (including `Ctrl-C`/SIGTERM)
 can be continued with `dfl resume <run_id>`. The command restores the stored
 workflow, parameters, workspaces, log directory, models, and adapter settings
 from `<run_dir>/journal.jsonl`, skips completed steps, and re-runs only the
-interrupted or failed step. It accepts only `--workspace` (to locate the run)
-and `--output`; configuration and parameters are not re-read from the
-environment or CLI. Recovery is at-least-once at statement granularity:
+interrupted or failed step. It accepts only `--workspace` (to locate the run),
+`--verbose`, and `--output`; configuration and parameters are not re-read from
+the environment or CLI. Text-mode console output uses terminal colors, Unicode
+markers, and a spinner when stdout is a TTY; `NO_COLOR` disables colors,
+`TERM=dumb` disables decorations, and piped output stays plain ASCII.
+`--verbose` expands truncated tool output, pi stderr, and dry-run prompt fields
+(see [docs/runtime.md](docs/runtime.md)). Recovery is at-least-once at statement granularity:
 workspace files are not rolled back, so re-run steps should be idempotent.
 
 The default built-in adapter is `pi`; an external command can be used through

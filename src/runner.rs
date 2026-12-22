@@ -25,6 +25,7 @@ pub struct DryRunRunner {
     pub pi_tokens: Option<Vec<String>>,
     next_step: AtomicUsize,
     output_format: OutputFormat,
+    verbose: bool,
 }
 
 impl DryRunRunner {
@@ -33,12 +34,39 @@ impl DryRunRunner {
             pi_tokens,
             next_step: AtomicUsize::new(0),
             output_format: OutputFormat::Text,
+            verbose: false,
         }
     }
 
     pub fn with_output_format(mut self, format: OutputFormat) -> Self {
         self.output_format = format;
         self
+    }
+
+    pub fn with_verbose(mut self, verbose: bool) -> Self {
+        self.verbose = verbose;
+        self
+    }
+}
+
+fn push_dry_run_text(
+    lines: &mut Vec<String>,
+    indent: &str,
+    label: &str,
+    value: &str,
+    verbose: bool,
+) {
+    if !verbose || !value.contains('\n') {
+        lines.push(format!(
+            "{indent}  {}{}",
+            console::dim(label),
+            value.lines().next().unwrap_or("")
+        ));
+    } else {
+        lines.push(format!("{indent}  {}", console::dim(label.trim_end())));
+        for line in value.lines() {
+            lines.push(format!("{indent}    {line}"));
+        }
     }
 }
 
@@ -57,22 +85,27 @@ impl AgentRunner for DryRunRunner {
             None => None,
         };
         let step = self.next_step.fetch_add(1, Ordering::SeqCst) + 1;
+        let indent = console::line_indent();
         let mut lines = Vec::new();
         lines.push(format!(
-            "[dry-run] agent={} workspace={} step={}",
-            agent.name,
-            workspace.display(),
-            step
+            "{indent}{} {}  step {step}  {}  {} {}",
+            console::cyan(console::marker_step_start()),
+            console::bold("dry-run"),
+            console::bold_cyan(&agent.name),
+            console::dim("workspace"),
+            console::dim(&workspace.display().to_string())
         ));
         if let Some((tokens, flags)) = &flags {
             lines.push(format!(
-                "  pi argv: {} -- <prompt>",
-                format_pi_argv(&tokens[0], flags)
+                "{indent}  {} {} -- <prompt>",
+                console::dim("pi argv:"),
+                format_pi_argv(&tokens[0], flags, self.verbose)
             ));
         }
         if !agent.reads.is_empty() {
             lines.push(format!(
-                "  reads:  {}",
+                "{indent}  {} {}",
+                console::dim("reads: "),
                 agent
                     .reads
                     .iter()
@@ -82,26 +115,36 @@ impl AgentRunner for DryRunRunner {
             ));
         }
         if let Some(system_prompt) = &agent.system_prompt {
-            lines.push(format!(
-                "  system prompt: {}",
-                system_prompt.lines().next().unwrap_or("")
-            ));
+            push_dry_run_text(
+                &mut lines,
+                &indent,
+                "system prompt: ",
+                system_prompt,
+                self.verbose,
+            );
         }
         if let Some(instructions) = &agent.instructions {
-            lines.push(format!(
-                "  instructions: {}",
-                instructions.lines().next().unwrap_or("")
-            ));
+            push_dry_run_text(
+                &mut lines,
+                &indent,
+                "instructions: ",
+                instructions,
+                self.verbose,
+            );
         }
         if let Some(model) = &agent.vars.model {
-            lines.push(format!("  model: {model}"));
+            lines.push(format!("{indent}  {} {model}", console::dim("model:")));
         }
         if let Some(thinking) = &agent.vars.thinking {
-            lines.push(format!("  thinking: {thinking}"));
+            lines.push(format!(
+                "{indent}  {} {thinking}",
+                console::dim("thinking:")
+            ));
         }
         if !agent.writes.is_empty() {
             lines.push(format!(
-                "  writes: {}",
+                "{indent}  {} {}",
+                console::dim("writes:"),
                 agent
                     .writes
                     .iter()
@@ -112,38 +155,52 @@ impl AgentRunner for DryRunRunner {
         }
         if let Some(tools) = &agent.tools {
             if tools.is_empty() {
-                lines.push("  tools:  (none)".to_string());
+                lines.push(format!("{indent}  {} (none)", console::dim("tools: ")));
             } else {
-                lines.push(format!("  tools:  {}", tools.join(", ")));
+                lines.push(format!(
+                    "{indent}  {} {}",
+                    console::dim("tools: "),
+                    tools.join(", ")
+                ));
             }
         }
         if !agent.exclude_tools.is_empty() {
             lines.push(format!(
-                "  exclude tools: {}",
+                "{indent}  {} {}",
+                console::dim("exclude tools:"),
                 agent.exclude_tools.join(", ")
             ));
         }
         if let Some(mcp) = &agent.mcp {
             if mcp.is_empty() {
-                lines.push("  mcp:    (none)".to_string());
+                lines.push(format!("{indent}  {} (none)", console::dim("mcp:   ")));
             } else {
-                lines.push(format!("  mcp:    {}", mcp.join(", ")));
+                lines.push(format!(
+                    "{indent}  {} {}",
+                    console::dim("mcp:   "),
+                    mcp.join(", ")
+                ));
             }
         }
         if let Some(skills) = &agent.skills {
             if skills.is_empty() {
-                lines.push("  skills: (none)".to_string());
+                lines.push(format!("{indent}  {} (none)", console::dim("skills:")));
             } else {
-                lines.push(format!("  skills: {}", agent.resolved_skills.join(", ")));
+                lines.push(format!(
+                    "{indent}  {} {}",
+                    console::dim("skills:"),
+                    agent.resolved_skills.join(", ")
+                ));
             }
         }
         if !agent.pi_flags.is_empty() {
-            lines.push(format!("  pi flags: {}", agent.pi_flags.join(" ")));
+            lines.push(format!(
+                "{indent}  {} {}",
+                console::dim("pi flags:"),
+                agent.pi_flags.join(" ")
+            ));
         }
-        lines.push(format!(
-            "  prompt: {}",
-            agent.prompt.lines().next().unwrap_or("")
-        ));
+        push_dry_run_text(&mut lines, &indent, "prompt: ", &agent.prompt, self.verbose);
         let text = lines.join("\n");
         report::emit_block(self.output_format, &text, || {
             let argv: Option<Vec<String>> = flags.as_ref().map(|(tokens, flags)| {
@@ -216,6 +273,7 @@ pub struct SubprocessRunner {
     run_id: String,
     resume: bool,
     output_format: OutputFormat,
+    verbose: bool,
     state: Mutex<RunnerState>,
     write_lock: Mutex<()>,
 }
@@ -229,6 +287,7 @@ impl SubprocessRunner {
             run_id: new_run_id(),
             resume: false,
             output_format: OutputFormat::Text,
+            verbose: false,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
         }
@@ -243,6 +302,7 @@ impl SubprocessRunner {
             run_id: new_run_id(),
             resume: false,
             output_format: OutputFormat::Text,
+            verbose: false,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
         })
@@ -264,6 +324,12 @@ impl SubprocessRunner {
     /// Selects the console output format (text by default).
     pub fn with_output_format(mut self, format: OutputFormat) -> Self {
         self.output_format = format;
+        self
+    }
+
+    /// Disables console truncation of tool output, stderr tails, and dry-run text.
+    pub fn with_verbose(mut self, verbose: bool) -> Self {
+        self.verbose = verbose;
         self
     }
 
@@ -404,11 +470,14 @@ impl SubprocessRunner {
         let run_dirs = state.run_dirs.clone();
         state.run_log = Some(run_log);
         drop(state);
-        let text = if self.resume {
-            format!("[dfl] resume run_id={} logs={}", self.run_id, dir.display())
-        } else {
-            format!("[dfl] run_id={} logs={}", self.run_id, dir.display())
-        };
+        let title = if self.resume { "resume" } else { "run" };
+        let text = format!(
+            "{} {}\n  {}  {}",
+            console::bold_cyan(title),
+            self.run_id,
+            console::dim("logs"),
+            console::dim(&dir.display().to_string())
+        );
         report::emit_line(self.output_format, &text, || {
             let artifacts = run_dirs
                 .as_ref()
@@ -701,17 +770,6 @@ impl AgentRunner for SubprocessRunner {
             "failed"
         };
         let logs_path = self.run_dir().ok();
-        let mut line = format!(
-            "[dfl] done {status} run_id={} steps={steps} ok={steps_ok} failed={steps_failed} duration={}",
-            self.run_id,
-            console::format_duration(duration)
-        );
-        if let Some(logs) = &logs_path {
-            line.push_str(&format!(" logs={}", logs.display()));
-        }
-        if let Some(dirs) = &run_dirs {
-            line.push_str(&format!(" artifacts={}", dirs.artifacts_dir.display()));
-        }
         if self.output_format.is_jsonl() {
             if pi_steps > 0 {
                 let cost = if pi_stats.cost_reported {
@@ -756,10 +814,50 @@ impl AgentRunner for SubprocessRunner {
             );
             console::stdout_jsonl(&done_event);
         } else {
-            console::stdout_line(&line);
-            if pi_steps > 0 {
-                console::stdout_line(&format_pi_stats_line(&pi_stats));
+            let (symbol, status_text) = match status {
+                "ok" => (Some(console::marker_ok()), console::green(status)),
+                "interrupted" => (Some(console::marker_interrupted()), console::yellow(status)),
+                _ => (Some(console::marker_failed()), console::red(status)),
+            };
+            let marker = if console::decorations_enabled() {
+                match symbol {
+                    Some("✓") => format!("{} ", console::green("✓")),
+                    Some("✗") => format!("{} ", console::red("✗")),
+                    Some("!") => format!("{} ", console::yellow("!")),
+                    _ => String::new(),
+                }
+            } else {
+                String::new()
+            };
+            let mut text = format!(
+                "{marker}{} {status_text}  {} {}  steps {steps}  ok {steps_ok}  failed {steps_failed}  {}",
+                console::bold("done"),
+                console::dim("run"),
+                self.run_id,
+                console::dim(&console::format_duration(duration))
+            );
+            if let Some(logs) = &logs_path {
+                text.push_str(&format!(
+                    "\n  {} {}",
+                    console::bold(&format!("{:<10}", "logs")),
+                    console::dim(&logs.display().to_string())
+                ));
             }
+            if let Some(dirs) = &run_dirs {
+                text.push_str(&format!(
+                    "\n  {} {}",
+                    console::bold(&format!("{:<10}", "artifacts")),
+                    console::dim(&dirs.artifacts_dir.display().to_string())
+                ));
+            }
+            if pi_steps > 0 {
+                text.push_str(&format!(
+                    "\n  {} {}",
+                    console::bold(&format!("{:<10}", "stats")),
+                    format_pi_stats_line(&pi_stats)
+                ));
+            }
+            console::stdout_block(&text);
         }
     }
 
@@ -814,17 +912,24 @@ impl AgentRunner for SubprocessRunner {
             json_string(&step_log_text)
         );
         self.append_line(&run_log, &start_line)?;
+        let indent = console::line_indent();
         let mut step_start_line = format!(
-            "[dfl] step {step} start agent={} workspace={}",
-            agent.name,
-            workspace.display()
+            "{indent}{} {}  {}",
+            console::cyan(console::marker_step_start()),
+            console::bold(&format!("step {step}")),
+            console::bold_cyan(&agent.name)
         );
         if let Some(model) = &agent.vars.model {
-            step_start_line.push_str(&format!(" model={model}"));
+            step_start_line.push_str(&format!("  {} {model}", console::dim("model")));
         }
         if let Some(thinking) = &agent.vars.thinking {
-            step_start_line.push_str(&format!(" thinking={thinking}"));
+            step_start_line.push_str(&format!("  {} {thinking}", console::dim("thinking")));
         }
+        step_start_line.push_str(&format!(
+            "  {} {}",
+            console::dim("workspace"),
+            console::dim(&workspace.display().to_string())
+        ));
         let step_start_event = format!(
             "{{\"type\":\"step_start\",\"run_id\":{},\"step\":{step},\"agent\":{},\"workspace\":{},\"model\":{},\"thinking\":{}}}",
             json_string(&self.run_id),
@@ -913,20 +1018,28 @@ impl AgentRunner for SubprocessRunner {
             RunnerCommand::Pi(adapter) => {
                 let stderr_log = Self::stderr_log_path(&step_log);
                 let mut stats = PiStats::default();
-                let result = adapter.run_agent(
-                    step,
-                    agent,
-                    &reads,
-                    &writes,
-                    workspace,
-                    &run_dirs,
-                    &envs,
-                    &step_log,
-                    &stderr_log,
-                    &self.run_id,
-                    self.output_format,
-                    &mut stats,
-                );
+                let result = {
+                    let _activity = if self.output_format.is_jsonl() {
+                        None
+                    } else {
+                        Some(console::start_activity(step, &agent.name))
+                    };
+                    adapter.run_agent(
+                        step,
+                        agent,
+                        &reads,
+                        &writes,
+                        workspace,
+                        &run_dirs,
+                        &envs,
+                        &step_log,
+                        &stderr_log,
+                        &self.run_id,
+                        self.output_format,
+                        self.verbose,
+                        &mut stats,
+                    )
+                };
                 pi_step_stats = Some(stats);
                 result
             }
@@ -956,11 +1069,17 @@ impl AgentRunner for SubprocessRunner {
                 state.pi_stats.merge(&stats);
             }
         }
+        let styled_marker = if result.is_ok() {
+            console::green(console::marker_ok())
+        } else {
+            console::red(console::marker_failed())
+        };
         let step_end_text = format!(
-            "[dfl] step {step} {} agent={} duration={}",
-            if result.is_ok() { "ok" } else { "failed" },
-            agent.name,
-            console::format_duration(duration)
+            "{indent}{} {}  {}  {}",
+            styled_marker,
+            console::bold(&format!("step {step}")),
+            console::bold_cyan(&agent.name),
+            console::dim(&console::format_duration(duration))
         );
         report::emit_line(self.output_format, &step_end_text, || {
             let error = match &result {
@@ -982,17 +1101,25 @@ impl AgentRunner for SubprocessRunner {
 
 fn format_pi_stats_line(stats: &PiStats) -> String {
     let mut line = format!(
-        "[dfl] stats: tools={} errors={} turns={} tokens={} (in {}, out {}, cache {})",
+        "{} {}  {} {}  {} {}  {} {} (in {}, out {}, cache {})",
+        console::dim("tools"),
         stats.tools,
+        console::dim("errors"),
         stats.tool_errors,
+        console::dim("turns"),
         stats.turns,
+        console::dim("tokens"),
         console::format_count(stats.total_tokens),
         console::format_count(stats.input_tokens),
         console::format_count(stats.output_tokens),
         console::format_count(stats.cache_read_tokens)
     );
     if stats.cost_reported {
-        line.push_str(&format!(" cost={}", console::format_cost(stats.cost_total)));
+        line.push_str(&format!(
+            "  {} {}",
+            console::dim("cost"),
+            console::format_cost(stats.cost_total)
+        ));
     }
     line
 }

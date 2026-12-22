@@ -73,7 +73,8 @@ and `docs/runtime.md`.
 - Do not put secrets, API keys, or tokens in `init.dfl`.
 - `dfl resume <run_id>` resumes an interrupted or failed run using the launch
   settings stored in its journal; it does not read `init.dfl` or environment
-  adapter/log overrides and accepts only `--workspace` and `--output`.
+  adapter/log overrides and accepts only `--workspace`, `--verbose`, and
+  `--output`.
 
 ## Setup procedure
 
@@ -133,7 +134,8 @@ and `docs/runtime.md`.
    `dfl check <path>` also loads the startup config (`--config`,
    `$DFL_CONFIG`, or the default `init.dfl`) before checking the target,
    so ambient configuration can affect the command. On success the output
-   reports `OK` and `(config)`. Static checking validates config structure,
+   reports `ok <file>  config  forms <N>` (or `✓ <file>  config  forms <N>` on
+   a decorated terminal). Static checking validates config structure,
    keys/types, one `:models` with required profiles, thinking values, and
    `:agent-vars` profile references. It does not parse or validate the
    config's `:pi-command`, verify the `:adapter` value against supported

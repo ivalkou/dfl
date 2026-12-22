@@ -134,14 +134,16 @@ Flag applicability:
 | `--prompt <text>` | Accepted/validated, ignored | Sets `prompt` param | Rejected | Rejected |
 | `--param <name=value>` | Accepted/validated, ignored | Repeatable param | Rejected | Rejected |
 | `--dry-run` | Accepted, ignored | Dry-run mode | Rejected | Rejected |
+| `--verbose` | Rejected | Full text-mode console output | Rejected | Full text-mode console output |
 | `--output <text\|jsonl>` | Rejected | Output format | Rejected | Output format |
 
 `info` accepts only the workflow file (plus help); any other flag is an error.
 `check` and `info` require a file argument; `run` requires one unless it starts
 the interactive picker; `resume` requires one positional `<run_id>` and accepts
-only `--workspace` and `--output` in addition to help. `--output` is supported
-by `run` and `resume`; its default is `text`, and `jsonl` selects NDJSON
-stdout output.
+only `--workspace`, `--verbose`, and `--output` in addition to help. `--output`
+is supported by `run` and `resume`; its default is `text`, and `jsonl` selects
+NDJSON stdout output. `--verbose` is supported by `run` (including `--dry-run`)
+and `resume`; it affects only text mode and is rejected by `check` and `info`.
 
 ### `dfl check`
 
@@ -150,11 +152,12 @@ the target as a config when, after parsing S-expressions, any top-level form
 after the first is a list whose first element is the symbol `set`; otherwise
 it treats the target as a workflow.
 
-- Workflow: parse and validate it and print
-  `<file>: agents <A>, statements <S>` followed by `OK: <file>`.
+- Workflow: parse and validate it and print one success line
+  `ok <file>  agents <A>  statements <S>` (a decorated terminal shows `✓`
+  instead of `ok`).
 - Config: parse and evaluate it and print
-  `<file>: config forms <N>` followed by `OK: <file> (config)`, where `N` is
-  the number of key/value actions across all `set` forms.
+  `ok <file>  config  forms <N>`, where `N` is the number of key/value actions
+  across all `set` forms.
 - Static checking covers workflow syntax/validation and target config structure
   (keys/types, one `:models`, required profiles, profile model/thinking
   validity, `:agent-vars` profile reference, `:pi-flags` allowlist). It does
@@ -205,7 +208,7 @@ before the child body and reports child errors through `:on-fail` if present.
 
 With no file, `run` enters the interactive picker described below before any
 interpreter execution. All other `run` flags (workspace, config, adapter,
-commands, log-dir, prompt, params, dry-run, output) remain available; the
+commands, log-dir, prompt, params, dry-run, verbose, output) remain available; the
 selected workflow uses the same base workspace (`cwd`/`--workspace`), not the
 workflow file's directory, unless the header/agent changes it.
 
@@ -230,8 +233,8 @@ launch flags: the canonical root workflow path, effective parameters, base and
 program workspaces, log root/base, adapter configuration, model profiles, and
 agent defaults are restored from the run journal. `--config`, `--adapter`,
 `--pi-command`, `--agent-command`, `--log-dir`, `--prompt`, `--param`, and
-`--dry-run` are rejected; only `--workspace` (for locating the run directory)
-and `--output` are accepted.
+`--dry-run` are rejected; only `--workspace` (for locating the run directory),
+`--verbose`, and `--output` are accepted.
 
 Run lookup uses the current directory or `--workspace <dir>` as the base
 workspace. `dfl resume` first checks
@@ -279,11 +282,11 @@ Logs continue in the same per-run log directory:
 - Step numbers continue after the highest existing numbered log in the log
   directory, so a retried interrupted step gets a new `NNN-agent.jsonl` and a
   new `step_start`/`step_end` pair.
-- Text mode prints `[dfl] resume run_id=<id> logs=<dir>` at start and a `done`
-  line whose status may be `ok`, `failed`, or `interrupted`. The `done`
-  summary's `steps`/`ok`/`failed` counts and `stats` cover agent attempts
-  performed by this invocation; earlier logs remain authoritative for the
-  earlier attempts.
+- Text mode prints `resume <id>` and an indented `logs  <dir>` line at start
+  and a `done` summary whose status may be `ok`, `failed`, or `interrupted`.
+  The `done` summary's `steps`/`ok`/`failed` counts and `stats` cover agent
+  attempts performed by this invocation; earlier logs remain authoritative for
+  the earlier attempts.
 
 On SIGINT or SIGTERM, DFL requests cooperative cancellation: no new statement
 starts, active adapter process groups receive SIGTERM, remaining group members
@@ -449,50 +452,97 @@ not an output protocol for external commands.
 
 ### Text mode (`--output text`, default)
 
-Real runs print human-readable progress to stdout:
+Human-readable progress goes to stdout. On an interactive terminal (`stdout`
+is a TTY) with `TERM` not `dumb`, text mode uses standard terminal colors
+(SGR 30-37/90-97 plus bold and dim; no RGB or 256-color codes), Unicode
+markers, and an activity spinner. Colors are disabled when `NO_COLOR` is set
+to a non-empty value or `TERM=dumb`; `TERM=dumb` also disables Unicode markers
+and the spinner. When stdout is not a terminal (pipes, files, CI), text mode
+uses the same layout with plain ASCII markers and no escape sequences.
+Diagnostics on stderr use the same TTY/`NO_COLOR`/`TERM` gating. `--output
+jsonl` never emits colors, markers, or the spinner.
 
-- `[dfl] run_id=<run_id> logs=<log_dir>` at start of a fresh run;
-  `[dfl] resume run_id=<run_id> logs=<log_dir>` at start of a resume.
-- `[dfl] step <n> start agent=<name> workspace=<path>` with optional
-  ` model=<model>` and ` thinking=<thinking>` when resolved.
-- pi tool events `[pi] tool <tool> ok|error step=<n> agent=<name>`; when the
-  adapter recognized arguments, the next line is indented two spaces and
-  contains a short English detail: path (relative to workspace; a leading
-  `.dfl/runs/<run_id>/` is stripped so artifacts/tmp appear as such), `edit`
-  edit count, quoted command for `bash`, subagent agent/task summary, grep/find
-  pattern and optional path, tool_search query/name, or a generic recognized
-  string field (`path`, `file_path`, `file`, `command`, `pattern`, `query`,
-  `url`, `prompt`, `task`, `name`, `title`, or `description`). Unknown tools
-  use the generic fallback: recognized keys are checked first, then any other
-  non-empty string value in the arguments object; so a detail line may appear
-  even for an unknown tool. The header line alone remains only when no
-  recognized non-empty string argument is available (or a known tool lacks
-  its expected field). Paths are truncated to 72 characters from the left with
-  `…`; snippets collapse whitespace, are truncated to 80 characters from the
-  right with `…`, and are quoted.
-- After a valid pi stream, if the last assistant text is non-empty:
-  `[pi] step <n> agent=<name> final:` followed by the text; then
-  `[pi] trace: <step_log> step=<n> agent=<name>` on stdout. The last five
-  lines of pi stderr (if the file is UTF-8 readable) are echoed to stderr as
-  `[pi] stderr step=<n> agent=<name>: <line>`. These summaries are produced
-  whenever the stream is valid, even if pi later exits with a non-zero status.
-- `[dfl] step <n> ok|failed agent=<name> duration=<formatted-duration>`.
-- `[dfl] until iteration=<i>/<max>`, `[dfl] run-file target=<target> depth=<n>`,
-  and `[dfl] <message>` for `log` statements.
-- `[dfl] done ok|failed|interrupted run_id=<id> steps=<n> ok=<n> failed=<n>
-  duration=<duration> logs=<log_dir> artifacts=<artifacts_dir>`. On a resume,
-  `steps`/`ok`/`failed` count agent attempts performed by this invocation.
-- If any pi steps ran, text mode prints the stats line after `done`:
-  `[dfl] stats: tools=<n> errors=<n> turns=<n> tokens=<n> (in <n>, out <n>,
-  cache <n>)`, with ` cost=<formatted>` only when the provider reported a
-  cost. External adapters do not produce a stats line. Token counts and cost
-  use compact human formatting; durations print seconds below one minute and
-  `XmYYs`/`XhYYmZZs` for longer runs.
+Plain-mode markers are listed first, with the decorated-TTY marker in
+parentheses when it differs: step start `>` (`▶`), tool ok `>` (`▸`), tool
+error `x` (`✗`), success `ok` (`✓`), failure `failed` (`✗`), interruption
+`interrupted` (`!`), until `~` (`↻`), run-file `->` (`↪`), log `*` (`◆`),
+ellipsis `...` (`…`). Bodies of `until` and `run-file` are indented two
+spaces per nesting level.
+
+Real runs print:
+
+- Start of a fresh run: `run <run_id>` followed by an indented
+  `logs  <log_dir>` line. On resume the first line is `resume <run_id>`.
+- Step start:
+  `> step <n>  <agent>  model <model>  thinking <thinking>  workspace <path>`,
+  where `model ...` and `thinking ...` appear only when resolved. The
+  workspace is always shown.
+- Built-in pi tool events: `  > <tool>  <detail>` (two-space indent under the
+  step; errors use `x` and the tool name is red on a terminal). When the
+  adapter recognized arguments, `<detail>` is a short English summary: path
+  (relative to workspace; a leading `.dfl/runs/<run_id>/` is stripped so
+  artifacts/tmp appear as such), `edit` edit count, quoted command for `bash`,
+  subagent agent/task summary, grep/find pattern and optional path,
+  tool_search query/name, or a generic recognized string field (`path`,
+  `file_path`, `file`, `command`, `pattern`, `query`, `url`, `prompt`, `task`,
+  `name`, `title`, or `description`). Unknown tools use the generic fallback:
+  recognized keys are checked first, then any other non-empty string value in
+  the arguments object; so a detail may appear even for an unknown tool. The
+  header line alone remains only when no recognized non-empty string argument
+  is available (or a known tool lacks its expected field). Paths are truncated
+  to 72 characters from the left and snippets collapse whitespace then truncate
+  to 80 characters from the right, each with an ellipsis (`…` on a decorated
+  TTY, `...` in plain output); snippets are quoted. JSONL `tool.detail` always
+  uses the default 72/80-character truncation with `…`, independent of
+  `--verbose` and TTY detection.
+  Tool result text is taken from `tool_execution_end.result.content` items of
+  type `text` and printed below the header, indented four spaces, one result
+  line per output line. By default only the first 5 result lines are printed
+  followed by `... <N> more lines (use --verbose)`; `--verbose` prints all
+  result lines and drops the hint, and also removes the 72/80-character detail
+  truncation. When a tool has no result text only the header and detail (if
+  any) are printed. In parallel execution, when more than one step is active,
+  tool headers carry a dim `[step <n> <agent>]` tag before the tool name.
+- After a valid pi stream, if the last assistant text is non-empty, an
+  indented `final:` line is printed followed by the text, indented four
+  spaces; then `trace  <step_log>` is printed on stdout. The last five lines
+  of pi stderr (if the file is UTF-8 readable) are echoed to stderr as
+  `stderr  step <n>  <agent>  <line>`; `--verbose` echoes all lines instead of
+  the last five. These summaries are produced whenever the stream is valid,
+  even if pi later exits with a non-zero status.
+- Step end: `ok step <n>  <agent>  <duration>` or
+  `failed step <n>  <agent>  <duration>` (decorated terminal shows a green
+  `✓` or red `✗` marker instead of the status word).
+- Control flow and statements: `~ until <i>/<max>`, `-> run-file <target>  depth <n>`,
+  `* <message>` for `log` statements, and nested step/statement lines
+  indented by two spaces per `until`/`run-file` level.
+- Done summary:
+  `done ok  run <run_id>  steps <n>  ok <n>  failed <n>  <duration>` (status
+  may be `ok`, `failed`, or `interrupted`; a decorated terminal prefixes the
+  line with `✓`, `✗`, or `!`), followed by indented columns:
+  `logs       <log_dir>`, `artifacts  <artifacts_dir>`, and, if any pi steps
+  ran, `stats      tools <n>  errors <n>  turns <n>  tokens <n> (in <n>,
+  out <n>, cache <n>)` with `  cost <formatted>` only when the provider
+  reported a cost. External adapters do not produce a stats line. On a resume,
+  `steps`/`ok`/`failed` and `stats` count agent attempts performed by this
+  invocation. Token counts and cost use compact human formatting; durations
+  print seconds below one minute and `XmYYs`/`XhYYmZZs` for longer runs.
+- While a built-in pi step runs in text mode on a decorated terminal, a
+  single-line spinner shows `⠋ step <n>  <agent>  <elapsed>` (for several
+  parallel steps: `⠋ <n> <agent> <elapsed> · ...`). The status line is cleared
+  before any other console output and when the step ends. The spinner is
+  never drawn in plain output or in `jsonl` mode.
+
+`--verbose` is text-mode only and does not depend on TTY detection (piped
+output can be verbose). It disables console truncation: all tool result lines
+(and untruncated tool details), all pi stderr lines, and full multiline
+dry-run prompt fields. `final:` agent text is already printed in full. JSONL
+events and schema are unaffected by `--verbose`.
 
 Dry-run text output emits one block per executed agent statement:
 
 ```text
-[dry-run] agent=<name> workspace=<abs-path> step=<n>
+> dry-run  step <n>  <agent>  workspace <abs-path>
   pi argv: <executable> <flags...> -- <prompt>   # pi adapter only
   reads:  <original declarations>                # only if non-empty
   system prompt: <first line>                    # only if present
@@ -510,15 +560,20 @@ Dry-run text output emits one block per executed agent statement:
 
 The `pi argv` line shows the effective executable/flags before `-- <prompt>`;
 values of `--system-prompt` and `--append-system-prompt` are elided as
-`<elided>`. Dry-run `log`/`until`/`run-file` text lines have the same prefixes
-as real runs. Dry-run writes no logs.
+`<elided>` unless `--verbose` is set, in which case their actual values are
+shown (the positional prompt remains `<prompt>`). With `--verbose`, multiline
+`system prompt`, `instructions`, and `prompt` values print the label line
+followed by each value line indented four spaces. Dry-run `log`/`until`/
+`run-file` text lines use the same markers as real runs. Dry-run writes no
+logs.
 
 ### Machine-readable mode (`--output jsonl`)
 
 `--output jsonl` is accepted by `run` and `resume`. It writes NDJSON to
 stdout: one JSON object per line, UTF-8, LF-terminated, flushed after each
-line. Stdout contains no `[dfl]`/`[pi]`/`[dry-run]` prefixes and no agent
-stdout; stderr is used for diagnostics/errors. Exit codes are `0`/`1`/`130`
+line. Stdout contains only NDJSON event objects: no colors, no decorative
+markers, no console prefixes, and no agent stdout; stderr is used for
+diagnostics/errors. `--verbose` has no effect on JSONL output or its schema. Exit codes are `0`/`1`/`130`
 (`130` for an interrupted run). Each event has a
 string `type`; durations (`duration_ms`) are milliseconds and counts/tokens/
 cost are raw JSON numbers, not human-formatted strings. Missing
@@ -539,7 +594,7 @@ Real-run events:
 | `agent_final` | `run_id`, `step`, `agent`, `text` (only emitted when non-empty) |
 | `trace` | `run_id`, `step`, `agent`, `step_log` |
 | `step_end` | `run_id`, `step`, `agent`, `ok`, `duration_ms`, `error` |
-| `log` | `run_id`, `message` (raw text without the `[dfl] ` prefix) |
+| `log` | `run_id`, `message` (raw message text, without a console marker prefix) |
 | `until` | `run_id`, `iteration`, `max` |
 | `run_file` | `run_id`, `target`, `depth` |
 | `stats` | `run_id`, `tools`, `tool_errors`, `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `cost` (number or `null`), `cost_reported` (bool) |

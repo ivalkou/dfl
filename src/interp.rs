@@ -13,6 +13,7 @@ use crate::ast::{
     ModelProfiles, Params, Program, Stmt, StmtKind, TemplatePart,
 };
 use crate::cancel;
+use crate::console;
 use crate::error::{Error, Result};
 use crate::journal::{
     extend_addr, Journal, JournalMeta, JournalSetup, LeafOutcome, RunLock, JOURNAL_FILE,
@@ -488,6 +489,7 @@ fn run_program_with_source(
         models,
         default_vars,
         0,
+        0,
         stack,
         &run_id,
         journal.as_ref(),
@@ -536,6 +538,7 @@ fn exec_program(
     models: &ModelProfiles,
     default_vars: &AgentVars,
     depth: usize,
+    indent: usize,
     stack: Vec<PathBuf>,
     run_id: &str,
     journal: Option<&Journal>,
@@ -556,6 +559,7 @@ fn exec_program(
         models,
         default_vars,
         depth,
+        indent,
         stack,
         run_id,
         runner,
@@ -573,6 +577,7 @@ struct ExecCtx<'a> {
     models: &'a ModelProfiles,
     default_vars: &'a AgentVars,
     depth: usize,
+    indent: usize,
     stack: Vec<PathBuf>,
     run_id: &'a str,
     runner: &'a dyn AgentRunner,
@@ -828,7 +833,8 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 }
             }
             let format = ctx.runner.output_format();
-            let text = format!("[dfl] {message}");
+            let indent = "  ".repeat(ctx.indent);
+            let text = format!("{indent}{} {message}", console::cyan(console::marker_log()));
             report::emit_line(format, &text, || {
                 format!(
                     "{{\"type\":\"log\",\"run_id\":{},\"message\":{}}}",
@@ -850,6 +856,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
             let models = ctx.models;
             let default_vars = ctx.default_vars;
             let depth = ctx.depth;
+            let indent = ctx.indent;
             let run_id = ctx.run_id;
             let runner = ctx.runner;
             let journal = ctx.journal;
@@ -869,6 +876,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
                         models,
                         default_vars,
                         depth,
+                        indent,
                         stack: base_stack.clone(),
                         run_id,
                         runner,
@@ -968,7 +976,12 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
             for iteration in 1..=max {
                 check_cancel()?;
                 let format = ctx.runner.output_format();
-                let text = format!("[dfl] until iteration={iteration}/{max}");
+                let indent = "  ".repeat(ctx.indent);
+                let text = format!(
+                    "{indent}{} {} {iteration}/{max}",
+                    console::cyan(console::marker_until()),
+                    console::bold("until")
+                );
                 report::emit_line(format, &text, || {
                     format!(
                         "{{\"type\":\"until\",\"run_id\":{},\"iteration\":{iteration},\"max\":{max}}}",
@@ -976,7 +989,10 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     )
                 });
                 let iter_prefix = extend_addr(addr, &format!("iter:{iteration}"));
-                exec_body(body, &iter_prefix, ctx)?;
+                ctx.indent += 1;
+                let body_result = exec_body(body, &iter_prefix, ctx);
+                ctx.indent -= 1;
+                body_result?;
                 let cond_key = extend_addr(addr, &format!("cond:{iteration}"));
                 let decision = if let Some(journal) = ctx.journal {
                     journal.decision(&cond_key)
@@ -1112,6 +1128,7 @@ fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<Option<Str
             ));
         }
     }
+    let _indent_guard = console::set_indent(ctx.indent);
     let output = ctx.runner.run(&spec, &agent_workspace)?;
 
     if !ctx.runner.is_dry_run() {
@@ -1191,7 +1208,14 @@ fn exec_run_file(
     child_stack.push(canonical.clone());
     let format = ctx.runner.output_format();
     let depth = ctx.depth + 1;
-    let text = format!("[dfl] run-file target={target} depth={depth}");
+    let indent = "  ".repeat(ctx.indent);
+    let text = format!(
+        "{indent}{} {} {}  {} {depth}",
+        console::cyan(console::marker_run_file()),
+        console::bold("run-file"),
+        console::bold_cyan(target),
+        console::dim("depth")
+    );
     report::emit_line(format, &text, || {
         format!(
             "{{\"type\":\"run_file\",\"run_id\":{},\"target\":{},\"depth\":{depth}}}",
@@ -1209,6 +1233,7 @@ fn exec_run_file(
         ctx.models,
         ctx.default_vars,
         depth,
+        ctx.indent + 1,
         child_stack,
         ctx.run_id,
         ctx.journal,

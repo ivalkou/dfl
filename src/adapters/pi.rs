@@ -56,6 +56,7 @@ impl PiAdapter {
         stderr_log: &Path,
         run_id: &str,
         output_format: OutputFormat,
+        verbose: bool,
         stats: &mut PiStats,
     ) -> Result<Option<String>> {
         let mut args = agent_flags(&self.tokens, agent)?;
@@ -72,6 +73,7 @@ impl PiAdapter {
             &format!("agent '{}'", agent.name),
             run_id,
             output_format,
+            verbose,
             stats,
         )
     }
@@ -89,6 +91,7 @@ impl PiAdapter {
         what: &str,
         run_id: &str,
         output_format: OutputFormat,
+        verbose: bool,
         stats: &mut PiStats,
     ) -> Result<Option<String>> {
         let open = |path: &Path| {
@@ -133,7 +136,8 @@ impl PiAdapter {
                 ));
             }
         };
-        let mut summary = PiStreamSummary::new(step, agent_name, run_id, workspace, output_format);
+        let mut summary =
+            PiStreamSummary::new(step, agent_name, run_id, workspace, output_format, verbose);
         let mut first_error: Option<String> = None;
         let mut total_bytes = 0usize;
         let mut ended_with_lf = false;
@@ -376,7 +380,7 @@ fn ensure_provider_has_model(provider_requested: bool, has_model: bool, owner: &
     Ok(())
 }
 
-pub(crate) fn format_pi_argv(executable: &str, flags: &[String]) -> String {
+pub(crate) fn format_pi_argv(executable: &str, flags: &[String], verbose: bool) -> String {
     fn quote(token: &str) -> String {
         if token.is_empty() {
             return "\"\"".to_string();
@@ -398,7 +402,11 @@ pub(crate) fn format_pi_argv(executable: &str, flags: &[String]) -> String {
         if matches!(flag.as_str(), "--system-prompt" | "--append-system-prompt")
             && i + 1 < flags.len()
         {
-            parts.push("<elided>".to_string());
+            if verbose {
+                parts.push(quote(&flags[i + 1]));
+            } else {
+                parts.push("<elided>".to_string());
+            }
             i += 2;
         } else {
             i += 1;
@@ -566,18 +574,24 @@ impl PiStats {
     }
 }
 
+struct ToolDetail {
+    console: String,
+    event: String,
+}
+
 struct PiStreamSummary {
     step: usize,
     agent: String,
     run_id: String,
     workspace: PathBuf,
     output_format: OutputFormat,
+    verbose: bool,
     line_number: usize,
     saw_event: bool,
     saw_terminal: bool,
     last_text: String,
     stats: PiStats,
-    tool_details: HashMap<String, String>,
+    tool_details: HashMap<String, ToolDetail>,
 }
 
 impl PiStreamSummary {
@@ -587,6 +601,7 @@ impl PiStreamSummary {
         run_id: &str,
         workspace: &Path,
         output_format: OutputFormat,
+        verbose: bool,
     ) -> Self {
         Self {
             step,
@@ -594,6 +609,7 @@ impl PiStreamSummary {
             run_id: run_id.to_string(),
             workspace: workspace.to_path_buf(),
             output_format,
+            verbose: verbose && !output_format.is_jsonl(),
             line_number: 0,
             saw_event: false,
             saw_terminal: false,
@@ -650,8 +666,21 @@ impl PiStreamSummary {
                     value.get("toolCallId").and_then(Json::as_str),
                     value.get("args"),
                 ) {
-                    if let Some(detail) = describe_tool(tool, args, &self.workspace, &self.run_id) {
-                        self.tool_details.insert(id.to_string(), detail);
+                    if let Some(event) =
+                        describe_tool(tool, args, &self.workspace, &self.run_id, false, "…")
+                    {
+                        let ellipsis = console::ellipsis();
+                        let console = describe_tool(
+                            tool,
+                            args,
+                            &self.workspace,
+                            &self.run_id,
+                            self.verbose,
+                            ellipsis,
+                        )
+                        .unwrap_or_else(|| event.clone());
+                        self.tool_details
+                            .insert(id.to_string(), ToolDetail { console, event });
                     }
                 }
             }
@@ -668,21 +697,25 @@ impl PiStreamSummary {
                     .get("toolCallId")
                     .and_then(Json::as_str)
                     .and_then(|id| self.tool_details.remove(id));
+                let detail_text = detail.as_ref().map(|detail| detail.console.as_str());
+                let detail_event = detail.as_ref().map(|detail| detail.event.as_str());
                 self.stats.tools += 1;
                 if is_error {
                     self.stats.tool_errors += 1;
                 }
-                let header = format!(
-                    "[pi] tool {} {} step={} agent={}",
-                    tool,
-                    if is_error { "error" } else { "ok" },
+                let result_text = value
+                    .get("result")
+                    .map(extract_tool_result_text)
+                    .unwrap_or_default();
+                let text = format_tool_event(
                     self.step,
-                    self.agent
+                    &self.agent,
+                    tool,
+                    is_error,
+                    detail_text,
+                    &result_text,
+                    self.verbose,
                 );
-                let text = match &detail {
-                    Some(detail) => format!("{header}\n  {detail}"),
-                    None => header,
-                };
                 report::emit_line(self.output_format, &text, || {
                     format!(
                         "{{\"type\":\"tool\",\"run_id\":{},\"step\":{},\"agent\":{},\"tool\":{},\"ok\":{},\"detail\":{}}}",
@@ -691,7 +724,7 @@ impl PiStreamSummary {
                         json_string(&self.agent),
                         json_string(tool),
                         !is_error,
-                        report::json_optional_string(detail.as_deref()),
+                        report::json_optional_string(detail_event),
                     )
                 });
             }
@@ -752,11 +785,13 @@ impl PiStreamSummary {
         if !self.saw_terminal {
             return Err("pi JSONL stream has no terminal agent_settled event".to_string());
         }
+        let indent = console::line_indent();
         if !self.last_text.is_empty() {
-            let block = format!(
-                "[pi] step {} agent={} final:\n{}",
-                self.step, self.agent, self.last_text
-            );
+            let mut block_lines = vec![format!("{indent}  {}", console::dim("final:"))];
+            for line in self.last_text.lines() {
+                block_lines.push(format!("{indent}    {line}"));
+            }
+            let block = block_lines.join("\n");
             report::emit_block(self.output_format, &block, || {
                 format!(
                     "{{\"type\":\"agent_final\",\"run_id\":{},\"step\":{},\"agent\":{},\"text\":{}}}",
@@ -768,10 +803,9 @@ impl PiStreamSummary {
             });
         }
         let trace_text = format!(
-            "[pi] trace: {} step={} agent={}",
-            step_log.display(),
-            self.step,
-            self.agent
+            "{indent}  {}  {}",
+            console::dim("trace"),
+            console::dim(&step_log.display().to_string())
         );
         report::emit_line(self.output_format, &trace_text, || {
             format!(
@@ -784,11 +818,17 @@ impl PiStreamSummary {
         });
         if let Ok(stderr) = fs::read_to_string(stderr_log) {
             let lines: Vec<&str> = stderr.lines().collect();
-            let start = lines.len().saturating_sub(5);
+            let start = if self.verbose {
+                0
+            } else {
+                lines.len().saturating_sub(5)
+            };
             for line in &lines[start..] {
                 console::stderr_line(&format!(
-                    "[pi] stderr step={} agent={}: {line}",
-                    self.step, self.agent
+                    "{indent}{}  step {}  {}  {line}",
+                    console::stderr_warn("stderr"),
+                    self.step,
+                    self.agent
                 ));
             }
         }
@@ -798,17 +838,96 @@ impl PiStreamSummary {
 
 const MAX_DETAIL_CHARS: usize = 80;
 const MAX_PATH_CHARS: usize = 72;
+const MAX_TOOL_OUTPUT_LINES: usize = 5;
 
-fn describe_tool(tool: &str, args: &Json, workspace: &Path, run_id: &str) -> Option<String> {
+fn extract_tool_result_text(result: &Json) -> String {
+    if let Some(text) = result.as_str() {
+        return text.to_string();
+    }
+    let mut texts = Vec::new();
+    if let Some(content) = result.get("content").and_then(Json::as_array) {
+        for item in content {
+            if item.get("type").and_then(Json::as_str) == Some("text") {
+                if let Some(text) = item.get("text").and_then(Json::as_str) {
+                    texts.push(text);
+                }
+            }
+        }
+    } else if let Some(text) = result.get("text").and_then(Json::as_str) {
+        texts.push(text);
+    }
+    texts.join("\n")
+}
+
+fn format_tool_event(
+    step: usize,
+    agent: &str,
+    tool: &str,
+    is_error: bool,
+    detail: Option<&str>,
+    result_text: &str,
+    verbose: bool,
+) -> String {
+    let indent = console::line_indent();
+    let marker = if is_error {
+        console::red(console::marker_tool(false))
+    } else {
+        console::cyan(console::marker_tool(true))
+    };
+    let name = if is_error {
+        console::bold_red(tool)
+    } else {
+        console::bold(tool)
+    };
+    let tag = if console::active_count() > 1 {
+        format!("{}  ", console::dim(&format!("[step {step} {agent}]")))
+    } else {
+        String::new()
+    };
+    let mut out = format!("{indent}  {marker} {tag}{name}");
+    if let Some(detail) = detail {
+        out.push_str(&format!("  {}", console::dim(detail)));
+    }
+    let lines: Vec<&str> = result_text.lines().collect();
+    let total = lines.len();
+    let shown = if verbose {
+        total
+    } else {
+        total.min(MAX_TOOL_OUTPUT_LINES)
+    };
+    for line in &lines[..shown] {
+        out.push_str(&format!("\n{indent}    {line}"));
+    }
+    if shown < total {
+        out.push_str(&format!(
+            "\n{indent}    {}",
+            console::yellow(&format!(
+                "{} {} more lines (use --verbose)",
+                console::ellipsis(),
+                total - shown
+            ))
+        ));
+    }
+    out
+}
+
+fn describe_tool(
+    tool: &str,
+    args: &Json,
+    workspace: &Path,
+    run_id: &str,
+    verbose: bool,
+    ellipsis: &str,
+) -> Option<String> {
     let lower = tool.to_ascii_lowercase();
     match lower.as_str() {
         "read" | "read_file" => string_field(args, &["path", "file_path", "file"])
-            .map(|path| display_path(path, workspace, run_id)),
+            .map(|path| display_path(path, workspace, run_id, verbose, ellipsis)),
         "write" | "write_file" => string_field(args, &["path", "file_path", "file"])
-            .map(|path| display_path(path, workspace, run_id)),
+            .map(|path| display_path(path, workspace, run_id, verbose, ellipsis)),
         "edit" | "edit_file" => {
             let path = string_field(args, &["path", "file_path", "file"])?;
-            let display = display_path(path, workspace, run_id);
+            let display = display_path(path, workspace, run_id, verbose, ellipsis);
             let count = args
                 .get("edits")
                 .and_then(Json::as_array)
@@ -820,38 +939,40 @@ fn describe_tool(tool: &str, args: &Json, workspace: &Path, run_id: &str) -> Opt
                 Some(display)
             }
         }
-        "bash" | "shell" => string_field(args, &["command"]).map(quote_snippet),
-        "subagent" | "task" => describe_subagent(args),
+        "bash" | "shell" => string_field(args, &["command"])
+            .map(|command| quote_snippet(command, verbose, ellipsis)),
+        "subagent" | "task" => describe_subagent(args, verbose, ellipsis),
         "grep" | "search" => {
             let pattern = string_field(args, &["pattern", "query"])?;
-            let mut detail = quote_snippet(pattern);
+            let mut detail = quote_snippet(pattern, verbose, ellipsis);
             if let Some(path) = string_field(args, &["path", "file_path", "file"]) {
                 detail.push_str(" in ");
-                detail.push_str(&display_path(path, workspace, run_id));
+                detail.push_str(&display_path(path, workspace, run_id, verbose, ellipsis));
             }
             Some(detail)
         }
         "find" | "glob" => {
             if let Some(pattern) = string_field(args, &["pattern", "glob", "query"]) {
-                let mut detail = quote_snippet(pattern);
+                let mut detail = quote_snippet(pattern, verbose, ellipsis);
                 if let Some(path) = string_field(args, &["path", "file_path", "file"]) {
                     detail.push_str(" in ");
-                    detail.push_str(&display_path(path, workspace, run_id));
+                    detail.push_str(&display_path(path, workspace, run_id, verbose, ellipsis));
                 }
                 Some(detail)
             } else {
                 string_field(args, &["path", "file_path", "file"])
-                    .map(|path| display_path(path, workspace, run_id))
+                    .map(|path| display_path(path, workspace, run_id, verbose, ellipsis))
             }
         }
         "ls" | "list" => string_field(args, &["path", "file_path", "file"])
-            .map(|path| display_path(path, workspace, run_id)),
-        "tool_search" => string_field(args, &["query", "name", "tool"]).map(quote_snippet),
-        _ => describe_generic(args, workspace, run_id),
+            .map(|path| display_path(path, workspace, run_id, verbose, ellipsis)),
+        "tool_search" => string_field(args, &["query", "name", "tool"])
+            .map(|query| quote_snippet(query, verbose, ellipsis)),
+        _ => describe_generic(args, workspace, run_id, verbose, ellipsis),
     }
 }
 
-fn describe_subagent(args: &Json) -> Option<String> {
+fn describe_subagent(args: &Json, verbose: bool, ellipsis: &str) -> Option<String> {
     if let Some(tasks) = args.get("tasks").and_then(Json::as_array) {
         if let Some(first) = tasks.first() {
             let agent = first
@@ -867,26 +988,43 @@ fn describe_subagent(args: &Json) -> Option<String> {
             } else {
                 String::new()
             };
-            return format_subagent(agent, task, &suffix);
+            return format_subagent(agent, task, &suffix, verbose, ellipsis);
         }
     }
     format_subagent(
         string_field(args, &["agent", "name"]),
         string_field(args, &["task", "prompt"]),
         "",
+        verbose,
+        ellipsis,
     )
 }
 
-fn format_subagent(agent: Option<&str>, task: Option<&str>, suffix: &str) -> Option<String> {
+fn format_subagent(
+    agent: Option<&str>,
+    task: Option<&str>,
+    suffix: &str,
+    verbose: bool,
+    ellipsis: &str,
+) -> Option<String> {
     match (agent, task) {
-        (Some(agent), Some(task)) => Some(format!("{agent}{suffix}: {}", quote_snippet(task))),
+        (Some(agent), Some(task)) => Some(format!(
+            "{agent}{suffix}: {}",
+            quote_snippet(task, verbose, ellipsis)
+        )),
         (Some(agent), None) => Some(format!("{agent}{suffix}")),
-        (None, Some(task)) => Some(quote_snippet(task)),
+        (None, Some(task)) => Some(quote_snippet(task, verbose, ellipsis)),
         (None, None) => None,
     }
 }
 
-fn describe_generic(args: &Json, workspace: &Path, run_id: &str) -> Option<String> {
+fn describe_generic(
+    args: &Json,
+    workspace: &Path,
+    run_id: &str,
+    verbose: bool,
+    ellipsis: &str,
+) -> Option<String> {
     for key in [
         "path",
         "file_path",
@@ -906,16 +1044,16 @@ fn describe_generic(args: &Json, workspace: &Path, run_id: &str) -> Option<Strin
                 continue;
             }
             if matches!(key, "path" | "file_path" | "file") {
-                return Some(display_path(value, workspace, run_id));
+                return Some(display_path(value, workspace, run_id, verbose, ellipsis));
             }
-            return Some(quote_snippet(value));
+            return Some(quote_snippet(value, verbose, ellipsis));
         }
     }
     if let Json::Object(entries) = args {
         for (_, value) in entries {
             if let Json::String(value) = value {
                 if !value.trim().is_empty() {
-                    return Some(quote_snippet(value));
+                    return Some(quote_snippet(value, verbose, ellipsis));
                 }
             }
         }
@@ -928,7 +1066,13 @@ fn string_field<'a>(args: &'a Json, keys: &[&str]) -> Option<&'a str> {
         .find_map(|key| args.get(key).and_then(Json::as_str))
 }
 
-fn display_path(raw: &str, workspace: &Path, run_id: &str) -> String {
+fn display_path(
+    raw: &str,
+    workspace: &Path,
+    run_id: &str,
+    verbose: bool,
+    ellipsis: &str,
+) -> String {
     let trimmed = raw.trim();
     let path = Path::new(trimmed);
     let relative = if path.is_absolute() {
@@ -950,34 +1094,43 @@ fn display_path(raw: &str, workspace: &Path, run_id: &str) -> String {
         }
         None => trimmed.to_string(),
     };
-    truncate_left(&display, MAX_PATH_CHARS)
+    if verbose {
+        display
+    } else {
+        truncate_left(&display, MAX_PATH_CHARS, ellipsis)
+    }
 }
 
-fn quote_snippet(text: &str) -> String {
+fn quote_snippet(text: &str, verbose: bool, ellipsis: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let truncated = truncate_right(&collapsed, MAX_DETAIL_CHARS);
-    let escaped = truncated.replace('\\', "\\\\").replace('"', "\\\"");
+    let snippet = if verbose {
+        collapsed
+    } else {
+        truncate_right(&collapsed, MAX_DETAIL_CHARS, ellipsis)
+    };
+    let escaped = snippet.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{escaped}\"")
 }
 
-fn truncate_left(text: &str, max_chars: usize) -> String {
+fn truncate_left(text: &str, max_chars: usize, ellipsis: &str) -> String {
     let count = text.chars().count();
+    let ellipsis_chars = ellipsis.chars().count();
     if count <= max_chars {
         return text.to_string();
     }
-    let tail: String = text
-        .chars()
-        .skip(count - max_chars.saturating_sub(1))
-        .collect();
-    format!("…{tail}")
+    let keep = max_chars.saturating_sub(ellipsis_chars.min(max_chars));
+    let tail: String = text.chars().skip(count - keep).collect();
+    format!("{ellipsis}{tail}")
 }
 
-fn truncate_right(text: &str, max_chars: usize) -> String {
+fn truncate_right(text: &str, max_chars: usize, ellipsis: &str) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
     }
-    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
+    let ellipsis_chars = ellipsis.chars().count();
+    let keep = max_chars.saturating_sub(ellipsis_chars.min(max_chars));
+    let mut out: String = text.chars().take(keep).collect();
+    out.push_str(ellipsis);
     out
 }
 
@@ -997,7 +1150,8 @@ mod tests {
     fn stream_summary_validates_records_and_tracks_last_text() {
         let session = r#"{"type":"session","version":3}"#;
         let workspace = Path::new("/tmp");
-        let mut summary = PiStreamSummary::new(1, "worker", "run-1", workspace, OutputFormat::Text);
+        let mut summary =
+            PiStreamSummary::new(1, "worker", "run-1", workspace, OutputFormat::Text, false);
         summary.feed_line(session).unwrap();
         assert!(summary
             .feed_line("[]")
@@ -1005,7 +1159,8 @@ mod tests {
             .contains("must be an object"));
         assert!(summary.feed_line(r#"{"type":"session"}"#).is_ok());
 
-        let mut summary = PiStreamSummary::new(1, "worker", "run-1", workspace, OutputFormat::Text);
+        let mut summary =
+            PiStreamSummary::new(1, "worker", "run-1", workspace, OutputFormat::Text, false);
         summary.feed_line(session).unwrap();
         summary
             .feed_line(r#"{"type":"tool_execution_end","toolName":"read","isError":true}"#)
@@ -1043,7 +1198,7 @@ mod tests {
         let workspace = Path::new("/work/repo");
         let describe = |tool: &str, raw: &str| {
             let parsed = parse_json_line(raw).unwrap();
-            describe_tool(tool, &parsed, workspace, "run-1")
+            describe_tool(tool, &parsed, workspace, "run-1", false, "…")
         };
         assert_eq!(
             describe("read", r#"{"path":"/work/repo/src/main.rs","offset":1}"#).as_deref(),
@@ -1089,9 +1244,62 @@ mod tests {
     }
 
     #[test]
+    fn extracts_and_caps_tool_output_and_expands_with_verbose() {
+        let value = parse_json_line(
+            r#"{"type":"tool_execution_end","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"one\ntwo\nthree\nfour\nfive\nsix\nseven"}]}}"#,
+        )
+        .unwrap();
+        let result_text = extract_tool_result_text(value.get("result").unwrap());
+        assert_eq!(result_text, "one\ntwo\nthree\nfour\nfive\nsix\nseven");
+        let capped = format_tool_event(
+            1,
+            "worker",
+            "bash",
+            false,
+            Some("\"cmd\""),
+            &result_text,
+            false,
+        );
+        assert!(capped.contains("  five\n"));
+        assert!(!capped.contains("\n    six"));
+        assert!(capped.contains(&format!(
+            "{} 2 more lines (use --verbose)",
+            console::ellipsis()
+        )));
+        let full = format_tool_event(
+            1,
+            "worker",
+            "bash",
+            false,
+            Some("\"cmd\""),
+            &result_text,
+            true,
+        );
+        assert!(full.contains("\n    six\n    seven"));
+        assert!(!full.contains("more lines"));
+        let failed = format_tool_event(1, "worker", "edit", true, None, "bad", false);
+        assert!(failed.contains("bad"));
+        assert!(failed.contains("edit"));
+    }
+
+    #[test]
+    fn verbose_tool_details_skip_truncation() {
+        let workspace = Path::new("/work/repo");
+        let long = format!(r#"{{"command":"{}"}}"#, "x".repeat(120));
+        let parsed = parse_json_line(&long).unwrap();
+        let default = describe_tool("bash", &parsed, workspace, "run-1", false, "…").unwrap();
+        let verbose = describe_tool("bash", &parsed, workspace, "run-1", true, "…").unwrap();
+        assert!(default.ends_with("…\""));
+        assert!(default.chars().count() <= MAX_DETAIL_CHARS + 2);
+        assert!(verbose.chars().count() > MAX_DETAIL_CHARS);
+        assert!(verbose.ends_with("\""));
+    }
+
+    #[test]
     fn joins_text_blocks_from_final_assistant_message() {
         let workspace = Path::new("/tmp");
-        let mut summary = PiStreamSummary::new(1, "worker", "run-1", workspace, OutputFormat::Text);
+        let mut summary =
+            PiStreamSummary::new(1, "worker", "run-1", workspace, OutputFormat::Text, false);
         summary
             .feed_line(r#"{"type":"session","version":3}"#)
             .unwrap();

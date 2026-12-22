@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use dfl::adapters::pi::{parse_command_line, validate_pi_command};
 use dfl::ast::Program;
 use dfl::config::{self, Config};
+use dfl::console;
 use dfl::error::{Error, Result};
 use dfl::interp;
 use dfl::journal::{self, Journal};
@@ -16,7 +17,7 @@ use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
 
 fn main() {
     if let Err(err) = run_cli() {
-        eprintln!("error: {err}");
+        console::stderr_line(&console::stderr_error_line(&err.to_string()));
         std::process::exit(if err.is_interrupted() { 130 } else { 1 });
     }
 }
@@ -50,6 +51,7 @@ fn run_cli() -> Result<()> {
     let mut dry_run_arg = false;
     let mut output_arg = OutputFormat::Text;
     let mut output_flag = false;
+    let mut verbose_arg = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -100,6 +102,7 @@ fn run_cli() -> Result<()> {
                 cli_params.insert(key.to_string(), value.to_string());
             }
             "--dry-run" => dry_run_arg = true,
+            "--verbose" => verbose_arg = true,
             "--output" => {
                 i += 1;
                 output_arg = OutputFormat::parse(&take_arg(&args, i, "--output")?)?;
@@ -140,11 +143,11 @@ fn run_cli() -> Result<()> {
             || dry_run_arg
         {
             return Err(Error::parse(
-                "resume accepts only <run_id>, --workspace <dir>, and --output <text|jsonl>",
+                "resume accepts only <run_id>, --workspace <dir>, --verbose, and --output <text|jsonl>",
                 None,
             ));
         }
-        return run_resume(&run_id, workspace_arg.as_deref(), output_arg);
+        return run_resume(&run_id, workspace_arg.as_deref(), output_arg, verbose_arg);
     }
 
     if command != "run" && file.is_none() {
@@ -163,6 +166,12 @@ fn run_cli() -> Result<()> {
     if command != "run" && output_flag {
         return Err(Error::parse(
             format!("--output is only supported by the run command, not '{command}'"),
+            None,
+        ));
+    }
+    if command != "run" && command != "resume" && verbose_arg {
+        return Err(Error::parse(
+            format!("--verbose is only supported by run and resume, not '{command}'"),
             None,
         ));
     }
@@ -262,17 +271,21 @@ fn run_cli() -> Result<()> {
                     err.message = format!("{}: {}", file.display(), err.message);
                     err
                 })?;
-                println!("{}: config forms {}", file.display(), actions.len());
-                println!("OK: {} (config)", file.display());
+                console::stdout_line(&format!(
+                    "{} {}  config  forms {}",
+                    console::green(console::marker_ok()),
+                    file.display(),
+                    actions.len()
+                ));
             } else {
                 let program = dfl::check_source(&source)?;
-                println!(
-                    "{}: agents {}, statements {}",
+                console::stdout_line(&format!(
+                    "{} {}  agents {}  statements {}",
+                    console::green(console::marker_ok()),
                     file.display(),
                     program.agents.len(),
                     program.body.len()
-                );
-                println!("OK: {}", file.display());
+                ));
             }
             Ok(())
         }
@@ -315,7 +328,9 @@ fn run_cli() -> Result<()> {
                 None
             };
             if dry_run_arg {
-                let mut runner = DryRunRunner::new(pi_tokens).with_output_format(output_arg);
+                let mut runner = DryRunRunner::new(pi_tokens)
+                    .with_output_format(output_arg)
+                    .with_verbose(verbose_arg);
                 interp::run_program_from_file_with_config_and_params(
                     &program,
                     &effective_workspace,
@@ -373,7 +388,9 @@ fn run_cli() -> Result<()> {
                 } else {
                     SubprocessRunner::new(effective_agent_command, effective_log_dir)
                 };
-                runner = runner.with_output_format(output_arg);
+                runner = runner
+                    .with_output_format(output_arg)
+                    .with_verbose(verbose_arg);
                 if let Some(base) = effective_log_base {
                     runner = runner.confine_log_to(base);
                 }
@@ -394,7 +411,12 @@ fn run_cli() -> Result<()> {
     }
 }
 
-fn run_resume(run_id: &str, workspace_arg: Option<&Path>, output: OutputFormat) -> Result<()> {
+fn run_resume(
+    run_id: &str,
+    workspace_arg: Option<&Path>,
+    output: OutputFormat,
+    verbose: bool,
+) -> Result<()> {
     journal::validate_run_id(run_id)?;
     let launch_dir = env::current_dir().map_err(|err| {
         Error::runtime(
@@ -474,7 +496,8 @@ fn run_resume(run_id: &str, workspace_arg: Option<&Path>, output: OutputFormat) 
     };
     runner = runner
         .for_resume(meta.run_id.clone())
-        .with_output_format(output);
+        .with_output_format(output)
+        .with_verbose(verbose);
     if let Some(base) = meta.log_base.clone() {
         runner = runner.confine_log_to(base);
     }
@@ -509,7 +532,7 @@ fn select_run_workflow(
     let dirs = workflow_picker::default_workflow_dirs(launch_dir);
     let scan = workflow_picker::scan_workflow_dirs(&dirs);
     for warning in &scan.warnings {
-        eprintln!("warning: {warning}");
+        console::stderr_line(&console::stderr_warning_line(warning));
     }
     if scan.candidates.is_empty() {
         let dir_list = dirs
@@ -558,23 +581,30 @@ fn select_run_workflow(
 }
 
 fn print_program_info(path: &Path, program: &Program) {
-    println!("file: {}", path.display());
+    let key = |name: &str| console::bold_cyan(name);
+    console::stdout_line(&format!("{}: {}", key("file"), path.display()));
     if let Some(name) = &program.name {
-        println!("name: {}", escape_info_value(name));
+        console::stdout_line(&format!("{}: {}", key("name"), escape_info_value(name)));
     }
     if let Some(description) = &program.description {
-        println!("description: {}", escape_info_value(description));
+        console::stdout_line(&format!(
+            "{}: {}",
+            key("description"),
+            escape_info_value(description)
+        ));
     }
     if let Some(author) = &program.author {
-        println!("author: {}", escape_info_value(author));
+        console::stdout_line(&format!("{}: {}", key("author"), escape_info_value(author)));
     }
     match &program.params {
-        None => println!("params: (not declared)"),
-        Some(params) if params.is_empty() => println!("params: (none)"),
+        None => console::stdout_line(&format!("{}: (not declared)", key("params"))),
+        Some(params) if params.is_empty() => {
+            console::stdout_line(&format!("{}: (none)", key("params")));
+        }
         Some(params) => {
-            println!("params:");
+            console::stdout_line(&format!("{}:", key("params")));
             for param in params {
-                let mut line = format!("  {}", escape_info_value(&param.name));
+                let mut line = format!("  {}", console::cyan(&escape_info_value(&param.name)));
                 match &param.default {
                     Some(default) => {
                         line.push_str(&format!("  default=\"{}\"", escape_info_value(default)))
@@ -584,7 +614,7 @@ fn print_program_info(path: &Path, program: &Program) {
                 if let Some(description) = &param.description {
                     line.push_str(&format!("  {}", escape_info_value(description)));
                 }
-                println!("{line}");
+                console::stdout_line(&line);
             }
         }
     }
@@ -619,17 +649,19 @@ Usage:
                      [--param <name=value>]...
                      [--config <path>] [--adapter pi]
                      [--pi-command <cmd>] [--agent-command <cmd>]
-                     [--log-dir <dir>] [--dry-run] [--output <text|jsonl>]
-  dfl resume <run_id> [--workspace <dir>] [--output <text|jsonl>]
+                     [--log-dir <dir>] [--dry-run] [--verbose]
+                     [--output <text|jsonl>]
+  dfl resume <run_id> [--workspace <dir>] [--verbose]
+                     [--output <text|jsonl>]
 
 Commands:
   check  parse and validate a DFL workflow or config file
   info   print workflow metadata and declared parameters
   resume resume an interrupted or failed run from its saved journal, reusing
          the stored workflow, parameters, workspaces, and adapter settings.
-         Only --workspace (to locate the run directory) and --output are
-         accepted; the run must not be completed and its source files must be
-         unchanged.
+         Only --workspace (to locate the run directory), --verbose, and
+         --output are accepted; the run must not be completed and its source
+         files must be unchanged.
   run    execute a DFL file; --prompt and --param expand {{name}} in prompts.
          Without a file, list workflows from <cwd>/.dfl/workflows and
          $XDG_CONFIG_HOME/dfl/workflows (~/.config/dfl/workflows) on stderr
@@ -643,7 +675,9 @@ Commands:
   human-readable) or jsonl (one JSON event object per line, flushed
   immediately). Diagnostics and errors always go to stderr; exit codes are
   0 (ok), 1 (error), or 130 (interrupted by SIGINT/SIGTERM).
-  --output is not accepted by check or info.
+  --verbose disables console truncation in text mode (full tool output,
+  full pi stderr tail, full dry-run prompt fields); jsonl output is unchanged.
+  --output and --verbose are not accepted by check or info.
 
 Working directory:
   defaults to the cwd where dfl was launched;

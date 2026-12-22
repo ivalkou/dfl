@@ -3244,6 +3244,32 @@ fn run_file_checks_child_param_contract_before_body() {
 }
 
 #[test]
+fn cli_verbose_flag_applicability() {
+    let temp = TempDir::new("verbose-flags");
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(log \"x\")\n").unwrap();
+    for command in ["check", "info"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+            .arg(command)
+            .arg(&program)
+            .arg("--verbose")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{command}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).is_empty(),
+            "{command} stdout must stay empty"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("--verbose is only supported by run and resume")
+                && stderr.contains(command),
+            "{command} stderr: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn cli_info_prints_metadata_and_declared_params() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/params.dfl");
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
@@ -3344,7 +3370,7 @@ fn cli_check_validates_workflows_and_configs() {
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            stdout.contains("OK:") && stdout.contains("(config)"),
+            stdout.contains("ok ") && stdout.contains("  config  forms "),
             "{name}: {stdout}"
         );
     }
@@ -3358,7 +3384,7 @@ fn cli_check_validates_workflows_and_configs() {
         .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("agents 1, statements 1"), "{stdout}");
+    assert!(stdout.contains("agents 1  statements 1"), "{stdout}");
 
     let bad_config = temp.path.join("bad-init.dfl");
     fs::write(&bad_config, "(dfl 1)\n(set :bogus \"x\")\n").unwrap();
@@ -3402,24 +3428,20 @@ fn cli_reports_step_lifecycle_and_run_summary() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("[dfl] run_id="), "stdout: {stdout}");
+    assert!(stdout.contains("run "), "stdout: {stdout}");
     assert!(
         stdout.contains(&format!(
-            "[dfl] step 1 start agent=writer workspace={}",
+            "> step 1  writer  workspace {}",
             temp.path.display()
         )),
         "stdout: {stdout}"
     );
+    assert!(stdout.contains("ok step 1  writer  "), "stdout: {stdout}");
     assert!(
-        stdout.contains("[dfl] step 1 ok agent=writer duration="),
+        stdout.contains("done ok  run ") && stdout.contains("  steps 1  ok 1  failed 0  "),
         "stdout: {stdout}"
     );
-    assert!(
-        stdout.contains("[dfl] done ok run_id=")
-            && stdout.contains(" steps=1 ok=1 failed=0 duration="),
-        "stdout: {stdout}"
-    );
-    assert!(!stdout.contains("[dfl] stats:"), "stdout: {stdout}");
+    assert!(!stdout.contains("stats      "), "stdout: {stdout}");
     let logs_root = fs::read_dir(&logs).unwrap().next().unwrap().unwrap().path();
     let run_json = fs::read_to_string(logs_root.join("run.jsonl")).unwrap();
     assert_eq!(run_json.matches("\"type\":\"run_start\"").count(), 1);
@@ -3427,11 +3449,10 @@ fn cli_reports_step_lifecycle_and_run_summary() {
     assert_eq!(run_json.matches("\"type\":\"step_end\"").count(), 1);
     assert!(run_json.contains("\"step\":1"));
     assert!(
-        stdout.contains(&format!(" logs={} ", logs_root.display()))
-            || stdout.contains(&format!(" logs={} artifacts=", logs_root.display())),
+        stdout.contains(&format!("logs       {}", logs_root.display())),
         "stdout: {stdout}"
     );
-    assert!(stdout.contains(" artifacts="), "stdout: {stdout}");
+    assert!(stdout.contains("artifacts  "), "stdout: {stdout}");
 }
 
 #[cfg(unix)]
@@ -3452,15 +3473,14 @@ fn cli_reports_failed_steps_and_done_summary() {
     assert!(!output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stdout.contains("[dfl] step 1 start agent=a"), "{stdout}");
-    assert!(stdout.contains("[dfl] step 1 failed agent=a"), "{stdout}");
+    assert!(stdout.contains("> step 1  a  workspace"), "{stdout}");
+    assert!(stdout.contains("failed step 1  a  "), "{stdout}");
     assert!(
-        stdout.contains("[dfl] done failed run_id=")
-            && stdout.contains(" steps=1 ok=0 failed=1 duration="),
+        stdout.contains("done failed  run ") && stdout.contains("  steps 1  ok 0  failed 1  "),
         "{stdout}"
     );
     assert!(
-        stdout.contains(" logs=") && stdout.contains(" artifacts="),
+        stdout.contains("  logs       ") && stdout.contains("  artifacts  "),
         "{stdout}"
     );
     assert_eq!(
@@ -3487,10 +3507,9 @@ fn cli_reports_failed_steps_and_done_summary() {
         .unwrap();
     assert!(!output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(!stdout.contains("[dfl] step 1 start"), "{stdout}");
+    assert!(!stdout.contains("> step 1"), "{stdout}");
     assert!(
-        stdout.contains("[dfl] done failed run_id=")
-            && stdout.contains(" steps=0 ok=0 failed=0 duration="),
+        stdout.contains("done failed  run ") && stdout.contains("  steps 0  ok 0  failed 0  "),
         "{stdout}"
     );
 
@@ -3512,11 +3531,10 @@ fn cli_reports_failed_steps_and_done_summary() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("[dfl] step 1 failed agent=a"), "{stdout}");
-    assert!(stdout.contains("[dfl] recovered"), "{stdout}");
+    assert!(stdout.contains("failed step 1  a  "), "{stdout}");
+    assert!(stdout.contains("* recovered"), "{stdout}");
     assert!(
-        stdout.contains("[dfl] done ok run_id=")
-            && stdout.contains(" steps=1 ok=0 failed=1 duration="),
+        stdout.contains("done ok  run ") && stdout.contains("  steps 1  ok 0  failed 1  "),
         "{stdout}"
     );
 }
@@ -3552,13 +3570,13 @@ fn dry_run_reports_step_numbers_preserving_fields() {
     assert!(
         stdout
             .lines()
-            .any(|line| line.starts_with("[dry-run] agent=a ") && line.ends_with(" step=1")),
+            .any(|line| line.starts_with("> dry-run  step 1  a  ")),
         "stdout: {stdout}"
     );
     assert!(
         stdout
             .lines()
-            .any(|line| line.starts_with("[dry-run] agent=b ") && line.ends_with(" step=2")),
+            .any(|line| line.starts_with("> dry-run  step 2  b  ")),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("  pi argv: pi "), "stdout: {stdout}");
@@ -3594,12 +3612,12 @@ fn dry_run_skips_failed_step_number_before_next_visible_step() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("[dfl] ignored"), "stdout: {stdout}");
-    assert!(!stdout.contains("[dry-run] agent=bad"), "stdout: {stdout}");
+    assert!(stdout.contains("* ignored"), "stdout: {stdout}");
+    assert!(!stdout.contains("  bad  "), "stdout: {stdout}");
     assert!(
         stdout
             .lines()
-            .any(|line| line.starts_with("[dry-run] agent=good ") && line.ends_with(" step=1")),
+            .any(|line| line.starts_with("> dry-run  step 1  good  ")),
         "stdout: {stdout}"
     );
 }
@@ -3657,13 +3675,9 @@ fn pi_adapter_does_not_wait_for_background_stdout_holder() {
         .read_to_string(&mut stderr)
         .unwrap();
     assert!(status.success(), "stderr: {stderr}");
+    assert!(stdout.contains("ok step 1  a  "), "stdout: {stdout}");
     assert!(
-        stdout.contains("[dfl] step 1 ok agent=a duration="),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains("[dfl] done ok run_id=")
-            && stdout.contains(" steps=1 ok=1 failed=0 duration="),
+        stdout.contains("done ok  run ") && stdout.contains("  steps 1  ok 1  failed 0  "),
         "stdout: {stdout}"
     );
 }
@@ -3699,13 +3713,12 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("[dfl] done ok run_id=")
-            && stdout.contains(" steps=1 ok=1 failed=0 duration="),
+        stdout.contains("done ok  run ") && stdout.contains("  steps 1  ok 1  failed 0  "),
         "stdout: {stdout}"
     );
     assert!(
         stdout.contains(
-            "[dfl] stats: tools=2 errors=1 turns=1 tokens=1.5k (in 1k, out 200, cache 300) cost=$0.012"
+            "stats      tools 2  errors 1  turns 1  tokens 1.5k (in 1k, out 200, cache 300)  cost $0.012"
         ),
         "stdout: {stdout}"
     );
@@ -3751,15 +3764,15 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("[pi] tool read ok step=1 agent=worker\n  src/lib.rs\n"),
+        stdout.contains("  > read  src/lib.rs\n"),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("[pi] tool bash ok step=1 agent=worker\n  \"cargo test --all-targets\"\n"),
+        stdout.contains("  > bash  \"cargo test --all-targets\"\n"),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("[pi] tool edit error step=1 agent=worker\n  src/lib.rs (2 edits)\n"),
+        stdout.contains("  x edit  src/lib.rs (2 edits)\n"),
         "stdout: {stdout}"
     );
 
@@ -3784,6 +3797,67 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     assert_eq!(tools[1].str_field("detail"), "\"cargo test --all-targets\"");
     assert_eq!(tools[2].str_field("detail"), "src/lib.rs (2 edits)");
     assert!(!tools[2].bool_field("ok"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_tool_output_caps_lines_and_verbose_expands() {
+    let temp = TempDir::new("tool-output-verbose");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n",
+    )
+    .unwrap();
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"echo ok"}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"l1\nl2\nl3\nl4\nl5\nl6\nl7"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#;
+    write_executable(&stub, script);
+
+    let logs = temp.path.join("logs-text");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("  > bash  \"echo ok\"\n    l1\n    l2\n    l3\n    l4\n    l5\n"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("    ... 2 more lines (use --verbose)"),
+        "stdout: {stdout}"
+    );
+    assert!(!stdout.contains("    l6"), "stdout: {stdout}");
+    assert!(!stdout.contains("    l7"), "stdout: {stdout}");
+
+    let verbose_logs = temp.path.join("logs-verbose");
+    let output = cli_run(&program, &temp.path, Some(&verbose_logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .arg("--verbose")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("    l6\n    l7\n"), "stdout: {stdout}");
+    assert!(!stdout.contains("more lines"), "stdout: {stdout}");
 }
 
 #[cfg(unix)]
@@ -3817,17 +3891,13 @@ fn cli_parallel_steps_have_distinct_numbers() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut pairs: Vec<(String, String)> = stdout
         .lines()
-        .filter(|line| line.starts_with("[dfl] step ") && line.contains(" start agent="))
+        .filter(|line| line.trim_start().starts_with("> step "))
         .map(|line| {
-            let step = line.split_whitespace().nth(2).unwrap().to_string();
-            let agent = line
-                .split("agent=")
-                .nth(1)
-                .unwrap()
-                .split_whitespace()
-                .next()
-                .unwrap()
-                .to_string();
+            let mut parts = line.split_whitespace();
+            parts.next();
+            parts.next();
+            let step = parts.next().unwrap().to_string();
+            let agent = parts.next().unwrap().to_string();
             (step, agent)
         })
         .collect();
@@ -3841,13 +3911,12 @@ fn cli_parallel_steps_have_distinct_numbers() {
     assert_eq!(agents, vec!["a", "b"], "stdout: {stdout}");
     for (step, agent) in &pairs {
         assert!(
-            stdout.contains(&format!("[dfl] step {step} ok agent={agent} duration=")),
+            stdout.contains(&format!("ok step {step}  {agent}  ")),
             "missing end for step {step} agent {agent}: {stdout}"
         );
     }
     assert!(
-        stdout.contains("[dfl] done ok run_id=")
-            && stdout.contains(" steps=2 ok=2 failed=0 duration="),
+        stdout.contains("done ok  run ") && stdout.contains("  steps 2  ok 2  failed 0  "),
         "stdout: {stdout}"
     );
 }
@@ -3916,7 +3985,7 @@ fn pi_adapter_streams_tools_and_attributes_output() {
     loop {
         match receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(line) => {
-                if line.contains("[pi] tool read ok step=1 agent=worker") {
+                if line.trim_start().starts_with("> read") {
                     assert!(
                         child.try_wait().unwrap().is_none(),
                         "tool event appeared only after pi exited"
@@ -3944,32 +4013,26 @@ fn pi_adapter_streams_tools_and_attributes_output() {
     let combined = lines.join("\n");
     assert_eq!(
         combined
-            .matches("[pi] tool read ok step=1 agent=worker")
+            .lines()
+            .filter(|line| line.trim_start().starts_with("> read"))
             .count(),
         1,
         "stdout: {combined}"
     );
     assert!(
-        combined.contains("[dfl] step 1 start agent=worker workspace="),
+        combined.contains("> step 1  worker  workspace "),
         "stdout: {combined}"
     );
     assert!(
-        combined.contains("[pi] step 1 agent=worker final:\nline1\nline2"),
+        combined.contains("  final:\n    line1\n    line2"),
         "stdout: {combined}"
     );
+    assert!(combined.contains("  trace  "), "stdout: {combined}");
     assert!(
-        combined.contains("[pi] trace: ") && combined.contains(" step=1 agent=worker"),
-        "stdout: {combined}"
-    );
-    assert!(
-        combined.contains("[dfl] done ok run_id=")
-            && combined.contains(" steps=1 ok=1 failed=0 duration="),
+        combined.contains("done ok  run ") && combined.contains("  steps 1  ok 1  failed 0  "),
         "{combined}"
     );
-    assert!(
-        stderr.contains("[pi] stderr step=1 agent=worker: err6"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("stderr  step 1  worker  err6"), "{stderr}");
     assert!(
         !stderr.contains("err1"),
         "stderr tail should have last 5 lines: {stderr}"
@@ -3977,6 +4040,22 @@ fn pi_adapter_streams_tools_and_attributes_output() {
     let run_dir = fs::read_dir(&logs).unwrap().next().unwrap().unwrap().path();
     let step_log = run_dir.join("001-agent.jsonl");
     assert_eq!(fs::read(&step_log).unwrap(), events.as_bytes());
+
+    let verbose_logs = temp.path.join("logs-verbose");
+    let verbose_output = cli_run(&program, &temp.path, Some(&verbose_logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .arg("--verbose")
+        .output()
+        .unwrap();
+    assert!(
+        verbose_output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&verbose_output.stderr)
+    );
+    let verbose_stderr = String::from_utf8_lossy(&verbose_output.stderr);
+    assert!(verbose_stderr.contains("err1"), "{verbose_stderr}");
+    assert!(verbose_stderr.contains("err6"), "{verbose_stderr}");
 }
 
 #[cfg(unix)]
@@ -4012,23 +4091,16 @@ fn pi_adapter_keeps_summary_on_nonzero_exit_and_hides_it_on_invalid_stream() {
     assert!(!output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("  > read"), "{stdout}");
+    assert!(stdout.contains("  final:\n    bye"), "{stdout}");
+    assert!(stdout.contains("  trace  "), "{stdout}");
+    assert!(stdout.contains("failed step 1  a  "), "{stdout}");
     assert!(
-        stdout.contains("[pi] tool read ok step=1 agent=a"),
+        stdout.contains("done failed  run ") && stdout.contains("  steps 1  ok 0  failed 1  "),
         "{stdout}"
     );
     assert!(
-        stdout.contains("[pi] step 1 agent=a final:\nbye"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("[pi] trace: "), "{stdout}");
-    assert!(stdout.contains("[dfl] step 1 failed agent=a"), "{stdout}");
-    assert!(
-        stdout.contains("[dfl] done failed run_id=")
-            && stdout.contains(" steps=1 ok=0 failed=1 duration="),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("[dfl] stats: tools=1 errors=0 turns=0 tokens=0"),
+        stdout.contains("stats      tools 1  errors 0  turns 0  tokens 0"),
         "{stdout}"
     );
     assert!(stderr.contains("exited with an error"), "{stderr}");
@@ -4052,16 +4124,12 @@ fn pi_adapter_keeps_summary_on_nonzero_exit_and_hides_it_on_invalid_stream() {
     assert!(!output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stdout.contains("[pi] tool read ok step=1 agent=a"),
-        "{stdout}"
-    );
-    assert!(!stdout.contains("[pi] trace:"), "{stdout}");
+    assert!(stdout.contains("  > read"), "{stdout}");
+    assert!(!stdout.contains("  trace  "), "{stdout}");
     assert!(!stdout.contains("final:"), "{stdout}");
-    assert!(stdout.contains("[dfl] step 1 failed agent=a"), "{stdout}");
+    assert!(stdout.contains("failed step 1  a  "), "{stdout}");
     assert!(
-        stdout.contains("[dfl] done failed run_id=")
-            && stdout.contains(" steps=1 ok=0 failed=1 duration="),
+        stdout.contains("done failed  run ") && stdout.contains("  steps 1  ok 0  failed 1  "),
         "{stdout}"
     );
     assert!(
@@ -4106,38 +4174,297 @@ fn cli_reports_run_file_depth_and_single_done_summary() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("[dfl] run-file target=mid.dfl depth=1"),
+        stdout
+            .lines()
+            .any(|line| line == "-> run-file mid.dfl  depth 1"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("[dfl] run-file target=child.dfl depth=2"),
+        stdout
+            .lines()
+            .any(|line| line == "  -> run-file child.dfl  depth 2"),
         "{stdout}"
     );
     assert_eq!(
         stdout
             .lines()
-            .filter(|line| line.starts_with("[dfl] run-file "))
+            .filter(|line| line.trim_start().starts_with("-> run-file "))
             .count(),
         2,
         "{stdout}"
     );
-    assert!(stdout.contains("[dfl] until iteration=1/2"), "{stdout}");
-    assert!(stdout.contains("[dfl] until iteration=2/2"), "{stdout}");
-    assert_eq!(stdout.matches("[dfl] tick").count(), 2, "{stdout}");
-    assert!(stdout.contains("[dfl] limit"), "{stdout}");
     assert!(
-        stdout.contains("[dfl] done ok run_id=")
-            && stdout.contains(" steps=1 ok=1 failed=0 duration="),
+        stdout
+            .lines()
+            .any(|line| line.starts_with("    > step 1  a  workspace ")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line == "    ~ until 1/2"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line == "    ~ until 2/2"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("      * tick").count(), 2, "{stdout}");
+    assert!(stdout.lines().any(|line| line == "    * limit"), "{stdout}");
+    assert!(
+        stdout.contains("done ok  run ") && stdout.contains("  steps 1  ok 1  failed 0  "),
         "{stdout}"
     );
     assert_eq!(
         stdout
             .lines()
-            .filter(|line| line.starts_with("[dfl] done "))
+            .filter(|line| line.contains("done ok  run "))
             .count(),
         1,
         "{stdout}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_jsonl_events_are_unaffected_by_verbose() {
+    let temp = TempDir::new("jsonl-verbose-invariance");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n",
+    )
+    .unwrap();
+    let long_command = "x".repeat(120);
+    let stub = temp.path.join("fake-pi");
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' '{{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}}'
+printf '%s\n' '{{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{{"command":"{long_command}"}}}}'
+printf '%s\n' '{{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false}}'
+printf 'err1\n' >&2
+printf 'err2\n' >&2
+printf 'err3\n' >&2
+printf 'err4\n' >&2
+printf 'err5\n' >&2
+printf 'err6\n' >&2
+printf 'err7\n' >&2
+printf '%s\n' '{{"type":"agent_settled","aborted":false}}'
+"#
+    );
+    write_executable(&stub, &script);
+
+    let mut details = Vec::new();
+    for (suffix, verbose) in [("plain", false), ("verbose", true)] {
+        let logs = temp.path.join(format!("logs-{suffix}"));
+        let mut command = cli_run(&program, &temp.path, Some(&logs), &config);
+        command
+            .arg("--pi-command")
+            .arg(stub.display().to_string())
+            .arg("--output")
+            .arg("jsonl");
+        if verbose {
+            command.arg("--verbose");
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let events = parse_jsonl_stdout(&stdout);
+        let tools = events_of(&events, "tool");
+        assert_eq!(tools.len(), 1, "stdout: {stdout}");
+        let detail = tools[0].str_field("detail");
+        assert!(detail.ends_with("…\""), "detail: {detail}");
+        assert!(detail.chars().count() < 100, "detail: {detail}");
+        details.push(detail.to_string());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("err7"), "{suffix} stderr: {stderr}");
+        assert!(!stderr.contains("err1"), "{suffix} stderr: {stderr}");
+        assert!(!stderr.contains("err2"), "{suffix} stderr: {stderr}");
+    }
+    assert_eq!(details[0], details[1]);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_dry_run_nested_agents_are_indented() {
+    let temp = TempDir::new("dry-run-nested");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::write(
+        temp.path.join("child.dfl"),
+        "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n",
+    )
+    .unwrap();
+    let parent = temp.path.join("parent.dfl");
+    fs::write(&parent, "(dfl 1)\n(run-file \"child.dfl\")\n").unwrap();
+    let output = cli_run(&parent, &temp.path, None, &config)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "-> run-file child.dfl  depth 1"),
+        "{stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("  > dry-run  step 1  a  workspace ")),
+        "{stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("    pi argv: pi ")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line == "    prompt: x"),
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_parallel_pi_tools_are_tagged_with_step_and_agent() {
+    let temp = TempDir::new("pi-parallel-tags");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent a :prompt \"x\")\n(agent b :prompt \"y\")\n(parallel (run a) (run b))\n",
+    )
+    .unwrap();
+    let release = temp.path.join("release");
+    let stub = temp.path.join("fake-pi");
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' '{{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}}'
+while [ ! -f '{release}' ]; do sleep 0.02; done
+printf '%s\n' '{{"type":"tool_execution_end","toolName":"read","isError":false}}'
+sleep 0.2
+printf '%s\n' '{{"type":"agent_settled","aborted":false}}'
+"#,
+        release = release.display()
+    );
+    write_executable(&stub, &script);
+    let logs = temp.path.join("logs");
+    let mut child = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines() {
+            let line = line.unwrap();
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut lines = Vec::new();
+    let mut started = 0usize;
+    loop {
+        match receiver.recv_timeout(Duration::from_secs(5)) {
+            Ok(line) => {
+                if line.trim_start().starts_with("> step ") {
+                    started += 1;
+                    if started == 2 {
+                        std::thread::sleep(Duration::from_millis(50));
+                        fs::write(&release, "go").unwrap();
+                    }
+                }
+                lines.push(line);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for dfl output"),
+        }
+    }
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    assert!(status.success());
+    let combined = lines.join("\n");
+    let pairs: Vec<(String, String)> = lines
+        .iter()
+        .filter(|line| line.trim_start().starts_with("> step "))
+        .map(|line| {
+            let mut parts = line.split_whitespace();
+            parts.next();
+            parts.next();
+            let step = parts.next().unwrap().to_string();
+            let agent = parts.next().unwrap().to_string();
+            (step, agent)
+        })
+        .collect();
+    assert_eq!(pairs.len(), 2, "{combined}");
+    for (step, agent) in pairs {
+        assert!(
+            combined.contains(&format!("[step {step} {agent}]  read")),
+            "missing parallel tag for step {step} agent {agent}: {combined}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_verbose_shows_full_tool_output() {
+    let temp = TempDir::new("resume-verbose");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent w :prompt \"x\" :writes (\"out.txt\"))\n(run w)\n",
+    )
+    .unwrap();
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"echo ok"}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"l1\nl2\nl3\nl4\nl5\nl6\nl7"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+if [ -f allow ]; then printf ok > out.txt; else exit 1; fi
+"#;
+    write_executable(&stub, script);
+    let first = cli_run(&program, &temp.path, None, &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let run_dir = only_run_dir(&temp.path);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    fs::write(temp.path.join("allow"), "").unwrap();
+    let resumed = cli_resume(&run_id, &temp.path)
+        .arg("--verbose")
+        .output()
+        .unwrap();
+    assert!(
+        resumed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&resumed.stdout);
+    assert!(stdout.contains("resume "), "{stdout}");
+    assert!(stdout.contains("    l6\n    l7\n"), "{stdout}");
+    assert!(!stdout.contains("more lines"), "{stdout}");
 }
 
 #[cfg(unix)]
@@ -4168,12 +4495,11 @@ fn cli_until_reports_iterations_until_condition() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("[dfl] until iteration=1/3"), "{stdout}");
-    assert!(stdout.contains("[dfl] until iteration=2/3"), "{stdout}");
-    assert!(!stdout.contains("[dfl] until iteration=3/3"), "{stdout}");
+    assert!(stdout.contains("~ until 1/3"), "{stdout}");
+    assert!(stdout.contains("~ until 2/3"), "{stdout}");
+    assert!(!stdout.contains("~ until 3/3"), "{stdout}");
     assert!(
-        stdout.contains("[dfl] done ok run_id=")
-            && stdout.contains(" steps=2 ok=2 failed=0 duration="),
+        stdout.contains("done ok  run ") && stdout.contains("  steps 2  ok 2  failed 0  "),
         "{stdout}"
     );
 }
@@ -4880,7 +5206,8 @@ fn cli_output_jsonl_redirects_external_agent_stdout() {
     assert!(text_output.status.success());
     let stdout = String::from_utf8_lossy(&text_output.stdout);
     assert!(stdout.contains("agent-out"), "{stdout}");
-    assert!(stdout.contains("[dfl] run_id="), "{stdout}");
+    assert!(stdout.contains("run "), "{stdout}");
+    assert!(stdout.contains("  logs  "), "{stdout}");
     assert!(!stdout.contains("\"type\":\"run_start\""), "{stdout}");
 }
 
@@ -5141,8 +5468,38 @@ second line"
     assert!(text_explicit.status.success());
     assert_eq!(text_default.stdout, text_explicit.stdout);
     let text = String::from_utf8_lossy(&text_default.stdout);
-    assert!(text.contains("[dry-run] agent=minimal "), "{text}");
-    assert!(text.contains("[dfl] dry log"), "{text}");
+    assert!(text.contains("> dry-run  step 1  minimal  "), "{text}");
+    assert!(text.contains("* dry log"), "{text}");
+    assert!(text.contains("prompt: line one"), "{text}");
+    assert!(text.contains("prompt: full prompt"), "{text}");
+    assert!(text.contains("--system-prompt <elided>"), "{text}");
+    assert!(!text.contains("second line"), "{text}");
+
+    let text_verbose_output = cli_run(&program, &temp.path, None, &config)
+        .arg("--dry-run")
+        .arg("--verbose")
+        .output()
+        .unwrap();
+    assert!(
+        text_verbose_output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&text_verbose_output.stderr)
+    );
+    let verbose = String::from_utf8_lossy(&text_verbose_output.stdout);
+    assert!(
+        verbose.contains("  prompt:\n    line one\n    line two"),
+        "{verbose}"
+    );
+    assert!(
+        verbose.contains("  prompt:\n    full prompt\n    second line"),
+        "{verbose}"
+    );
+    assert!(
+        verbose.contains("--system-prompt \"sys prompt\""),
+        "{verbose}"
+    );
+    assert!(verbose.contains("--append-system-prompt inst"), "{verbose}");
+    assert!(!verbose.contains("<elided>"), "{verbose}");
 }
 
 #[cfg(unix)]

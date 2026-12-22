@@ -35,7 +35,8 @@ has no runtime meta-agent or `generate` form.
    any authoring issues, and stop here unless the user also asked for edits.
 3. For create or edit requests, write the requested `.dfl` file directly with
    file tools, then validate it and fix every static error until `dfl check`
-   reports `OK`.
+   reports success (`ok <file>  agents <A>  statements <S>` in plain output,
+   or a `✓` success line on a terminal).
 4. When relevant, inspect metadata and parameters with `dfl info <file.dfl>`
    and check runtime readiness with `dfl run <file.dfl> --dry-run` in an
    isolated workspace; read `references/authoring.md` for dry-run caveats.

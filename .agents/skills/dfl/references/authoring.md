@@ -87,7 +87,8 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   the DFL repository root). `dfl check` loads the ambient startup config and
   also recognizes `init.dfl` configs by their `set` forms; use an explicit
   `--config <path>` when validation must be reproducible.
-- Fix every reported static error and rerun until `OK`.
+- Fix every reported static error and rerun until `dfl check` reports success
+  (an `ok`/`✓` line).
 - Use `dfl info path/to/file.dfl` to inspect metadata and parameters.
 - Static check limits: `dfl check` does not resolve workflow `:model` profiles
   against the config, check `:skills` existence or `run-file` children, and
