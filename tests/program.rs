@@ -6894,13 +6894,13 @@ fi
     assert_eq!(events[0].str_field("run_id"), run_id);
     assert_eq!(events.last().unwrap().str_field("type"), "done");
     assert_eq!(events.last().unwrap().str_field("status"), "ok");
-    // Step 1 was skipped; the resumed step continues with number 3.
+    // Step 1 was skipped; the retried step keeps its logical number 2.
     let starts: Vec<u64> = events
         .iter()
         .filter(|event| event.str_field("type") == "step_start")
         .map(|event| event.u64_field("step"))
         .collect();
-    assert_eq!(starts, vec![3]);
+    assert_eq!(starts, vec![2]);
 
     let calls_text = fs::read_to_string(&calls).unwrap();
     assert_eq!(
@@ -6913,7 +6913,9 @@ fi
     );
     let run_log = fs::read_to_string(run_dir.join("logs/run.jsonl")).unwrap();
     assert!(run_log.contains("\"type\":\"run_resume\""), "{run_log}");
-    assert!(run_log.contains("\"step\":3"), "{run_log}");
+    assert!(run_log.contains("\"step\":2"), "{run_log}");
+    assert!(run_dir.join("logs/002-agent.jsonl").is_file());
+    assert!(run_dir.join("logs/003-agent.jsonl").is_file());
     let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
     assert!(journal.contains("\"status\":\"done\""), "{journal}");
 
@@ -7265,12 +7267,24 @@ esac
     let run_dir = only_run_dir(&temp.path);
     let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
     fs::write(temp.path.join("allow"), "").unwrap();
-    let resumed = cli_resume(&run_id, &temp.path).output().unwrap();
+    let resumed = cli_resume(&run_id, &temp.path)
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
     assert!(
         resumed.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&resumed.stderr)
     );
+    let resumed_stdout = String::from_utf8_lossy(&resumed.stdout);
+    let events = parse_jsonl_stdout(&resumed_stdout);
+    let starts: Vec<u64> = events
+        .iter()
+        .filter(|event| event.str_field("type") == "step_start")
+        .map(|event| event.u64_field("step"))
+        .collect();
+    assert_eq!(starts, vec![2, 3]);
     let calls_text = fs::read_to_string(&calls).unwrap();
     assert_eq!(
         calls_text.lines().collect::<Vec<_>>(),

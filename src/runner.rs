@@ -18,6 +18,7 @@ use crate::config;
 use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, RunDirs};
+use crate::json::{parse_json_line, Json};
 use crate::report::{
     self, json_optional_list, json_optional_string, json_string, json_string_array, OutputFormat,
 };
@@ -262,6 +263,7 @@ struct RunnerState {
     base_workspace: Option<PathBuf>,
     resumable: bool,
     next_step: usize,
+    next_log_step: usize,
     steps_run: usize,
     steps_ok: usize,
     pi_steps: usize,
@@ -543,20 +545,54 @@ impl SubprocessRunner {
         max
     }
 
+    fn completed_step_count(dir: &Path) -> usize {
+        let Ok(content) = fs::read_to_string(dir.join("run.jsonl")) else {
+            return 0;
+        };
+        let mut completed = 0usize;
+        let mut pending_failed = 0usize;
+        for line in content.lines() {
+            let Some(event) = parse_json_line(line) else {
+                continue;
+            };
+            let Some(kind) = event.get("type").and_then(Json::as_str) else {
+                continue;
+            };
+            match kind {
+                "run_start" | "run_resume" => pending_failed = 0,
+                "step_start" => {
+                    completed += pending_failed;
+                    pending_failed = 0;
+                }
+                "step_end" => {
+                    if event.get("ok").and_then(Json::as_bool) == Some(true) {
+                        completed += 1;
+                    } else {
+                        pending_failed += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        completed
+    }
+
     fn prepare_step(&self, kind: &str) -> Result<(usize, PathBuf, PathBuf)> {
         self.prepare_run()?;
         let dir = self.run_dir()?;
-        let (step, run_log) = {
+        let (step, log_step, run_log) = {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.next_step += 1;
+            state.next_log_step += 1;
             let step = state.next_step;
+            let log_step = state.next_log_step;
             let run_log = state.run_log.clone().expect("run_log is initialized above");
-            (step, run_log)
+            (step, log_step, run_log)
         };
-        let step_log = dir.join(format!("{step:03}-{kind}.jsonl"));
+        let step_log = dir.join(format!("{log_step:03}-{kind}.jsonl"));
         Self::create_step_logs(&step_log)?;
         Ok((step, run_log, step_log))
     }
@@ -794,12 +830,14 @@ impl AgentRunner for SubprocessRunner {
     fn start_run(&self) -> Result<()> {
         if self.resume {
             let dir = self.run_dir()?;
-            let max_step = Self::max_existing_step(&dir);
+            let max_log_step = Self::max_existing_step(&dir);
+            let completed = Self::completed_step_count(&dir);
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.next_step = max_step;
+            state.next_step = completed;
+            state.next_log_step = max_log_step;
         }
         {
             let mut state = self

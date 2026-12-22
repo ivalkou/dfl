@@ -296,9 +296,14 @@ Logs continue in the same per-run log directory:
 - `run.jsonl` is appended with a `run_resume` event; an interrupted step has
   its `step_end` with `ok:false` and an error naming the interruption, and its
   partial `NNN-agent.jsonl` log is preserved for inspection.
-- Step numbers continue after the highest existing numbered log in the log
-  directory, so a retried interrupted step gets a new `NNN-agent.jsonl` and a
-  new `step_start`/`step_end` pair.
+- A retried step keeps its logical step number: step numbering counts
+  completed steps and ignores failed or interrupted attempts that are retried,
+  so the console, terminal title, and `step_start`/`step_end` events show the
+  same number as the original attempt.
+- Log-file sequence numbers continue after the highest existing numbered log
+  in the log directory, so a retried step gets a new `NNN-agent.jsonl` and its
+  earlier attempt logs are preserved. The `NNN` prefix is therefore an attempt
+  sequence and can differ from the logical step number after a resume.
 - Text mode prints `resume <id>` and an indented `logs  <dir>` line at start
   and a `done` summary whose status may be `ok`, `failed`, or `interrupted`.
   The `done` summary's `steps`/`ok`/`failed` counts and `stats` cover agent
@@ -376,11 +381,12 @@ logs, and do not create a journal.
 Log files in the effective per-run log directory:
 
 - `run.jsonl` — DFL's own run log (one JSON object per line, fields below).
-- `NNN-agent.jsonl` — per-agent step log, numbered by step (for example
-  `001-agent.jsonl`). For the built-in pi adapter this is the full stdout
-  JSONL stream from `pi --mode json`; for an external `:agent-command` an
-  empty file is created.
-- `NNN-agent.stderr.log` — stderr log for the step. For pi it contains pi's
+- `NNN-agent.jsonl` — per-agent attempt log, numbered sequentially (for
+  example `001-agent.jsonl`); the sequence continues across resumes and is
+  independent of the logical step number after a retry. For the built-in pi
+  adapter this is the full stdout JSONL stream from `pi --mode json`; for an
+  external `:agent-command` an empty file is created.
+- `NNN-agent.stderr.log` — stderr log for the attempt. For pi it contains pi's
   stderr; for an external command an empty file is created.
 
 ### `run.jsonl` schema
@@ -396,10 +402,11 @@ Log files in the effective per-run log directory:
 
 `run_start` is written once when a fresh run starts (real runs only); each
 successful `dfl resume` appends a `run_resume` event. Each executed agent
-attempt writes `step_start` then `step_end`; step numbers continue across
-resumes after the highest existing numbered step log. `step_end` records the
-agent run itself; declared `:writes` verification happens after the runner
-returns. `log`, `until`, and `run-file` events are not written to `run.jsonl`.
+attempt writes `step_start` then `step_end`; a retried step keeps its logical
+step number across resumes, while its `NNN-agent.jsonl` log receives a new
+sequence number. `step_end` records the agent run itself; declared `:writes`
+verification happens after the runner returns. `log`, `until`, and `run-file`
+events are not written to `run.jsonl`.
 
 ### `journal.jsonl` schema
 
@@ -457,8 +464,8 @@ optional values are set as empty strings, not omitted.
 | `DFL_ARTIFACTS_DIR` | Absolute `<run_dir>/artifacts` path. |
 | `DFL_TMP_DIR` | Absolute `<run_dir>/tmp` path. |
 | `DFL_RUN_ID` | Current run identifier (opaque unique string). |
-| `DFL_STEP` | Current agent step number (decimal string). |
-| `DFL_STEP_LOG` | Absolute path to the step's `NNN-agent.jsonl` log file. |
+| `DFL_STEP` | Current logical agent step number (decimal string). |
+| `DFL_STEP_LOG` | Absolute path to the attempt's `NNN-agent.jsonl` log file. |
 | `DFL_RUN_LOG` | Absolute path to `run.jsonl`. |
 
 DFL does not set `DFL_LOG_DIR` for agents: it is a global CLI/config log-root
