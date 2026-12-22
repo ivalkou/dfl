@@ -10,7 +10,7 @@
 ;;
 ;; security и performance запускаются одновременно; каждая ветка при ошибке
 ;; не роняет процесс благодаря :on-fail. reporter запускается только если
-;; отчёт security начинается с STATUS: approved.
+;; оба отчёта существуют, а отчёт security начинается с STATUS: approved.
 
 (agent security
   :prompt "Проверь проект на уязвимости и запиши отчёт в security.md. \

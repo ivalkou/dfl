@@ -5765,6 +5765,12 @@ fn cli_run_without_file_requires_tty_and_keeps_usage() {
         stdout.contains("$XDG_CONFIG_HOME/dfl/workflows"),
         "stdout: {stdout}"
     );
+    assert!(stdout.contains("{{name}}"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("run-file parameter values"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("NNN-agent.jsonl"), "stdout: {stdout}");
 }
 
 struct TextOutputRunner {

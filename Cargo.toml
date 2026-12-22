@@ -6,6 +6,8 @@ rust-version = "1.70"
 description = "DFL (Dark Factory Language) — S-expression DSL for orchestrating AI agents"
 keywords = ["dsl", "scheme", "agents", "orchestration"]
 categories = ["command-line-utilities"]
+license = "MIT"
+authors = ["Ivan Valkou"]
 
 [lib]
 name = "dfl"

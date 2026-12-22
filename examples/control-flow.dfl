@@ -7,8 +7,8 @@
 ;; Запуск из корня репозитория:
 ;;   dfl run examples/control-flow.dfl --workspace /tmp/dfl-control
 ;;
-;; writer создаёт note.md со STATUS: approved; если статуса нет, reviser
-;; дописывает его. Второй if логирует итог.
+;; writer создаёт черновик note.md; reviser добавляет STATUS: approved,
+;; если статуса нет. Второй if логирует итог.
 
 (agent writer
   :prompt "Создай в текущей директории файл note.md \

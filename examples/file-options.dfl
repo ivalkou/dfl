@@ -9,7 +9,7 @@
 ;;   :log-dir ".dfl/file-logs"  — логи в <workspace>/.dfl/file-logs/<run_id>/
 ;;                                вместо <workspace>/.dfl/runs/<run_id>/logs/.
 ;;
-;; :workspace агента задаётся относительно директории файла
+;; :workspace агента задаётся относительно program workspace
 ;; (например, :workspace "sub"); директория должна существовать до запуска.
 ;;
 ;; Запуск из корня репозитория:

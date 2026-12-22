@@ -665,7 +665,8 @@ Commands:
          Only --workspace (to locate the run directory), --verbose, and
          --output are accepted; the run must not be completed and its source
          files must be unchanged.
-  run    execute a DFL file; --prompt and --param expand {{name}} in prompts.
+  run    execute a DFL file; --prompt and --param expand {{{{name}}}} in agent
+         :prompt and run-file parameter values.
          Without a file, list workflows from <cwd>/.dfl/workflows and
          $XDG_CONFIG_HOME/dfl/workflows (~/.config/dfl/workflows) on stderr
          and prompt for a number (requires TTY stdin and stderr; empty line,
@@ -691,7 +692,7 @@ Working directory:
 Prompt and parameters:
   --prompt <text> sets the special `prompt` parameter;
   --param name=value passes a named workflow parameter (repeatable).
-  {{name}} in agent :prompt and run-file parameter values
+  {{{{name}}}} in agent :prompt and run-file parameter values
   is replaced with the corresponding parameter; missing parameters are errors.
   If the file declares (dfl 1 :params (...)), missing required and unknown
   parameters are errors before the first step, and defaults are applied.
@@ -713,7 +714,7 @@ Logs and resume:
   precedence: --log-dir > $DFL_LOG_DIR > file (dfl 1 :log-dir ...) >
               config :log-dir > default
   explicit log-dir overrides use <log-dir>/<run_id>/
-  run.jsonl is the DFL step log; pi JSON streams go to <step>-agent.jsonl
+  run.jsonl is the DFL event log; pi JSON streams go to NNN-agent.jsonl
   journal.jsonl in <workspace>/.dfl/runs/<run_id>/ stores resume state;
   `dfl resume <run_id>` restores the recorded launch settings and skips
   completed steps. Interrupted steps are re-run from the start.
