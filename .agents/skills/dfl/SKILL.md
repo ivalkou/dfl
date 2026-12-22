@@ -48,6 +48,11 @@ has no runtime meta-agent or `generate` form.
    event per stdout line; the schema is in `../../../docs/runtime.md`.
    Agents with `:tools ()` and no `:writes` can still hand off their final
    text via `{{output:<agent>}}` and `(output "<agent>")` in later steps.
+   Runs that are interrupted or fail can be resumed with
+   `dfl resume <run_id>`; the journal under `.dfl/runs/<run_id>/journal.jsonl`
+   restores launch settings and skips completed steps, so workflow steps
+   should be safe to re-run from the interrupted step. See
+   `../../../docs/runtime.md` for the journal and resume contract.
 5. Report which files changed and confirm that `dfl check` passed. Static
    check success is not proof of runtime readiness when workflows reference
    configured models, skills, or `run-file` children; `dfl check` also does

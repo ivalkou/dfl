@@ -18,6 +18,7 @@ pub struct WorkflowCandidate {
     pub name: String,
     pub description: String,
     pub program: Program,
+    pub source_fingerprint: String,
 }
 
 /// Result of scanning the workflow directories.
@@ -161,6 +162,7 @@ pub fn scan_workflow_dirs(dirs: &[PathBuf]) -> ScanResult {
                         name,
                         description,
                         program,
+                        source_fingerprint: crate::journal::fingerprint_bytes(source.as_bytes()),
                     });
                 }
                 Err(err) => {
@@ -407,6 +409,7 @@ mod tests {
             name: name.to_string(),
             description: description.to_string(),
             program: check_source(source).expect("valid test program"),
+            source_fingerprint: crate::journal::fingerprint_bytes(source.as_bytes()),
         }
     }
 

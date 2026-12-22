@@ -4,15 +4,19 @@
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::Duration;
 
 use crate::ast::AgentSpec;
+use crate::cancel;
 use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::RunDirs;
+use crate::json::{parse_json_line, Json};
 use crate::report::{self, json_string, OutputFormat};
 
 #[derive(Clone)]
@@ -115,6 +119,8 @@ impl PiAdapter {
         for (key, value) in envs {
             command.env(key, value);
         }
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = match command.spawn() {
             Ok(child) => {
                 drop(command);
@@ -135,9 +141,14 @@ impl PiAdapter {
         let mut fatal_error: Option<String> = None;
         let mut status: Option<ExitStatus> = None;
         let mut buffer = [0u8; 8192];
+        let mut child_cancel = cancel::ChildCancel::new();
         'drain: loop {
+            child_cancel.poll(child.id());
             let mut read_some = false;
             loop {
+                if cancel::is_cancelled() {
+                    break;
+                }
                 match capture.reader.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(n) => {
@@ -186,7 +197,11 @@ impl PiAdapter {
                 }
             }
             if status.is_some() {
-                break;
+                if !cancel::is_cancelled() || !cancel::process_group_alive(child.id()) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+                continue;
             }
             match child.try_wait() {
                 Ok(Some(exit_status)) => status = Some(exit_status),
@@ -206,6 +221,14 @@ impl PiAdapter {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Error::runtime(format!("{what}: {err}"), None));
+        }
+        if cancel::is_cancelled() {
+            *stats = summary.stats.clone();
+            if status.is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Err(Error::interrupted(format!("{what} interrupted")));
         }
         let status = status.expect("child status is observed before leaving the drain loop");
         let summary_result = if total_bytes == 0 {
@@ -956,304 +979,6 @@ fn truncate_right(text: &str, max_chars: usize) -> String {
     let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
     out.push('…');
     out
-}
-
-#[derive(Debug, PartialEq)]
-enum Json {
-    Null,
-    Bool(bool),
-    Number(f64),
-    String(String),
-    Array(Vec<Json>),
-    Object(Vec<(String, Json)>),
-}
-
-impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
-        match self {
-            Json::Object(entries) => entries
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value),
-            _ => None,
-        }
-    }
-
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Json::String(value) => Some(value),
-            _ => None,
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Json::Bool(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    fn as_f64(&self) -> Option<f64> {
-        match self {
-            Json::Number(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    fn as_u64(&self) -> Option<u64> {
-        self.as_f64()
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .map(|value| value as u64)
-    }
-
-    fn as_array(&self) -> Option<&[Json]> {
-        match self {
-            Json::Array(values) => Some(values),
-            _ => None,
-        }
-    }
-}
-
-fn parse_json_line(line: &str) -> Option<Json> {
-    let mut parser = JsonParser {
-        bytes: line.as_bytes(),
-        pos: 0,
-    };
-    parser.skip_ws();
-    let value = parser.value().ok()?;
-    parser.skip_ws();
-    if parser.pos == parser.bytes.len() {
-        Some(value)
-    } else {
-        None
-    }
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl JsonParser<'_> {
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn next(&mut self) -> Option<u8> {
-        let byte = self.peek()?;
-        self.pos += 1;
-        Some(byte)
-    }
-
-    fn skip_ws(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.pos += 1;
-        }
-    }
-
-    fn expect(&mut self, byte: u8) -> std::result::Result<(), ()> {
-        if self.next() == Some(byte) {
-            Ok(())
-        } else {
-            Err(())
-        }
-    }
-
-    fn value(&mut self) -> std::result::Result<Json, ()> {
-        self.skip_ws();
-        match self.peek().ok_or(())? {
-            b'{' => self.object(),
-            b'[' => self.array(),
-            b'"' => self.string().map(Json::String),
-            b't' => {
-                self.literal("true")?;
-                Ok(Json::Bool(true))
-            }
-            b'f' => {
-                self.literal("false")?;
-                Ok(Json::Bool(false))
-            }
-            b'n' => {
-                self.literal("null")?;
-                Ok(Json::Null)
-            }
-            b'-' | b'0'..=b'9' => self.number().map(Json::Number),
-            _ => Err(()),
-        }
-    }
-
-    fn literal(&mut self, text: &str) -> std::result::Result<(), ()> {
-        for byte in text.bytes() {
-            self.expect(byte)?;
-        }
-        Ok(())
-    }
-
-    fn number(&mut self) -> std::result::Result<f64, ()> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        match self.peek() {
-            Some(b'0') => {
-                self.pos += 1;
-                if matches!(self.peek(), Some(b'0'..=b'9')) {
-                    return Err(());
-                }
-            }
-            Some(b'1'..=b'9') => {
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => return Err(()),
-        }
-        if self.peek() == Some(b'.') {
-            self.pos += 1;
-            let frac = self.pos;
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-            if self.pos == frac {
-                return Err(());
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            let exp = self.pos;
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-            if self.pos == exp {
-                return Err(());
-            }
-        }
-        let text = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-        text.parse::<f64>().map_err(|_| ())
-    }
-
-    fn object(&mut self) -> std::result::Result<Json, ()> {
-        self.expect(b'{')?;
-        self.skip_ws();
-        let mut entries = Vec::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(Json::Object(entries));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.string()?;
-            self.skip_ws();
-            self.expect(b':')?;
-            let value = self.value()?;
-            entries.push((key, value));
-            self.skip_ws();
-            match self.next().ok_or(())? {
-                b',' => continue,
-                b'}' => return Ok(Json::Object(entries)),
-                _ => return Err(()),
-            }
-        }
-    }
-
-    fn array(&mut self) -> std::result::Result<Json, ()> {
-        self.expect(b'[')?;
-        self.skip_ws();
-        let mut values = Vec::new();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(Json::Array(values));
-        }
-        loop {
-            values.push(self.value()?);
-            self.skip_ws();
-            match self.next().ok_or(())? {
-                b',' => continue,
-                b']' => return Ok(Json::Array(values)),
-                _ => return Err(()),
-            }
-        }
-    }
-
-    fn string(&mut self) -> std::result::Result<String, ()> {
-        self.expect(b'"')?;
-        let mut out = String::new();
-        loop {
-            match self.next().ok_or(())? {
-                b'"' => return Ok(out),
-                b'\\' => match self.next().ok_or(())? {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{08}'),
-                    b'f' => out.push('\u{0c}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let code = self.hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code) {
-                            self.expect(b'\\')?;
-                            self.expect(b'u')?;
-                            let low = self.hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return Err(());
-                            }
-                            let combined =
-                                0x10000 + (((code - 0xD800) as u32) << 10) + (low - 0xDC00) as u32;
-                            out.push(char::from_u32(combined).ok_or(())?);
-                        } else {
-                            out.push(char::from_u32(code as u32).ok_or(())?);
-                        }
-                    }
-                    _ => return Err(()),
-                },
-                byte => {
-                    if byte < 0x20 {
-                        return Err(());
-                    }
-                    if byte < 0x80 {
-                        out.push(byte as char);
-                        continue;
-                    }
-                    let start = self.pos - 1;
-                    let width = match byte {
-                        0xC2..=0xDF => 2,
-                        0xE0..=0xEF => 3,
-                        0xF0..=0xF4 => 4,
-                        _ => return Err(()),
-                    };
-                    let end = start.checked_add(width).ok_or(())?;
-                    let slice = self.bytes.get(start..end).ok_or(())?;
-                    let ch = std::str::from_utf8(slice)
-                        .map_err(|_| ())?
-                        .chars()
-                        .next()
-                        .ok_or(())?;
-                    out.push(ch);
-                    self.pos = end;
-                }
-            }
-        }
-    }
-
-    fn hex4(&mut self) -> std::result::Result<u16, ()> {
-        let mut value = 0u16;
-        for _ in 0..4 {
-            let byte = self.next().ok_or(())?;
-            let digit = match byte {
-                b'0'..=b'9' => (byte - b'0') as u16,
-                b'a'..=b'f' => (byte - b'a' + 10) as u16,
-                b'A'..=b'F' => (byte - b'A' + 10) as u16,
-                _ => return Err(()),
-            };
-            value = (value << 4) | digit;
-        }
-        Ok(value)
-    }
 }
 
 #[cfg(test)]

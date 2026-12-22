@@ -8,8 +8,9 @@ document does not redefine language syntax or semantics.
 
 All error messages, diagnostics, and CLI output are in English. Errors go to
 stderr as `error: ...` (with phase/line/column where available) and exit with
-code `1`. Successful commands exit with code `0`; interactive cancellation is
-also code `0`.
+code `1`. An execution interrupted by SIGINT or SIGTERM prints an interrupted
+runtime error and exits with code `130`. Successful commands exit with code
+`0`; interactive cancellation is also code `0`.
 
 ## Configuration (`init.dfl`)
 
@@ -69,8 +70,10 @@ Configuration path:
 `check` and `run` load and execute the startup config before doing their
 command work. If an explicit `--config` or `$DFL_CONFIG` path is missing,
 loading fails with an error. If the default path is missing, built-in defaults
-are used. A config parse/evaluation error aborts the command. `info` never
-loads configuration.
+are used. A config parse/evaluation error aborts the command. `info` and
+`resume` never load configuration: `resume` restores the effective adapter,
+model profiles, agent defaults, log directory, and parameters recorded in the
+run journal when the run started.
 
 Runtime setting precedence is CLI flag over environment variable over config
 file over built-in default:
@@ -105,6 +108,8 @@ Commands:
 - `dfl info <file.dfl>` — print workflow metadata and declared parameters.
 - `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the
   interactive workflow picker.
+- `dfl resume <run_id> ...` — resume an interrupted or failed run from its
+  journal without repeating completed steps.
 
 `dfl` with no arguments or with `-h`/`--help` prints usage and exits `0`.
 `-h`/`--help` encountered as a flag also prints usage and exits `0`. Unknown
@@ -118,23 +123,25 @@ together with `--param prompt=...` is a duplicate-parameter error. `--workspace`
 
 Flag applicability:
 
-| Flag / value | `check` | `run` | `info` |
-| --- | --- | --- | --- |
-| `--workspace <dir>` | Accepted, ignored | Base workspace | Rejected |
-| `--config <path>` | Startup config path | Startup config path | Rejected |
-| `--adapter <name>` | Startup adapter validation | Adapter selection | Rejected |
-| `--pi-command <cmd>` | Accepted, ignored | Pi command override | Rejected |
-| `--agent-command <cmd>` | Accepted, ignored | External command override | Rejected |
-| `--log-dir <dir>` | Accepted, ignored | Log root override | Rejected |
-| `--prompt <text>` | Accepted/validated, ignored | Sets `prompt` param | Rejected |
-| `--param <name=value>` | Accepted/validated, ignored | Repeatable param | Rejected |
-| `--dry-run` | Accepted, ignored | Dry-run mode | Rejected |
-| `--output <text\|jsonl>` | Rejected | Output format | Rejected |
+| Flag / value | `check` | `run` | `info` | `resume` |
+| --- | --- | --- | --- | --- |
+| `--workspace <dir>` | Accepted, ignored | Base workspace | Rejected | Base directory used to locate the run |
+| `--config <path>` | Startup config path | Startup config path | Rejected | Rejected |
+| `--adapter <name>` | Startup adapter validation | Adapter selection | Rejected | Rejected |
+| `--pi-command <cmd>` | Accepted, ignored | Pi command override | Rejected | Rejected |
+| `--agent-command <cmd>` | Accepted, ignored | External command override | Rejected | Rejected |
+| `--log-dir <dir>` | Accepted, ignored | Log root override | Rejected | Rejected |
+| `--prompt <text>` | Accepted/validated, ignored | Sets `prompt` param | Rejected | Rejected |
+| `--param <name=value>` | Accepted/validated, ignored | Repeatable param | Rejected | Rejected |
+| `--dry-run` | Accepted, ignored | Dry-run mode | Rejected | Rejected |
+| `--output <text\|jsonl>` | Rejected | Output format | Rejected | Output format |
 
 `info` accepts only the workflow file (plus help); any other flag is an error.
 `check` and `info` require a file argument; `run` requires one unless it starts
-the interactive picker. `--output` is only supported by `run`; its default is
-`text`, and `jsonl` selects NDJSON stdout output.
+the interactive picker; `resume` requires one positional `<run_id>` and accepts
+only `--workspace` and `--output` in addition to help. `--output` is supported
+by `run` and `resume`; its default is `text`, and `jsonl` selects NDJSON
+stdout output.
 
 ### `dfl check`
 
@@ -215,6 +222,76 @@ validates each effective pi argv (including models, MCP conflicts, and
 `:agent-command` no argv is constructed or validated and JSONL `argv` is
 `null`.
 
+### `dfl resume`
+
+`dfl resume <run_id>` resumes a run that was interrupted, failed, or was
+terminated by a crash. The command does not take a workflow file or any
+launch flags: the canonical root workflow path, effective parameters, base and
+program workspaces, log root/base, adapter configuration, model profiles, and
+agent defaults are restored from the run journal. `--config`, `--adapter`,
+`--pi-command`, `--agent-command`, `--log-dir`, `--prompt`, `--param`, and
+`--dry-run` are rejected; only `--workspace` (for locating the run directory)
+and `--output` are accepted.
+
+Run lookup uses the current directory or `--workspace <dir>` as the base
+workspace. `dfl resume` first checks
+`<base_workspace>/.dfl/runs/<run_id>/journal.jsonl`. If the workflow header
+set `:workspace` to a subdirectory, the run directory lives under that program
+workspace, and DFL writes a locator file
+`<base_workspace>/.dfl/runs/<run_id>.locator` pointing to it; `resume` follows
+that locator. A missing journal, invalid run id, journal version mismatch, or
+run whose stored status is `done` is an error.
+
+Before executing, `resume` verifies that every source file recorded in the
+journal (the root workflow and any loaded `run-file` children) still exists
+and matches its recorded fingerprint. A changed source file, including a
+`run-file` symlink retargeted to different content, is an error. An exclusive
+advisory lock on `<run_dir>/.lock` rejects concurrent resume while another
+process is active; the OS releases the lock automatically when that process
+exits (the file itself remains, with its last PID for diagnostics). A run with
+status `interrupted`, `failed`, or `running`/no final status is resumable; a
+stale `running` status after `SIGKILL` is treated as interrupted.
+
+Execution semantics:
+
+- DFL replays the program from its first statement using the journal. Completed
+  leaf statements (`run`, `run-file`, `log`) are skipped without invoking the
+  adapter, and recorded `if`/`until` decisions are reused instead of
+  re-evaluating conditions.
+- Completed `parallel` branches and `run-file` children are skipped; unfinished
+  branches/iterations and interrupted agent steps are re-run from the start.
+- Captured agent outputs from completed steps are restored from the journal so
+  later prompts and conditions use the same values.
+- A failed `run`/`run-file` whose `:on-fail` fallback was recorded is replayed
+  as a failure into the fallback without retrying the failed primary step; an
+  error caught by `:on-fail` is therefore not repeated on every resume.
+- Recovery is at-least-once at statement granularity: workspace files,
+  `artifacts/`, and `tmp/` are kept as they were, partial files written by an
+  interrupted agent are not rolled back, and the interrupted step is executed
+  again. The workflow and agents should be idempotent for re-run steps.
+- Dry-run is not resumable and resumes never create a dry-run.
+
+Logs continue in the same per-run log directory:
+
+- `run.jsonl` is appended with a `run_resume` event; an interrupted step has
+  its `step_end` with `ok:false` and an error naming the interruption, and its
+  partial `NNN-agent.jsonl` log is preserved for inspection.
+- Step numbers continue after the highest existing numbered log in the log
+  directory, so a retried interrupted step gets a new `NNN-agent.jsonl` and a
+  new `step_start`/`step_end` pair.
+- Text mode prints `[dfl] resume run_id=<id> logs=<dir>` at start and a `done`
+  line whose status may be `ok`, `failed`, or `interrupted`. The `done`
+  summary's `steps`/`ok`/`failed` counts and `stats` cover agent attempts
+  performed by this invocation; earlier logs remain authoritative for the
+  earlier attempts.
+
+On SIGINT or SIGTERM, DFL requests cooperative cancellation: no new statement
+starts, active adapter process groups receive SIGTERM, remaining group members
+receive SIGKILL after a two-second grace period, the journal status becomes
+`interrupted`, the advisory lock is released, and the command exits with code
+`130`. On `SIGKILL` the last complete journal record remains consistent, the OS
+releases the advisory lock, and a later `resume` treats the run as interrupted.
+
 ## Path and log resolution
 
 The language specification defines the base, program, and agent workspaces
@@ -246,7 +323,13 @@ Each run creates a unique run directory under the program workspace:
   artifacts/     # per-run handoff directory, initially empty
   tmp/           # scratch files, not validated
   logs/          # default log directory for this run
+  journal.jsonl  # append-only resume journal (real runs)
+  .lock          # advisory lock file (flock; PID stored for diagnostics)
 ```
+
+When the workflow header sets a different program workspace, a locator file
+`<base_workspace>/.dfl/runs/<run_id>.locator` stores the absolute path to the
+run directory so `dfl resume <run_id>` can find it from the base workspace.
 
 Log root precedence:
 
@@ -263,11 +346,12 @@ For an explicit root from 1, 2, 3, or 4, logs are written to
 `<root>/<run_id>/` instead of the default `<program_workspace>/.dfl/runs/<run_id>/logs/`.
 CLI, environment, and config log roots may be absolute, use `~`, contain
 `..`, or point outside the workspace, and are not confinement-checked; the
-workflow header `:log-dir` is confined to the base workspace. `artifacts/` and
-`tmp/` remain under `<program_workspace>/.dfl/runs/<run_id>/` even when the log
-root is overridden. Real runs create the run/log directories and write logs;
-dry-runs create only `artifacts/` and `tmp/` under the run directory and write
-no logs.
+workflow header `:log-dir` is confined to the base workspace. `artifacts/`,
+`tmp/`, `journal.jsonl`, and `.lock` remain under
+`<program_workspace>/.dfl/runs/<run_id>/` even when the log root is overridden.
+Real runs create the run/log directories and write logs and a resume journal;
+dry-runs create only `artifacts/` and `tmp/` under the run directory, write no
+logs, and do not create a journal.
 
 Log files in the effective per-run log directory:
 
@@ -286,13 +370,39 @@ Log files in the effective per-run log directory:
 | `type` | Fields |
 | --- | --- |
 | `run_start` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
+| `run_resume` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
 | `step_start` | `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` (`""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if option absent, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path) |
 | `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`) |
 
-`run_start` is written once at run start (real runs only); each executed agent
-step writes `step_start` then `step_end`. `step_end` records the agent run
-itself; declared `:writes` verification happens after the runner returns.
-`log`, `until`, and `run-file` events are not written to `run.jsonl`.
+`run_start` is written once when a fresh run starts (real runs only); each
+successful `dfl resume` appends a `run_resume` event. Each executed agent
+attempt writes `step_start` then `step_end`; step numbers continue across
+resumes after the highest existing numbered step log. `step_end` records the
+agent run itself; declared `:writes` verification happens after the runner
+returns. `log`, `until`, and `run-file` events are not written to `run.jsonl`.
+
+### `journal.jsonl` schema
+
+`journal.jsonl` is DFL's internal append-only resume journal in the run
+directory (never in an overridden log directory). It is a versioned JSONL
+file, not part of the public `--output` event stream. Each line is one JSON
+object with a string `type`; records are appended under a lock and synced, and
+a trailing incomplete line after a hard crash is ignored on load.
+
+| `type` | Fields / meaning |
+| --- | --- |
+| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data (`pi_tokens` or `agent_command`), `models`, and `agent_vars`. Written once at run creation. |
+| `source` | A loaded included source file: `path`, `fingerprint` (FNV-1a). Added for each `run-file` target using the lexical workspace-relative target path, so retargeting a symlink is detected; duplicated paths must keep the same fingerprint. |
+| `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
+| `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output string or `null`), `error` (string or `null` for caught failures). |
+| `status` | `ts`, `pid`, `status`: `running`, `interrupted`, `failed`, or `done`. |
+
+Because `leaf` records include captured agent output, `journal.jsonl` may
+contain sensitive model text just like the step logs. Journal format version
+mismatch or corruption is an error, and a run directory without `journal.jsonl`
+(older runs) is not resumable. The journal is created
+for every fresh real run produced by the CLI; library-embedded interpreter
+calls without journal setup and dry-runs do not create one.
 
 ## Agent environment
 
@@ -341,7 +451,8 @@ not an output protocol for external commands.
 
 Real runs print human-readable progress to stdout:
 
-- `[dfl] run_id=<run_id> logs=<log_dir>` at start.
+- `[dfl] run_id=<run_id> logs=<log_dir>` at start of a fresh run;
+  `[dfl] resume run_id=<run_id> logs=<log_dir>` at start of a resume.
 - `[dfl] step <n> start agent=<name> workspace=<path>` with optional
   ` model=<model>` and ` thinking=<thinking>` when resolved.
 - pi tool events `[pi] tool <tool> ok|error step=<n> agent=<name>`; when the
@@ -368,8 +479,9 @@ Real runs print human-readable progress to stdout:
 - `[dfl] step <n> ok|failed agent=<name> duration=<formatted-duration>`.
 - `[dfl] until iteration=<i>/<max>`, `[dfl] run-file target=<target> depth=<n>`,
   and `[dfl] <message>` for `log` statements.
-- `[dfl] done ok|failed run_id=<id> steps=<n> ok=<n> failed=<n>
-  duration=<duration> logs=<log_dir> artifacts=<artifacts_dir>`.
+- `[dfl] done ok|failed|interrupted run_id=<id> steps=<n> ok=<n> failed=<n>
+  duration=<duration> logs=<log_dir> artifacts=<artifacts_dir>`. On a resume,
+  `steps`/`ok`/`failed` count agent attempts performed by this invocation.
 - If any pi steps ran, text mode prints the stats line after `done`:
   `[dfl] stats: tools=<n> errors=<n> turns=<n> tokens=<n> (in <n>, out <n>,
   cache <n>)`, with ` cost=<formatted>` only when the provider reported a
@@ -403,10 +515,11 @@ as real runs. Dry-run writes no logs.
 
 ### Machine-readable mode (`--output jsonl`)
 
-`--output jsonl` is accepted only by `run`. It writes NDJSON to stdout: one
-JSON object per line, UTF-8, LF-terminated, flushed after each line. Stdout
-contains no `[dfl]`/`[pi]`/`[dry-run]` prefixes and no agent stdout; stderr is
-used for diagnostics/errors. Exit codes remain `0`/`1`. Each event has a
+`--output jsonl` is accepted by `run` and `resume`. It writes NDJSON to
+stdout: one JSON object per line, UTF-8, LF-terminated, flushed after each
+line. Stdout contains no `[dfl]`/`[pi]`/`[dry-run]` prefixes and no agent
+stdout; stderr is used for diagnostics/errors. Exit codes are `0`/`1`/`130`
+(`130` for an interrupted run). Each event has a
 string `type`; durations (`duration_ms`) are milliseconds and counts/tokens/
 cost are raw JSON numbers, not human-formatted strings. Missing
 `model`/`thinking`/`cost`/`error` values are `null`; multiline strings are
@@ -420,6 +533,7 @@ Real-run events:
 | `type` | Fields |
 | --- | --- |
 | `run_start` | `run_id`, `logs`, `artifacts`, `workspace` |
+| `run_resume` | `run_id`, `logs`, `artifacts`, `workspace` |
 | `step_start` | `run_id`, `step`, `agent`, `workspace`, `model`, `thinking` |
 | `tool` | `run_id`, `step`, `agent`, `tool`, `ok`, `detail` (`null` when no detail) |
 | `agent_final` | `run_id`, `step`, `agent`, `text` (only emitted when non-empty) |
@@ -429,11 +543,14 @@ Real-run events:
 | `until` | `run_id`, `iteration`, `max` |
 | `run_file` | `run_id`, `target`, `depth` |
 | `stats` | `run_id`, `tools`, `tool_errors`, `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `cost` (number or `null`), `cost_reported` (bool) |
-| `done` | `run_id`, `status` (`ok`/`failed`), `steps`, `ok`, `failed`, `duration_ms`, `logs`, `artifacts`, `error` |
+| `done` | `run_id`, `status` (`ok`/`failed`/`interrupted`), `steps`, `ok`, `failed`, `duration_ms`, `logs`, `artifacts`, `error` |
 
-`run_start` is the first event of a real run and `done` is the last, including
-on failure (`step_end.ok=false`, `done.status="failed"`, non-zero exit, and
-`error: ...` on stderr). `stats` is emitted before `done` in JSONL mode and
+`run_start` is the first event of a fresh real run; on a resume the first
+event is `run_resume` (with the same fields). `done` is the last event,
+including on failure or interruption (`step_end.ok=false`,
+`done.status="failed"`/`"interrupted"`, non-zero exit, and `error: ...` on
+stderr). `steps`/`ok`/`failed` and `stats` on a resume count attempts in the
+current invocation. `stats` is emitted before `done` in JSONL mode and
 only if at least one pi step ran; in text mode the stats line follows `done`.
 `tools`, `tool_errors`, `turns`, and token counts in `stats` are aggregated
 from the pi JSONL stream; `cost` is `null` unless the provider reported a
@@ -471,7 +588,10 @@ absolute paths. String fields are full values (not truncated to one line).
 The adapter launches the effective pi executable directly without a shell,
 from the agent workspace, with stdin null and env as in Agent environment.
 Stdout is written to `NNN-agent.jsonl` and parsed as a JSONL stream; stderr is
-written to `NNN-agent.stderr.log`.
+written to `NNN-agent.stderr.log`. The child runs in its own process group;
+on SIGINT/SIGTERM DFL signals the group (TERM, then KILL after a grace period),
+reaps the process, and returns an interrupted step error while keeping partial
+step logs. External `:agent-command` processes are supervised the same way.
 
 Pi argv is built in this order: global command tail (from configured pi
 command plus config `:pi-flags`, validated by the allowlist), agent

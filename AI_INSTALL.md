@@ -71,6 +71,9 @@ and `docs/runtime.md`.
 - Never invent provider/model IDs. If the mapping is not obvious, ask the
   user or inspect pi's available models first.
 - Do not put secrets, API keys, or tokens in `init.dfl`.
+- `dfl resume <run_id>` resumes an interrupted or failed run using the launch
+  settings stored in its journal; it does not read `init.dfl` or environment
+  adapter/log overrides and accepts only `--workspace` and `--output`.
 
 ## Setup procedure
 

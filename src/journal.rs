@@ -1,0 +1,1090 @@
+//! Crash-safe run journal and run-directory discovery for `dfl resume`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::ast::{is_valid_param_name, AgentVars, ModelProfile, ModelProfiles, Params};
+use crate::error::{Error, Result};
+use crate::json::{parse_json_line, Json};
+use crate::report::{json_optional_string, json_string, json_string_array};
+
+pub const JOURNAL_FILE: &str = "journal.jsonl";
+pub const JOURNAL_VERSION: u32 = 1;
+
+/// Launch settings stored in the journal `meta` record.
+#[derive(Debug, Clone)]
+pub struct JournalMeta {
+    pub run_id: String,
+    pub root: PathBuf,
+    pub root_fingerprint: String,
+    pub base_workspace: PathBuf,
+    pub program_workspace: PathBuf,
+    pub params: Params,
+    pub log_root: Option<PathBuf>,
+    pub log_base: Option<PathBuf>,
+    pub pi_tokens: Option<Vec<String>>,
+    pub agent_command: Option<String>,
+    pub models: ModelProfiles,
+    pub agent_vars: AgentVars,
+}
+
+/// Launch inputs passed by the CLI for a fresh resumable run.
+#[derive(Debug, Clone)]
+pub struct JournalSetup {
+    pub root_fingerprint: String,
+    pub log_root: Option<PathBuf>,
+    pub log_base: Option<PathBuf>,
+    pub pi_tokens: Option<Vec<String>>,
+    pub agent_command: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeafOutcome {
+    Ok { output: Option<String> },
+    Failed { error: String },
+}
+
+struct JournalInner {
+    decisions: HashMap<String, bool>,
+    leaves: HashMap<String, LeafOutcome>,
+    sources: BTreeMap<String, String>,
+    status: String,
+}
+
+pub struct Journal {
+    path: PathBuf,
+    meta: JournalMeta,
+    inner: Mutex<JournalInner>,
+}
+
+impl Journal {
+    /// Creates a new journal file and writes the `meta` record.
+    pub fn create(path: &Path, meta: JournalMeta) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                Error::runtime(
+                    format!(
+                        "failed to create run directory '{}': {err}",
+                        parent.display()
+                    ),
+                    None,
+                )
+            })?;
+        }
+        let line = meta_json(&meta);
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .map_err(|err| {
+                Error::runtime(
+                    format!("failed to create run journal '{}': {err}", path.display()),
+                    None,
+                )
+            })?;
+        writeln!(file, "{line}")
+            .and_then(|_| file.sync_data())
+            .map_err(|err| {
+                Error::runtime(
+                    format!("failed to write run journal '{}': {err}", path.display()),
+                    None,
+                )
+            })?;
+        let mut sources = BTreeMap::new();
+        sources.insert(
+            meta.root.to_string_lossy().into_owned(),
+            meta.root_fingerprint.clone(),
+        );
+        Ok(Self {
+            path: path.to_path_buf(),
+            meta,
+            inner: Mutex::new(JournalInner {
+                decisions: HashMap::new(),
+                leaves: HashMap::new(),
+                sources,
+                status: "running".to_string(),
+            }),
+        })
+    }
+
+    /// Loads an existing journal, ignoring and truncating a trailing incomplete line.
+    pub fn load(path: &Path) -> Result<Self> {
+        let metadata = fs::symlink_metadata(path).map_err(|err| {
+            Error::runtime(
+                format!("failed to inspect run journal '{}': {err}", path.display()),
+                None,
+            )
+        })?;
+        if !metadata.file_type().is_file() {
+            return Err(Error::runtime(
+                format!("run journal '{}' must be a regular file", path.display()),
+                None,
+            ));
+        }
+        let raw = fs::read_to_string(path).map_err(|err| {
+            Error::runtime(
+                format!("failed to read run journal '{}': {err}", path.display()),
+                None,
+            )
+        })?;
+        let valid_len = if raw.ends_with('\n') {
+            raw.len()
+        } else {
+            raw.rfind('\n').map(|index| index + 1).unwrap_or(0)
+        };
+        let content = &raw[..valid_len];
+        let lines: Vec<&str> = content.split('\n').collect();
+        let mut meta: Option<JournalMeta> = None;
+        let mut saw_meta = false;
+        let mut inner = JournalInner {
+            decisions: HashMap::new(),
+            leaves: HashMap::new(),
+            sources: BTreeMap::new(),
+            status: "running".to_string(),
+        };
+        for (index, line) in lines.iter().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let value = parse_json_line(line).ok_or_else(|| {
+                Error::runtime(
+                    format!(
+                        "failed to load run journal '{}': invalid JSON record at line {}",
+                        path.display(),
+                        index + 1
+                    ),
+                    None,
+                )
+            })?;
+            let kind = value
+                .get("type")
+                .and_then(Json::as_str)
+                .ok_or_else(|| journal_error(path, index, "record has no string type"))?;
+            if !saw_meta {
+                if kind != "meta" {
+                    return Err(journal_error(path, index, "first record is not meta"));
+                }
+                meta = Some(
+                    parse_meta(&value).map_err(|message| journal_error(path, index, &message))?,
+                );
+                saw_meta = true;
+                continue;
+            }
+            match kind {
+                "meta" => {
+                    return Err(journal_error(path, index, "duplicate meta record"));
+                }
+                "source" => {
+                    let source_path = required_str(&value, "path")
+                        .map_err(|message| journal_error(path, index, &message))?;
+                    let fingerprint = required_str(&value, "fingerprint")
+                        .map_err(|message| journal_error(path, index, &message))?;
+                    if let Some(previous) = inner.sources.get(&source_path) {
+                        if previous != &fingerprint {
+                            return Err(journal_error(
+                                path,
+                                index,
+                                "conflicting source fingerprints",
+                            ));
+                        }
+                    } else {
+                        inner.sources.insert(source_path, fingerprint);
+                    }
+                }
+                "decision" => {
+                    let stmt = required_str(&value, "stmt")
+                        .map_err(|message| journal_error(path, index, &message))?;
+                    let decision = value.get("value").and_then(Json::as_bool).ok_or_else(|| {
+                        journal_error(path, index, "decision has no boolean value")
+                    })?;
+                    inner.decisions.insert(stmt, decision);
+                }
+                "leaf" => {
+                    let stmt = required_str(&value, "stmt")
+                        .map_err(|message| journal_error(path, index, &message))?;
+                    let ok = value
+                        .get("ok")
+                        .and_then(Json::as_bool)
+                        .ok_or_else(|| journal_error(path, index, "leaf has no boolean ok"))?;
+                    let outcome = if ok {
+                        let output = match value.get("output") {
+                            Some(Json::Null) | None => None,
+                            Some(Json::String(text)) => Some(text.clone()),
+                            Some(_) => {
+                                return Err(journal_error(
+                                    path,
+                                    index,
+                                    "leaf output must be a string or null",
+                                ))
+                            }
+                        };
+                        LeafOutcome::Ok { output }
+                    } else {
+                        let error = required_str(&value, "error")
+                            .map_err(|message| journal_error(path, index, &message))?;
+                        LeafOutcome::Failed { error }
+                    };
+                    inner.leaves.insert(stmt, outcome);
+                }
+                "status" => {
+                    let status = required_str(&value, "status")
+                        .map_err(|message| journal_error(path, index, &message))?;
+                    match status.as_str() {
+                        "running" | "interrupted" | "failed" | "done" => {
+                            inner.status = status;
+                        }
+                        other => {
+                            return Err(journal_error(
+                                path,
+                                index,
+                                &format!("unknown status '{other}'"),
+                            ))
+                        }
+                    }
+                }
+                other => {
+                    return Err(journal_error(
+                        path,
+                        index,
+                        &format!("unknown journal record type '{other}'"),
+                    ))
+                }
+            }
+        }
+        let meta = meta.ok_or_else(|| {
+            Error::runtime(
+                format!(
+                    "failed to load run journal '{}': missing meta record",
+                    path.display()
+                ),
+                None,
+            )
+        })?;
+        if let std::collections::btree_map::Entry::Vacant(entry) = inner
+            .sources
+            .entry(meta.root.to_string_lossy().into_owned())
+        {
+            entry.insert(meta.root_fingerprint.clone());
+        }
+        if valid_len < raw.len() {
+            let file = OpenOptions::new().write(true).open(path).map_err(|err| {
+                Error::runtime(
+                    format!("failed to truncate run journal '{}': {err}", path.display()),
+                    None,
+                )
+            })?;
+            file.set_len(valid_len as u64).map_err(|err| {
+                Error::runtime(
+                    format!("failed to truncate run journal '{}': {err}", path.display()),
+                    None,
+                )
+            })?;
+            let _ = file.sync_data();
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            meta,
+            inner: Mutex::new(inner),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn meta(&self) -> &JournalMeta {
+        &self.meta
+    }
+
+    pub fn status(&self) -> String {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .status
+            .clone()
+    }
+
+    pub fn decision(&self, key: &str) -> Option<bool> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .decisions
+            .get(key)
+            .copied()
+    }
+
+    pub fn leaf(&self, key: &str) -> Option<LeafOutcome> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .leaves
+            .get(key)
+            .cloned()
+    }
+
+    pub fn record_decision(&self, key: &str, value: bool) -> Result<()> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let line = format!(
+            "{{\"type\":\"decision\",\"ts\":{},\"stmt\":{},\"value\":{}}}",
+            unix_millis(),
+            json_string(key),
+            value
+        );
+        append_line(&self.path, &line)?;
+        inner.decisions.insert(key.to_string(), value);
+        Ok(())
+    }
+
+    pub fn record_leaf_ok(&self, key: &str, output: Option<&str>) -> Result<()> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let line = format!(
+            "{{\"type\":\"leaf\",\"ts\":{},\"stmt\":{},\"ok\":true,\"output\":{},\"error\":null}}",
+            unix_millis(),
+            json_string(key),
+            json_optional_string(output)
+        );
+        append_line(&self.path, &line)?;
+        inner.leaves.insert(
+            key.to_string(),
+            LeafOutcome::Ok {
+                output: output.map(str::to_string),
+            },
+        );
+        Ok(())
+    }
+
+    pub fn record_leaf_failed(&self, key: &str, error: &str) -> Result<()> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let line = format!(
+            "{{\"type\":\"leaf\",\"ts\":{},\"stmt\":{},\"ok\":false,\"output\":null,\"error\":{}}}",
+            unix_millis(),
+            json_string(key),
+            json_string(error)
+        );
+        append_line(&self.path, &line)?;
+        inner.leaves.insert(
+            key.to_string(),
+            LeafOutcome::Failed {
+                error: error.to_string(),
+            },
+        );
+        Ok(())
+    }
+
+    pub fn set_status(&self, status: &str) -> Result<()> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let line = format!(
+            "{{\"type\":\"status\",\"ts\":{},\"pid\":{},\"status\":{}}}",
+            unix_millis(),
+            std::process::id(),
+            json_string(status)
+        );
+        append_line(&self.path, &line)?;
+        inner.status = status.to_string();
+        Ok(())
+    }
+
+    /// Verifies that every recorded source file still matches its fingerprint.
+    pub fn verify_sources(&self) -> Result<()> {
+        let sources = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.sources.clone()
+        };
+        for (path, expected) in sources {
+            let bytes = fs::read(&path).map_err(|err| {
+                Error::runtime(
+                    format!(
+                        "source file '{path}' recorded in the run journal is no longer readable: {err}"
+                    ),
+                    None,
+                )
+            })?;
+            let actual = fingerprint_bytes(&bytes);
+            if actual != expected {
+                return Err(Error::runtime(
+                    format!(
+                        "source file '{path}' changed since the run started (journal fingerprint mismatch)"
+                    ),
+                    None,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Records a newly loaded source file or verifies an already known one.
+    pub fn ensure_source(&self, path: &Path, content: &str) -> Result<()> {
+        let key = path.to_string_lossy().into_owned();
+        let fingerprint = fingerprint_bytes(content.as_bytes());
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(expected) = inner.sources.get(&key) {
+            if expected != &fingerprint {
+                return Err(Error::runtime(
+                    format!(
+                        "source file '{key}' changed since the run started (journal fingerprint mismatch)"
+                    ),
+                    None,
+                ));
+            }
+            return Ok(());
+        }
+        let line = format!(
+            "{{\"type\":\"source\",\"ts\":{},\"path\":{},\"fingerprint\":{}}}",
+            unix_millis(),
+            json_string(&key),
+            json_string(&fingerprint)
+        );
+        append_line(&self.path, &line)?;
+        inner.sources.insert(key, fingerprint);
+        Ok(())
+    }
+}
+
+/// Returns a stable FNV-1a fingerprint for source content.
+pub fn fingerprint_bytes(bytes: &[u8]) -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Builds a readable, unambiguous statement address component.
+pub fn extend_addr(parent: &str, segment: &str) -> String {
+    if parent.is_empty() {
+        format!("{}:{segment}", segment.len())
+    } else {
+        format!("{parent}/{}:{segment}", segment.len())
+    }
+}
+
+pub fn validate_run_id(run_id: &str) -> Result<()> {
+    if run_id.is_empty()
+        || run_id == "."
+        || run_id == ".."
+        || run_id.contains('/')
+        || run_id.contains('\\')
+        || run_id.chars().any(char::is_whitespace)
+    {
+        return Err(Error::parse(format!("invalid run id '{run_id}'"), None));
+    }
+    Ok(())
+}
+
+/// Locates the run directory for `run_id` under the given base workspace.
+pub fn locate_run_dir(base: &Path, run_id: &str) -> Result<PathBuf> {
+    validate_run_id(run_id)?;
+    let canonical_base = fs::canonicalize(base).map_err(|err| {
+        Error::runtime(
+            format!(
+                "failed to resolve base workspace '{}': {err}",
+                base.display()
+            ),
+            None,
+        )
+    })?;
+    let runs = canonical_base.join(".dfl").join("runs");
+    let direct = runs.join(run_id);
+    if direct.join(JOURNAL_FILE).is_file() {
+        let canonical_direct = fs::canonicalize(&direct).map_err(|err| {
+            Error::runtime(
+                format!(
+                    "failed to resolve run directory '{}': {err}",
+                    direct.display()
+                ),
+                None,
+            )
+        })?;
+        if !canonical_direct.starts_with(&canonical_base) {
+            return Err(Error::runtime(
+                format!(
+                    "run directory '{}' resolves outside the base workspace",
+                    direct.display()
+                ),
+                None,
+            ));
+        }
+        return Ok(canonical_direct);
+    }
+    if direct.is_dir() {
+        return Err(Error::runtime(
+            format!(
+                "run '{run_id}' is not resumable: '{}' is missing",
+                direct.join(JOURNAL_FILE).display()
+            ),
+            None,
+        ));
+    }
+    let locator = runs.join(format!("{run_id}.locator"));
+    match fs::symlink_metadata(&locator) {
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Err(Error::runtime(
+                format!(
+                    "run '{run_id}' was not found under '{}'; pass --workspace <dir> if it was started from another workspace",
+                    runs.display()
+                ),
+                None,
+            ));
+        }
+        Err(err) => {
+            return Err(Error::runtime(
+                format!(
+                    "failed to inspect run locator '{}': {err}",
+                    locator.display()
+                ),
+                None,
+            ));
+        }
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(Error::runtime(
+                format!("run locator '{}' must be a regular file", locator.display()),
+                None,
+            ));
+        }
+        Ok(_) => {}
+    }
+    match fs::read_to_string(&locator) {
+        Ok(text) => {
+            let target = PathBuf::from(text.trim());
+            let canonical_target = fs::canonicalize(&target).map_err(|err| {
+                Error::runtime(
+                    format!(
+                        "run locator '{}' points to an unavailable run directory '{}': {err}",
+                        locator.display(),
+                        target.display()
+                    ),
+                    None,
+                )
+            })?;
+            if !canonical_target.starts_with(&canonical_base)
+                || !canonical_target.join(JOURNAL_FILE).is_file()
+            {
+                return Err(Error::runtime(
+                    format!(
+                        "run locator '{}' does not point to a resumable run",
+                        locator.display()
+                    ),
+                    None,
+                ));
+            }
+            Ok(canonical_target)
+        }
+        Err(err) => Err(Error::runtime(
+            format!("failed to read run locator '{}': {err}", locator.display()),
+            None,
+        )),
+    }
+}
+
+/// Writes a pointer from the base workspace to a run directory in a header workspace.
+pub fn write_locator(base_workspace: &Path, run_id: &str, run_dir: &Path) -> Result<()> {
+    validate_run_id(run_id)?;
+    let runs = base_workspace.join(".dfl").join("runs");
+    fs::create_dir_all(&runs).map_err(|err| {
+        Error::runtime(
+            format!(
+                "failed to create run locator directory '{}': {err}",
+                runs.display()
+            ),
+            None,
+        )
+    })?;
+    let locator = runs.join(format!("{run_id}.locator"));
+    fs::write(&locator, format!("{}\n", run_dir.display())).map_err(|err| {
+        Error::runtime(
+            format!("failed to write run locator '{}': {err}", locator.display()),
+            None,
+        )
+    })
+}
+
+/// Exclusive advisory run lock; the OS releases it when the process exits.
+#[derive(Debug)]
+pub struct RunLock {
+    _file: fs::File,
+}
+
+impl RunLock {
+    pub fn acquire(run_dir: &Path, run_id: &str) -> Result<Self> {
+        let path = run_dir.join(".lock");
+        let mut file = match OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                let metadata = fs::symlink_metadata(&path).map_err(|err| {
+                    Error::runtime(
+                        format!("failed to inspect run lock '{}': {err}", path.display()),
+                        None,
+                    )
+                })?;
+                if !metadata.file_type().is_file() {
+                    return Err(Error::runtime(
+                        format!("run lock '{}' must be a regular file", path.display()),
+                        None,
+                    ));
+                }
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .map_err(|err| {
+                        Error::runtime(
+                            format!("failed to open run lock '{}': {err}", path.display()),
+                            None,
+                        )
+                    })?
+            }
+            Err(err) => {
+                return Err(Error::runtime(
+                    format!("failed to create run lock '{}': {err}", path.display()),
+                    None,
+                ));
+            }
+        };
+        let locked = crate::cancel::try_lock_exclusive(&file).map_err(|err| {
+            Error::runtime(
+                format!("failed to lock run '{}': {err}", path.display()),
+                None,
+            )
+        })?;
+        if !locked {
+            let pid = fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok());
+            let detail = match pid {
+                Some(pid) => format!("run '{run_id}' is still active (pid {pid})"),
+                None => format!("run '{run_id}' is already active"),
+            };
+            return Err(Error::runtime(detail, None));
+        }
+        let _ = file.set_len(0);
+        writeln!(file, "{}", std::process::id()).map_err(|err| {
+            Error::runtime(
+                format!("failed to write run lock '{}': {err}", path.display()),
+                None,
+            )
+        })?;
+        let _ = file.sync_data();
+        Ok(Self { _file: file })
+    }
+}
+
+fn append_line(path: &Path, line: &str) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .create(false)
+        .append(true)
+        .open(path)
+        .map_err(|err| {
+            Error::runtime(
+                format!("failed to append run journal '{}': {err}", path.display()),
+                None,
+            )
+        })?;
+    file.write_all(line.as_bytes())
+        .and_then(|_| file.write_all(b"\n"))
+        .and_then(|_| file.sync_data())
+        .map_err(|err| {
+            Error::runtime(
+                format!("failed to write run journal '{}': {err}", path.display()),
+                None,
+            )
+        })
+}
+
+fn journal_error(path: &Path, index: usize, message: &str) -> Error {
+    Error::runtime(
+        format!(
+            "failed to load run journal '{}': {message} at line {}",
+            path.display(),
+            index + 1
+        ),
+        None,
+    )
+}
+
+fn required_str(value: &Json, field: &str) -> std::result::Result<String, String> {
+    value
+        .get(field)
+        .and_then(Json::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| format!("record has no string '{field}'"))
+}
+
+fn optional_path(
+    value: Option<&Json>,
+    field: &str,
+) -> std::result::Result<Option<PathBuf>, String> {
+    match value {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(text)) => Ok(Some(PathBuf::from(text))),
+        Some(_) => Err(format!("'{field}' must be a string or null")),
+    }
+}
+
+fn parse_meta(value: &Json) -> std::result::Result<JournalMeta, String> {
+    let version = value
+        .get("version")
+        .and_then(Json::as_u64)
+        .ok_or_else(|| "meta has no numeric version".to_string())?;
+    if version != u64::from(JOURNAL_VERSION) {
+        return Err(format!(
+            "unsupported journal version {version} (expected {JOURNAL_VERSION})"
+        ));
+    }
+    let run_id = required_str(value, "run_id")?;
+    let root = PathBuf::from(required_str(value, "root")?);
+    let root_fingerprint = required_str(value, "root_fingerprint")?;
+    let base_workspace = PathBuf::from(required_str(value, "base_workspace")?);
+    let program_workspace = PathBuf::from(required_str(value, "program_workspace")?);
+    let params = parse_params(
+        value
+            .get("params")
+            .ok_or_else(|| "meta has no params".to_string())?,
+    )?;
+    let log_root = optional_path(value.get("log_root"), "log_root")?;
+    let log_base = optional_path(value.get("log_base"), "log_base")?;
+    let pi_tokens = match value.get("pi_tokens") {
+        None | Some(Json::Null) => None,
+        Some(Json::Array(items)) => {
+            let mut tokens = Vec::with_capacity(items.len());
+            for item in items {
+                tokens.push(
+                    item.as_str()
+                        .ok_or_else(|| "pi_tokens must contain strings".to_string())?
+                        .to_string(),
+                );
+            }
+            Some(tokens)
+        }
+        Some(_) => return Err("pi_tokens must be an array or null".to_string()),
+    };
+    let agent_command = match value.get("agent_command") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(text)) => Some(text.clone()),
+        Some(_) => return Err("agent_command must be a string or null".to_string()),
+    };
+    if pi_tokens.is_none() && agent_command.is_none() {
+        return Err("meta has neither pi_tokens nor agent_command".to_string());
+    }
+    let models = parse_models(
+        value
+            .get("models")
+            .ok_or_else(|| "meta has no models object".to_string())?,
+    )?;
+    let agent_vars = parse_agent_vars(
+        value
+            .get("agent_vars")
+            .ok_or_else(|| "meta has no agent_vars object".to_string())?,
+    )?;
+    Ok(JournalMeta {
+        run_id,
+        root,
+        root_fingerprint,
+        base_workspace,
+        program_workspace,
+        params,
+        log_root,
+        log_base,
+        pi_tokens,
+        agent_command,
+        models,
+        agent_vars,
+    })
+}
+
+fn parse_params(value: &Json) -> std::result::Result<Params, String> {
+    let Json::Object(entries) = value else {
+        return Err("params must be an object".to_string());
+    };
+    let mut params = Params::new();
+    for (key, value) in entries {
+        if !is_valid_param_name(key) {
+            return Err(format!("invalid parameter name '{key}' in params"));
+        }
+        let text = value
+            .as_str()
+            .ok_or_else(|| format!("parameter '{key}' must be a string"))?;
+        params.insert(key.clone(), text.to_string());
+    }
+    Ok(params)
+}
+
+fn parse_models(value: &Json) -> std::result::Result<ModelProfiles, String> {
+    let Json::Object(entries) = value else {
+        return Err("models must be an object".to_string());
+    };
+    let mut models = ModelProfiles::new();
+    for (name, value) in entries {
+        let Json::Object(fields) = value else {
+            return Err(format!("model profile '{name}' must be an object"));
+        };
+        let mut model = None;
+        let mut thinking = None;
+        for (field, item) in fields {
+            match field.as_str() {
+                "model" => {
+                    model = Some(
+                        item.as_str()
+                            .ok_or_else(|| {
+                                format!("model profile '{name}' model must be a string")
+                            })?
+                            .to_string(),
+                    );
+                }
+                "thinking" => {
+                    thinking = match item {
+                        Json::Null => None,
+                        Json::String(text) => Some(text.clone()),
+                        _ => {
+                            return Err(format!(
+                                "model profile '{name}' thinking must be a string or null"
+                            ))
+                        }
+                    };
+                }
+                other => return Err(format!("unknown field '{other}' in model profile '{name}'")),
+            }
+        }
+        let profile = ModelProfile {
+            model: model.ok_or_else(|| format!("model profile '{name}' has no model"))?,
+            thinking,
+        };
+        profile
+            .validate()
+            .map_err(|message| format!("model profile '{name}': {message}"))?;
+        models.insert(name.clone(), profile);
+    }
+    Ok(models)
+}
+
+fn parse_agent_vars(value: &Json) -> std::result::Result<AgentVars, String> {
+    let Json::Object(entries) = value else {
+        return Err("agent_vars must be an object".to_string());
+    };
+    let mut vars = AgentVars::default();
+    for (field, item) in entries {
+        let parsed = match item {
+            Json::Null => None,
+            Json::String(text) => Some(text.clone()),
+            _ => return Err(format!("agent_vars '{field}' must be a string or null")),
+        };
+        match field.as_str() {
+            "model" => vars.model = parsed,
+            "thinking" => vars.thinking = parsed,
+            other => return Err(format!("unknown field '{other}' in agent_vars")),
+        }
+    }
+    vars.validate()
+        .map_err(|message| format!("agent_vars: {message}"))?;
+    Ok(vars)
+}
+
+fn meta_json(meta: &JournalMeta) -> String {
+    let params: Vec<String> = meta
+        .params
+        .iter()
+        .map(|(key, value)| format!("{}:{}", json_string(key), json_string(value)))
+        .collect();
+    let models: Vec<String> = meta
+        .models
+        .iter()
+        .map(|(name, profile)| {
+            format!(
+                "{}:{{\"model\":{},\"thinking\":{}}}",
+                json_string(name),
+                json_string(&profile.model),
+                json_optional_string(profile.thinking.as_deref())
+            )
+        })
+        .collect();
+    let log_root = meta
+        .log_root
+        .as_ref()
+        .map(|path| json_string(&path.to_string_lossy()))
+        .unwrap_or_else(|| "null".to_string());
+    let log_base = meta
+        .log_base
+        .as_ref()
+        .map(|path| json_string(&path.to_string_lossy()))
+        .unwrap_or_else(|| "null".to_string());
+    let pi_tokens = meta
+        .pi_tokens
+        .as_ref()
+        .map(|tokens| json_string_array(tokens))
+        .unwrap_or_else(|| "null".to_string());
+    let agent_command = json_optional_string(meta.agent_command.as_deref());
+    format!(
+        "{{\"type\":\"meta\",\"version\":{},\"ts\":{},\"run_id\":{},\"root\":{},\"root_fingerprint\":{},\"base_workspace\":{},\"program_workspace\":{},\"params\":{{{}}},\"log_root\":{},\"log_base\":{},\"pi_tokens\":{},\"agent_command\":{},\"models\":{{{}}},\"agent_vars\":{{\"model\":{},\"thinking\":{}}}}}",
+        JOURNAL_VERSION,
+        unix_millis(),
+        json_string(&meta.run_id),
+        json_string(&meta.root.to_string_lossy()),
+        json_string(&meta.root_fingerprint),
+        json_string(&meta.base_workspace.to_string_lossy()),
+        json_string(&meta.program_workspace.to_string_lossy()),
+        params.join(","),
+        log_root,
+        log_base,
+        pi_tokens,
+        agent_command,
+        models.join(","),
+        json_optional_string(meta.agent_vars.model.as_deref()),
+        json_optional_string(meta.agent_vars.thinking.as_deref()),
+    )
+}
+
+fn unix_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("dfl-journal-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn meta_for(temp: &Path) -> JournalMeta {
+        JournalMeta {
+            run_id: "run-1".to_string(),
+            root: temp.join("workflow.dfl"),
+            root_fingerprint: "abc".to_string(),
+            base_workspace: temp.to_path_buf(),
+            program_workspace: temp.to_path_buf(),
+            params: Params::from([("prompt".to_string(), "hello".to_string())]),
+            log_root: None,
+            log_base: None,
+            pi_tokens: Some(vec!["pi".to_string()]),
+            agent_command: None,
+            models: ModelProfiles::new(),
+            agent_vars: AgentVars::default(),
+        }
+    }
+
+    #[test]
+    fn writes_and_loads_journal_records() {
+        let temp = temp_dir("roundtrip");
+        let path = temp.join(JOURNAL_FILE);
+        let meta = meta_for(&temp);
+        let journal = Journal::create(&path, meta.clone()).unwrap();
+        journal.set_status("running").unwrap();
+        journal.record_decision("stmt", true).unwrap();
+        journal.record_leaf_ok("leaf", Some("done")).unwrap();
+        journal.record_leaf_failed("bad", "boom").unwrap();
+        journal
+            .ensure_source(&temp.join("child.dfl"), "child")
+            .unwrap();
+        journal.set_status("interrupted").unwrap();
+        journal.set_status("running").unwrap();
+        journal.set_status("done").unwrap();
+
+        let loaded = Journal::load(&path).unwrap();
+        assert_eq!(loaded.meta().run_id, meta.run_id);
+        assert_eq!(
+            loaded.meta().params.get("prompt").map(String::as_str),
+            Some("hello")
+        );
+        assert_eq!(loaded.decision("stmt"), Some(true));
+        assert_eq!(
+            loaded.leaf("leaf"),
+            Some(LeafOutcome::Ok {
+                output: Some("done".to_string())
+            })
+        );
+        assert_eq!(
+            loaded.leaf("bad"),
+            Some(LeafOutcome::Failed {
+                error: "boom".to_string()
+            })
+        );
+        assert_eq!(loaded.status(), "done");
+    }
+
+    #[test]
+    fn ignores_trailing_partial_line_and_detects_changed_sources() {
+        let temp = temp_dir("partial");
+        let path = temp.join(JOURNAL_FILE);
+        let meta = meta_for(&temp);
+        let root = temp.join("workflow.dfl");
+        fs::write(&root, "program").unwrap();
+        let mut meta = meta;
+        meta.root_fingerprint = fingerprint_bytes(b"program");
+        let journal = Journal::create(&path, meta).unwrap();
+        journal.record_decision("x", false).unwrap();
+        drop(journal);
+        let mut content = fs::read_to_string(&path).unwrap();
+        content.push_str("{\"type\":\"decision\",\"value\":");
+        fs::write(&path, content).unwrap();
+        let loaded = Journal::load(&path).unwrap();
+        assert_eq!(loaded.decision("x"), Some(false));
+        let truncated = fs::read_to_string(&path).unwrap();
+        assert!(truncated.ends_with('\n'));
+        assert_eq!(truncated.lines().count(), 2);
+        loaded.record_decision("y", true).unwrap();
+        let reloaded = Journal::load(&path).unwrap();
+        assert_eq!(reloaded.decision("y"), Some(true));
+        loaded.verify_sources().unwrap();
+        fs::write(&root, "changed").unwrap();
+        let err = loaded.verify_sources().unwrap_err();
+        assert!(err.message.contains("changed since the run started"));
+    }
+
+    #[test]
+    fn locates_direct_and_header_workspace_runs() {
+        let temp = temp_dir("locate");
+        let run_id = "123-45-0";
+        let run_dir = temp.join("sub/.dfl/runs").join(run_id);
+        fs::create_dir_all(&run_dir).unwrap();
+        fs::write(run_dir.join(JOURNAL_FILE), "x").unwrap();
+        assert_eq!(locate_run_dir(&temp.join("sub"), run_id).unwrap(), run_dir);
+        write_locator(&temp, run_id, &run_dir).unwrap();
+        assert_eq!(locate_run_dir(&temp, run_id).unwrap(), run_dir);
+        assert!(locate_run_dir(&temp, "../x").is_err());
+    }
+
+    #[test]
+    fn acquires_exclusive_run_lock_and_releases_on_drop() {
+        let temp = temp_dir("lock");
+        let first = RunLock::acquire(&temp, "run-1").unwrap();
+        let err = RunLock::acquire(&temp, "run-1").unwrap_err();
+        assert!(err.message.contains("still active"), "{}", err.message);
+        drop(first);
+        let second = RunLock::acquire(&temp, "run-1").unwrap();
+        drop(second);
+    }
+}

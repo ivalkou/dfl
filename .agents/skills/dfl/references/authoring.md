@@ -96,6 +96,13 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   containing only `(dfl 1)` is accepted as a startup config but `dfl check`
   treats it as a workflow and fails; include at least one `set` when checking
   a config file.
+- `dfl resume <run_id>` resumes an interrupted/failed real run from
+  `.dfl/runs/<run_id>/journal.jsonl` without taking workflow or parameter
+  flags; completed statements (including branches, loop iterations, and
+  `run-file` steps) are skipped and the interrupted step runs again. Steps
+  should tolerate being re-run because workspace/artifacts files are not
+  rolled back. Dry-runs are not resumable. Full CLI/journal details are in
+  `../../../docs/runtime.md`.
 - For runtime readiness (configured model profiles, skills, `run-file`
   children), use an isolated workspace and:
   `dfl run path/to/file.dfl --dry-run --workspace DIR [--prompt TEXT] [--param name=value]...`

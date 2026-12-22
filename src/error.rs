@@ -26,6 +26,7 @@ pub struct Error {
     pub phase: Phase,
     pub message: String,
     pub span: Option<Span>,
+    pub interrupted: bool,
 }
 
 impl Error {
@@ -34,6 +35,7 @@ impl Error {
             phase: Phase::Parse,
             message: message.into(),
             span,
+            interrupted: false,
         }
     }
 
@@ -42,6 +44,7 @@ impl Error {
             phase: Phase::Validate,
             message: message.into(),
             span,
+            interrupted: false,
         }
     }
 
@@ -50,6 +53,7 @@ impl Error {
             phase: Phase::Config,
             message: message.into(),
             span,
+            interrupted: false,
         }
     }
 
@@ -58,7 +62,21 @@ impl Error {
             phase: Phase::Runtime,
             message: message.into(),
             span,
+            interrupted: false,
         }
+    }
+
+    pub fn interrupted(message: impl Into<String>) -> Self {
+        Error {
+            phase: Phase::Runtime,
+            message: message.into(),
+            span: None,
+            interrupted: true,
+        }
+    }
+
+    pub fn is_interrupted(&self) -> bool {
+        self.interrupted
     }
 }
 

@@ -9,6 +9,7 @@ use dfl::ast::Program;
 use dfl::config::{self, Config};
 use dfl::error::{Error, Result};
 use dfl::interp;
+use dfl::journal::{self, Journal};
 use dfl::report::OutputFormat;
 use dfl::runner::{DryRunRunner, SubprocessRunner};
 use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
@@ -16,7 +17,7 @@ use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
 fn main() {
     if let Err(err) = run_cli() {
         eprintln!("error: {err}");
-        std::process::exit(1);
+        std::process::exit(if err.is_interrupted() { 130 } else { 1 });
     }
 }
 
@@ -28,9 +29,11 @@ fn run_cli() -> Result<()> {
     }
 
     let command = args[0].as_str();
-    if command != "check" && command != "run" && command != "info" {
+    if command != "check" && command != "run" && command != "info" && command != "resume" {
         return Err(Error::parse(
-            format!("unknown command '{command}'; available commands: check, run, and info"),
+            format!(
+                "unknown command '{command}'; available commands: check, run, info, and resume"
+            ),
             None,
         ));
     }
@@ -117,6 +120,31 @@ fn run_cli() -> Result<()> {
             }
         }
         i += 1;
+    }
+
+    if command == "resume" {
+        let run_id = file
+            .as_ref()
+            .ok_or_else(|| {
+                Error::parse("run id was not specified; usage: dfl resume <run_id>", None)
+            })?
+            .to_string_lossy()
+            .into_owned();
+        if config_arg.is_some()
+            || adapter_arg.is_some()
+            || pi_command_arg.is_some()
+            || agent_command_arg.is_some()
+            || log_dir_arg.is_some()
+            || prompt_arg.is_some()
+            || !cli_params.is_empty()
+            || dry_run_arg
+        {
+            return Err(Error::parse(
+                "resume accepts only <run_id>, --workspace <dir>, and --output <text|jsonl>",
+                None,
+            ));
+        }
+        return run_resume(&run_id, workspace_arg.as_deref(), output_arg);
     }
 
     if command != "run" && file.is_none() {
@@ -249,13 +277,14 @@ fn run_cli() -> Result<()> {
             Ok(())
         }
         "run" => {
-            let (file, program, run_params) = match file {
+            let (file, program, run_params, source_fingerprint) = match file {
                 Some(file) => {
                     let source = fs::read_to_string(&file).map_err(|err| {
                         Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
                     })?;
                     let program = dfl::check_source(&source)?;
-                    (file, program, cli_params.clone())
+                    let fingerprint = journal::fingerprint_bytes(source.as_bytes());
+                    (file, program, cli_params.clone(), fingerprint)
                 }
                 None => match select_run_workflow(&launch_dir, &cli_params)? {
                     Some(selected) => selected,
@@ -326,6 +355,19 @@ fn run_cli() -> Result<()> {
                         None,
                     )
                 };
+                let pi_snapshot = pi_tokens.clone();
+                let agent_snapshot = if use_pi {
+                    None
+                } else {
+                    effective_agent_command.clone()
+                };
+                let setup = journal::JournalSetup {
+                    root_fingerprint: source_fingerprint.clone(),
+                    log_root: effective_log_dir.clone(),
+                    log_base: effective_log_base.clone(),
+                    pi_tokens: pi_snapshot,
+                    agent_command: agent_snapshot,
+                };
                 let mut runner = if let Some(tokens) = pi_tokens {
                     SubprocessRunner::pi(tokens, effective_log_dir)?
                 } else {
@@ -335,7 +377,8 @@ fn run_cli() -> Result<()> {
                 if let Some(base) = effective_log_base {
                     runner = runner.confine_log_to(base);
                 }
-                interp::run_program_from_file_with_config_and_params(
+                dfl::cancel::install();
+                interp::run_program_from_file_with_config_and_params_and_journal(
                     &program,
                     &effective_workspace,
                     &mut runner,
@@ -343,11 +386,100 @@ fn run_cli() -> Result<()> {
                     &file,
                     &config_models,
                     &config_agent_vars,
+                    setup,
                 )
             }
         }
         _ => unreachable!(),
     }
+}
+
+fn run_resume(run_id: &str, workspace_arg: Option<&Path>, output: OutputFormat) -> Result<()> {
+    journal::validate_run_id(run_id)?;
+    let launch_dir = env::current_dir().map_err(|err| {
+        Error::runtime(
+            format!("failed to determine current directory: {err}"),
+            None,
+        )
+    })?;
+    let base = match workspace_arg {
+        Some(path) => {
+            let absolute = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                launch_dir.join(path)
+            };
+            fs::canonicalize(&absolute).map_err(|err| {
+                Error::runtime(
+                    format!(
+                        "working directory '{}' does not exist or is not a directory: {err}",
+                        absolute.display()
+                    ),
+                    None,
+                )
+            })?
+        }
+        None => fs::canonicalize(&launch_dir).map_err(|err| {
+            Error::runtime(
+                format!(
+                    "failed to resolve current directory '{}': {err}",
+                    launch_dir.display()
+                ),
+                None,
+            )
+        })?,
+    };
+    let run_dir = journal::locate_run_dir(&base, run_id)?;
+    let journal_path = run_dir.join(journal::JOURNAL_FILE);
+    let journal = Journal::load(&journal_path)?;
+    let meta = journal.meta().clone();
+    if meta.run_id != run_id {
+        return Err(Error::runtime(
+            format!(
+                "run journal '{}' belongs to run '{}', not '{run_id}'",
+                journal_path.display(),
+                meta.run_id
+            ),
+            None,
+        ));
+    }
+    if journal.status() == "done" {
+        return Err(Error::runtime(
+            format!("run '{run_id}' is already completed"),
+            None,
+        ));
+    }
+    journal.verify_sources()?;
+    let source = fs::read_to_string(&meta.root).map_err(|err| {
+        Error::runtime(
+            format!("failed to read '{}': {err}", meta.root.display()),
+            None,
+        )
+    })?;
+    let program = dfl::check_source(&source)?;
+    let mut runner = if let Some(tokens) = meta.pi_tokens.clone() {
+        if meta.agent_command.is_some() {
+            return Err(Error::runtime(
+                "run journal has both pi_tokens and agent_command",
+                None,
+            ));
+        }
+        SubprocessRunner::pi(tokens, meta.log_root.clone())?
+    } else {
+        let command = meta
+            .agent_command
+            .clone()
+            .ok_or_else(|| Error::runtime("run journal has no adapter configuration", None))?;
+        SubprocessRunner::new(Some(command), meta.log_root.clone())
+    };
+    runner = runner
+        .for_resume(meta.run_id.clone())
+        .with_output_format(output);
+    if let Some(base) = meta.log_base.clone() {
+        runner = runner.confine_log_to(base);
+    }
+    dfl::cancel::install();
+    interp::resume_program_from_file(&program, &mut runner, journal)
 }
 
 fn looks_like_config(source: &str) -> bool {
@@ -362,7 +494,7 @@ fn looks_like_config(source: &str) -> bool {
     })
 }
 
-type SelectedRunWorkflow = (PathBuf, Program, BTreeMap<String, String>);
+type SelectedRunWorkflow = (PathBuf, Program, BTreeMap<String, String>, String);
 
 fn select_run_workflow(
     launch_dir: &Path,
@@ -415,7 +547,12 @@ fn select_run_workflow(
         SelectionOutcome::Selected(selection) => {
             let mut candidates = scan.candidates;
             let candidate = candidates.swap_remove(selection.index);
-            Ok(Some((candidate.path, candidate.program, selection.params)))
+            Ok(Some((
+                candidate.path,
+                candidate.program,
+                selection.params,
+                candidate.source_fingerprint,
+            )))
         }
     }
 }
@@ -483,10 +620,16 @@ Usage:
                      [--config <path>] [--adapter pi]
                      [--pi-command <cmd>] [--agent-command <cmd>]
                      [--log-dir <dir>] [--dry-run] [--output <text|jsonl>]
+  dfl resume <run_id> [--workspace <dir>] [--output <text|jsonl>]
 
 Commands:
   check  parse and validate a DFL workflow or config file
   info   print workflow metadata and declared parameters
+  resume resume an interrupted or failed run from its saved journal, reusing
+         the stored workflow, parameters, workspaces, and adapter settings.
+         Only --workspace (to locate the run directory) and --output are
+         accepted; the run must not be completed and its source files must be
+         unchanged.
   run    execute a DFL file; --prompt and --param expand {{name}} in prompts.
          Without a file, list workflows from <cwd>/.dfl/workflows and
          $XDG_CONFIG_HOME/dfl/workflows (~/.config/dfl/workflows) on stderr
@@ -496,9 +639,10 @@ Commands:
   --adapter selects a built-in adapter (pi, the default); --pi-command
   overrides the pi invocation command; --agent-command is the external
   command used when no adapter is selected explicitly.
-  --output selects the stdout format for run: text (default, human-readable)
-  or jsonl (one JSON event object per line, flushed immediately). Diagnostics
-  and errors always go to stderr; exit codes remain 0 (ok) or 1 (error).
+  --output selects the stdout format for run and resume: text (default,
+  human-readable) or jsonl (one JSON event object per line, flushed
+  immediately). Diagnostics and errors always go to stderr; exit codes are
+  0 (ok), 1 (error), or 130 (interrupted by SIGINT/SIGTERM).
   --output is not accepted by check or info.
 
 Working directory:
@@ -527,12 +671,15 @@ Environment:
   DFL_AGENT_CMD       overrides :agent-command from the config (external)
   DFL_LOG_DIR         overrides the default log directory
 
-Logs:
+Logs and resume:
   default: <workspace>/.dfl/runs/<run_id>/logs/
   precedence: --log-dir > $DFL_LOG_DIR > file (dfl 1 :log-dir ...) >
               config :log-dir > default
   explicit log-dir overrides use <log-dir>/<run_id>/
   run.jsonl is the DFL step log; pi JSON streams go to <step>-agent.jsonl
+  journal.jsonl in <workspace>/.dfl/runs/<run_id>/ stores resume state;
+  `dfl resume <run_id>` restores the recorded launch settings and skips
+  completed steps. Interrupted steps are re-run from the start.
 "
     );
 }

@@ -285,8 +285,17 @@ validate or display.
 Errors abort execution unless caught by `:on-fail` on the enclosing `run` or
 `run-file`. `:on-fail` catches errors from the step itself (including missing
 reads/writes, model/template/path errors, and child `run-file` errors); an
-error in the fallback is fatal. There is no `ask-human` form and no
-interactive confirmation step.
+error in the fallback is fatal. Interruption by SIGINT/SIGTERM is not an
+`:on-fail` error: it stops the run with status `interrupted` and exit code
+`130`. There is no `ask-human` form and no interactive confirmation step.
+
+CLI runs are resumable through an internal run journal (operational details in
+`docs/runtime.md`). `dfl resume <run_id>` replays the program from the start,
+skips completed top-level and nested operations, reuses recorded `if`/`until`
+decisions, and re-runs the operation that was in progress when execution
+stopped. Recovery is at-least-once: filesystem changes are not rolled back,
+and an interrupted agent step runs again from the beginning. Completed agent
+outputs are restored from the journal for replay.
 
 ## Paths and workspaces
 
@@ -389,9 +398,12 @@ Every successful agent run may produce an in-memory text output keyed by the
 agent name. The output is the final text of the agent's last assistant message
 (for the built-in `pi` adapter, `text` content blocks joined with `\n`).
 Agents do not need `:writes` or file tools to produce output; `:tools ()` or a
-read-only allowlist works. Outputs are never written to files by this
-mechanism, and they are not available after the run finishes (the full pi
-JSONL log remains the trace of record).
+read-only allowlist works. Outputs are not written to separate output files by
+this mechanism; the interpreter keeps them for the current run and records
+completed step outputs in the internal resume journal (`journal.jsonl`) so a
+resumed run sees the same values. The journal may therefore contain sensitive
+model text. Outputs are not available after the run finishes (the full pi JSONL
+log remains the trace of record).
 
 - `{{output:name}}` inserts the output of agent `name` into an agent `:prompt`
   or a `run-file` parameter value. If no output is available, it is a runtime

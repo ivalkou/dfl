@@ -5693,3 +5693,553 @@ fn cli_dry_run_renders_output_placeholders() {
         "stdout: {stdout}"
     );
 }
+
+#[cfg(unix)]
+fn cli_resume(run_id: &str, workspace: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
+    command
+        .arg("resume")
+        .arg(run_id)
+        .arg("--workspace")
+        .arg(workspace);
+    for key in [
+        "DFL_CONFIG",
+        "DFL_ADAPTER",
+        "DFL_PI_CMD",
+        "DFL_AGENT_CMD",
+        "DFL_LOG_DIR",
+        "PI_BIN",
+    ] {
+        command.env_remove(key);
+    }
+    command
+}
+
+#[cfg(unix)]
+fn wait_for<F: FnMut() -> bool>(timeout: Duration, mut condition: F) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+#[cfg(unix)]
+fn only_run_dir(workspace: &Path) -> PathBuf {
+    let runs: Vec<PathBuf> = fs::read_dir(workspace.join(".dfl/runs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    assert_eq!(runs.len(), 1, "expected one run directory: {runs:?}");
+    runs.into_iter().next().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_skips_completed_steps_and_retries_failed_step() {
+    let temp = TempDir::new("resume-failed-step");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent one :prompt "one" :writes ("one.txt"))
+(agent two :prompt "two" :reads ("one.txt") :writes ("two.txt"))
+(run one)
+(run two)
+"#,
+    )
+    .unwrap();
+    let calls = temp.path.join("calls.log");
+    let stub = temp.path.join("agent.sh");
+    write_executable(
+        &stub,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$DFL_AGENT_NAME" >> "{}"
+if [ "$DFL_AGENT_NAME" = one ]; then
+  printf one > one.txt
+else
+  if [ -f allow ]; then printf two > two.txt; else exit 4; fi
+fi
+"#,
+            calls.display()
+        ),
+    );
+    let first = cli_run(&program, &temp.path, None, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let run_dir = only_run_dir(&temp.path);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"status\":\"failed\""), "{journal}");
+
+    fs::write(temp.path.join("allow"), "").unwrap();
+    let resumed = cli_resume(&run_id, &temp.path)
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        resumed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&resumed.stdout);
+    let events = parse_jsonl_stdout(&stdout);
+    assert_eq!(events[0].str_field("type"), "run_resume");
+    assert_eq!(events[0].str_field("run_id"), run_id);
+    assert_eq!(events.last().unwrap().str_field("type"), "done");
+    assert_eq!(events.last().unwrap().str_field("status"), "ok");
+    // Step 1 was skipped; the resumed step continues with number 3.
+    let starts: Vec<u64> = events
+        .iter()
+        .filter(|event| event.str_field("type") == "step_start")
+        .map(|event| event.u64_field("step"))
+        .collect();
+    assert_eq!(starts, vec![3]);
+
+    let calls_text = fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        calls_text.lines().collect::<Vec<_>>(),
+        vec!["one", "two", "two"]
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("two.txt")).unwrap(),
+        "two"
+    );
+    let run_log = fs::read_to_string(run_dir.join("logs/run.jsonl")).unwrap();
+    assert!(run_log.contains("\"type\":\"run_resume\""), "{run_log}");
+    assert!(run_log.contains("\"step\":3"), "{run_log}");
+    let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"status\":\"done\""), "{journal}");
+
+    let again = cli_resume(&run_id, &temp.path).output().unwrap();
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already completed"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_after_interrupt_replays_from_interrupted_step() {
+    let temp = TempDir::new("resume-interrupt");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent one :prompt "one" :writes ("one.txt"))
+(agent two :prompt "two" :writes ("two.txt"))
+(run one)
+(run two)
+"#,
+    )
+    .unwrap();
+    let calls = temp.path.join("calls.log");
+    let stub = temp.path.join("agent.sh");
+    write_executable(
+        &stub,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$DFL_AGENT_NAME" >> "{}"
+if [ "$DFL_AGENT_NAME" = one ]; then
+  printf one > one.txt
+else
+  if [ -f fast ]; then
+    printf two > two.txt
+  else
+    sleep 30
+    printf two > two.txt
+  fi
+fi
+"#,
+            calls.display()
+        ),
+    );
+    let mut child = cli_run(&program, &temp.path, None, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            fs::read_to_string(&calls)
+                .map(|text| text.lines().any(|line| line == "two"))
+                .unwrap_or(false)
+        }),
+        "second agent did not start"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    let kill_output = Command::new("kill")
+        .arg("-INT")
+        .arg(pid.to_string())
+        .output()
+        .unwrap();
+    assert!(kill_output.status.success());
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(8) {
+            let _ = child.kill();
+            panic!("dfl did not exit after SIGINT");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(130));
+    let run_dir = only_run_dir(&temp.path);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"status\":\"interrupted\""), "{journal}");
+    let run_log = fs::read_to_string(run_dir.join("logs/run.jsonl")).unwrap();
+    assert!(run_log.contains("interrupted"), "{run_log}");
+
+    fs::write(temp.path.join("fast"), "").unwrap();
+    let resumed = cli_resume(&run_id, &temp.path).output().unwrap();
+    assert!(
+        resumed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let calls_text = fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        calls_text.lines().collect::<Vec<_>>(),
+        vec!["one", "two", "two"]
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("two.txt")).unwrap(),
+        "two"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_preserves_if_decisions_and_until_iterations() {
+    let temp = TempDir::new("resume-control-flow");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent chosen :prompt "c" :writes ("chosen.txt"))
+(agent other :prompt "o" :writes ("other.txt"))
+(agent iter :prompt "i" :writes ("iter.txt"))
+(agent finish :prompt "f" :writes ("finish.txt"))
+(if (exists? "flag")
+    (run chosen)
+    (run other))
+(until (exists? "done.txt") :max 2
+  (run iter)
+  (run finish))
+"#,
+    )
+    .unwrap();
+    let calls = temp.path.join("calls.log");
+    let stub = temp.path.join("agent.sh");
+    write_executable(
+        &stub,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$DFL_AGENT_NAME" >> "{}"
+case "$DFL_AGENT_NAME" in
+  chosen) printf c > chosen.txt ;;
+  other) printf o > other.txt ;;
+  iter) printf i > iter.txt ;;
+  finish)
+    if [ -f allow ]; then printf f > finish.txt; printf done > done.txt
+    else exit 5; fi ;;
+esac
+"#,
+            calls.display()
+        ),
+    );
+    fs::write(temp.path.join("flag"), "").unwrap();
+    let first = cli_run(&program, &temp.path, None, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let run_dir = only_run_dir(&temp.path);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    fs::remove_file(temp.path.join("flag")).unwrap();
+    fs::write(temp.path.join("allow"), "").unwrap();
+    let resumed = cli_resume(&run_id, &temp.path).output().unwrap();
+    assert!(
+        resumed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let calls_text = fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        calls_text.lines().collect::<Vec<_>>(),
+        vec!["chosen", "iter", "finish", "finish"]
+    );
+    assert!(temp.path.join("done.txt").is_file());
+    assert!(!temp.path.join("other.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_skips_completed_run_file_and_parallel_branches() {
+    let temp = TempDir::new("resume-run-file-parallel");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"(dfl 1)
+(agent c1 :prompt "c1" :writes ("c1.txt"))
+(agent c2 :prompt "c2" :writes ("c2.txt"))
+(run c1)
+(run c2)
+"#,
+    )
+    .unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent pa :prompt "pa" :writes ("pa.txt"))
+(agent pb :prompt "pb" :writes ("pb.txt"))
+(run-file "child.dfl")
+(parallel (run pa) (run pb))
+"#,
+    )
+    .unwrap();
+    let calls = temp.path.join("calls.log");
+    let stub = temp.path.join("agent.sh");
+    write_executable(
+        &stub,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$DFL_AGENT_NAME" >> "{}"
+case "$DFL_AGENT_NAME" in
+  c1) printf c1 > c1.txt ;;
+  c2) printf c2 > c2.txt ;;
+  pa) printf pa > pa.txt ;;
+  pb)
+    if [ -f allow ]; then printf pb > pb.txt; else exit 6; fi ;;
+esac
+"#,
+            calls.display()
+        ),
+    );
+    let first = cli_run(&program, &temp.path, None, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let run_dir = only_run_dir(&temp.path);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    fs::write(temp.path.join("allow"), "").unwrap();
+    let resumed = cli_resume(&run_id, &temp.path).output().unwrap();
+    assert!(
+        resumed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let calls_text = fs::read_to_string(&calls).unwrap();
+    let lines: Vec<&str> = calls_text.lines().collect();
+    assert_eq!(lines.iter().filter(|line| **line == "c1").count(), 1);
+    assert_eq!(lines.iter().filter(|line| **line == "c2").count(), 1);
+    assert_eq!(lines.iter().filter(|line| **line == "pa").count(), 1);
+    assert_eq!(lines.iter().filter(|line| **line == "pb").count(), 2);
+    assert_eq!(lines.len(), 5, "unexpected calls: {lines:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_uses_header_workspace_locator_and_rejects_changed_source() {
+    let temp = TempDir::new("resume-locator");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let workspace = temp.path.join("sub");
+    fs::create_dir_all(&workspace).unwrap();
+    let program = temp.path.join("task.dfl");
+    let source =
+        "(dfl 1 :workspace \"sub\")\n(agent one :prompt \"x\" :writes (\"out.txt\"))\n(run one)\n";
+    fs::write(&program, source).unwrap();
+    let calls = temp.path.join("calls.log");
+    let stub = temp.path.join("agent.sh");
+    write_executable(
+        &stub,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$DFL_AGENT_NAME" >> "{}"
+if [ -f allow ]; then printf ok > out.txt; else exit 7; fi
+"#,
+            calls.display()
+        ),
+    );
+    let first = cli_run(&program, &temp.path, None, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let run_dir = only_run_dir(&workspace);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(temp
+        .path
+        .join(format!(".dfl/runs/{run_id}.locator"))
+        .is_file());
+
+    fs::write(&program, format!("{source}; changed\n")).unwrap();
+    let changed = cli_resume(&run_id, &temp.path).output().unwrap();
+    assert!(!changed.status.success());
+    assert!(
+        String::from_utf8_lossy(&changed.stderr).contains("changed since the run started"),
+        "stderr: {}",
+        String::from_utf8_lossy(&changed.stderr)
+    );
+    fs::write(&program, source).unwrap();
+    fs::write(workspace.join("allow"), "").unwrap();
+    let resumed = cli_resume(&run_id, &temp.path).output().unwrap();
+    assert!(
+        resumed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert!(workspace.join("out.txt").is_file());
+
+    let rejected = cli_resume(&run_id, &temp.path)
+        .arg("--param")
+        .arg("x=y")
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("resume accepts only"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_does_not_retry_caught_on_fail_step() {
+    let temp = TempDir::new("resume-on-fail");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent bad :prompt "bad" :writes ("bad.txt"))
+(agent fallback :prompt "fb" :writes ("fb.txt"))
+(agent after :prompt "after" :writes ("after.txt"))
+(run bad :on-fail (run fallback))
+(run after)
+"#,
+    )
+    .unwrap();
+    let calls = temp.path.join("calls.log");
+    let stub = temp.path.join("agent.sh");
+    write_executable(
+        &stub,
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$DFL_AGENT_NAME" >> "{}"
+case "$DFL_AGENT_NAME" in
+  bad) exit 1 ;;
+  fallback)
+    if [ -f allow ]; then printf fb > fb.txt; else exit 2; fi ;;
+  after) printf after > after.txt ;;
+esac
+"#,
+            calls.display()
+        ),
+    );
+    let first = cli_run(&program, &temp.path, None, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let run_dir = only_run_dir(&temp.path);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    fs::write(temp.path.join("allow"), "").unwrap();
+    let resumed = cli_resume(&run_id, &temp.path).output().unwrap();
+    assert!(
+        resumed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let calls_text = fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        calls_text.lines().collect::<Vec<_>>(),
+        vec!["bad", "fallback", "fallback", "after"]
+    );
+    assert!(temp.path.join("fb.txt").is_file());
+    assert!(temp.path.join("after.txt").is_file());
+    assert!(!temp.path.join("bad.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_restores_agent_outputs_for_later_prompts() {
+    let temp = TempDir::new("resume-agent-output");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent one :prompt "make" :tools () :writes ("one.txt"))
+(agent two :prompt "use {{output:one}}" :tools () :writes ("two.txt"))
+(run one)
+(run two)
+"#,
+    )
+    .unwrap();
+    let prompts = temp.path.join("prompts.log");
+    let stub = temp.path.join("fake-pi");
+    let allow = temp.path.join("allow");
+    let script = r#"#!/bin/sh
+printf '%s|%s\n' "$DFL_AGENT_NAME" "$DFL_AGENT_PROMPT" >> "__PROMPTS__"
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+if [ "$DFL_AGENT_NAME" = one ]; then
+  printf one > one.txt
+else
+  if [ ! -f "__ALLOW__" ]; then exit 1; fi
+  printf two > two.txt
+fi
+"#
+    .replace("__PROMPTS__", &prompts.display().to_string())
+    .replace("__ALLOW__", &allow.display().to_string());
+    write_executable(&stub, &script);
+    let first = cli_run(&program, &temp.path, None, &config)
+        .arg("--pi-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let run_dir = only_run_dir(&temp.path);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    fs::write(&allow, "").unwrap();
+    let resumed = cli_resume(&run_id, &temp.path).output().unwrap();
+    assert!(
+        resumed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let prompts_text = fs::read_to_string(&prompts).unwrap();
+    assert_eq!(
+        prompts_text.lines().collect::<Vec<_>>(),
+        vec!["one|make", "two|use hello", "two|use hello"]
+    );
+    assert!(temp.path.join("two.txt").is_file());
+}

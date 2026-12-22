@@ -9,10 +9,11 @@ functions, macros, `eval`, and `ask-human`.
 ## Status
 
 Early bootstrap (`0.1.0`): S-expression parser, typed AST, static validator,
-interpreter with pluggable agent adapters, CLI, built-in `pi` adapter, and
-configuration written in DFL itself. Workflow authoring is done by an external
-agent using the repository skill at `.agents/skills/dfl/SKILL.md`; there is no
-built-in meta-agent or `generate` form.
+interpreter with pluggable agent adapters, CLI, built-in `pi` adapter,
+resumable runs with an append-only journal, and configuration written in DFL
+itself. Workflow authoring is done by an external agent using the repository
+skill at `.agents/skills/dfl/SKILL.md`; there is no built-in meta-agent or
+`generate` form.
 
 ## Installation
 
@@ -58,6 +59,15 @@ argv without running agents or writing logs. A minimal workflow looks like:
 
 (run writer)
 ```
+
+Runs are resumable: an interrupted or failed run (including `Ctrl-C`/SIGTERM)
+can be continued with `dfl resume <run_id>`. The command restores the stored
+workflow, parameters, workspaces, log directory, models, and adapter settings
+from `<run_dir>/journal.jsonl`, skips completed steps, and re-runs only the
+interrupted or failed step. It accepts only `--workspace` (to locate the run)
+and `--output`; configuration and parameters are not re-read from the
+environment or CLI. Recovery is at-least-once at statement granularity:
+workspace files are not rolled back, so re-run steps should be idempotent.
 
 The default built-in adapter is `pi`; an external command can be used through
 `:agent-command`, `$DFL_AGENT_CMD`, or `--agent-command` when no adapter is
@@ -105,6 +115,9 @@ src/config.rs     init.dfl parser/evaluator and config lookup
 src/console.rs    thread-safe console output and formatting
 src/report.rs     text/JSONL output selection and JSON serialization
 src/runner.rs     runners: dry-run, external shell commands, adapter selection
+src/journal.rs    run journal, run locator, lock, and source fingerprints
+src/cancel.rs     SIGINT/SIGTERM cancellation and child process groups
+src/json.rs       minimal JSON parser shared by the pi adapter and journal
 src/adapters/     built-in adapters (pi: invocation, JSONL logs, summary)
 examples/         example workflows and configs
 docs/             language and runtime specifications
@@ -116,7 +129,8 @@ tests/            unit and integration tests
 ## Roadmap
 
 - [x] Concurrent `parallel` branches.
-- [ ] Checkpoints and resume from a step (`.dfl/state.json`).
+- [x] Checkpoints, interruption handling, and `dfl resume <run_id>` with an
+  append-only `.dfl/runs/<run_id>/journal.jsonl` journal.
 - [ ] Token/time budgets and human approval before launch.
 - [ ] Strict artifact-flow checks (which steps produce/consume files).
 - [ ] Conditional config forms, `include` in `init.dfl`, workflow templates.

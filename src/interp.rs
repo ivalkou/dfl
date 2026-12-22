@@ -12,7 +12,11 @@ use crate::ast::{
     is_valid_param_name, parse_template, AgentPath, AgentSpec, AgentVars, Expr, ExprKind,
     ModelProfiles, Params, Program, Stmt, StmtKind, TemplatePart,
 };
+use crate::cancel;
 use crate::error::{Error, Result};
+use crate::journal::{
+    extend_addr, Journal, JournalMeta, JournalSetup, LeafOutcome, RunLock, JOURNAL_FILE,
+};
 use crate::parser::parse_program;
 use crate::report::{self, json_string, OutputFormat};
 use crate::sexp::Span;
@@ -107,7 +111,16 @@ pub fn run_program_with_params(
 ) -> Result<()> {
     let models = ModelProfiles::new();
     let defaults = AgentVars::default();
-    run_program_with_source(program, workspace, runner, params, None, &models, &defaults)
+    run_program_with_source(
+        program,
+        workspace,
+        runner,
+        params,
+        None,
+        &models,
+        &defaults,
+        CheckpointMode::None,
+    )
 }
 
 /// Runs a program loaded from `source_file`; the source file is included in
@@ -179,7 +192,65 @@ pub fn run_program_from_file_with_config_and_params(
         Some(source_file),
         models,
         default_vars,
+        CheckpointMode::None,
     )
+}
+
+/// Like [`run_program_from_file_with_config_and_params`], but creates a
+/// resumable run journal before executing the first statement.
+#[allow(clippy::too_many_arguments)]
+pub fn run_program_from_file_with_config_and_params_and_journal(
+    program: &Program,
+    workspace: &Path,
+    runner: &mut dyn AgentRunner,
+    params: &Params,
+    source_file: &Path,
+    models: &ModelProfiles,
+    default_vars: &AgentVars,
+    setup: JournalSetup,
+) -> Result<()> {
+    run_program_with_source(
+        program,
+        workspace,
+        runner,
+        params,
+        Some(source_file),
+        models,
+        default_vars,
+        CheckpointMode::Fresh(setup),
+    )
+}
+
+/// Resumes a previously interrupted run using the launch context stored in
+/// its journal.
+pub fn resume_program_from_file(
+    program: &Program,
+    runner: &mut dyn AgentRunner,
+    journal: Journal,
+) -> Result<()> {
+    let meta = journal.meta().clone();
+    if runner.run_id() != Some(meta.run_id.as_str()) {
+        return Err(Error::runtime(
+            "resume runner does not match the journal run_id",
+            None,
+        ));
+    }
+    run_program_with_source(
+        program,
+        &meta.base_workspace,
+        runner,
+        &meta.params,
+        Some(&meta.root),
+        &meta.models,
+        &meta.agent_vars,
+        CheckpointMode::Resume(Box::new(journal)),
+    )
+}
+
+enum CheckpointMode {
+    None,
+    Fresh(JournalSetup),
+    Resume(Box<Journal>),
 }
 
 fn normalize_base_workspace(workspace: &Path) -> Result<PathBuf> {
@@ -225,6 +296,7 @@ fn run_program_with_source(
     source_file: Option<&Path>,
     models: &ModelProfiles,
     default_vars: &AgentVars,
+    checkpoint: CheckpointMode,
 ) -> Result<()> {
     validate(program)?;
     for key in params.keys() {
@@ -264,18 +336,9 @@ fn run_program_with_source(
             )
         })?;
     }
-    let run_dirs = RunDirs {
-        workspace: program_workspace.clone(),
-        run_dir,
-        artifacts_dir,
-        tmp_dir,
-    };
-    runner.configure_run(&run_dirs);
-    runner.start_run()?;
-    let stack_result = (|| -> Result<Vec<PathBuf>> {
-        let mut stack = Vec::new();
-        if let Some(source) = source_file {
-            let canonical = fs::canonicalize(source).map_err(|err| {
+    let canonical_source = source_file
+        .map(|source| {
+            fs::canonicalize(source).map_err(|err| {
                 Error::runtime(
                     format!(
                         "failed to resolve source file '{}': {err}",
@@ -283,30 +346,167 @@ fn run_program_with_source(
                     ),
                     None,
                 )
+            })
+        })
+        .transpose()?;
+    let (journal, _run_lock): (Option<Journal>, Option<RunLock>) = match checkpoint {
+        CheckpointMode::None => (None, None),
+        CheckpointMode::Fresh(setup) => {
+            let root = canonical_source.clone().ok_or_else(|| {
+                Error::runtime("a resumable run requires a workflow source file", None)
             })?;
-            stack.push(canonical);
+            let lock = RunLock::acquire(&run_dir, &run_id)?;
+            let canonical_run_dir = fs::canonicalize(&run_dir).unwrap_or_else(|_| run_dir.clone());
+            let meta = JournalMeta {
+                run_id: run_id.clone(),
+                root,
+                root_fingerprint: setup.root_fingerprint,
+                base_workspace: base_workspace.clone(),
+                program_workspace: program_workspace.clone(),
+                params: effective_params.clone(),
+                log_root: setup.log_root,
+                log_base: setup.log_base,
+                pi_tokens: setup.pi_tokens,
+                agent_command: setup.agent_command,
+                models: models.clone(),
+                agent_vars: default_vars.clone(),
+            };
+            let journal = Journal::create(&run_dir.join(JOURNAL_FILE), meta)?;
+            if base_workspace != program_workspace {
+                let locator_dir = base_workspace.join(".dfl").join("runs");
+                ensure_confined(
+                    &base_workspace,
+                    &locator_dir,
+                    ".dfl/runs",
+                    Some(program.span),
+                    "run locator",
+                )?;
+                let locator_file = locator_dir.join(format!("{run_id}.locator"));
+                ensure_confined(
+                    &base_workspace,
+                    &locator_file,
+                    &format!(".dfl/runs/{run_id}.locator"),
+                    Some(program.span),
+                    "run locator",
+                )?;
+                crate::journal::write_locator(&base_workspace, &run_id, &canonical_run_dir)?;
+            }
+            (Some(journal), Some(lock))
         }
-        Ok(stack)
-    })();
-    let result = match stack_result {
-        Ok(stack) => exec_program(
-            program,
-            &program_workspace,
-            runner,
-            &effective_params,
-            &run_dirs,
-            models,
-            default_vars,
-            0,
-            stack,
-            &run_id,
-        ),
-        Err(err) => Err(err),
+        CheckpointMode::Resume(journal) => {
+            let journal = *journal;
+            let lock = RunLock::acquire(&run_dir, &run_id)?;
+            let meta = journal.meta();
+            if meta.run_id != run_id {
+                return Err(Error::runtime(
+                    format!(
+                        "run journal belongs to run '{}', not '{}'",
+                        meta.run_id, run_id
+                    ),
+                    None,
+                ));
+            }
+            if meta.base_workspace != base_workspace {
+                return Err(Error::runtime(
+                    "run journal base workspace does not match the current workspace",
+                    None,
+                ));
+            }
+            if meta.program_workspace != program_workspace {
+                return Err(Error::runtime(
+                    "run journal program workspace does not match the workflow header",
+                    None,
+                ));
+            }
+            if meta.params != effective_params {
+                return Err(Error::runtime(
+                    "run journal parameters do not match the resolved workflow parameters",
+                    None,
+                ));
+            }
+            if meta.models != *models || meta.agent_vars != *default_vars {
+                return Err(Error::runtime(
+                    "run journal launch settings do not match the restored context",
+                    None,
+                ));
+            }
+            if meta.root.as_path() != canonical_source.as_ref().unwrap().as_path() {
+                return Err(Error::runtime(
+                    "run journal root workflow does not match the restored source file",
+                    None,
+                ));
+            }
+            let expected_journal = fs::canonicalize(run_dir.join(JOURNAL_FILE)).map_err(|err| {
+                Error::runtime(
+                    format!(
+                        "failed to resolve run journal '{}': {err}",
+                        run_dir.join(JOURNAL_FILE).display()
+                    ),
+                    None,
+                )
+            })?;
+            let actual_journal = fs::canonicalize(journal.path()).map_err(|err| {
+                Error::runtime(
+                    format!(
+                        "failed to resolve run journal '{}': {err}",
+                        journal.path().display()
+                    ),
+                    None,
+                )
+            })?;
+            if expected_journal != actual_journal {
+                return Err(Error::runtime(
+                    "run journal is not located in the expected run directory",
+                    None,
+                ));
+            }
+            journal.verify_sources()?;
+            journal.set_status("running")?;
+            (Some(journal), Some(lock))
+        }
     };
+    let run_dirs = RunDirs {
+        workspace: program_workspace.clone(),
+        run_dir,
+        artifacts_dir,
+        tmp_dir,
+    };
+    runner.configure_run(&run_dirs);
+    if let Err(err) = runner.start_run() {
+        if let Some(journal) = &journal {
+            let _ = journal.set_status("failed");
+        }
+        return Err(err);
+    }
+    let stack = canonical_source.into_iter().collect::<Vec<_>>();
+    let result = exec_program(
+        program,
+        &program_workspace,
+        runner,
+        &effective_params,
+        &run_dirs,
+        models,
+        default_vars,
+        0,
+        stack,
+        &run_id,
+        journal.as_ref(),
+        "root",
+    );
+    let mut result = result;
+    if let Some(journal) = &journal {
+        let status = match &result {
+            Ok(()) => "done",
+            Err(err) if err.is_interrupted() => "interrupted",
+            Err(_) => "failed",
+        };
+        if let Err(err) = journal.set_status(status) {
+            result = Err(err);
+        }
+    }
     runner.finish_run(&result);
     result
 }
-
 fn resolve_program_workspace(program: &Program, base: &Path) -> Result<PathBuf> {
     let program_workspace = match program.workspace.as_deref() {
         Some(rel) => resolve_workspace(base, rel, Some(program.span), "program")?,
@@ -338,6 +538,8 @@ fn exec_program(
     depth: usize,
     stack: Vec<PathBuf>,
     run_id: &str,
+    journal: Option<&Journal>,
+    prefix: &str,
 ) -> Result<()> {
     if depth > MAX_RUN_FILE_DEPTH {
         return Err(Error::runtime(
@@ -357,11 +559,9 @@ fn exec_program(
         stack,
         run_id,
         runner,
+        journal,
     };
-    for stmt in &program.body {
-        exec_stmt(stmt, &mut ctx)?;
-    }
-    Ok(())
+    exec_body(&program.body, prefix, &mut ctx)
 }
 
 struct ExecCtx<'a> {
@@ -376,8 +576,8 @@ struct ExecCtx<'a> {
     stack: Vec<PathBuf>,
     run_id: &'a str,
     runner: &'a dyn AgentRunner,
+    journal: Option<&'a Journal>,
 }
-
 fn resolve_vars(
     owner: &str,
     requested_model: Option<&str>,
@@ -512,28 +712,121 @@ fn resolve_runtime_params(program: &Program, provided: &Params) -> Result<Params
     Ok(effective)
 }
 
-fn exec_body(body: &[Stmt], ctx: &mut ExecCtx<'_>) -> Result<()> {
-    for stmt in body {
-        exec_stmt(stmt, ctx)?;
+fn check_cancel() -> Result<()> {
+    if cancel::is_cancelled() {
+        Err(Error::interrupted("run interrupted"))
+    } else {
+        Ok(())
+    }
+}
+
+fn insert_output(agent: &str, output: Option<String>, ctx: &mut ExecCtx<'_>) {
+    if let Some(output) = output {
+        if !output.trim().is_empty() {
+            ctx.outputs.insert(agent.to_string(), output);
+        }
+    }
+}
+
+fn exec_body(body: &[Stmt], prefix: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
+    for (index, stmt) in body.iter().enumerate() {
+        let addr = extend_addr(prefix, &format!("stmt:{index}"));
+        exec_stmt(stmt, &addr, ctx)?;
     }
     Ok(())
 }
 
-fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
+fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
+    check_cancel()?;
     match &stmt.kind {
         StmtKind::Run { agent, on_fail } => {
-            let result = exec_run(agent, ctx, stmt.span);
-            handle_on_fail(result, on_fail.as_deref(), ctx)
+            let journal = ctx.journal;
+            let result = if let Some(journal) = journal {
+                match journal.leaf(addr) {
+                    Some(LeafOutcome::Ok { output }) => {
+                        insert_output(agent, output, ctx);
+                        Ok(())
+                    }
+                    Some(LeafOutcome::Failed { error }) => {
+                        Err(Error::runtime(error, Some(stmt.span)))
+                    }
+                    None => match exec_run(agent, ctx, stmt.span) {
+                        Ok(output) => {
+                            let output = output.filter(|text| !text.trim().is_empty());
+                            journal.record_leaf_ok(addr, output.as_deref())?;
+                            insert_output(agent, output, ctx);
+                            Ok(())
+                        }
+                        Err(err) => {
+                            if on_fail.is_some() && !err.is_interrupted() {
+                                journal.record_leaf_failed(addr, &err.message)?;
+                            }
+                            Err(err)
+                        }
+                    },
+                }
+            } else {
+                match exec_run(agent, ctx, stmt.span) {
+                    Ok(output) => {
+                        insert_output(agent, output, ctx);
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+            handle_on_fail(
+                result,
+                on_fail.as_deref(),
+                &extend_addr(addr, "on-fail"),
+                ctx,
+            )
         }
         StmtKind::RunFile {
             target,
             params,
             on_fail,
         } => {
-            let result = exec_run_file(target, params, ctx, stmt.span);
-            handle_on_fail(result, on_fail.as_deref(), ctx)
+            let journal = ctx.journal;
+            let result = if let Some(journal) = journal {
+                match journal.leaf(addr) {
+                    Some(LeafOutcome::Ok { .. }) => Ok(()),
+                    Some(LeafOutcome::Failed { error }) => {
+                        Err(Error::runtime(error, Some(stmt.span)))
+                    }
+                    None => match exec_run_file(target, params, ctx, stmt.span, addr) {
+                        Ok(()) => {
+                            journal.record_leaf_ok(addr, None)?;
+                            Ok(())
+                        }
+                        Err(err) => {
+                            if on_fail.is_some() && !err.is_interrupted() {
+                                journal.record_leaf_failed(addr, &err.message)?;
+                            }
+                            Err(err)
+                        }
+                    },
+                }
+            } else {
+                exec_run_file(target, params, ctx, stmt.span, addr)
+            };
+            handle_on_fail(
+                result,
+                on_fail.as_deref(),
+                &extend_addr(addr, "on-fail"),
+                ctx,
+            )
         }
         StmtKind::Log { message } => {
+            let journal = ctx.journal;
+            if let Some(journal) = journal {
+                match journal.leaf(addr) {
+                    Some(LeafOutcome::Ok { .. }) => return Ok(()),
+                    Some(LeafOutcome::Failed { error }) => {
+                        return Err(Error::runtime(error, Some(stmt.span)));
+                    }
+                    None => {}
+                }
+            }
             let format = ctx.runner.output_format();
             let text = format!("[dfl] {message}");
             report::emit_line(format, &text, || {
@@ -543,9 +836,12 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     json_string(message),
                 )
             });
+            if let Some(journal) = journal {
+                journal.record_leaf_ok(addr, None)?;
+            }
             Ok(())
         }
-        StmtKind::Seq { body } => exec_body(body, ctx),
+        StmtKind::Seq { body } => exec_body(body, addr, ctx),
         StmtKind::Parallel { body } => {
             let agents = ctx.agents;
             let workspace = ctx.workspace;
@@ -556,13 +852,14 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             let depth = ctx.depth;
             let run_id = ctx.run_id;
             let runner = ctx.runner;
+            let journal = ctx.journal;
             let base_stack = ctx.stack.clone();
             let base_outputs = ctx.outputs.clone();
             let span = stmt.span;
             let mut results = Vec::with_capacity(body.len());
             std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(body.len());
-                for child in body {
+                for (index, child) in body.iter().enumerate() {
                     let mut branch = ExecCtx {
                         agents,
                         workspace,
@@ -575,9 +872,11 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                         stack: base_stack.clone(),
                         run_id,
                         runner,
+                        journal,
                     };
+                    let branch_addr = extend_addr(addr, &format!("branch:{index}"));
                     handles.push(scope.spawn(move || {
-                        let result = exec_stmt(child, &mut branch);
+                        let result = exec_stmt(child, &branch_addr, &mut branch);
                         (result, branch.outputs)
                     }));
                 }
@@ -592,10 +891,16 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 }
             });
             let mut first_error = None;
+            let mut interrupted_error = None;
             let mut merged = base_outputs;
             for (result, branch_outputs) in results {
                 match result {
                     Ok(()) => merged.extend(branch_outputs),
+                    Err(err) if err.is_interrupted() => {
+                        if interrupted_error.is_none() {
+                            interrupted_error = Some(err);
+                        }
+                    }
                     Err(err) => {
                         if first_error.is_none() {
                             first_error = Some(err);
@@ -603,7 +908,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     }
                 }
             }
-            match first_error {
+            match interrupted_error.or(first_error) {
                 Some(err) => Err(err),
                 None => {
                     ctx.outputs = merged;
@@ -616,16 +921,31 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             then_branch,
             else_branch,
         } => {
-            if eval_bool(
-                cond,
-                ctx.workspace,
-                &ctx.run_dirs.artifacts_dir,
-                &ctx.outputs,
-                ctx.runner.is_dry_run(),
-            )? {
-                exec_stmt(then_branch, ctx)
+            let decision = if let Some(journal) = ctx.journal {
+                journal.decision(addr)
+            } else {
+                None
+            };
+            let condition = match decision {
+                Some(value) => value,
+                None => {
+                    let value = eval_bool(
+                        cond,
+                        ctx.workspace,
+                        &ctx.run_dirs.artifacts_dir,
+                        &ctx.outputs,
+                        ctx.runner.is_dry_run(),
+                    )?;
+                    if let Some(journal) = ctx.journal {
+                        journal.record_decision(addr, value)?;
+                    }
+                    value
+                }
+            };
+            if condition {
+                exec_stmt(then_branch, &extend_addr(addr, "then"), ctx)
             } else if let Some(otherwise) = else_branch {
-                exec_stmt(otherwise, ctx)
+                exec_stmt(otherwise, &extend_addr(addr, "else"), ctx)
             } else {
                 Ok(())
             }
@@ -646,6 +966,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 }
             };
             for iteration in 1..=max {
+                check_cancel()?;
                 let format = ctx.runner.output_format();
                 let text = format!("[dfl] until iteration={iteration}/{max}");
                 report::emit_line(format, &text, || {
@@ -654,22 +975,39 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                         json_string(ctx.run_id),
                     )
                 });
-                exec_body(body, ctx)?;
-                if eval_bool(
-                    cond,
-                    ctx.workspace,
-                    &ctx.run_dirs.artifacts_dir,
-                    &ctx.outputs,
-                    ctx.runner.is_dry_run(),
-                )? {
+                let iter_prefix = extend_addr(addr, &format!("iter:{iteration}"));
+                exec_body(body, &iter_prefix, ctx)?;
+                let cond_key = extend_addr(addr, &format!("cond:{iteration}"));
+                let decision = if let Some(journal) = ctx.journal {
+                    journal.decision(&cond_key)
+                } else {
+                    None
+                };
+                let condition = match decision {
+                    Some(value) => value,
+                    None => {
+                        let value = eval_bool(
+                            cond,
+                            ctx.workspace,
+                            &ctx.run_dirs.artifacts_dir,
+                            &ctx.outputs,
+                            ctx.runner.is_dry_run(),
+                        )?;
+                        if let Some(journal) = ctx.journal {
+                            journal.record_decision(&cond_key, value)?;
+                        }
+                        value
+                    }
+                };
+                if condition {
                     return Ok(());
                 }
             }
             if let Some(limit_stmt) = on_limit {
-                exec_stmt(limit_stmt, ctx)
+                exec_stmt(limit_stmt, &extend_addr(addr, "on-limit"), ctx)
             } else {
                 Err(Error::runtime(
-                    format!("until: iteration limit exhausted ({max})"),
+                    format!("until: iteration limit exceeded ({max})"),
                     Some(stmt.span),
                 ))
             }
@@ -677,17 +1015,23 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
     }
 }
 
-fn handle_on_fail(result: Result<()>, on_fail: Option<&Stmt>, ctx: &mut ExecCtx<'_>) -> Result<()> {
+fn handle_on_fail(
+    result: Result<()>,
+    on_fail: Option<&Stmt>,
+    fallback_addr: &str,
+    ctx: &mut ExecCtx<'_>,
+) -> Result<()> {
     match result {
         Ok(()) => Ok(()),
+        Err(err) if err.is_interrupted() => Err(err),
         Err(err) => match on_fail {
-            Some(fallback) => exec_stmt(fallback, ctx),
+            Some(fallback) => exec_stmt(fallback, fallback_addr, ctx),
             None => Err(err),
         },
     }
 }
 
-fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
+fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<Option<String>> {
     let mut spec = ctx
         .agents
         .iter()
@@ -784,22 +1128,27 @@ fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
             }
         }
     }
-    if let Some(output) = output {
-        if !output.trim().is_empty() {
-            ctx.outputs.insert(spec.name.clone(), output);
-        }
-    }
-    Ok(())
+    Ok(output)
 }
 
-fn exec_run_file(target: &str, params: &Params, ctx: &mut ExecCtx<'_>, span: Span) -> Result<()> {
+fn exec_run_file(
+    target: &str,
+    params: &Params,
+    ctx: &mut ExecCtx<'_>,
+    span: Span,
+    addr: &str,
+) -> Result<()> {
     let full = resolve_in_workspace(ctx.workspace, target, Some(span))?;
+    let source_key = ctx.workspace.join(target);
     let source = fs::read_to_string(&full).map_err(|err| {
         Error::runtime(
             format!("run-file: failed to read '{target}': {err}"),
             Some(span),
         )
     })?;
+    if let Some(journal) = ctx.journal {
+        journal.ensure_source(&source_key, &source)?;
+    }
     let child = parse_program(&source).map_err(|mut err| {
         err.message = format!("run-file '{target}' failed to parse: {}", err.message);
         err
@@ -839,7 +1188,7 @@ fn exec_run_file(target: &str, params: &Params, ctx: &mut ExecCtx<'_>, span: Spa
         ));
     }
     let mut child_stack = ctx.stack.clone();
-    child_stack.push(canonical);
+    child_stack.push(canonical.clone());
     let format = ctx.runner.output_format();
     let depth = ctx.depth + 1;
     let text = format!("[dfl] run-file target={target} depth={depth}");
@@ -850,6 +1199,7 @@ fn exec_run_file(target: &str, params: &Params, ctx: &mut ExecCtx<'_>, span: Spa
             json_string(target),
         )
     });
+    let child_prefix = extend_addr(addr, &format!("child:{}", source_key.display()));
     exec_program(
         &child,
         &child_workspace,
@@ -861,6 +1211,8 @@ fn exec_run_file(target: &str, params: &Params, ctx: &mut ExecCtx<'_>, span: Spa
         depth,
         child_stack,
         ctx.run_id,
+        ctx.journal,
+        &child_prefix,
     )
 }
 

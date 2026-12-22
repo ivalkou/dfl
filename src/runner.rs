@@ -2,6 +2,8 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,6 +12,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::adapters::pi::{agent_flags, format_pi_argv, PiAdapter, PiStats};
 use crate::ast::{AgentPath, AgentSpec};
+use crate::cancel;
 use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, RunDirs};
@@ -198,6 +201,7 @@ enum RunnerCommand {
 struct RunnerState {
     run_dirs: Option<RunDirs>,
     next_step: usize,
+    steps_run: usize,
     steps_ok: usize,
     pi_steps: usize,
     pi_stats: PiStats,
@@ -210,6 +214,7 @@ pub struct SubprocessRunner {
     pub log_dir: Option<PathBuf>,
     log_base: Option<PathBuf>,
     run_id: String,
+    resume: bool,
     output_format: OutputFormat,
     state: Mutex<RunnerState>,
     write_lock: Mutex<()>,
@@ -222,6 +227,7 @@ impl SubprocessRunner {
             log_dir,
             log_base: None,
             run_id: new_run_id(),
+            resume: false,
             output_format: OutputFormat::Text,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
@@ -235,6 +241,7 @@ impl SubprocessRunner {
             log_dir,
             log_base: None,
             run_id: new_run_id(),
+            resume: false,
             output_format: OutputFormat::Text,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
@@ -244,6 +251,13 @@ impl SubprocessRunner {
     /// Confines the log root (and its per-run subdirectory) to `base`.
     pub fn confine_log_to(mut self, base: PathBuf) -> Self {
         self.log_base = Some(base);
+        self
+    }
+
+    /// Reuses an existing run directory and appends to its logs.
+    pub fn for_resume(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = run_id.into();
+        self.resume = true;
         self
     }
 
@@ -310,13 +324,29 @@ impl SubprocessRunner {
             )
         })?;
         let run_log = dir.join("run.jsonl");
-        let line = format!(
-            "{{\"type\":\"run_start\",\"ts\":{},\"run_id\":{},\"pid\":{},\"log_dir\":{}}}",
-            unix_millis(),
-            json_string(&self.run_id),
-            std::process::id(),
-            json_string(&dir.display().to_string())
-        );
+        let (event_type, line) = if self.resume {
+            (
+                "run_resume",
+                format!(
+                    "{{\"type\":\"run_resume\",\"ts\":{},\"run_id\":{},\"pid\":{},\"log_dir\":{}}}",
+                    unix_millis(),
+                    json_string(&self.run_id),
+                    std::process::id(),
+                    json_string(&dir.display().to_string())
+                ),
+            )
+        } else {
+            (
+                "run_start",
+                format!(
+                    "{{\"type\":\"run_start\",\"ts\":{},\"run_id\":{},\"pid\":{},\"log_dir\":{}}}",
+                    unix_millis(),
+                    json_string(&self.run_id),
+                    std::process::id(),
+                    json_string(&dir.display().to_string())
+                ),
+            )
+        };
         let mut state = self
             .state
             .lock()
@@ -324,16 +354,47 @@ impl SubprocessRunner {
         if state.run_log.is_some() {
             return Ok(());
         }
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&run_log)
-            .map_err(|err| {
-                Error::runtime(
-                    format!("failed to create log '{}': {err}", run_log.display()),
-                    None,
-                )
-            })?;
+        if self.resume {
+            match fs::symlink_metadata(&run_log) {
+                Ok(metadata) if !metadata.file_type().is_file() => {
+                    return Err(Error::runtime(
+                        format!("log '{}' must be a regular file", run_log.display()),
+                        None,
+                    ));
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(Error::runtime(
+                        format!("failed to inspect log '{}': {err}", run_log.display()),
+                        None,
+                    ));
+                }
+            }
+        }
+        let mut file = if self.resume {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&run_log)
+                .map_err(|err| {
+                    Error::runtime(
+                        format!("failed to open log '{}': {err}", run_log.display()),
+                        None,
+                    )
+                })?
+        } else {
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&run_log)
+                .map_err(|err| {
+                    Error::runtime(
+                        format!("failed to create log '{}': {err}", run_log.display()),
+                        None,
+                    )
+                })?
+        };
         writeln!(file, "{line}").map_err(|err| {
             Error::runtime(
                 format!("failed to write log '{}': {err}", run_log.display()),
@@ -343,7 +404,11 @@ impl SubprocessRunner {
         let run_dirs = state.run_dirs.clone();
         state.run_log = Some(run_log);
         drop(state);
-        let text = format!("[dfl] run_id={} logs={}", self.run_id, dir.display());
+        let text = if self.resume {
+            format!("[dfl] resume run_id={} logs={}", self.run_id, dir.display())
+        } else {
+            format!("[dfl] run_id={} logs={}", self.run_id, dir.display())
+        };
         report::emit_line(self.output_format, &text, || {
             let artifacts = run_dirs
                 .as_ref()
@@ -354,7 +419,7 @@ impl SubprocessRunner {
                 .map(|dirs| json_string(&dirs.workspace.display().to_string()))
                 .unwrap_or_else(|| "null".to_string());
             format!(
-                "{{\"type\":\"run_start\",\"run_id\":{},\"logs\":{},\"artifacts\":{},\"workspace\":{}}}",
+                "{{\"type\":\"{event_type}\",\"run_id\":{},\"logs\":{},\"artifacts\":{},\"workspace\":{}}}",
                 json_string(&self.run_id),
                 json_string(&dir.display().to_string()),
                 artifacts,
@@ -362,6 +427,26 @@ impl SubprocessRunner {
             )
         });
         Ok(())
+    }
+
+    fn max_existing_step(dir: &Path) -> usize {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return 0;
+        };
+        let mut max = 0usize;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(prefix) = name.split('-').next() else {
+                continue;
+            };
+            if prefix.len() >= 3 && prefix.chars().all(|ch| ch.is_ascii_digit()) {
+                if let Ok(step) = prefix.parse::<usize>() {
+                    max = max.max(step);
+                }
+            }
+        }
+        max
     }
 
     fn prepare_step(&self, kind: &str) -> Result<(usize, PathBuf, PathBuf)> {
@@ -458,9 +543,38 @@ impl SubprocessRunner {
         for (key, value) in envs {
             cmd.env(key, value);
         }
-        let status = cmd
-            .status()
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd
+            .spawn()
             .map_err(|err| Error::runtime(format!("failed to start {what} via sh: {err}"), None))?;
+        let mut child_cancel = cancel::ChildCancel::new();
+        let mut status = None;
+        let status = loop {
+            child_cancel.poll(child.id());
+            if let Some(exited) = status {
+                if !cancel::is_cancelled() || !cancel::process_group_alive(child.id()) {
+                    break exited;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
+            match child.try_wait() {
+                Ok(Some(exited)) => status = Some(exited),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::runtime(
+                        format!("failed to wait for {what}: {err}"),
+                        None,
+                    ));
+                }
+            }
+        };
+        if cancel::is_cancelled() {
+            return Err(Error::interrupted(format!("{what} interrupted")));
+        }
         if !status.success() {
             return Err(Error::runtime(
                 format!("{what} exited with an error: {status}"),
@@ -538,6 +652,15 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn start_run(&self) -> Result<()> {
+        if self.resume {
+            let dir = self.run_dir()?;
+            let max_step = Self::max_existing_step(&dir);
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.next_step = max_step;
+        }
         {
             let mut state = self
                 .state
@@ -555,7 +678,7 @@ impl AgentRunner for SubprocessRunner {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             (
-                state.next_step,
+                state.steps_run,
                 state.steps_ok,
                 state.started,
                 state.run_dirs.clone(),
@@ -566,7 +689,17 @@ impl AgentRunner for SubprocessRunner {
         let steps_failed = steps.saturating_sub(steps_ok);
         let duration = started.map(|at| at.elapsed()).unwrap_or_default();
         let duration_ms = duration.as_millis();
-        let status = if result.is_ok() { "ok" } else { "failed" };
+        let status = if result.is_ok() {
+            "ok"
+        } else if result
+            .as_ref()
+            .err()
+            .is_some_and(|err| err.is_interrupted())
+        {
+            "interrupted"
+        } else {
+            "failed"
+        };
         let logs_path = self.run_dir().ok();
         let mut line = format!(
             "[dfl] done {status} run_id={} steps={steps} ok={steps_ok} failed={steps_failed} duration={}",
@@ -631,6 +764,12 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
+        if cancel::is_cancelled() {
+            return Err(Error::interrupted(format!(
+                "agent '{}' interrupted",
+                agent.name
+            )));
+        }
         let command = self.configured_command()?;
         let run_dirs = {
             let state = self
@@ -808,6 +947,7 @@ impl AgentRunner for SubprocessRunner {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.steps_run += 1;
             if result.is_ok() {
                 state.steps_ok += 1;
             }
