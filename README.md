@@ -73,15 +73,15 @@ During real text-mode runs on an interactive terminal, DFL temporarily sets
 the terminal title to `dfl run <run_id>` (or `dfl resume <run_id>`, with the
 active step or parallel count) and clears it on exit; piped output,
 `--output jsonl`, and `TERM=dumb` leave the title untouched.
-Tool events follow pi's collapsed view by default: the call (tool name with
-its dimmed input) is printed to the transcript as soon as the tool starts on
-an interactive text terminal, while partial `tool_execution_update` output
-is redrawn in place in the status area. On completion only the collapsed
-result is appended below the call: `bash` shows the last 5 output lines,
-`read` hides successful content, `edit` shows its diff, `grep` shows the first
-15 lines, `find`/`ls` the first 20, and other tools the first 10, with an
-omission marker where lines are hidden. Piped text output and JSONL emit the
-tool once at completion. `--verbose` switches to the expanded view (full
+Tool events follow pi's collapsed view by default: while a tool runs on an
+interactive text terminal its call and partial `tool_execution_update` output
+are redrawn in place in the status area; on completion the complete collapsed
+call+result block is printed permanently (so parallel calls stay grouped).
+Results show `bash` last 5 output lines, `read` hides successful content,
+`edit` shows its diff, `grep` shows the first 15 lines, `find`/`ls` the first
+20, and other tools the first 10, with an omission marker where lines are
+hidden. Piped text output and JSONL emit the tool once at completion.
+`--verbose` switches to the expanded view (full
 results and inputs), echoes all pi stderr, expands dry-run prompt fields, and
 disables terminal-width line truncation. Agent `final:` responses and the `resume` command hint are never
 width-truncated (see [docs/runtime.md](docs/runtime.md)). Failed or interrupted

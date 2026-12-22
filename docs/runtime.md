@@ -526,15 +526,14 @@ Real runs print:
   (non-dim) color, also indented four spaces, so input and output are
   color-separated. Tool rendering follows pi's collapsed view by default
   (`--verbose` switches to the expanded view):
-  - On an interactive text-mode terminal, the call block (header and input)
-    is printed permanently as soon as `tool_execution_start` arrives, so the
-    tool history is visible in the transcript immediately. While the tool
-    runs, a transient block in the status area (below the spinner) is redrawn
-    in place on every `tool_execution_update` with the call block and the last
-    5 lines of partial output (the transient area is capped to the terminal
-    height). On `tool_execution_end` the transient block is removed and only
-    the collapsed result lines are printed permanently below the already
-    printed call block; the call header and input are not repeated.
+  - On an interactive text-mode terminal, each running tool is shown as a
+    transient block in the status area (below the spinner) as soon as
+    `tool_execution_start` arrives: its call header, input, and the last 5
+    lines of `tool_execution_update` partial output are redrawn in place on
+    every update (the transient area is capped to the terminal height). On
+    `tool_execution_end` the transient block is removed and the complete
+    collapsed call+result block is printed permanently to the output, so
+    parallel tools keep their headers/input attached to their results.
   - In non-TTY text output the combined call+result block is emitted once on
     `tool_execution_end`, and update events do not add extra output. JSONL mode
     keeps its single `tool` event per call. Errors use `x` (`✗`) and a red

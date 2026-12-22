@@ -810,7 +810,6 @@ impl PiStreamSummary {
                             false,
                             self.verbose,
                         );
-                        console::stdout_block(&rendered);
                         live_prefix = rendered.lines().map(str::to_string).collect();
                         let key = self.live_key(id);
                         console::set_live_block(&key, live_prefix.clone());
@@ -880,30 +879,17 @@ impl PiStreamSummary {
                     }
                     let call = entry.as_ref().map(|entry| &entry.call);
                     let result_details = result.and_then(|result| result.get("details"));
-                    if entry.is_some() {
-                        if let Some(text) = render_tool_result(
-                            &console::line_indent(),
-                            call,
-                            is_error,
-                            &result_text,
-                            result_details,
-                            self.verbose,
-                        ) {
-                            console::stdout_block(&text);
-                        }
-                    } else {
-                        let text = render_tool_event(
-                            self.step,
-                            &self.agent,
-                            call,
-                            tool,
-                            is_error,
-                            &result_text,
-                            result_details,
-                            self.verbose,
-                        );
-                        console::stdout_block(&text);
-                    }
+                    let text = render_tool_event(
+                        self.step,
+                        &self.agent,
+                        call,
+                        tool,
+                        is_error,
+                        &result_text,
+                        result_details,
+                        self.verbose,
+                    );
+                    console::stdout_block(&text);
                 } else {
                     let detail_event = entry
                         .as_ref()
