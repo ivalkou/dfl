@@ -655,7 +655,6 @@ struct ToolCall {
 enum ToolRender {
     Bash {
         command: Option<String>,
-        timeout: Option<String>,
     },
     Read {
         path: Option<String>,
@@ -803,7 +802,7 @@ impl PiStreamSummary {
                         let rendered =
                             render_active_tool_line(self.step, &self.agent, Some(&call), tool);
                         let key = self.live_key(id);
-                        console::set_live_block(&key, vec![rendered]);
+                        console::begin_tool_line(&key, &rendered);
                         live_key = Some(key);
                     }
                     self.tool_calls.insert(
@@ -836,11 +835,6 @@ impl PiStreamSummary {
                 let result = value.get("result");
                 let result_text = result.map(extract_tool_result_text).unwrap_or_default();
                 if self.live_output {
-                    if let Some(entry) = entry.as_ref() {
-                        if let Some(key) = entry.live_key.as_deref() {
-                            console::clear_live_block(key);
-                        }
-                    }
                     let call = entry.as_ref().map(|entry| &entry.call);
                     let result_details = result.and_then(|result| result.get("details"));
                     let text = render_tool_event(
@@ -853,7 +847,10 @@ impl PiStreamSummary {
                         result_details,
                         self.verbose,
                     );
-                    console::stdout_wrapped_block(&text);
+                    match entry.as_ref().and_then(|entry| entry.live_key.as_deref()) {
+                        Some(key) => console::finish_tool_line(key, &text),
+                        None => console::stdout_wrapped_block(&text),
+                    }
                 } else {
                     let detail_event = entry
                         .as_ref()
@@ -995,7 +992,7 @@ impl Drop for PiStreamSummary {
     fn drop(&mut self) {
         for entry in self.tool_calls.values() {
             if let Some(key) = entry.live_key.as_deref() {
-                console::clear_live_block(key);
+                console::discard_tool_line(key);
             }
         }
     }
@@ -1195,7 +1192,6 @@ fn build_tool_call(
     let render = match lower.as_str() {
         "bash" | "shell" => ToolRender::Bash {
             command: string_field(args, &["command"]).map(str::to_string),
-            timeout: scalar_field(args, &["timeout"]),
         },
         "read" | "read_file" => ToolRender::Read {
             path: string_field(args, &["path", "file_path", "file"])
@@ -1402,24 +1398,16 @@ fn render_tool_call(
     };
     let mut out = format!("{indent}  {marker} {tag}{title}");
     match call.map(|call| &call.render) {
-        Some(ToolRender::Bash { command, timeout }) => {
-            if let Some(command) = command {
-                let mut lines = trimmed_lines(command);
-                if let Some(timeout) = timeout {
-                    let suffix = format!("  (timeout {timeout}s)");
-                    match lines.last_mut() {
-                        Some(last) => last.push_str(&suffix),
-                        None => lines.push(format!("(timeout {timeout}s)")),
-                    }
-                }
-                if !lines.is_empty() {
-                    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-                    push_preview_lines(&mut out, &indent, &refs, verbose, console::dim);
-                }
-            } else if let Some(timeout) = timeout {
-                push_tool_input_line(&mut out, &indent, &format!("(timeout {timeout}s)"));
+        Some(ToolRender::Bash {
+            command: Some(command),
+        }) => {
+            let lines = trimmed_lines(command);
+            if !lines.is_empty() {
+                let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+                push_preview_lines(&mut out, &indent, &refs, verbose, console::dim);
             }
         }
+        Some(ToolRender::Bash { command: None }) => {}
         Some(ToolRender::Read { path, range }) => {
             let detail = format!("{}{}", path.as_deref().unwrap_or_default(), range.as_str());
             if !detail.is_empty() {
@@ -1641,20 +1629,10 @@ fn collapse_whitespace(text: &str) -> String {
 fn tool_call_summary(call: Option<&ToolCall>) -> Option<String> {
     let ellipsis = console::ellipsis();
     let detail = match call.map(|call| &call.render) {
-        Some(ToolRender::Bash { command, timeout }) => {
-            let mut detail = command
-                .as_deref()
-                .map(collapse_whitespace)
-                .unwrap_or_default();
-            if let Some(timeout) = timeout {
-                if detail.is_empty() {
-                    detail = format!("(timeout {timeout}s)");
-                } else {
-                    detail.push_str(&format!("  (timeout {timeout}s)"));
-                }
-            }
-            detail
-        }
+        Some(ToolRender::Bash { command }) => command
+            .as_deref()
+            .map(collapse_whitespace)
+            .unwrap_or_default(),
         Some(ToolRender::Read { path, range }) => {
             format!("{}{}", path.as_deref().unwrap_or_default(), range.as_str())
         }
@@ -1712,14 +1690,6 @@ fn tool_call_summary(call: Option<&ToolCall>) -> Option<String> {
     } else {
         Some(truncate_right(detail, 160, ellipsis))
     }
-}
-
-fn tool_error_detail(result_text: &str) -> Option<String> {
-    let first = result_text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    Some(truncate_right(first, MAX_DETAIL_CHARS, console::ellipsis()))
 }
 
 fn tool_success_stat(
@@ -1838,9 +1808,11 @@ fn render_tool_line(
         out.push_str(&console::dim(&summary));
     }
     if is_error {
-        if let Some(detail) = tool_error_detail(result_text) {
-            out.push_str("  ");
-            out.push_str(&console::red(&detail));
+        let error = result_text.trim_end();
+        if !error.is_empty() {
+            for line in error.lines() {
+                out.push_str(&format!("\n{indent}    {}", console::red(line)));
+            }
         }
     } else if let Some(stat) = tool_success_stat(call, result_text, result_details) {
         out.push_str("  ");
@@ -2265,7 +2237,7 @@ mod tests {
         assert!(verbose_long.contains("\n    12"), "{verbose_long}");
         assert!(!verbose_long.contains("omitted"));
         let failed = render_tool_event(1, "worker", None, "edit", true, "bad", None, false);
-        assert_eq!(failed, "  x edit  bad");
+        assert_eq!(failed, "  x edit\n    bad");
     }
 
     #[test]
@@ -2308,7 +2280,10 @@ mod tests {
             None,
             false,
         );
-        assert_eq!(read_error, "  x read src/lib.rs  permission denied");
+        assert_eq!(
+            read_error,
+            "  x read src/lib.rs\n    permission denied\n    more"
+        );
 
         let grep_args = parse_json_line(r#"{"pattern":"fn main","path":"src"}"#).unwrap();
         let grep_call = build_tool_call("grep", &grep_args, workspace, "run-1", false);
@@ -2377,7 +2352,22 @@ mod tests {
             None,
             false,
         );
-        assert_eq!(write_error, "  x write out.md  disk full");
+        assert_eq!(write_error, "  x write out.md\n    disk full");
+        let long_error = format!("first line\n{}", "e".repeat(200));
+        let rendered_long_error = render_tool_event(
+            1,
+            "w",
+            Some(&write_call),
+            "write",
+            true,
+            &long_error,
+            None,
+            false,
+        );
+        assert_eq!(
+            rendered_long_error,
+            format!("  x write out.md\n    first line\n    {}", "e".repeat(200))
+        );
     }
 
     #[test]
@@ -2438,11 +2428,14 @@ mod tests {
         assert!(!rendered.contains("one"), "{rendered}");
         assert!(!rendered.contains("Successfully"), "{rendered}");
 
-        let args =
-            parse_json_line(r#"{"command":"line one\nline two\nline three\nline four"}"#).unwrap();
+        let args = parse_json_line(
+            r#"{"command":"line one\nline two\nline three\nline four","timeout":300}"#,
+        )
+        .unwrap();
         let call = build_tool_call("bash", &args, workspace, "run-1", false);
         let rendered = render_tool_event(1, "w", Some(&call), "bash", false, "", None, false);
         assert_eq!(rendered, "  ok bash line one line two line three line four");
+        assert!(!rendered.contains("timeout"), "{rendered}");
 
         let command: String = (1..=10)
             .map(|n| format!("step {n}"))

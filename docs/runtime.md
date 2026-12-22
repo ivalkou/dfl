@@ -532,20 +532,19 @@ Real runs print:
   dim one-line argument summary, and a short completion stat or error text.
   Tool rendering follows pi's collapsed view by default (`--verbose`
   switches to the expanded multi-line view):
-  - While a tool runs on an interactive text-mode terminal, its active line
-    (marker `▸`) is drawn as a transient block in the status area below the
-    spinner as soon as `tool_execution_start` arrives (the transient area is
-    capped to the terminal height). Partial `tool_execution_update` output is
-    ignored. On `tool_execution_end` the transient block is removed and the
-    completed line is printed permanently (so parallel calls keep their own
-    lines): marker `✓` green on success, `✗` red on failure. In non-TTY text
-    output the completed line is emitted once on `tool_execution_end`, and
-    update events add no output. JSONL mode keeps its single `tool` event per
-    call.
+  - On an interactive text-mode terminal, the active line (marker `▸`) is
+    printed to stdout as a normal line as soon as `tool_execution_start`
+    arrives, so it is visible in the output stream above the spinner while the
+    tool runs. Partial `tool_execution_update` output is ignored. On
+    `tool_execution_end` the active line(s) are erased and the completed block
+    is written in their place, with any still-active tool lines rewritten
+    below it (so parallel calls keep their own lines): marker `✓` green on
+    success, `✗` red on failure. In non-TTY text output only the completed line
+    is emitted once on `tool_execution_end`, and update events add no output.
+    JSONL mode keeps its single `tool` event per call.
   - Argument summaries:
     - `bash`/`shell`: command collapsed to one line and truncated at 160
-      characters with `...`; a timeout is appended as `(timeout Ns)`; `$` is
-      not used and the tool name stays `bash`.
+      characters with `...`; `$` is not used and the tool name stays `bash`.
     - `read`/`read_file`: `<path>[:start-end]` computed from `offset`/`limit`.
     - `edit`/`edit_file`: `<path>`.
     - `write`/`write_file`: `<path>`.
@@ -560,9 +559,9 @@ Real runs print:
     `read`, `N match|matches` for `grep` (`0 matches` for a "No matches"
     result), and `+A -R` diffstat for `edit` (only non-zero parts are shown).
     `write`, `bash`, and other tools add no stat.
-  - Failure lines print the first non-empty line of the error text in red on
-    the same line, truncated at 80 characters with `...`. Input contents,
-    result bodies, and diffs are not printed in the collapsed view.
+  - Failure lines print the error text on the following line(s), indented
+    four spaces and red, without truncation. Input contents, result bodies,
+    and diffs are not printed in the collapsed view.
   - The expanded `--verbose` view prints the call header followed by input
     and result lines indented four spaces (inputs dimmed, results in normal
     color, diff lines `-` red/`+` green/context dim), with pi's per-tool
@@ -570,9 +569,8 @@ Real runs print:
   Tool paths are relative to the workspace (a leading `.dfl/runs/<run_id>/` is
   stripped so artifacts/tmp appear as such). On a TTY, long tool lines are
   wrapped to the terminal width with the original leading indentation kept
-  on continuation lines (in both the permanent line and the transient status
-  line) instead of being truncated with an ellipsis; piped output stays
-  unwrapped. Result text is taken from
+  on continuation lines instead of being truncated with an ellipsis; piped
+  output stays unwrapped. Result text is taken from
   `tool_execution_end.result.content` items of type `text`. In parallel
   execution, when more than one step is active, tool lines carry a dim
   `[step <n> <agent>]` tag before the tool name.

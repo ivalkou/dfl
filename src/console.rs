@@ -42,9 +42,14 @@ struct TitleStep {
     agent: String,
 }
 
+struct ActiveToolLine {
+    key: String,
+    lines: Vec<String>,
+}
+
 struct StdoutState {
     activities: Vec<Activity>,
-    live_blocks: Vec<(String, Vec<String>)>,
+    active_tools: Vec<ActiveToolLine>,
     status_lines: usize,
     cursor_hidden: bool,
     footer_hint: String,
@@ -56,7 +61,7 @@ struct StdoutState {
 
 static STDOUT_STATE: Mutex<StdoutState> = Mutex::new(StdoutState {
     activities: Vec::new(),
-    live_blocks: Vec::new(),
+    active_tools: Vec::new(),
     status_lines: 0,
     cursor_hidden: false,
     footer_hint: String::new(),
@@ -167,15 +172,6 @@ fn terminal_width(fd: i32) -> Option<usize> {
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .filter(|width| *width > 0)
         })
-}
-
-fn terminal_height(fd: i32) -> Option<usize> {
-    terminal_size_for_fd(fd).map(|(rows, _)| rows).or_else(|| {
-        env::var("LINES")
-            .ok()
-            .and_then(|value| value.trim().parse::<usize>().ok())
-            .filter(|height| *height > 0)
-    })
 }
 
 fn char_width(ch: char) -> usize {
@@ -830,7 +826,6 @@ impl Drop for ActivityGuard {
         let mut state = lock_stdout_state();
         state.activities.retain(|activity| activity.id != self.id);
         if state.activities.is_empty() {
-            state.live_blocks.clear();
             clear_status(&mut state);
         } else if spinner_enabled() {
             draw_status(&mut state);
@@ -838,43 +833,114 @@ impl Drop for ActivityGuard {
     }
 }
 
-/// Replaces the transient live preview block identified by `key`.
-/// An empty line list removes the block.
-pub fn set_live_block(key: &str, lines: Vec<String>) {
-    let mut state = lock_stdout_state();
-    if let Some(existing) = state
-        .live_blocks
-        .iter_mut()
-        .find(|(existing_key, _)| existing_key == key)
-    {
-        if lines.is_empty() {
-            state
-                .live_blocks
-                .retain(|(existing_key, _)| existing_key != key);
-        } else {
-            existing.1 = lines;
-        }
-    } else if !lines.is_empty() {
-        state.live_blocks.push((key.to_string(), lines));
+fn wrap_tool_block(block: &str) -> Vec<String> {
+    let mut lines: Vec<String> = block.split('\n').map(str::to_string).collect();
+    if lines.is_empty() {
+        lines.push(String::new());
     }
-    if state.activities.is_empty() {
-        clear_status(&mut state);
-    } else if spinner_enabled() {
-        draw_status(&mut state);
+    if VERBOSE.load(Ordering::Relaxed) || !stdout_tty() {
+        return lines;
+    }
+    let Some(width) = terminal_width(1) else {
+        return lines;
+    };
+    let width = width.max(1);
+    let mut wrapped = Vec::new();
+    for line in lines {
+        wrapped.extend(wrap_visible_line(&line, width));
+    }
+    if wrapped.is_empty() {
+        wrapped.push(String::new());
+    }
+    wrapped
+}
+
+fn active_line_count(state: &StdoutState) -> usize {
+    state.active_tools.iter().map(|tool| tool.lines.len()).sum()
+}
+
+fn erase_active_lines(state: &mut StdoutState) {
+    let count = active_line_count(state);
+    if count == 0 {
+        return;
+    }
+    let mut sequence = String::new();
+    for _ in 0..count {
+        sequence.push_str("\x1b[1A\r\x1b[K");
+    }
+    write_stdout_raw(sequence.as_bytes());
+}
+
+fn write_lines_raw(lines: &[String]) {
+    let mut out = String::new();
+    for line in lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !out.is_empty() {
+        write_stdout_raw(out.as_bytes());
     }
 }
 
-/// Removes the transient live preview block identified by `key`.
-pub fn clear_live_block(key: &str) {
-    let mut state = lock_stdout_state();
-    state
-        .live_blocks
-        .retain(|(existing_key, _)| existing_key != key);
-    if state.activities.is_empty() {
-        clear_status(&mut state);
-    } else if spinner_enabled() {
-        draw_status(&mut state);
+fn rewrite_active_lines_raw(state: &StdoutState) {
+    let mut out = String::new();
+    for tool in &state.active_tools {
+        for line in &tool.lines {
+            out.push_str(line);
+            out.push('\n');
+        }
     }
+    if !out.is_empty() {
+        write_stdout_raw(out.as_bytes());
+    }
+}
+
+/// Prints an active tool line to stdout and keeps it above the spinner status
+/// area until the tool finishes.
+pub fn begin_tool_line(key: &str, line: &str) {
+    let wrapped = wrap_tool_block(line);
+    let mut state = lock_stdout_state();
+    clear_status_area(&mut state);
+    write_lines_raw(&wrapped);
+    if let Some(existing) = state.active_tools.iter_mut().find(|tool| tool.key == key) {
+        existing.lines = wrapped;
+    } else {
+        state.active_tools.push(ActiveToolLine {
+            key: key.to_string(),
+            lines: wrapped,
+        });
+    }
+    draw_status(&mut state);
+}
+
+/// Replaces an active tool line with its final block (success line or error
+/// text) and rewrites any remaining active tool lines above the status area.
+pub fn finish_tool_line(key: &str, block: &str) {
+    let final_lines = wrap_tool_block(block);
+    let mut state = lock_stdout_state();
+    clear_status_area(&mut state);
+    if let Some(position) = state.active_tools.iter().position(|tool| tool.key == key) {
+        erase_active_lines(&mut state);
+        state.active_tools.remove(position);
+        write_lines_raw(&final_lines);
+        rewrite_active_lines_raw(&state);
+    } else {
+        write_lines_raw(&final_lines);
+    }
+    draw_status(&mut state);
+}
+
+/// Removes an active tool line without printing a final block.
+pub fn discard_tool_line(key: &str) {
+    let mut state = lock_stdout_state();
+    let Some(position) = state.active_tools.iter().position(|tool| tool.key == key) else {
+        return;
+    };
+    clear_status_area(&mut state);
+    erase_active_lines(&mut state);
+    state.active_tools.remove(position);
+    rewrite_active_lines_raw(&state);
+    draw_status(&mut state);
 }
 
 fn format_base_title(resume: bool, run_id: &str) -> String {
@@ -1060,33 +1126,7 @@ fn render_spinner_line(state: &StdoutState) -> String {
 }
 
 fn render_status_lines(state: &StdoutState) -> Vec<String> {
-    let mut live_lines = Vec::new();
-    let wrap_width = if stdout_tty() && !VERBOSE.load(Ordering::Relaxed) {
-        terminal_width(1).map(|width| width.saturating_sub(1).max(1))
-    } else {
-        None
-    };
-    for (_, block) in &state.live_blocks {
-        for line in block {
-            if let Some(width) = wrap_width {
-                live_lines.extend(wrap_visible_line(line, width));
-            } else {
-                live_lines.push(fit_output_line(line));
-            }
-        }
-    }
-    if let Some(rows) = terminal_height(1) {
-        let max_rows = rows.saturating_sub(1).max(1);
-        let fixed = 1 + usize::from(!state.footer_hint.is_empty());
-        let available = max_rows.saturating_sub(fixed);
-        if live_lines.len() > available {
-            let keep_from = live_lines.len() - available;
-            live_lines = live_lines.split_off(keep_from);
-        }
-    }
-    let mut lines = Vec::with_capacity(live_lines.len() + 2);
-    lines.push(fit_output_line(&render_spinner_line(state)));
-    lines.extend(live_lines);
+    let mut lines = vec![fit_output_line(&render_spinner_line(state))];
     if !state.footer_hint.is_empty() {
         lines.push(fit_output_line(&state.footer_hint));
     }
@@ -1214,7 +1254,17 @@ pub(crate) fn stdout_jsonl(line: &str) {
 fn write_stdout(bytes: &[u8]) {
     let mut state = lock_stdout_state();
     clear_status_area(&mut state);
+    let had_active = !state.active_tools.is_empty();
+    if had_active {
+        erase_active_lines(&mut state);
+    }
     write_stdout_raw(bytes);
+    if had_active {
+        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            write_stdout_raw(b"\n");
+        }
+        rewrite_active_lines_raw(&state);
+    }
     draw_status(&mut state);
 }
 
@@ -1370,18 +1420,15 @@ mod tests {
     }
 
     #[test]
-    fn status_lines_include_live_blocks_before_footer() {
-        let mut state = StdoutState {
+    fn status_lines_include_spinner_and_footer_only() {
+        let state = StdoutState {
             activities: vec![Activity {
                 id: 1,
                 step: 1,
                 agent: "a".to_string(),
                 started: Instant::now(),
             }],
-            live_blocks: vec![(
-                "k".to_string(),
-                vec!["line one".to_string(), "line two".to_string()],
-            )],
+            active_tools: Vec::new(),
             status_lines: 0,
             cursor_hidden: false,
             footer_hint: "Ctrl+C to interrupt".to_string(),
@@ -1391,12 +1438,14 @@ mod tests {
             title_run_id: None,
         };
         let lines = render_status_lines(&state);
-        assert_eq!(lines.len(), 4, "{lines:?}");
-        assert!(lines[1].contains("line one"), "{lines:?}");
-        assert!(lines[2].contains("line two"), "{lines:?}");
-        assert!(lines[3].contains("Ctrl+C"), "{lines:?}");
-        state.live_blocks.clear();
-        assert_eq!(render_status_lines(&state).len(), 2);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("step"), "{lines:?}");
+        assert!(lines[1].contains("Ctrl+C"), "{lines:?}");
+        let empty = StdoutState {
+            footer_hint: String::new(),
+            ..state
+        };
+        assert_eq!(render_status_lines(&empty).len(), 1);
     }
 
     #[test]

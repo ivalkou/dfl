@@ -4514,6 +4514,14 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     let raw = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
     let raw = raw.replace('\r', "");
     assert!(
+        raw.contains("  ▸ bash echo first"),
+        "missing active first call: {raw:?}"
+    );
+    assert!(
+        raw.contains("  ▸ bash echo second"),
+        "missing active second call: {raw:?}"
+    );
+    assert!(
         raw.contains("  ✓ bash echo first"),
         "missing completed first call: {raw:?}"
     );

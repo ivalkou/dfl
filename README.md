@@ -74,10 +74,11 @@ the terminal title to `dfl run <run_id>` (or `dfl resume <run_id>`, with the
 active step or parallel count) and clears it on exit; piped output,
 `--output jsonl`, and `TERM=dumb` leave the title untouched.
 Tool events are printed as one line per tool: marker, bold tool name, a dim
-one-line argument summary, and a short stat or error text (`✓` green for
-completed tools, `✗` red for failures, `▸` for the active line while a tool
-runs on an interactive text terminal). Inputs, result bodies, and diffs are
-not printed. On a TTY, long tool lines wrap onto continuation lines with
+one-line argument summary, and a short stat (`✓` green for completed tools,
+`✗` red for failures with the full error text on the following indented
+line(s); on an interactive text terminal the `▸` active line is printed to
+stdout as soon as the tool starts and is replaced by `✓`/`✗` when it
+finishes). Inputs, result bodies, and diffs are not printed. On a TTY, long tool lines wrap onto continuation lines with
 their indentation preserved instead of being cut with an ellipsis. Piped text
 output and JSONL emit the tool once at completion. `--verbose` switches to the
 expanded view (full results and inputs), echoes all pi stderr, expands dry-run
