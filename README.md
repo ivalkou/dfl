@@ -122,7 +122,7 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 | [external-prompt.dfl](examples/external-prompt.dfl) | `{{prompt}}` и `--prompt` |
 | [run-file.dfl](examples/run-file.dfl) | `run-file` с внешним промптом |
 | [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `contains?`, `not`, `and`, `log` |
-| [build.dfl](examples/build.dfl) | `generate` и мета-агент |
+| [build.dfl](examples/build.dfl) | `generate`: workflow по описанию обычными словами |
 | [init.dfl](examples/init.dfl) | шаблон `init.dfl` со всеми ключами конфига (это конфиг, не workflow) |
 | [init.pi.dfl](examples/init.pi.dfl) | готовый конфиг для работы через pi |
 
@@ -209,11 +209,12 @@ dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X
 ### Мета-агент и форма `generate`
 
 Мета-агент пишет DFL сам. Его вызывает форма `(generate "run.dfl" "промпт")`:
+промпт — обычное описание задачи, знание синтаксиса DFL не требуется.
 
 ```scheme
 (dfl 1)
 (generate "run.dfl"
-  "Создай файл с planner, coder и reviewer и until :max 5...")
+  "Создай процесс: планировщик пишет план, разработчик его реализует, ревьюер проверяет результат до одобрения.")
 ```
 
 Мета-агент запускается тем же адаптером или внешней командой, что и обычные

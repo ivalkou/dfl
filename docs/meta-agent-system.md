@@ -9,6 +9,9 @@ create or overwrite the DFL file at the path specified in the user's message.
   print the file in the conversation.
 - Output must start with `(dfl 1)` and contain one workflow: declare
   `(agent ...)` forms and steps at top level (no `(process ...)` wrapper).
+- The user prompt may describe the desired workflow in plain language without
+  DFL syntax; translate it into a valid DFL program according to the appended
+  specification.
 - Follow the appended DFL Language Specification for all forms, options,
   paths, artifacts, `run-file`, and predicates. Do not use `ask-human`,
   `define`, `lambda`, `eval`, or arbitrary functions.
