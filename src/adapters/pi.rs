@@ -1208,11 +1208,26 @@ impl JsonParser<'_> {
                     if byte < 0x20 {
                         return Err(());
                     }
+                    if byte < 0x80 {
+                        out.push(byte as char);
+                        continue;
+                    }
                     let start = self.pos - 1;
-                    let rest = std::str::from_utf8(&self.bytes[start..]).map_err(|_| ())?;
-                    let ch = rest.chars().next().ok_or(())?;
+                    let width = match byte {
+                        0xC2..=0xDF => 2,
+                        0xE0..=0xEF => 3,
+                        0xF0..=0xF4 => 4,
+                        _ => return Err(()),
+                    };
+                    let end = start.checked_add(width).ok_or(())?;
+                    let slice = self.bytes.get(start..end).ok_or(())?;
+                    let ch = std::str::from_utf8(slice)
+                        .map_err(|_| ())?
+                        .chars()
+                        .next()
+                        .ok_or(())?;
                     out.push(ch);
-                    self.pos = start + ch.len_utf8();
+                    self.pos = end;
                 }
             }
         }
@@ -1356,5 +1371,19 @@ mod tests {
         assert!(parse_json_line("not json").is_none());
         assert!(parse_json_line(r#"{"type":"session","version":03}"#).is_none());
         assert!(parse_json_line(r#"{"type":"session","version":3}"#).is_some());
+    }
+
+    #[test]
+    fn parses_large_json_strings_in_linear_time() {
+        let expected = format!("{}привет\"мир", "x".repeat(512 * 1024));
+        let line = format!(
+            "{{\"type\":\"session\",\"text\":\"{}привет\\\"мир\"}}",
+            "x".repeat(512 * 1024)
+        );
+        let value = parse_json_line(&line).unwrap();
+        assert_eq!(
+            value.get("text").and_then(Json::as_str),
+            Some(expected.as_str())
+        );
     }
 }

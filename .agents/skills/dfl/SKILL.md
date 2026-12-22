@@ -9,8 +9,8 @@ metadata:
 # DFL
 
 Author, edit, and validate DFL workflow files (`.dfl`) and configuration files
-(`init.dfl`). Workflow authoring is done here by the external agent; DFL
-itself has no runtime meta-agent or `generate` form.
+(`init.dfl`). Workflow authoring is done by the external agent; DFL itself
+has no runtime meta-agent or `generate` form.
 
 ## When to use
 
@@ -23,8 +23,12 @@ itself has no runtime meta-agent or `generate` form.
 ## Instructions
 
 1. Read `references/authoring.md` for the authoring checklist and
-   `references/language.md` for the language specification. Use
-   `../../../examples/` (relative to this skill directory) as patterns.
+   `references/language.md` for the complete language specification. In the
+   DFL repository, `../../../examples/` contains patterns and
+   `../../../docs/runtime.md` documents configuration, CLI, logging, JSONL,
+   and adapter contracts. Those repository-relative paths are a convenience
+   and may not exist if this skill is copied elsewhere; `references/` remains
+   self-contained for language and authoring guidance.
 2. For review-only requests, do not modify files. Validate the existing
    file(s) with `dfl check <file.dfl>` (or `cargo run -- check <file.dfl>`
    from the DFL repository root), report the actual validation outcome and
@@ -39,9 +43,12 @@ itself has no runtime meta-agent or `generate` form.
    lists `.dfl` files from `<cwd>/.dfl/workflows` and the global
    `$XDG_CONFIG_HOME/dfl/workflows` (or `~/.config/dfl/workflows`) on stderr,
    prompts for a number and missing `:params`, and requires TTY stdin/stderr
-   (`q`/EOF cancels; see `references/language.md`).
-   For scripts or pipelines, `dfl run <file.dfl> --output jsonl` emits one JSON
-   event per stdout line (see `references/language.md` for the event schema).
+   (`q`/EOF cancels; see `../../../docs/runtime.md` when available). For
+   scripts or pipelines, `dfl run <file.dfl> --output jsonl` emits one JSON
+   event per stdout line; the schema is in `../../../docs/runtime.md`.
 5. Report which files changed and confirm that `dfl check` passed. Static
    check success is not proof of runtime readiness when workflows reference
-   configured models, skills, or `run-file` children.
+   configured models, skills, or `run-file` children; `dfl check` also does
+   not perform every run-time config check (`:pi-command` parsing/tail flags,
+   supported `:adapter` value in a checked target config, or `--provider`
+   requiring a model).

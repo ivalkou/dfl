@@ -1,8 +1,10 @@
 # DFL authoring checklist
 
-Read this checklist and `references/language.md` before writing or changing
-a workflow. Outside the skill directory the same specification is available
-at `../../../docs/language.md` from the skill root.
+Read this checklist and `language.md` in this directory before writing or
+changing a workflow. In the DFL repository, the language specification is
+also `../../../docs/language.md`, runtime/config/CLI contracts are
+`../../../docs/runtime.md`, and examples are in `../../../examples/`; those
+repository-relative paths may not exist if the skill is copied elsewhere.
 
 ## Language and file structure
 
@@ -15,14 +17,22 @@ at `../../../docs/language.md` from the skill root.
   `if`, `until`) and minimal changes.
 - There is no runtime meta-agent or `generate` form; authoring is done by the
   external agent with this skill and the `dfl` CLI.
+- Duplicate agent options and duplicate `until` options currently parse with
+  the last value winning; do not rely on this. Header keys, parameters, and
+  `:on-fail` reject duplicates.
 
 ## Paths and files
 
 - Paths inside `.dfl` files (`:workspace`, `:log-dir`, `:reads`, `:writes`,
   `:skills`, `run-file` targets, artifacts, predicates) are relative, without
-  `..` or `~`.
+  `..` or `~`; header and agent workspaces are confined to their parent base.
+- Keep the bases straight: `:reads`/`:writes` strings and `:skills` resolve
+  from the agent workspace; predicates (`approved?`, `exists?`, `contains?`,
+  `read-file`) and `run-file` targets resolve from the program workspace;
+  `(artifact "name")` resolves inside the current run's artifacts directory.
 - Absolute paths and `~` are allowed only in `init.dfl`, CLI flags, and
-  environment variables.
+  environment variables. Explicit CLI/env/config log roots are not confined;
+  a workflow-header `:log-dir` is relative to the base workspace and confined.
 - Use `(artifact "name")` for run-scoped handoff files; write final results
   needed after the run to ordinary workspace paths.
 - Non-optional declared `:reads` inputs must exist before running; a read path
@@ -31,9 +41,14 @@ at `../../../docs/language.md` from the skill root.
 
 ## Parameters and models
 
-- If the workflow uses any `{{name}}` placeholders, declare every one in
+- If the workflow uses any valid `{{name}}` placeholder in an agent `:prompt`
+  or `run-file` parameter value, declare every such name in
   `(dfl 1 :params (...))`; a parameter without `:default` is required.
-  `--prompt` fills the special `prompt` parameter.
+  `--prompt` fills the special `prompt` parameter. `:params ()` rejects every
+  passed parameter, including `prompt`.
+- Placeholder names use `[A-Za-z_][A-Za-z0-9_-]*`; `on-fail` is reserved.
+  Invalid names and unmatched delimiters remain literal text. Defaults and
+  metadata are not template-expanded.
 - Prefer omitting `:model` so config `:agent-vars` defaults apply. Include
   `:model` only when the user explicitly names a profile configured in
   `init.dfl`; never invent profile names or concrete model ids. Portable
@@ -44,22 +59,44 @@ at `../../../docs/language.md` from the skill root.
   without a file shows them in the interactive picker, so give every declared
   parameter a `:description` and a sensible `:default` where possible.
 
+## Context controls
+
+- `:tools ()` means no tools; omit `:tools` for pi defaults. Tool entries must
+  not use pi `+`/`-` modifiers.
+- `:mcp` names allow `[A-Za-z0-9_-]` and must be unique after normalizing
+  `-` to `_`. Do not combine MCP (`:mcp` or `mcp__...` tool patterns) with
+  `--no-extensions`/`-ne`. Non-empty `:mcp` conflicts with `:tools ()`, and
+  `:mcp ()` conflicts with `mcp__` patterns in `:tools`.
+- `:skills` paths are relative to the agent workspace and must exist; an empty
+  list disables skill discovery.
+- `:pi-flags` accepts only the narrow allowlist in `language.md`; `--provider`
+  requires an effective model. For an external `:agent-command`, pi flags and
+  pi context controls are not applied.
+
 ## Validation loop
 
 - Validate with `dfl check path/to/file.dfl` (or `cargo run -- check ...` from
-  the DFL repository root). `dfl check` also recognizes `init.dfl` configs by
-  their `set` forms and loads the ambient startup config; use an explicit
+  the DFL repository root). `dfl check` loads the ambient startup config and
+  also recognizes `init.dfl` configs by their `set` forms; use an explicit
   `--config <path>` when validation must be reproducible.
 - Fix every reported static error and rerun until `OK`.
 - Use `dfl info path/to/file.dfl` to inspect metadata and parameters.
+- Static check limits: `dfl check` does not resolve workflow `:model` profiles
+  against the config, check `:skills` existence or `run-file` children, and
+  for a target config does not validate the supported `:adapter` value or
+  parse/check `:pi-command`/tail flags or the `--provider` model rule. A file
+  containing only `(dfl 1)` is accepted as a startup config but `dfl check`
+  treats it as a workflow and fails; include at least one `set` when checking
+  a config file.
 - For runtime readiness (configured model profiles, skills, `run-file`
   children), use an isolated workspace and:
   `dfl run path/to/file.dfl --dry-run --workspace DIR [--prompt TEXT] [--param name=value]...`
   Dry run skips `:writes` checks, still checks non-optional `:reads`, requires
-  required parameters, and creates `.dfl/runs/<run_id>/{artifacts,tmp}`. A
-  producer/consumer chain can therefore fail in dry run when the producer has
-  not created a handoff input yet; that is a dry-run limitation, not
-  necessarily a workflow error.
+  required parameters, creates `.dfl/runs/<run_id>/{artifacts,tmp}`, and for
+  the pi adapter validates the effective pi command/argv. A producer/consumer
+  chain can therefore fail in dry run when the producer has not created a
+  handoff input yet; that is a dry-run limitation, not necessarily a workflow
+  error.
 - For create/edit work, report which files changed and confirm `dfl check`
   passed; never report success without a clean validation.
 - For review-only work, do not modify files; run `dfl check` and report its

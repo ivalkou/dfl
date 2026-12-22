@@ -2,9 +2,9 @@
 
 Use this checklist when the user asks an AI agent to install DFL and/or
 create, update, or explain a DFL configuration file
-(`~/.config/dfl/init.dfl` or another `--config` path).
-It is separate from the workflow authoring documentation (`README.md`,
-`docs/language.md`).
+(`~/.config/dfl/init.dfl` or another `--config` path). It is separate from
+the workflow authoring documentation; see `README.md`, `docs/language.md`,
+and `docs/runtime.md`.
 
 ## Install DFL
 
@@ -29,11 +29,13 @@ It is separate from the workflow authoring documentation (`README.md`,
    shell configuration. In the current session use the full path
    `~/.local/bin/dfl` or the updated `PATH`.
 
-4. Verify the installation:
+4. Verify the installation. The example paths below assume the current
+   directory is the DFL repository root; use an explicit `--config` when the
+   result must not depend on the user's ambient config:
 
    ```sh
    dfl --help
-   dfl check examples/hello.dfl
+   dfl check examples/hello.dfl --config examples/init.dfl
    ```
 
    Both commands must succeed. If `dfl` is still not found, check `PATH`
@@ -41,9 +43,11 @@ It is separate from the workflow authoring documentation (`README.md`,
 
 ## Rules
 
-- A config is a DFL file: `(dfl 1)` followed only by `set` forms.
+- A config is a DFL file whose first form is exactly `(dfl 1)` followed only
+  by `set` forms. Header options are not allowed in a config file.
 - Config keys are `:models`, `:agent-vars`, `:log-dir`, `:adapter`,
-  `:pi-command`, `:pi-flags`, and `:agent-command`.
+  `:pi-command`, `:pi-flags`, and `:agent-command`. Other keys, unknown
+  forms, and wrong value types are errors.
 - `:workspace`, `:dry-run`, and `(log ...)` are not config keys/forms.
   Workspace belongs in `--workspace` or the workflow header/agent; dry-run is
   a CLI flag only.
@@ -55,9 +59,11 @@ It is separate from the workflow authoring documentation (`README.md`,
   mandatory. Additional profiles (for example `review`) are allowed only in
   the same list. A second `set :models` or duplicate profile names are
   errors.
-- The model string inside a profile is a concrete pi model ID in
-  `provider/model` form. Time/token thinking is optional and must be one of
-  `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
+- The model string inside a profile is the concrete pi model identifier.
+  DFL validates only that it is a non-empty string; the `provider/model`
+  form is a convention, not a DFL validation rule. Time/token thinking is
+  optional and must be one of `off`, `minimal`, `low`, `medium`, `high`,
+  `xhigh`, `max`.
 - Workflows may reference `:model` only by profile name. Raw concrete model
   IDs inside `.dfl` workflows are not supported. Portable workflows should
   use only `fast`, `default`, and `smart`; custom profiles are portable only
@@ -114,11 +120,20 @@ It is separate from the workflow authoring documentation (`README.md`,
    Add only the optional keys the user actually needs (`:log-dir`,
    `:pi-flags`, `:pi-command`, `:agent-command`, `:adapter`).
 
-5. Validate the config:
+5. Validate the config. Use an explicit `--config` when the startup config
+   should not depend on the ambient environment:
 
    ```sh
-   dfl check ~/.config/dfl/init.dfl
+   dfl check ~/.config/dfl/init.dfl --config ~/.config/dfl/init.dfl
    ```
 
-   It must report `OK` and `(config)`. Report the path changed, the profile
-   mapping, and the validation result.
+   `dfl check <path>` also loads the startup config (`--config`,
+   `$DFL_CONFIG`, or the default `init.dfl`) before checking the target,
+   so ambient configuration can affect the command. On success the output
+   reports `OK` and `(config)`. Static checking validates config structure,
+   keys/types, one `:models` with required profiles, thinking values, and
+   `:agent-vars` profile references. It does not parse or validate the
+   config's `:pi-command`, verify the `:adapter` value against supported
+   adapters in the target file, or enforce the `--provider` requires-model
+   rule; those are checked by `dfl run`/dry-run. Report the
+   path changed, the profile mapping, and the validation result.

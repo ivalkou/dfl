@@ -1,0 +1,628 @@
+# DFL Runtime, Configuration, and CLI Reference
+
+This document specifies operational behavior: configuration files, the CLI,
+path and log resolution, agent environment variables, run artifacts, console
+and machine-readable output, adapters, and the interactive workflow picker.
+The normative language specification is [language.md](language.md); this
+document does not redefine language syntax or semantics.
+
+All error messages, diagnostics, and CLI output are in English. Errors go to
+stderr as `error: ...` (with phase/line/column where available) and exit with
+code `1`. Successful commands exit with code `0`; interactive cancellation is
+also code `0`.
+
+## Configuration (`init.dfl`)
+
+A configuration file uses the DFL S-expression syntax and has exactly this
+shape:
+
+- Its first form must be exactly `(dfl 1)` with no header options.
+- Every later form must be a `set` form. There are no other forms in a config
+  file; unknown forms are parse errors.
+- `:workspace`, `:dry-run`, and `log` are not supported in configs. Workspace is
+  set by `--workspace`, the workflow header, or an agent; dry-run is a CLI flag
+  only.
+
+A `set` form contains one or more keyword/value pairs:
+
+```scheme
+(set :key value :another-key value)
+```
+
+Forms are executed top to bottom. Repeating a `set` key overrides its earlier
+value, except `:models`, which must occur in exactly one `set :models` across
+the whole file (a second occurrence anywhere is an error). Unknown keys,
+wrong value types, and empty strings for string-valued keys are errors.
+During evaluation, `:models` and `:agent-vars` references are checked against
+the final configuration.
+
+| Key | Value type | Rules |
+| --- | --- | --- |
+| `:models` | list of profiles | Exactly one `set :models`. Each entry is `(name "model" ["thinking"])`; `name` is a symbol or string, non-empty after trimming, unique; `"model"` is a non-empty string; optional `"thinking"` is one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. If `:models` is present, profiles `fast`, `default`, and `smart` are mandatory; additional profiles (for example `review`) are allowed in the same list. |
+| `:agent-vars` | list of pairs | Empty list or a subset of `(model "profile" thinking "level")` pairs. Duplicate or unknown pair names and odd lists are parse errors. `model` must name a profile configured in `:models`; `thinking` must be in the allowed enum. Defaults apply to all agents, including agents from `run-file`; an agent `:model` overrides them. |
+| `:adapter` | string | Built-in adapter name. Currently only `pi` is supported; `pi` is also the default when no adapter and no external command are selected. The selected adapter (CLI > environment > config) is validated at CLI startup for `check` and `run`; an unknown name is an error. |
+| `:pi-command` | string | Command line for the built-in pi adapter, parsed without a shell at run/dry-run time. Supports whitespace-separated arguments, single/double quotes, and backslash escapes; quotes must be balanced and the line non-empty. The tail after the executable is validated by the pi-flag allowlist. See precedence below. |
+| `:pi-flags` | list of strings | Global rare pi flags in the same narrow allowlist as agent `:pi-flags` (see [language.md](language.md)). Entries are validated when the config is parsed. The `--provider` model requirement is checked only when building a pi argv at run/dry-run time. |
+| `:agent-command` | string | External command run through `sh -c` when no adapter is selected explicitly. Not parsed by DFL; non-empty string required. |
+| `:log-dir` | string | Default log root. Non-empty; leading `~` or `~/` is expanded using `HOME`. A relative path is resolved against the base workspace; absolute paths and `~` are allowed and are not confinement-checked. Overridden by CLI/environment as described under Logs. |
+
+The model string inside a `:models` profile is the concrete model identifier
+passed to pi. DFL validates only that it is non-empty; the `provider/model`
+form is a convention, not a DFL validation rule. Workflows may reference only
+profile names, never concrete model IDs. Without `:models`, a config is valid
+only if `:agent-vars` does not name a model profile; an `:agent-vars` model
+reference is checked during config evaluation/load, while a workflow `:model`
+reference or absent profile is checked during workflow execution. If `:models`
+is defined, it must include the required `fast`, `default`, and `smart`
+profiles even if the workflow uses only one of them.
+
+### Config lookup and precedence
+
+Configuration path:
+
+1. `--config <path>`;
+2. non-empty `$DFL_CONFIG`;
+3. `$XDG_CONFIG_HOME/dfl/init.dfl` when `XDG_CONFIG_HOME` is non-empty;
+4. `$HOME/.config/dfl/init.dfl` when `HOME` is set;
+5. no config file (built-in defaults).
+
+`check` and `run` load and execute the startup config before doing their
+command work. If an explicit `--config` or `$DFL_CONFIG` path is missing,
+loading fails with an error. If the default path is missing, built-in defaults
+are used. A config parse/evaluation error aborts the command. `info` never
+loads configuration.
+
+Runtime setting precedence is CLI flag over environment variable over config
+file over built-in default:
+
+| Setting | Precedence (first present wins) |
+| --- | --- |
+| Adapter | `--adapter` > `$DFL_ADAPTER` > `:adapter` > `pi` (unless an external command is selected as described below) |
+| Pi command | `--pi-command` > `$DFL_PI_CMD` > `:pi-command` > `$PI_BIN` > `pi` |
+| External command | `--agent-command` > `$DFL_AGENT_CMD` > `:agent-command` |
+| Log root | `--log-dir` > `$DFL_LOG_DIR` > workflow header `:log-dir` > config `:log-dir` > default run logs |
+
+Environment values for `DFL_ADAPTER`, `DFL_PI_CMD`, `DFL_AGENT_CMD`, and
+`DFL_LOG_DIR` are ignored when empty or whitespace-only (the pi command and
+log directory paths are trimmed for the emptiness check; `PI_BIN` is ignored
+only when empty). `PI_BIN` is used as the executable path directly when no
+command override is configured. The effective pi command consists of the
+parsed executable/arguments or `PI_BIN` or `pi`, plus global config `:pi-flags`
+appended to the command tail; that assembled tail is validated by the pi-flag
+allowlist. Agent `:pi-flags` are appended later by the adapter.
+
+Adapter selection: if `--adapter`, `$DFL_ADAPTER`, or config `:adapter` selects
+an adapter, it is used (only `pi` is currently valid). Otherwise, if an
+external command is configured via CLI/env/config, the external command is
+used; otherwise built-in `pi` is used. An explicit adapter (for example
+`--adapter pi` or `(set :adapter "pi")`) overrides `:agent-command`.
+
+## CLI
+
+Commands:
+
+- `dfl check <file.dfl> ...` — parse and validate a workflow or config file.
+- `dfl info <file.dfl>` — print workflow metadata and declared parameters.
+- `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the
+  interactive workflow picker.
+
+`dfl` with no arguments or with `-h`/`--help` prints usage and exits `0`.
+`-h`/`--help` encountered as a flag also prints usage and exits `0`. Unknown
+commands and unknown flags are errors. A flag requiring a value errors when
+the value is missing. More than one positional file argument is an error.
+For single-value flags, a repeated flag keeps the last value; duplicate
+`--param` names are errors. `--param` accepts `name=value` (split on the first
+`=`), requires a valid parameter name, reserves `on-fail`, and allows an empty
+value. `--prompt <text>` sets the special `prompt` parameter; using it
+together with `--param prompt=...` is a duplicate-parameter error. `--workspace` and `--log-dir` expand a leading `~`/`~/` using `HOME`.
+
+Flag applicability:
+
+| Flag / value | `check` | `run` | `info` |
+| --- | --- | --- | --- |
+| `--workspace <dir>` | Accepted, ignored | Base workspace | Rejected |
+| `--config <path>` | Startup config path | Startup config path | Rejected |
+| `--adapter <name>` | Startup adapter validation | Adapter selection | Rejected |
+| `--pi-command <cmd>` | Accepted, ignored | Pi command override | Rejected |
+| `--agent-command <cmd>` | Accepted, ignored | External command override | Rejected |
+| `--log-dir <dir>` | Accepted, ignored | Log root override | Rejected |
+| `--prompt <text>` | Accepted/validated, ignored | Sets `prompt` param | Rejected |
+| `--param <name=value>` | Accepted/validated, ignored | Repeatable param | Rejected |
+| `--dry-run` | Accepted, ignored | Dry-run mode | Rejected |
+| `--output <text\|jsonl>` | Rejected | Output format | Rejected |
+
+`info` accepts only the workflow file (plus help); any other flag is an error.
+`check` and `info` require a file argument; `run` requires one unless it starts
+the interactive picker. `--output` is only supported by `run`; its default is
+`text`, and `jsonl` selects NDJSON stdout output.
+
+### `dfl check`
+
+`check` loads the startup config first, then reads the target file. It treats
+the target as a config when, after parsing S-expressions, any top-level form
+after the first is a list whose first element is the symbol `set`; otherwise
+it treats the target as a workflow.
+
+- Workflow: parse and validate it and print
+  `<file>: agents <A>, statements <S>` followed by `OK: <file>`.
+- Config: parse and evaluate it and print
+  `<file>: config forms <N>` followed by `OK: <file> (config)`, where `N` is
+  the number of key/value actions across all `set` forms.
+- Static checking covers workflow syntax/validation and target config structure
+  (keys/types, one `:models`, required profiles, profile model/thinking
+  validity, `:agent-vars` profile reference, `:pi-flags` allowlist). It does
+  not resolve workflow `:model` profiles against the config, check workflow
+  `:skills` existence or `run-file` children, or exercise runtime adapters.
+  Checking a target config does not validate that its `:adapter` names a
+  supported adapter, does not parse or validate its `:pi-command` (including
+  command-tail allowlist), and does not enforce the `--provider` requires-model
+  rule; those run-time checks happen in `run`/dry-run. (The startup config's
+  selected adapter name is still validated at CLI startup.)
+- Edge case: a file containing only `(dfl 1)` has no `set`, so `check` treats
+  it as a workflow and fails validation with “the file must contain at least
+  one statement”, even though startup accepts `(dfl 1)` as a valid empty
+  config with defaults.
+
+### `dfl info`
+
+`info` reads and statically validates a workflow file without loading any
+config and without executing it. It accepts only a workflow path. Output lines:
+
+```text
+file: <path>
+name: <escaped name>              # only if :name is present
+description: <escaped text>       # only if :description is present
+author: <escaped text>            # only if :author is present
+params: (not declared)            # if :params is absent
+params: (none)                    # if :params ()
+params:
+  <name>  required                # entries in declaration order
+  <name>  default="<escaped>"  <escaped description>
+```
+
+Escaping for `info` and the picker turns `\` into `\\`, `"` into `\"`, LF into
+`\n`, CR into `\r`, and tab into `\t`. `:description` appears on the parameter
+line only when present. A workflow with `:params` entries prints the header
+line `params:` followed by one line per parameter in declaration order.
+
+### `dfl run`
+
+With a file, `run` loads the startup config, validates the workflow, requires
+the effective workspace to be an existing directory, applies the parameter
+contract, and executes statements. Errors before the first run event produce
+empty stdout, `error: ...` on stderr, and exit code `1`. Parameters follow the
+language contract: with `:params`, missing required or unknown parameters fail
+before run directories are created; `:params ()` rejects any parameter;
+without `:params`, open mode applies. `run-file` applies the child's contract
+before the child body and reports child errors through `:on-fail` if present.
+
+With no file, `run` enters the interactive picker described below before any
+interpreter execution. All other `run` flags (workspace, config, adapter,
+commands, log-dir, prompt, params, dry-run, output) remain available; the
+selected workflow uses the same base workspace (`cwd`/`--workspace`), not the
+workflow file's directory, unless the header/agent changes it.
+
+Dry-run differences: creates the run directory and `artifacts/`/`tmp/`,
+validates parameters/workspaces/models/skills/reads/prompt templates, and
+renders dry-run step output; does not execute adapters, does not check or
+create `:writes`, and does not write logs (no `run.jsonl`, no step logs, no
+`.stderr.log`). For the built-in pi adapter it also builds and validates each
+effective pi argv (including models, MCP conflicts, and `--provider`), and
+shows it in text/JSONL dry-run output. For an external `:agent-command` no
+argv is constructed or validated and JSONL `argv` is `null`.
+
+## Path and log resolution
+
+The language specification defines the base, program, and agent workspaces
+and the path rules for `:reads`/`:writes`, predicates, `run-file`, skills, and
+artifacts. The runtime binds workspace and log roots as follows:
+
+| Item | Resolution | Confinement / absolute paths |
+| --- | --- | --- |
+| Launch cwd | Process working directory | Becomes the base workspace unless `--workspace` is given. |
+| `--workspace <dir>` | Tilde-expanded; relative to launch cwd; default launch cwd | Must exist as a directory; canonicalized; becomes the base workspace. |
+| Header `(dfl 1 :workspace "rel")` | Relative to base workspace | Confined to base; must exist as a directory; becomes program workspace (default base). |
+| Agent `:workspace "rel"` | Relative to program workspace | Confined to program workspace; must exist as a directory; becomes agent workspace (default program workspace). |
+| Header `(dfl 1 :log-dir "rel")` | Relative to base workspace | Relative, no `..`/`~`/absolute; confined to base. |
+| CLI `--log-dir` / `$DFL_LOG_DIR` | Tilde-expanded; relative to launch cwd | May be absolute, contain `..`, or lie outside the workspace; not confinement-checked. |
+| Config `(set :log-dir "...")` | Tilde-expanded; relative to base workspace | May be absolute, contain `..`, or lie outside the workspace; not confinement-checked. |
+| Default log directory | `<program_workspace>/.dfl/runs/<run_id>/logs` | Inside the run directory under the program workspace. |
+
+Confinement is checked canonically: an existing component or target symlink
+that resolves outside the allowed base is an error, as is a dangling symlink.
+DFL checks paths before opening files but is not a sandbox and does not prevent
+filesystem races.
+
+### Logs and run directories
+
+Each run creates a unique run directory under the program workspace:
+
+```text
+<program_workspace>/.dfl/runs/<run_id>/
+  artifacts/     # per-run handoff directory, initially empty
+  tmp/           # scratch files, not validated
+  logs/          # default log directory for this run
+```
+
+Log root precedence:
+
+1. `--log-dir <dir>` (tilde-expanded; relative paths resolve against the
+   launch working directory);
+2. non-empty `$DFL_LOG_DIR` (same resolution);
+3. workflow header `(dfl 1 :log-dir "rel")` (relative to base workspace,
+   confined to base);
+4. config `(set :log-dir "...")` (tilde-expanded; relative paths resolve
+   against base workspace);
+5. default: the run directory's `logs/` subdirectory.
+
+For an explicit root from 1, 2, 3, or 4, logs are written to
+`<root>/<run_id>/` instead of the default `<program_workspace>/.dfl/runs/<run_id>/logs/`.
+CLI, environment, and config log roots may be absolute, use `~`, contain
+`..`, or point outside the workspace, and are not confinement-checked; the
+workflow header `:log-dir` is confined to the base workspace. `artifacts/` and
+`tmp/` remain under `<program_workspace>/.dfl/runs/<run_id>/` even when the log
+root is overridden. Real runs create the run/log directories and write logs;
+dry-runs create only `artifacts/` and `tmp/` under the run directory and write
+no logs.
+
+Log files in the effective per-run log directory:
+
+- `run.jsonl` — DFL's own run log (one JSON object per line, fields below).
+- `NNN-agent.jsonl` — per-agent step log, numbered by step (for example
+  `001-agent.jsonl`). For the built-in pi adapter this is the full stdout
+  JSONL stream from `pi --mode json`; for an external `:agent-command` an
+  empty file is created.
+- `NNN-agent.stderr.log` — stderr log for the step. For pi it contains pi's
+  stderr; for an external command an empty file is created.
+
+### `run.jsonl` schema
+
+`run.jsonl` contains DFL's own events, not the pi stdout stream:
+
+| `type` | Fields |
+| --- | --- |
+| `run_start` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
+| `step_start` | `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` (`""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if option absent, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path) |
+| `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`) |
+
+`run_start` is written once at run start (real runs only); each executed agent
+step writes `step_start` then `step_end`. `step_end` records the agent run
+itself; declared `:writes` verification happens after the runner returns.
+`log`, `until`, and `run-file` events are not written to `run.jsonl`.
+
+## Agent environment
+
+Both the built-in pi adapter and an external `:agent-command` receive the
+following variables in addition to the inherited process environment. Empty
+optional values are set as empty strings, not omitted.
+
+| Variable | Value |
+| --- | --- |
+| `DFL_AGENT_NAME` | Agent name. |
+| `DFL_AGENT_PROMPT` | Template-expanded agent prompt. |
+| `DFL_AGENT_SYSTEM_PROMPT` | `:system-prompt` value, or empty. |
+| `DFL_AGENT_INSTRUCTIONS` | `:instructions` value, or empty. |
+| `DFL_AGENT_MODEL` | Resolved concrete model from the selected profile, or empty. |
+| `DFL_AGENT_THINKING` | Resolved thinking level, or empty. |
+| `DFL_AGENT_READS` | Resolved absolute input paths, one per line; missing optional reads are omitted. |
+| `DFL_AGENT_WRITES` | Resolved absolute output paths, one per line. |
+| `DFL_AGENT_TOOLS` | Raw `:tools` values joined by `,`, or empty when absent/empty. |
+| `DFL_AGENT_EXCLUDE_TOOLS` | Raw `:exclude-tools` values joined by `,`, or empty. |
+| `DFL_AGENT_MCP` | Raw `:mcp` server names joined by `,`, or empty when absent/empty. |
+| `DFL_AGENT_SKILLS` | Resolved absolute skill paths joined by newline, or empty when absent/empty. |
+| `DFL_AGENT_TOOLS_SET` | `1` if `:tools` was present (including `()`), else `0`. |
+| `DFL_AGENT_MCP_SET` | `1` if `:mcp` was present (including `()`), else `0`. |
+| `DFL_AGENT_SKILLS_SET` | `1` if `:skills` was present (including `()`), else `0`. |
+| `DFL_WORKSPACE` | Absolute agent workspace path. |
+| `DFL_RUN_DIR` | Absolute `<program_workspace>/.dfl/runs/<run_id>` path. |
+| `DFL_RUN_LOGS_DIR` | Absolute effective per-run log directory. |
+| `DFL_ARTIFACTS_DIR` | Absolute `<run_dir>/artifacts` path. |
+| `DFL_TMP_DIR` | Absolute `<run_dir>/tmp` path. |
+| `DFL_RUN_ID` | Current run identifier (opaque unique string). |
+| `DFL_STEP` | Current agent step number (decimal string). |
+| `DFL_STEP_LOG` | Absolute path to the step's `NNN-agent.jsonl` log file. |
+| `DFL_RUN_LOG` | Absolute path to `run.jsonl`. |
+
+DFL does not set `DFL_LOG_DIR` for agents: it is a global CLI/config log-root
+override, and passing it to nested `dfl run` invocations would place their log
+directories inside the parent run's logs. Inherited environment variables are
+left inherited. `DFL_STEP_LOG` points to the step's `NNN-agent.jsonl` log file
+(which is empty for an external adapter), while `DFL_RUN_LOG` points to
+`run.jsonl`, which contains DFL's run/step events. These are log destinations,
+not an output protocol for external commands.
+
+## Console and machine-readable output
+
+### Text mode (`--output text`, default)
+
+Real runs print human-readable progress to stdout:
+
+- `[dfl] run_id=<run_id> logs=<log_dir>` at start.
+- `[dfl] step <n> start agent=<name> workspace=<path>` with optional
+  ` model=<model>` and ` thinking=<thinking>` when resolved.
+- pi tool events `[pi] tool <tool> ok|error step=<n> agent=<name>`; when the
+  adapter recognized arguments, the next line is indented two spaces and
+  contains a short English detail: path (relative to workspace; a leading
+  `.dfl/runs/<run_id>/` is stripped so artifacts/tmp appear as such), `edit`
+  edit count, quoted command for `bash`, subagent agent/task summary, grep/find
+  pattern and optional path, tool_search query/name, or a generic recognized
+  string field (`path`, `file_path`, `file`, `command`, `pattern`, `query`,
+  `url`, `prompt`, `task`, `name`, `title`, or `description`). Unknown tools
+  use the generic fallback: recognized keys are checked first, then any other
+  non-empty string value in the arguments object; so a detail line may appear
+  even for an unknown tool. The header line alone remains only when no
+  recognized non-empty string argument is available (or a known tool lacks
+  its expected field). Paths are truncated to 72 characters from the left with
+  `…`; snippets collapse whitespace, are truncated to 80 characters from the
+  right with `…`, and are quoted.
+- After a valid pi stream, if the last assistant text is non-empty:
+  `[pi] step <n> agent=<name> final:` followed by the text; then
+  `[pi] trace: <step_log> step=<n> agent=<name>` on stdout. The last five
+  lines of pi stderr (if the file is UTF-8 readable) are echoed to stderr as
+  `[pi] stderr step=<n> agent=<name>: <line>`. These summaries are produced
+  whenever the stream is valid, even if pi later exits with a non-zero status.
+- `[dfl] step <n> ok|failed agent=<name> duration=<formatted-duration>`.
+- `[dfl] until iteration=<i>/<max>`, `[dfl] run-file target=<target> depth=<n>`,
+  and `[dfl] <message>` for `log` statements.
+- `[dfl] done ok|failed run_id=<id> steps=<n> ok=<n> failed=<n>
+  duration=<duration> logs=<log_dir> artifacts=<artifacts_dir>`.
+- If any pi steps ran, text mode prints the stats line after `done`:
+  `[dfl] stats: tools=<n> errors=<n> turns=<n> tokens=<n> (in <n>, out <n>,
+  cache <n>)`, with ` cost=<formatted>` only when the provider reported a
+  cost. External adapters do not produce a stats line. Token counts and cost
+  use compact human formatting; durations print seconds below one minute and
+  `XmYYs`/`XhYYmZZs` for longer runs.
+
+Dry-run text output emits one block per executed agent statement:
+
+```text
+[dry-run] agent=<name> workspace=<abs-path> step=<n>
+  pi argv: <executable> <flags...> -- <prompt>   # pi adapter only
+  reads:  <original declarations>                # only if non-empty
+  system prompt: <first line>                    # only if present
+  instructions: <first line>                     # only if present
+  model: <resolved model>                        # only if present
+  thinking: <resolved thinking>                  # only if present
+  writes: <original declarations>                # only if non-empty
+  tools:  <names | (none)>                       # only if :tools present
+  exclude tools: <names>                         # only if non-empty
+  mcp:    <names | (none)>                       # only if :mcp present
+  skills: <absolute paths | (none)>              # only if :skills present
+  pi flags: <flags>                              # only if non-empty
+  prompt: <first line>
+```
+
+The `pi argv` line shows the effective executable/flags before `-- <prompt>`;
+values of `--system-prompt` and `--append-system-prompt` are elided as
+`<elided>`. Dry-run `log`/`until`/`run-file` text lines have the same prefixes
+as real runs. Dry-run writes no logs.
+
+### Machine-readable mode (`--output jsonl`)
+
+`--output jsonl` is accepted only by `run`. It writes NDJSON to stdout: one
+JSON object per line, UTF-8, LF-terminated, flushed after each line. Stdout
+contains no `[dfl]`/`[pi]`/`[dry-run]` prefixes and no agent stdout; stderr is
+used for diagnostics/errors. Exit codes remain `0`/`1`. Each event has a
+string `type`; durations (`duration_ms`) are milliseconds and counts/tokens/
+cost are raw JSON numbers, not human-formatted strings. Missing
+`model`/`thinking`/`cost`/`error` values are `null`; multiline strings are
+escaped inside JSON strings. No schema version field is emitted; field names
+and types in the tables below are the stable public schema. Internal
+implementation details (such as stdout capture files) are not part of the
+contract.
+
+Real-run events:
+
+| `type` | Fields |
+| --- | --- |
+| `run_start` | `run_id`, `logs`, `artifacts`, `workspace` |
+| `step_start` | `run_id`, `step`, `agent`, `workspace`, `model`, `thinking` |
+| `tool` | `run_id`, `step`, `agent`, `tool`, `ok`, `detail` (`null` when no detail) |
+| `agent_final` | `run_id`, `step`, `agent`, `text` (only emitted when non-empty) |
+| `trace` | `run_id`, `step`, `agent`, `step_log` |
+| `step_end` | `run_id`, `step`, `agent`, `ok`, `duration_ms`, `error` |
+| `log` | `run_id`, `message` (raw text without the `[dfl] ` prefix) |
+| `until` | `run_id`, `iteration`, `max` |
+| `run_file` | `run_id`, `target`, `depth` |
+| `stats` | `run_id`, `tools`, `tool_errors`, `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `cost` (number or `null`), `cost_reported` (bool) |
+| `done` | `run_id`, `status` (`ok`/`failed`), `steps`, `ok`, `failed`, `duration_ms`, `logs`, `artifacts`, `error` |
+
+`run_start` is the first event of a real run and `done` is the last, including
+on failure (`step_end.ok=false`, `done.status="failed"`, non-zero exit, and
+`error: ...` on stderr). `stats` is emitted before `done` in JSONL mode and
+only if at least one pi step ran; in text mode the stats line follows `done`.
+`tools`, `tool_errors`, `turns`, and token counts in `stats` are aggregated
+from the pi JSONL stream; `cost` is `null` unless the provider reported a
+cost, and `cost_reported` is true if any cost was reported. Errors before
+`start_run()` (CLI/config/read/parse/validation/parameter errors) produce an
+empty stdout, an `error: ...` line on stderr, and exit code `1`; there is no
+`error` event. In `parallel`, events from different branches may interleave in
+any order; correlate with `run_id`, `step`, and `agent`, and each line is
+written atomically. `tool` events occur as pi reports
+`tool_execution_end`; both `tool_execution_start`/`end` lines remain in the
+step log.
+
+Dry-run JSONL events: one `dry_run` event per agent invocation whose dry-run
+preparation succeeds (plus `log`, `until`, and `run_file` events when those
+execute) and no `run_start`, `step_start`, `step_end`, `stats`, or `done`;
+preparation failures (for example pi argv/provider checks) produce no
+`dry_run` event and do not consume a dry-run step number. End of stream is EOF
+and exit status is the result. A `dry_run` event has fields:
+
+`type`, `step`, `agent`, `workspace`, `argv` (`null` for an external command;
+otherwise the effective pi argv array *without* the positional prompt),
+`reads`, `writes`, `system_prompt`, `instructions`, `model`, `thinking`,
+`tools`, `exclude_tools`, `mcp`, `skills`, `pi_flags`, `prompt`.
+
+For `dry_run`, `reads` and `writes` are arrays of the original declared path
+strings (for example `"in.md"`, `"(artifact \"plan.md\")"`, or
+`"(optional \"x\")"`), not resolved absolute paths. Optional lists use `null`
+when the option was absent and `[]` when present but empty; `exclude_tools`
+and `pi_flags` are always arrays (empty if none). `skills` is `null` when
+`:skills` was absent, `[]` when explicitly empty, otherwise the resolved
+absolute paths. String fields are full values (not truncated to one line).
+
+## Built-in `pi` adapter
+
+The adapter launches the effective pi executable directly without a shell,
+from the agent workspace, with stdin null and env as in Agent environment.
+Stdout is written to `NNN-agent.jsonl` and parsed as a JSONL stream; stderr is
+written to `NNN-agent.stderr.log`.
+
+Pi argv is built in this order: global command tail (from configured pi
+command plus config `:pi-flags`, validated by the allowlist), agent
+`:pi-flags`, `--mode json`, `--no-session`, then `--system-prompt <value>` if
+`:system-prompt` is set, `--append-system-prompt <instructions>` if
+`:instructions` is set, tool/MCP flags (see below), skills flags if `:skills`
+is set (`--no-skills` and repeated `--skill <absolute>`), `--model <resolved
+model>` and `--thinking <resolved thinking>` when resolved, then `--` and the
+prompt argument.
+
+Tool/MCP argv construction:
+
+- Start with the agent's `:tools` allowlist if present. If non-empty `:mcp` is
+  present and `:tools` is absent, start instead from `read,bash,edit,write`.
+- For non-empty `:mcp`, add `codemode` and `tool_search` if not already
+  present, then add `mcp__<server-with-dashes-replaced-by-underscores>__*` for
+  each server.
+- If the resulting allowlist is present and empty, emit `--no-tools`; if
+  present and non-empty, emit `--tools <comma-joined>`.
+- Emit `--exclude-tools <comma-joined>` when `:exclude-tools` is non-empty.
+- Emit `--no-mcp` when `:mcp` is explicitly empty, or when no non-empty `:mcp`
+  was used and the allowlist contains no `mcp__` pattern.
+
+Before execution the adapter rejects (as runtime errors) a provider flag
+(`--provider` in the command tail/config flags or agent `:pi-flags`) when no
+model is resolved, and rejects MCP usage combined with `--no-extensions`/`-ne`
+in agent or command/config pi flags. `:pi-flags` and pi command flags are not
+applied to an external `:agent-command`.
+
+The prompt passed after `--` is:
+
+```text
+You are DFL agent '<name>'.
+Input files:
+<resolved read paths, one per line>        # only when non-empty
+Output files (you must create them):
+<resolved write paths, one per line>       # only when non-empty
+Artifacts directory: <absolute artifacts_dir>
+Scratch directory (intermediate files, not validated): <absolute tmp_dir>
+
+<expanded agent prompt>
+```
+
+The adapter accepts a pi JSONL stream only under these rules:
+
+- Each line must be valid UTF-8 and a valid JSON object with a string `type`.
+  A trailing CR on a line is tolerated; empty stdout fails; the stream must
+  end with LF.
+- The first record's `type` must be `session`.
+- There must be a terminal `agent_settled` record with boolean `"aborted":
+  false`. `aborted: true` or a missing/non-boolean `aborted` is an error. No
+  records may appear after `agent_settled`.
+- Any invalid record, missing terminal record, or invalid stream is a runtime
+  error. A non-zero exit status from pi is also a runtime error.
+
+While consuming the stream the adapter emits `tool` events, and after a valid
+stream finishes it emits `agent_final`/`trace` events (and text equivalents)
+and aggregates stats:
+
+- `tool_execution_end`: increments `tools`; increments `tool_errors` if
+  `isError` is true; emits a `tool` event with `toolName` (default `unknown`)
+  and `ok = !isError`. If a prior `tool_execution_start` with a matching
+  `toolCallId` produced a recognized detail from `args`, that detail is
+  attached; otherwise `detail` is `null`. The detail heuristics are described
+  in Text mode above.
+- `turn_end`: increments `turns`; from `message.usage` aggregates `input`,
+  `output`, `cacheRead`, and `totalTokens` (falling back to input+output+
+  cacheRead+cacheWrite when `totalTokens` is absent), and accumulates
+  `usage.cost.total` when present (marking `cost_reported`).
+- `message_end` with `message.role == "assistant"`: the last text item in
+  `message.content` becomes the final text; if non-empty it is emitted as
+  `agent_final` after a valid stream finishes.
+- When the stream is valid, `summary.finish()` is invoked before the process
+exit status is checked, so `agent_final`, `trace`, and the stderr-tail echo
+may be emitted even when pi exits with a non-zero status; the non-zero exit
+then produces the step error. If the stream is invalid, these summaries are
+not produced. The last five stderr lines are echoed to stderr (when stderr is
+valid UTF-8); the full stream remains in the log files.
+
+## External command adapter (`:agent-command`)
+
+When no adapter is explicitly selected and an external command is configured,
+DFL runs the command string with `sh -c <command>` in the agent workspace.
+The command inherits stdin and receives the Agent environment variables above
+including `DFL_AGENT_*` and log paths. DFL does not parse the shell command
+and does not apply pi `:pi-flags`, `:pi-command`, `PI_BIN`, or pi context
+flags to it. A non-zero exit status or failure to start is a runtime error.
+Empty `NNN-agent.jsonl` and `NNN-agent.stderr.log` files are still created for
+the step; external command stdout is not written to the step log.
+
+In text mode the external command's stdout and stderr are inherited (DFL adds
+only its step start/end lines). In `jsonl` mode the command's stdout is
+redirected to stderr so stdout remains a clean NDJSON event stream; its stderr
+also goes to stderr. In dry-run no external command is executed and the JSONL
+`dry_run.argv` is `null`.
+
+## Interactive workflow picker
+
+`dfl run` without a file argument uses the picker. It requires stdin and
+stderr to be terminals; if either is not a TTY it fails immediately with a
+message asking for an explicit file and does not read stdin. The entire dialog
+(list, warnings, prompts, invalid input, cancellation) is written to stderr,
+leaving stdout clean for normal or `--output jsonl` run output.
+
+Search locations and ordering:
+
+1. `<launch_cwd>/.dfl/workflows` (the cwd from which `dfl` was launched, not
+   `--workspace`);
+2. global `$XDG_CONFIG_HOME/dfl/workflows` if `XDG_CONFIG_HOME` is non-empty,
+   otherwise `~/.config/dfl/workflows` if `HOME` is set.
+
+Missing directories, unavailable `HOME`, and paths that are not directories
+are ignored; missing directories are not created. The scan is non-recursive,
+does not follow symlinks (symlinked directories/files are skipped), and
+accepts regular files whose extension is exactly `.dfl`. Files inside each
+directory are sorted by full path; local files come before global files;
+duplicate paths are removed. Each file is parsed and validated: invalid files
+are skipped with a `warning: ...` line on stderr; valid files are listed with
+display name `:name` (falling back to the file stem without `.dfl`, or
+`workflow` if empty) and description `:description` (or `(no description)`).
+Metadata/escaping matches `dfl info` (single-line). The numbered list is
+printed in this form:
+
+```text
+Available workflows:
+  1. <name>
+     description: <description>
+     path: <full path>
+```
+
+Selection reads lines from stdin (trailing LF and optional preceding CR are
+removed before processing):
+
+- Empty line, `q`, `quit` (case-insensitive after trimming), or EOF cancels.
+- The trimmed input must be a number from 1 to the candidate count; invalid
+  input prints `Invalid selection '<escaped text>'.` and repeats the prompt.
+- Cancellation returns to main, prints `Cancelled.` to stderr, and exits `0`
+  without starting the interpreter or creating run directories/logs. `Ctrl-C`
+  is left as normal SIGINT.
+
+After selecting a workflow, missing declared `:params` are asked in declaration
+order. Already supplied `--param`/`--prompt` values are skipped. Prompts show
+the escaped parameter name, `(required)` or `(optional, default: "...")`, and
+an optional indented description; the value prompt says `Value (q to cancel):`
+or `Value (empty line uses default "...", q to cancel):`. Input handling:
+
+- EOF, exact `q`/`quit` (case-insensitive), or cancellation at any parameter
+  prompt cancels the entire selection with the same `Cancelled.` behavior.
+- An empty line uses `:default` if present; otherwise it prints
+  `Parameter '<name>' is required.` and repeats that parameter.
+- Any other value is stored with all characters preserved except the trailing
+  line ending (`\n` or `\r\n`); spaces are not trimmed.
+- Workflows without `:params` ask no questions.
+
+If no candidate workflows exist, `dfl run` exits `1` and prints the checked
+directories plus a hint to add `.dfl` files or pass a file explicitly. After
+selection, execution proceeds exactly as `dfl run <selected-file>` with the
+same base workspace (`cwd`/`--workspace`) and flags.
