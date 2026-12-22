@@ -1,9 +1,10 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
 
 use dfl::ast::AgentSpec;
 use dfl::interp::{
@@ -377,7 +378,7 @@ fn default_logs_live_inside_run_dir() {
     let program = parse_program(source).unwrap();
     let command = concat!(
         "printf ok > out.md; ",
-        "printf '%s\\n' \"$DFL_LOG_DIR\" > logdir.txt; ",
+        "printf '%s\\n' \"$DFL_RUN_LOGS_DIR\" > logdir.txt; ",
         "printf '%s\\n' \"${DFL_MODE-unset}\" > mode.txt; ",
         "printf '%s\\n' \"$DFL_AGENT_INSTRUCTIONS\" > instructions.txt; ",
         "printf '%s\\n' \"$DFL_AGENT_MODEL\" > model.txt; ",
@@ -424,6 +425,76 @@ fn default_logs_live_inside_run_dir() {
     let run_json = fs::read_to_string(logs_dir.join("run.jsonl")).unwrap();
     assert!(run_json.contains("\"instructions\":\"Follow the rules.\""));
     assert!(run_json.contains("\"model\":\"provider/model\",\"thinking\":\"high\""));
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_dfl_run_does_not_inherit_parent_log_dir() {
+    let temp = TempDir::new("nested-log-dir");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::write(
+        temp.path.join("child.dfl"),
+        "(dfl 1)\n(log \"nested child\")\n",
+    )
+    .unwrap();
+    let parent = temp.path.join("parent.dfl");
+    fs::write(
+        &parent,
+        "(dfl 1)\n(agent worker :prompt \"x\" :writes (\"out.txt\"))\n(run worker)\n",
+    )
+    .unwrap();
+    let nested = format!(
+        "\"{}\" run child.dfl --config \"{}\" && printf ok > out.txt",
+        env!("CARGO_BIN_EXE_dfl"),
+        config.display()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&parent)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--config")
+        .arg(&config)
+        .arg("--agent-command")
+        .arg(&nested)
+        .env_remove("DFL_ADAPTER")
+        .env_remove("DFL_PI_CMD")
+        .env_remove("DFL_AGENT_CMD")
+        .env_remove("DFL_LOG_DIR")
+        .env_remove("PI_BIN")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(temp.path.join("out.txt").exists());
+
+    let runs: Vec<PathBuf> = fs::read_dir(temp.path.join(".dfl/runs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(runs.len(), 2, "expected parent and child runs: {runs:?}");
+    for run in &runs {
+        let logs = run.join("logs");
+        assert!(
+            logs.join("run.jsonl").is_file(),
+            "missing run log in {}",
+            logs.display()
+        );
+        for entry in fs::read_dir(&logs).unwrap() {
+            let entry = entry.unwrap();
+            assert!(
+                !entry.path().is_dir(),
+                "nested log directory inside {}: {}",
+                logs.display(),
+                entry.path().display()
+            );
+        }
+    }
 }
 
 #[test]
@@ -863,6 +934,7 @@ fn file_log_symlink_escape_is_rejected() {
         .arg(&work)
         .arg("--config")
         .arg(&config)
+        .env_remove("DFL_LOG_DIR")
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -1054,6 +1126,31 @@ fn write_executable(path: &Path, content: &str) {
     let mut perms = fs::metadata(path).unwrap().permissions();
     perms.set_mode(0o755);
     fs::set_permissions(path, perms).unwrap();
+}
+
+#[cfg(unix)]
+fn cli_run(program: &Path, workspace: &Path, log_dir: Option<&Path>, config: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
+    command
+        .arg("run")
+        .arg(program)
+        .arg("--workspace")
+        .arg(workspace)
+        .arg("--config")
+        .arg(config);
+    if let Some(log_dir) = log_dir {
+        command.arg("--log-dir").arg(log_dir);
+    }
+    for key in [
+        "DFL_ADAPTER",
+        "DFL_PI_CMD",
+        "DFL_AGENT_CMD",
+        "DFL_LOG_DIR",
+        "PI_BIN",
+    ] {
+        command.env_remove(key);
+    }
+    command
 }
 
 #[cfg(unix)]
@@ -3272,4 +3369,733 @@ fn cli_check_validates_workflows_and_configs() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("unknown key :bogus"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_reports_step_lifecycle_and_run_summary() {
+    let temp = TempDir::new("console-lifecycle");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+            (dfl 1)
+            (agent writer :prompt "x" :writes ("out.md"))
+            (run writer)
+        "#,
+    )
+    .unwrap();
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg("printf ok > out.md")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("[dfl] run_id="), "stdout: {stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "[dfl] step 1 start agent=writer workspace={}",
+            temp.path.display()
+        )),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("[dfl] step 1 ok agent=writer duration="),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("[dfl] done ok run_id=")
+            && stdout.contains(" steps=1 ok=1 failed=0 duration="),
+        "stdout: {stdout}"
+    );
+    assert!(!stdout.contains("[dfl] stats:"), "stdout: {stdout}");
+    let logs_root = fs::read_dir(&logs).unwrap().next().unwrap().unwrap().path();
+    let run_json = fs::read_to_string(logs_root.join("run.jsonl")).unwrap();
+    assert_eq!(run_json.matches("\"type\":\"run_start\"").count(), 1);
+    assert_eq!(run_json.matches("\"type\":\"step_start\"").count(), 1);
+    assert_eq!(run_json.matches("\"type\":\"step_end\"").count(), 1);
+    assert!(run_json.contains("\"step\":1"));
+    assert!(
+        stdout.contains(&format!(" logs={} ", logs_root.display()))
+            || stdout.contains(&format!(" logs={} artifacts=", logs_root.display())),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains(" artifacts="), "stdout: {stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_reports_failed_steps_and_done_summary() {
+    let temp = TempDir::new("console-failed");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let logs = temp.path.join("logs");
+
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg("exit 3")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("[dfl] step 1 start agent=a"), "{stdout}");
+    assert!(stdout.contains("[dfl] step 1 failed agent=a"), "{stdout}");
+    assert!(
+        stdout.contains("[dfl] done failed run_id=")
+            && stdout.contains(" steps=1 ok=0 failed=1 duration="),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(" logs=") && stdout.contains(" artifacts="),
+        "{stdout}"
+    );
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("error:"))
+            .count(),
+        1,
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("exited with an error"), "stderr: {stderr}");
+
+    let pre_step = temp.path.join("pre-step.dfl");
+    fs::write(
+        &pre_step,
+        "(dfl 1)\n(agent a :prompt \"x\" :reads (\"missing.md\"))\n(run a)\n",
+    )
+    .unwrap();
+    let pre_logs = temp.path.join("pre-logs");
+    let output = cli_run(&pre_step, &temp.path, Some(&pre_logs), &config)
+        .arg("--agent-command")
+        .arg(":")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("[dfl] step 1 start"), "{stdout}");
+    assert!(
+        stdout.contains("[dfl] done failed run_id=")
+            && stdout.contains(" steps=0 ok=0 failed=0 duration="),
+        "{stdout}"
+    );
+
+    let fallback = temp.path.join("fallback.dfl");
+    fs::write(
+        &fallback,
+        "(dfl 1)\n(agent a :prompt \"x\")\n(run a :on-fail (log \"recovered\"))\n",
+    )
+    .unwrap();
+    let fallback_logs = temp.path.join("fallback-logs");
+    let output = cli_run(&fallback, &temp.path, Some(&fallback_logs), &config)
+        .arg("--agent-command")
+        .arg("exit 1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("[dfl] step 1 failed agent=a"), "{stdout}");
+    assert!(stdout.contains("[dfl] recovered"), "{stdout}");
+    assert!(
+        stdout.contains("[dfl] done ok run_id=")
+            && stdout.contains(" steps=1 ok=0 failed=1 duration="),
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn dry_run_reports_step_numbers_preserving_fields() {
+    let temp = TempDir::new("dry-run-steps");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+            (dfl 1)
+            (agent a :prompt "first")
+            (agent b :prompt "second")
+            (run a)
+            (run b)
+        "#,
+    )
+    .unwrap();
+    let output = cli_run(&program, &temp.path, None, &config)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("[dry-run] agent=a ") && line.ends_with(" step=1")),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("[dry-run] agent=b ") && line.ends_with(" step=2")),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("  pi argv: pi "), "stdout: {stdout}");
+    assert!(stdout.contains("  prompt: first"), "stdout: {stdout}");
+    assert!(stdout.contains("  prompt: second"), "stdout: {stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn dry_run_skips_failed_step_number_before_next_visible_step() {
+    let temp = TempDir::new("dry-run-on-fail-steps");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :pi-flags (\"--no-extensions\"))\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+            (dfl 1)
+            (agent bad :prompt "bad" :mcp ("docs"))
+            (agent good :prompt "good")
+            (run bad :on-fail (log "ignored"))
+            (run good)
+        "#,
+    )
+    .unwrap();
+    let output = cli_run(&program, &temp.path, None, &config)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("[dfl] ignored"), "stdout: {stdout}");
+    assert!(!stdout.contains("[dry-run] agent=bad"), "stdout: {stdout}");
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("[dry-run] agent=good ") && line.ends_with(" step=1")),
+        "stdout: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pi_adapter_does_not_wait_for_background_stdout_holder() {
+    let temp = TempDir::new("pi-background-stdout");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let session = r#"{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}"#;
+    let settled = r#"{"type":"agent_settled","aborted":false}"#;
+    let stub = temp.path.join("fake-pi");
+    let script = format!(
+        "#!/bin/sh\n\
+         printf '%s\\n' '{session}'\n\
+         printf '%s\\n' '{settled}'\n\
+         sleep 3 &\n"
+    );
+    write_executable(&stub, &script);
+    let logs = temp.path.join("logs");
+    let mut child = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let status = loop {
+        match child.try_wait().unwrap() {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("dfl hung waiting for background process holding pi stdout");
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let mut stdout = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stdout.contains("[dfl] step 1 ok agent=a duration="),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("[dfl] done ok run_id=")
+            && stdout.contains(" steps=1 ok=1 failed=0 duration="),
+        "stdout: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_reports_run_stats_for_pi_adapter() {
+    let temp = TempDir::new("console-stats");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"tool_execution_end","toolName":"read","isError":false}'
+printf '%s\n' '{"type":"tool_execution_end","toolName":"bash","isError":true}'
+printf '%s\n' '{"type":"turn_end","message":{"role":"assistant","usage":{"input":1000,"output":200,"cacheRead":300,"cacheWrite":0,"totalTokens":1500,"cost":{"total":0.0123}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#;
+    write_executable(&stub, script);
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("[dfl] done ok run_id=")
+            && stdout.contains(" steps=1 ok=1 failed=0 duration="),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "[dfl] stats: tools=2 errors=1 turns=1 tokens=1.5k (in 1k, out 200, cache 300) cost=$0.012"
+        ),
+        "stdout: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_parallel_steps_have_distinct_numbers() {
+    let temp = TempDir::new("console-parallel");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+            (dfl 1)
+            (agent a :prompt "x")
+            (agent b :prompt "y")
+            (parallel (run a) (run b))
+        "#,
+    )
+    .unwrap();
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg("sleep 0.03")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut pairs: Vec<(String, String)> = stdout
+        .lines()
+        .filter(|line| line.starts_with("[dfl] step ") && line.contains(" start agent="))
+        .map(|line| {
+            let step = line.split_whitespace().nth(2).unwrap().to_string();
+            let agent = line
+                .split("agent=")
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .to_string();
+            (step, agent)
+        })
+        .collect();
+    pairs.sort();
+    assert_eq!(pairs.len(), 2, "stdout: {stdout}");
+    let mut steps: Vec<&str> = pairs.iter().map(|(step, _)| step.as_str()).collect();
+    steps.sort();
+    assert_eq!(steps, vec!["1", "2"], "stdout: {stdout}");
+    let mut agents: Vec<&str> = pairs.iter().map(|(_, agent)| agent.as_str()).collect();
+    agents.sort();
+    assert_eq!(agents, vec!["a", "b"], "stdout: {stdout}");
+    for (step, agent) in &pairs {
+        assert!(
+            stdout.contains(&format!("[dfl] step {step} ok agent={agent} duration=")),
+            "missing end for step {step} agent {agent}: {stdout}"
+        );
+    }
+    assert!(
+        stdout.contains("[dfl] done ok run_id=")
+            && stdout.contains(" steps=2 ok=2 failed=0 duration="),
+        "stdout: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pi_adapter_streams_tools_and_attributes_output() {
+    let temp = TempDir::new("pi-stream");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+            (dfl 1)
+            (agent worker :prompt "x" :writes ("out.md"))
+            (run worker)
+        "#,
+    )
+    .unwrap();
+    let session = r#"{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}"#;
+    let tool = r#"{"type":"tool_execution_end","toolName":"read","isError":false}"#;
+    let message = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"line1\nline2"}]}}"#;
+    let settled = r#"{"type":"agent_settled","aborted":false}"#;
+    let events = format!("{session}\n{tool}\n{message}\n{settled}\n");
+    let release = temp.path.join("release");
+    let stub = temp.path.join("fake-pi");
+    let script = format!(
+        "#!/bin/sh\n\
+         printf '%s\\n' '{session}'\n\
+         printf '%s\\n' '{tool}'\n\
+         printf 'err1\\n' >&2\n\
+         printf 'err2\\n' >&2\n\
+         printf 'err3\\n' >&2\n\
+         printf 'err4\\n' >&2\n\
+         printf 'err5\\n' >&2\n\
+         printf 'err6\\n' >&2\n\
+         while [ ! -f '{release}' ]; do sleep 0.05; done\n\
+         printf '%s\\n' '{message}'\n\
+         printf '%s\\n' '{settled}'\n\
+         printf ok > out.md\n",
+        release = release.display()
+    );
+    write_executable(&stub, &script);
+    let logs = temp.path.join("logs");
+    let mut child = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines() {
+            let line = line.unwrap();
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut lines = Vec::new();
+    let mut saw_tool_before_exit = false;
+    loop {
+        match receiver.recv_timeout(Duration::from_secs(5)) {
+            Ok(line) => {
+                if line.contains("[pi] tool read ok step=1 agent=worker") {
+                    assert!(
+                        child.try_wait().unwrap().is_none(),
+                        "tool event appeared only after pi exited"
+                    );
+                    fs::write(&release, "go").unwrap();
+                    saw_tool_before_exit = true;
+                }
+                lines.push(line);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("timed out waiting for dfl output"),
+        }
+    }
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    assert!(status.success());
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(saw_tool_before_exit);
+    let combined = lines.join("\n");
+    assert_eq!(
+        combined
+            .matches("[pi] tool read ok step=1 agent=worker")
+            .count(),
+        1,
+        "stdout: {combined}"
+    );
+    assert!(
+        combined.contains("[dfl] step 1 start agent=worker workspace="),
+        "stdout: {combined}"
+    );
+    assert!(
+        combined.contains("[pi] step 1 agent=worker final:\nline1\nline2"),
+        "stdout: {combined}"
+    );
+    assert!(
+        combined.contains("[pi] trace: ") && combined.contains(" step=1 agent=worker"),
+        "stdout: {combined}"
+    );
+    assert!(
+        combined.contains("[dfl] done ok run_id=")
+            && combined.contains(" steps=1 ok=1 failed=0 duration="),
+        "{combined}"
+    );
+    assert!(
+        stderr.contains("[pi] stderr step=1 agent=worker: err6"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("err1"),
+        "stderr tail should have last 5 lines: {stderr}"
+    );
+    let run_dir = fs::read_dir(&logs).unwrap().next().unwrap().unwrap().path();
+    let step_log = run_dir.join("001-agent.jsonl");
+    assert_eq!(fs::read(&step_log).unwrap(), events.as_bytes());
+}
+
+#[cfg(unix)]
+#[test]
+fn pi_adapter_keeps_summary_on_nonzero_exit_and_hides_it_on_invalid_stream() {
+    let temp = TempDir::new("pi-errors");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let session = r#"{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}"#;
+    let tool = r#"{"type":"tool_execution_end","toolName":"read","isError":false}"#;
+    let message = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"bye"}]}}"#;
+    let settled = r#"{"type":"agent_settled","aborted":false}"#;
+    let stub = temp.path.join("fake-pi");
+    write_executable(
+        &stub,
+        &format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' '{session}'\n\
+             printf '%s\\n' '{tool}'\n\
+             printf '%s\\n' '{message}'\n\
+             printf '%s\\n' '{settled}'\n\
+             exit 7\n"
+        ),
+    );
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains("[pi] tool read ok step=1 agent=a"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("[pi] step 1 agent=a final:\nbye"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("[pi] trace: "), "{stdout}");
+    assert!(stdout.contains("[dfl] step 1 failed agent=a"), "{stdout}");
+    assert!(
+        stdout.contains("[dfl] done failed run_id=")
+            && stdout.contains(" steps=1 ok=0 failed=1 duration="),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("[dfl] stats: tools=1 errors=0 turns=0 tokens=0"),
+        "{stdout}"
+    );
+    assert!(stderr.contains("exited with an error"), "{stderr}");
+
+    let invalid = temp.path.join("fake-pi-invalid");
+    write_executable(
+        &invalid,
+        &format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' '{session}'\n\
+             printf '%s\\n' '{tool}'\n\
+             printf 'not-json\\n'\n"
+        ),
+    );
+    let invalid_logs = temp.path.join("invalid-logs");
+    let output = cli_run(&program, &temp.path, Some(&invalid_logs), &config)
+        .arg("--pi-command")
+        .arg(invalid.display().to_string())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains("[pi] tool read ok step=1 agent=a"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("[pi] trace:"), "{stdout}");
+    assert!(!stdout.contains("final:"), "{stdout}");
+    assert!(stdout.contains("[dfl] step 1 failed agent=a"), "{stdout}");
+    assert!(
+        stdout.contains("[dfl] done failed run_id=")
+            && stdout.contains(" steps=1 ok=0 failed=1 duration="),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("invalid JSONL record at line 3"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_reports_run_file_depth_and_single_done_summary() {
+    let temp = TempDir::new("console-run-file");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+            (dfl 1)
+            (agent a :prompt "x")
+            (run a)
+            (until (exists? "never") :max 2 :on-limit (log "limit") (log "tick"))
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("mid.dfl"),
+        "(dfl 1)\n(run-file \"child.dfl\")\n",
+    )
+    .unwrap();
+    let parent = temp.path.join("parent.dfl");
+    fs::write(&parent, "(dfl 1)\n(run-file \"mid.dfl\")\n").unwrap();
+    let logs = temp.path.join("logs");
+    let output = cli_run(&parent, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg(":")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("[dfl] run-file target=mid.dfl depth=1"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("[dfl] run-file target=child.dfl depth=2"),
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("[dfl] run-file "))
+            .count(),
+        2,
+        "{stdout}"
+    );
+    assert!(stdout.contains("[dfl] until iteration=1/2"), "{stdout}");
+    assert!(stdout.contains("[dfl] until iteration=2/2"), "{stdout}");
+    assert_eq!(stdout.matches("[dfl] tick").count(), 2, "{stdout}");
+    assert!(stdout.contains("[dfl] limit"), "{stdout}");
+    assert!(
+        stdout.contains("[dfl] done ok run_id=")
+            && stdout.contains(" steps=1 ok=1 failed=0 duration="),
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("[dfl] done "))
+            .count(),
+        1,
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_until_reports_iterations_until_condition() {
+    let temp = TempDir::new("console-until");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+            (dfl 1)
+            (agent a :prompt "x")
+            (until (exists? "go") :max 3 (run a))
+        "#,
+    )
+    .unwrap();
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg("if [ -f count ]; then touch go; else touch count; fi")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("[dfl] until iteration=1/3"), "{stdout}");
+    assert!(stdout.contains("[dfl] until iteration=2/3"), "{stdout}");
+    assert!(!stdout.contains("[dfl] until iteration=3/3"), "{stdout}");
+    assert!(
+        stdout.contains("[dfl] done ok run_id=")
+            && stdout.contains(" steps=2 ok=2 failed=0 duration="),
+        "{stdout}"
+    );
 }

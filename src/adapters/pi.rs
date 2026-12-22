@@ -2,10 +2,14 @@
 //! a concise summary without shell scripts or jq.
 
 use std::fs::{self, OpenOptions};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use crate::ast::AgentSpec;
+use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::RunDirs;
 
@@ -35,6 +39,7 @@ impl PiAdapter {
     #[allow(clippy::too_many_arguments)]
     pub fn run_agent(
         &self,
+        step: usize,
         agent: &AgentSpec,
         reads: &[String],
         writes: &[String],
@@ -43,29 +48,36 @@ impl PiAdapter {
         envs: &[(String, String)],
         step_log: &Path,
         stderr_log: &Path,
+        stats: &mut PiStats,
     ) -> Result<()> {
         let mut args = agent_flags(&self.tokens, agent)?;
         args.push("--".to_string());
         args.push(build_agent_prompt(agent, reads, writes, run_dirs));
         self.execute(
+            step,
+            &agent.name,
             &args,
             workspace,
             envs,
             step_log,
             stderr_log,
             &format!("agent '{}'", agent.name),
+            stats,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn execute(
         &self,
+        step: usize,
+        agent_name: &str,
         args: &[String],
         workspace: &Path,
         envs: &[(String, String)],
         step_log: &Path,
         stderr_log: &Path,
         what: &str,
+        stats: &mut PiStats,
     ) -> Result<()> {
         let open = |path: &Path| {
             OpenOptions::new()
@@ -79,30 +91,175 @@ impl PiAdapter {
                     )
                 })
         };
-        let stdout = open(step_log)?;
+        let mut step_file = open(step_log)?;
         let stderr = open(stderr_log)?;
+        // Capture stdout in a regular file rather than a pipe: a background
+        // descendant that inherits the descriptor must not keep the adapter
+        // blocked after the direct pi process has exited.
+        let (mut capture, capture_writer) = CaptureFile::create(step_log)?;
         let mut command = Command::new(&self.tokens[0]);
         command
             .args(args)
             .current_dir(workspace)
             .stdin(Stdio::null())
-            .stdout(Stdio::from(stdout))
+            .stdout(Stdio::from(capture_writer))
             .stderr(Stdio::from(stderr));
         for (key, value) in envs {
             command.env(key, value);
         }
-        let status = command
-            .status()
-            .map_err(|err| Error::runtime(format!("failed to start {what}: {err}"), None))?;
-        let summary = summarize_pi_json(step_log, stderr_log);
+        let mut child = match command.spawn() {
+            Ok(child) => {
+                drop(command);
+                child
+            }
+            Err(err) => {
+                return Err(Error::runtime(
+                    format!("failed to start {what}: {err}"),
+                    None,
+                ));
+            }
+        };
+        let mut summary = PiStreamSummary::new(step, agent_name);
+        let mut first_error: Option<String> = None;
+        let mut total_bytes = 0usize;
+        let mut ended_with_lf = false;
+        let mut pending = Vec::new();
+        let mut fatal_error: Option<String> = None;
+        let mut status: Option<ExitStatus> = None;
+        let mut buffer = [0u8; 8192];
+        'drain: loop {
+            let mut read_some = false;
+            loop {
+                match capture.reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        read_some = true;
+                        let chunk = &buffer[..n];
+                        total_bytes += n;
+                        ended_with_lf = chunk.last() == Some(&b'\n');
+                        if let Err(err) = step_file.write_all(chunk) {
+                            fatal_error = Some(format!(
+                                "failed to write JSONL log '{}': {err}",
+                                step_log.display()
+                            ));
+                            break 'drain;
+                        }
+                        pending.extend_from_slice(chunk);
+                        while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
+                            let line: Vec<u8> = pending.drain(..=position).collect();
+                            if first_error.is_some() {
+                                continue;
+                            }
+                            let content = &line[..line.len() - 1];
+                            let content = content.strip_suffix(b"\r").unwrap_or(content);
+                            match std::str::from_utf8(content) {
+                                Ok(line) => {
+                                    if let Err(err) = summary.feed_line(line) {
+                                        first_error = Some(err);
+                                    }
+                                }
+                                Err(_) => {
+                                    first_error = Some(format!(
+                                        "failed to read JSONL log '{}': stream did not contain valid UTF-8",
+                                        step_log.display()
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        fatal_error = Some(format!(
+                            "failed to read JSONL log '{}': {err}",
+                            step_log.display()
+                        ));
+                        break 'drain;
+                    }
+                }
+            }
+            if status.is_some() {
+                break;
+            }
+            match child.try_wait() {
+                Ok(Some(exit_status)) => status = Some(exit_status),
+                Ok(None) => {
+                    if !read_some {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                Err(err) => {
+                    fatal_error = Some(format!("failed to wait for {what}: {err}"));
+                    break;
+                }
+            }
+        }
+        if let Some(err) = fatal_error {
+            *stats = summary.stats.clone();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::runtime(format!("{what}: {err}"), None));
+        }
+        let status = status.expect("child status is observed before leaving the drain loop");
+        let summary_result = if total_bytes == 0 {
+            Err("pi produced no JSONL events".to_string())
+        } else if !ended_with_lf {
+            Err("pi JSONL stream does not end with LF".to_string())
+        } else if let Some(err) = first_error {
+            Err(err)
+        } else {
+            summary.finish(step_log, stderr_log)
+        };
+        *stats = summary.stats.clone();
         if !status.success() {
             return Err(Error::runtime(
                 format!("{what} exited with an error: {status}"),
                 None,
             ));
         }
-        summary.map_err(|message| Error::runtime(format!("{what}: {message}"), None))?;
+        summary_result.map_err(|message| Error::runtime(format!("{what}: {message}"), None))?;
         Ok(())
+    }
+}
+
+struct CaptureFile {
+    path: PathBuf,
+    reader: fs::File,
+}
+
+impl CaptureFile {
+    fn create(step_log: &Path) -> Result<(Self, fs::File)> {
+        let name = step_log
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "step".to_string());
+        let path =
+            step_log.with_file_name(format!(".{name}.{}.stdout.capture", std::process::id()));
+        let writer = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .map_err(|err| {
+                Error::runtime(
+                    format!(
+                        "failed to create stdout capture '{}': {err}",
+                        path.display()
+                    ),
+                    None,
+                )
+            })?;
+        let reader = OpenOptions::new().read(true).open(&path).map_err(|err| {
+            Error::runtime(
+                format!("failed to open stdout capture '{}': {err}", path.display()),
+                None,
+            )
+        })?;
+        Ok((Self { path, reader }, writer))
+    }
+}
+
+impl Drop for CaptureFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -346,56 +503,89 @@ pub fn parse_command_line(raw: &str) -> Result<Vec<String>> {
     Ok(tokens)
 }
 
-fn summarize_pi_json(step_log: &Path, stderr_log: &Path) -> std::result::Result<(), String> {
-    let content = fs::read_to_string(step_log)
-        .map_err(|err| format!("failed to read JSONL log '{}': {err}", step_log.display()))?;
-    if content.is_empty() {
-        return Err("pi produced no JSONL events".to_string());
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PiStats {
+    pub turns: u64,
+    pub tools: u64,
+    pub tool_errors: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub total_tokens: u64,
+    pub cost_total: f64,
+    pub cost_reported: bool,
+}
+
+impl PiStats {
+    pub fn merge(&mut self, other: &PiStats) {
+        self.turns += other.turns;
+        self.tools += other.tools;
+        self.tool_errors += other.tool_errors;
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.cache_read_tokens += other.cache_read_tokens;
+        self.total_tokens += other.total_tokens;
+        self.cost_total += other.cost_total;
+        self.cost_reported |= other.cost_reported;
     }
-    if !content.ends_with('\n') {
-        return Err("pi JSONL stream does not end with LF".to_string());
+}
+
+struct PiStreamSummary {
+    step: usize,
+    agent: String,
+    line_number: usize,
+    saw_event: bool,
+    saw_terminal: bool,
+    last_text: String,
+    stats: PiStats,
+}
+
+impl PiStreamSummary {
+    fn new(step: usize, agent: &str) -> Self {
+        Self {
+            step,
+            agent: agent.to_string(),
+            line_number: 0,
+            saw_event: false,
+            saw_terminal: false,
+            last_text: String::new(),
+            stats: PiStats::default(),
+        }
     }
-    let mut saw_event = false;
-    let mut saw_terminal = false;
-    let mut last_text = String::new();
-    for (index, line) in content.lines().enumerate() {
-        if saw_terminal {
-            return Err(format!(
-                "JSONL record after agent_settled at line {}",
-                index + 1
-            ));
+
+    fn feed_line(&mut self, line: &str) -> std::result::Result<(), String> {
+        self.line_number += 1;
+        let index = self.line_number;
+        if self.saw_terminal {
+            return Err(format!("JSONL record after agent_settled at line {index}"));
         }
         let Some(value) = parse_json_line(line) else {
-            return Err(format!("invalid JSONL record at line {}", index + 1));
+            return Err(format!("invalid JSONL record at line {index}"));
         };
         if !matches!(value, Json::Object(_)) {
-            return Err(format!(
-                "JSONL record at line {} must be an object",
-                index + 1
-            ));
+            return Err(format!("JSONL record at line {index} must be an object"));
         }
         let kind = value
             .get("type")
             .and_then(Json::as_str)
-            .ok_or_else(|| format!("JSONL record at line {} has no string type", index + 1))?;
-        if !saw_event {
+            .ok_or_else(|| format!("JSONL record at line {index} has no string type"))?;
+        if !self.saw_event {
             if kind != "session" {
                 return Err(format!(
                     "first JSONL record has type '{kind}', expected 'session'"
                 ));
             }
-            saw_event = true;
+            self.saw_event = true;
         }
         if kind == "agent_settled" {
             match value.get("aborted").and_then(Json::as_bool) {
-                Some(false) => saw_terminal = true,
+                Some(false) => self.saw_terminal = true,
                 Some(true) => {
                     return Err("pi session ended aborted (agent_settled aborted=true)".to_string());
                 }
                 None => {
                     return Err(format!(
-                        "agent_settled record at line {} has no boolean aborted field",
-                        index + 1
+                        "agent_settled record at line {index} has no boolean aborted field"
                     ));
                 }
             }
@@ -410,11 +600,45 @@ fn summarize_pi_json(step_log: &Path, stderr_log: &Path) -> std::result::Result<
                     .get("isError")
                     .and_then(Json::as_bool)
                     .unwrap_or(false);
-                println!(
-                    "[pi] tool {} {}",
+                self.stats.tools += 1;
+                if is_error {
+                    self.stats.tool_errors += 1;
+                }
+                console::stdout_line(&format!(
+                    "[pi] tool {} {} step={} agent={}",
                     tool,
-                    if is_error { "error" } else { "ok" }
-                );
+                    if is_error { "error" } else { "ok" },
+                    self.step,
+                    self.agent
+                ));
+            }
+            "turn_end" => {
+                self.stats.turns += 1;
+                if let Some(usage) = value
+                    .get("message")
+                    .and_then(|message| message.get("usage"))
+                {
+                    let input = usage.get("input").and_then(Json::as_u64).unwrap_or(0);
+                    let output = usage.get("output").and_then(Json::as_u64).unwrap_or(0);
+                    let cache_read = usage.get("cacheRead").and_then(Json::as_u64).unwrap_or(0);
+                    let cache_write = usage.get("cacheWrite").and_then(Json::as_u64).unwrap_or(0);
+                    let total = usage
+                        .get("totalTokens")
+                        .and_then(Json::as_u64)
+                        .unwrap_or(input + output + cache_read + cache_write);
+                    self.stats.input_tokens += input;
+                    self.stats.output_tokens += output;
+                    self.stats.cache_read_tokens += cache_read;
+                    self.stats.total_tokens += total;
+                    if let Some(cost) = usage
+                        .get("cost")
+                        .and_then(|cost| cost.get("total"))
+                        .and_then(Json::as_f64)
+                    {
+                        self.stats.cost_total += cost;
+                        self.stats.cost_reported = true;
+                    }
+                }
             }
             "message_end" => {
                 if let Some(message) = value.get("message") {
@@ -423,7 +647,7 @@ fn summarize_pi_json(step_log: &Path, stderr_log: &Path) -> std::result::Result<
                             for item in content {
                                 if item.get("type").and_then(Json::as_str) == Some("text") {
                                     if let Some(text) = item.get("text").and_then(Json::as_str) {
-                                        last_text = text.to_string();
+                                        self.last_text = text.to_string();
                                     }
                                 }
                             }
@@ -433,32 +657,48 @@ fn summarize_pi_json(step_log: &Path, stderr_log: &Path) -> std::result::Result<
             }
             _ => {}
         }
+        Ok(())
     }
-    if !saw_event {
-        return Err("pi produced no JSONL events".to_string());
-    }
-    if !saw_terminal {
-        return Err("pi JSONL stream has no terminal agent_settled event".to_string());
-    }
-    if !last_text.is_empty() {
-        println!("{last_text}");
-    }
-    println!("[pi] trace: {}", step_log.display());
-    if let Ok(stderr) = fs::read_to_string(stderr_log) {
-        let lines: Vec<&str> = stderr.lines().collect();
-        let start = lines.len().saturating_sub(5);
-        for line in &lines[start..] {
-            eprintln!("{line}");
+
+    fn finish(&self, step_log: &Path, stderr_log: &Path) -> std::result::Result<(), String> {
+        if !self.saw_event {
+            return Err("pi produced no JSONL events".to_string());
         }
+        if !self.saw_terminal {
+            return Err("pi JSONL stream has no terminal agent_settled event".to_string());
+        }
+        if !self.last_text.is_empty() {
+            let block = format!(
+                "[pi] step {} agent={} final:\n{}",
+                self.step, self.agent, self.last_text
+            );
+            console::stdout_block(&block);
+        }
+        console::stdout_line(&format!(
+            "[pi] trace: {} step={} agent={}",
+            step_log.display(),
+            self.step,
+            self.agent
+        ));
+        if let Ok(stderr) = fs::read_to_string(stderr_log) {
+            let lines: Vec<&str> = stderr.lines().collect();
+            let start = lines.len().saturating_sub(5);
+            for line in &lines[start..] {
+                console::stderr_line(&format!(
+                    "[pi] stderr step={} agent={}: {line}",
+                    self.step, self.agent
+                ));
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[derive(Debug, PartialEq)]
 enum Json {
     Null,
     Bool(bool),
-    Number,
+    Number(f64),
     String(String),
     Array(Vec<Json>),
     Object(Vec<(String, Json)>),
@@ -487,6 +727,19 @@ impl Json {
             Json::Bool(value) => Some(*value),
             _ => None,
         }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Json::Number(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn as_u64(&self) -> Option<u64> {
+        self.as_f64()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|value| value as u64)
     }
 
     fn as_array(&self) -> Option<&[Json]> {
@@ -560,10 +813,7 @@ impl JsonParser<'_> {
                 self.literal("null")?;
                 Ok(Json::Null)
             }
-            b'-' | b'0'..=b'9' => {
-                self.number()?;
-                Ok(Json::Number)
-            }
+            b'-' | b'0'..=b'9' => self.number().map(Json::Number),
             _ => Err(()),
         }
     }
@@ -575,7 +825,8 @@ impl JsonParser<'_> {
         Ok(())
     }
 
-    fn number(&mut self) -> std::result::Result<(), ()> {
+    fn number(&mut self) -> std::result::Result<f64, ()> {
+        let start = self.pos;
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
@@ -616,7 +867,8 @@ impl JsonParser<'_> {
                 return Err(());
             }
         }
-        Ok(())
+        let text = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
+        text.parse::<f64>().map_err(|_| ())
     }
 
     fn object(&mut self) -> std::result::Result<Json, ()> {
@@ -735,6 +987,50 @@ mod tests {
         assert_eq!(tokens, vec!["pi", "--model", "gpt x", "a b"]);
         assert!(parse_command_line("").is_err());
         assert!(parse_command_line("pi \"unterminated").is_err());
+    }
+
+    #[test]
+    fn stream_summary_validates_records_and_tracks_last_text() {
+        let session = r#"{"type":"session","version":3}"#;
+        let mut summary = PiStreamSummary::new(1, "worker");
+        summary.feed_line(session).unwrap();
+        assert!(summary
+            .feed_line("[]")
+            .unwrap_err()
+            .contains("must be an object"));
+        assert!(summary.feed_line(r#"{"type":"session"}"#).is_ok());
+
+        let mut summary = PiStreamSummary::new(1, "worker");
+        summary.feed_line(session).unwrap();
+        summary
+            .feed_line(r#"{"type":"tool_execution_end","toolName":"read","isError":true}"#)
+            .unwrap();
+        summary
+            .feed_line(
+                r#"{"type":"turn_end","message":{"role":"assistant","usage":{"input":1000,"output":200,"cacheRead":300,"cacheWrite":0,"totalTokens":1500,"cost":{"total":0.0123}}}}"#,
+            )
+            .unwrap();
+        summary
+            .feed_line(
+                r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"final text"}]}}"#,
+            )
+            .unwrap();
+        summary
+            .feed_line(r#"{"type":"agent_settled","aborted":false}"#)
+            .unwrap();
+        assert_eq!(summary.last_text, "final text");
+        assert!(summary.saw_terminal);
+        assert_eq!(summary.stats.tools, 1);
+        assert_eq!(summary.stats.tool_errors, 1);
+        assert_eq!(summary.stats.turns, 1);
+        assert_eq!(summary.stats.input_tokens, 1000);
+        assert_eq!(summary.stats.output_tokens, 200);
+        assert_eq!(summary.stats.cache_read_tokens, 300);
+        assert_eq!(summary.stats.total_tokens, 1500);
+        assert_eq!(summary.stats.cost_total, 0.0123);
+        assert!(summary.stats.cost_reported);
+        let err = summary.feed_line(r#"{"type":"agent_start"}"#).unwrap_err();
+        assert!(err.contains("record after agent_settled"));
     }
 
     #[test]

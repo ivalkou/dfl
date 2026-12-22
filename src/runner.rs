@@ -4,22 +4,28 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::adapters::pi::{agent_flags, format_pi_argv, PiAdapter};
+use crate::adapters::pi::{agent_flags, format_pi_argv, PiAdapter, PiStats};
 use crate::ast::{AgentPath, AgentSpec};
+use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, RunDirs};
 
 #[derive(Default)]
 pub struct DryRunRunner {
     pub pi_tokens: Option<Vec<String>>,
+    next_step: AtomicUsize,
 }
 
 impl DryRunRunner {
     pub fn new(pi_tokens: Option<Vec<String>>) -> Self {
-        Self { pi_tokens }
+        Self {
+            pi_tokens,
+            next_step: AtomicUsize::new(0),
+        }
     }
 }
 
@@ -29,20 +35,26 @@ impl AgentRunner for DryRunRunner {
     }
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
-        println!(
-            "[dry-run] agent={} workspace={}",
+        let flags = match &self.pi_tokens {
+            Some(tokens) => Some((tokens, agent_flags(tokens, agent)?)),
+            None => None,
+        };
+        let step = self.next_step.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut lines = Vec::new();
+        lines.push(format!(
+            "[dry-run] agent={} workspace={} step={}",
             agent.name,
-            workspace.display()
-        );
-        if let Some(tokens) = &self.pi_tokens {
-            let flags = agent_flags(tokens, agent)?;
-            println!(
+            workspace.display(),
+            step
+        ));
+        if let Some((tokens, flags)) = flags {
+            lines.push(format!(
                 "  pi argv: {} -- <prompt>",
                 format_pi_argv(&tokens[0], &flags)
-            );
+            ));
         }
         if !agent.reads.is_empty() {
-            println!(
+            lines.push(format!(
                 "  reads:  {}",
                 agent
                     .reads
@@ -50,28 +62,28 @@ impl AgentRunner for DryRunRunner {
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(", ")
-            );
+            ));
         }
         if let Some(system_prompt) = &agent.system_prompt {
-            println!(
+            lines.push(format!(
                 "  system prompt: {}",
                 system_prompt.lines().next().unwrap_or("")
-            );
+            ));
         }
         if let Some(instructions) = &agent.instructions {
-            println!(
+            lines.push(format!(
                 "  instructions: {}",
                 instructions.lines().next().unwrap_or("")
-            );
+            ));
         }
         if let Some(model) = &agent.vars.model {
-            println!("  model: {model}");
+            lines.push(format!("  model: {model}"));
         }
         if let Some(thinking) = &agent.vars.thinking {
-            println!("  thinking: {thinking}");
+            lines.push(format!("  thinking: {thinking}"));
         }
         if !agent.writes.is_empty() {
-            println!(
+            lines.push(format!(
                 "  writes: {}",
                 agent
                     .writes
@@ -79,36 +91,43 @@ impl AgentRunner for DryRunRunner {
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(", ")
-            );
+            ));
         }
         if let Some(tools) = &agent.tools {
             if tools.is_empty() {
-                println!("  tools:  (none)");
+                lines.push("  tools:  (none)".to_string());
             } else {
-                println!("  tools:  {}", tools.join(", "));
+                lines.push(format!("  tools:  {}", tools.join(", ")));
             }
         }
         if !agent.exclude_tools.is_empty() {
-            println!("  exclude tools: {}", agent.exclude_tools.join(", "));
+            lines.push(format!(
+                "  exclude tools: {}",
+                agent.exclude_tools.join(", ")
+            ));
         }
         if let Some(mcp) = &agent.mcp {
             if mcp.is_empty() {
-                println!("  mcp:    (none)");
+                lines.push("  mcp:    (none)".to_string());
             } else {
-                println!("  mcp:    {}", mcp.join(", "));
+                lines.push(format!("  mcp:    {}", mcp.join(", ")));
             }
         }
         if let Some(skills) = &agent.skills {
             if skills.is_empty() {
-                println!("  skills: (none)");
+                lines.push("  skills: (none)".to_string());
             } else {
-                println!("  skills: {}", agent.resolved_skills.join(", "));
+                lines.push(format!("  skills: {}", agent.resolved_skills.join(", ")));
             }
         }
         if !agent.pi_flags.is_empty() {
-            println!("  pi flags: {}", agent.pi_flags.join(" "));
+            lines.push(format!("  pi flags: {}", agent.pi_flags.join(" ")));
         }
-        println!("  prompt: {}", agent.prompt.lines().next().unwrap_or(""));
+        lines.push(format!(
+            "  prompt: {}",
+            agent.prompt.lines().next().unwrap_or("")
+        ));
+        console::stdout_block(&lines.join("\n"));
         Ok(())
     }
 }
@@ -133,7 +152,11 @@ enum RunnerCommand {
 struct RunnerState {
     run_dirs: Option<RunDirs>,
     next_step: usize,
+    steps_ok: usize,
+    pi_steps: usize,
+    pi_stats: PiStats,
     run_log: Option<PathBuf>,
+    started: Option<Instant>,
 }
 
 pub struct SubprocessRunner {
@@ -264,7 +287,11 @@ impl SubprocessRunner {
         })?;
         state.run_log = Some(run_log);
         drop(state);
-        println!("[dfl] run_id={} logs={}", self.run_id, dir.display());
+        console::stdout_line(&format!(
+            "[dfl] run_id={} logs={}",
+            self.run_id,
+            dir.display()
+        ));
         Ok(())
     }
 
@@ -375,8 +402,12 @@ impl SubprocessRunner {
         step: usize,
         step_log: &Path,
     ) -> Vec<(String, String)> {
+        // Do not export `DFL_LOG_DIR` to agents: it is the CLI/config log-root
+        // override, and nested `dfl run` calls would append their run
+        // directories inside this run's logs. `DFL_RUN_LOGS_DIR` exposes the
+        // current run's log directory without changing nested-run semantics.
         vec![
-            ("DFL_LOG_DIR".into(), run_dir.display().to_string()),
+            ("DFL_RUN_LOGS_DIR".into(), run_dir.display().to_string()),
             ("DFL_RUN_ID".into(), self.run_id.clone()),
             ("DFL_STEP".into(), step.to_string()),
             ("DFL_STEP_LOG".into(), step_log.display().to_string()),
@@ -428,7 +459,49 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn start_run(&self) -> Result<()> {
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.started.get_or_insert_with(Instant::now);
+        }
         self.prepare_run()
+    }
+
+    fn finish_run(&self, result: &Result<()>) {
+        let (steps, steps_ok, started, run_dirs, pi_steps, pi_stats) = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (
+                state.next_step,
+                state.steps_ok,
+                state.started,
+                state.run_dirs.clone(),
+                state.pi_steps,
+                state.pi_stats.clone(),
+            )
+        };
+        let steps_failed = steps.saturating_sub(steps_ok);
+        let duration = started.map(|at| at.elapsed()).unwrap_or_default();
+        let status = if result.is_ok() { "ok" } else { "failed" };
+        let mut line = format!(
+            "[dfl] done {status} run_id={} steps={steps} ok={steps_ok} failed={steps_failed} duration={}",
+            self.run_id,
+            console::format_duration(duration)
+        );
+        if let Ok(logs) = self.run_dir() {
+            line.push_str(&format!(" logs={}", logs.display()));
+        }
+        if let Some(dirs) = run_dirs {
+            line.push_str(&format!(" artifacts={}", dirs.artifacts_dir.display()));
+        }
+        console::stdout_line(&line);
+        if pi_steps > 0 {
+            console::stdout_line(&format_pi_stats_line(&pi_stats));
+        }
     }
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()> {
@@ -476,6 +549,18 @@ impl AgentRunner for SubprocessRunner {
             json_string(&step_log_text)
         );
         self.append_line(&run_log, &start_line)?;
+        let mut step_start_line = format!(
+            "[dfl] step {step} start agent={} workspace={}",
+            agent.name,
+            workspace.display()
+        );
+        if let Some(model) = &agent.vars.model {
+            step_start_line.push_str(&format!(" model={model}"));
+        }
+        if let Some(thinking) = &agent.vars.thinking {
+            step_start_line.push_str(&format!(" thinking={thinking}"));
+        }
+        console::stdout_line(&step_start_line);
 
         let mut envs = vec![
             ("DFL_AGENT_NAME".into(), agent.name.clone()),
@@ -542,6 +627,7 @@ impl AgentRunner for SubprocessRunner {
         envs.extend(self.log_environment(&run_dir, &run_log, step, &step_log));
 
         let started = Instant::now();
+        let mut pi_step_stats: Option<PiStats> = None;
         let result = match &command {
             RunnerCommand::Shell(command) => Self::spawn_shell(
                 command,
@@ -551,7 +637,9 @@ impl AgentRunner for SubprocessRunner {
             ),
             RunnerCommand::Pi(adapter) => {
                 let stderr_log = Self::stderr_log_path(&step_log);
-                adapter.run_agent(
+                let mut stats = PiStats::default();
+                let result = adapter.run_agent(
+                    step,
                     agent,
                     &reads,
                     &writes,
@@ -560,11 +648,15 @@ impl AgentRunner for SubprocessRunner {
                     &envs,
                     &step_log,
                     &stderr_log,
-                )
+                    &mut stats,
+                );
+                pi_step_stats = Some(stats);
+                result
             }
         };
-        let duration_ms = started.elapsed().as_millis();
-        self.log_step_end(
+        let duration = started.elapsed();
+        let duration_ms = duration.as_millis();
+        let log_result = self.log_step_end(
             &run_log,
             &self.run_id,
             step,
@@ -572,9 +664,46 @@ impl AgentRunner for SubprocessRunner {
             &step_log,
             duration_ms,
             &result,
-        )?;
+        );
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if result.is_ok() {
+                state.steps_ok += 1;
+            }
+            if let Some(stats) = pi_step_stats {
+                state.pi_steps += 1;
+                state.pi_stats.merge(&stats);
+            }
+        }
+        console::stdout_line(&format!(
+            "[dfl] step {step} {} agent={} duration={}",
+            if result.is_ok() { "ok" } else { "failed" },
+            agent.name,
+            console::format_duration(duration)
+        ));
+        log_result?;
         result
     }
+}
+
+fn format_pi_stats_line(stats: &PiStats) -> String {
+    let mut line = format!(
+        "[dfl] stats: tools={} errors={} turns={} tokens={} (in {}, out {}, cache {})",
+        stats.tools,
+        stats.tool_errors,
+        stats.turns,
+        console::format_count(stats.total_tokens),
+        console::format_count(stats.input_tokens),
+        console::format_count(stats.output_tokens),
+        console::format_count(stats.cache_read_tokens)
+    );
+    if stats.cost_reported {
+        line.push_str(&format!(" cost={}", console::format_cost(stats.cost_total)));
+    }
+    line
 }
 
 fn unix_millis() -> u128 {

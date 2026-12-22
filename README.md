@@ -101,10 +101,11 @@ cargo run -- run examples/hello.dfl --dry-run
 | `DFL_AGENT_TOOLS_SET` / `DFL_AGENT_MCP_SET` / `DFL_AGENT_SKILLS_SET` | `1`, если соответствующий ключ задан (включая пустой список), иначе `0` |
 | `DFL_WORKSPACE`      | абсолютный путь рабочей директории (шага)  |
 | `DFL_RUN_DIR`        | `.dfl/runs/<run_id>` текущего запуска      |
+| `DFL_RUN_LOGS_DIR`   | `.dfl/runs/<run_id>/logs` текущего запуска |
 | `DFL_ARTIFACTS_DIR`  | `.dfl/runs/<run_id>/artifacts`             |
 | `DFL_TMP_DIR`        | `.dfl/runs/<run_id>/tmp` (scratch, не проверяется) |
 
-Эти переменные передаются внешней команде через `:agent-command` (а также процессу `pi` при встроенном адаптере).
+Эти переменные передаются внешней команде через `:agent-command` (а также процессу `pi` при встроенном адаптере). Дополнительно агенту передаются логгер-переменные `DFL_RUN_ID`, `DFL_STEP`, `DFL_STEP_LOG`, `DFL_RUN_LOG`; переменная `DFL_LOG_DIR` агенту не выставляется: это глобальный override корня логов для CLI/конфига, и его экспорт приводил бы к вложенным run-директориям при вызове `dfl` из агента.
 
 Перед запуском агента интерпретатор проверяет, что все объявленные `:reads` существуют (путь можно пометить `(optional ...)`, тогда отсутствие файла допустимо и такой путь не передаётся агенту); после завершения — что все объявленные `:writes` существуют. В `--dry-run` проверка `:reads` и создание run-директорий (`artifacts/`, `tmp/`) сохраняются, логи не пишутся, а `:writes` не создаются и не проверяются, поэтому цепочка с handoff-входом может упасть в dry-run, если вход ещё не существует. Для `pi`-адаптера dry-run также валидирует эффективную команду и печатает эффективный argv шага (с сокращёнными системными промптами/промптом). Обычные пути считаются относительно рабочей директории агента. В `:reads`/`:writes` и выражениях можно использовать `(artifact "review.md")` — это путь внутри `artifacts/` текущего запуска:
 
@@ -411,8 +412,45 @@ cat /tmp/dfl-hello/hello.txt
 - `001-agent.jsonl` — полный JSONL-поток `pi --mode json` для каждого шага;
 - `*.stderr.log` — stderr соответствующего запуска pi.
 
-В терминал при этом выводятся короткая сводка (вызванные инструменты, финальный
-текст) и путь к trace-файлу.
+В консоль DFL выводит ход выполнения в реальном времени (формат
+предназначен для человека и не является стабильным машинным протоколом):
+
+```text
+[dfl] run_id=... logs=...
+[dfl] step 1 start agent=researcher workspace=/path model=provider/model thinking=high
+[pi] tool read ok step=1 agent=researcher
+[pi] step 1 agent=researcher final:
+<финальный текст ассистента>
+[pi] trace: .../001-agent.jsonl step=1 agent=researcher
+[dfl] step 1 ok agent=researcher duration=12.345s
+[dfl] until iteration=2/5
+[dfl] run-file target=child.dfl depth=1
+[dfl] done ok run_id=... steps=2 ok=2 failed=0 duration=15.555s logs=... artifacts=...
+[dfl] stats: tools=5 errors=0 turns=4 tokens=12.3k (in 10k, out 2k, cache 300) cost=$0.012
+```
+
+- Для каждого агентского шага печатаются `start` (номер, агент, workspace и,
+  если заданы, модель/thinking) и `ok|failed` с длительностью; номер
+  совпадает с `DFL_STEP`, событиями `step_start`/`step_end` в `run.jsonl` и
+  именем `NNN-agent.jsonl`.
+- Встроенный адаптер `pi` читает JSONL-поток по мере поступления: события
+  `tool_execution_end` выводятся сразу как `[pi] tool ... step=N agent=...`;
+  после завершения шага печатаются атрибутированные финальный текст,
+  `[pi] trace:` и последние 5 строк stderr. Полный JSONL и stderr остаются в
+  `NNN-agent.jsonl` / `*.stderr.log` без изменений.
+- Внешний `:agent-command` (`sh -c`) получает строки `start`/`ok|failed`, а его
+  stdout/stderr наследуются без перехвата.
+- `until` печатает номер итерации, `run-file` — цель и глубину вложенности.
+- В конце (в том числе при ошибке) печатается итоговая строка `done ok|failed`
+  с `run_id`, числом агентских шагов (`steps`, `ok`, `failed`), общей длительностью,
+  путями к логам и артефактам; длительность меньше минуты печатается в секундах,
+  больше — как `36m09s` / `1h02m03s`. Для встроенного адаптера `pi` добавляется
+  строка `stats:` с числом вызовов инструментов и ошибок, ходами (`turns`),
+  токенами (total/in/out/cache) и стоимостью `cost=`, если провайдер её сообщил;
+  статистика считается из JSONL-потока `pi`, формат `run.jsonl` и
+  `NNN-agent.jsonl` не меняется. Для внешнего `:agent-command` строка `stats:`
+  не печатается. Причина ошибки по-прежнему выводится в stderr как `error: ...`.
+- В `--dry-run` блок шага содержит его номер (`step=N`), но логи не пишутся.
 
 ```sh
 ls -t .dfl/runs | head -1
@@ -431,6 +469,7 @@ src/ast.rs       типы Program / AgentSpec / Stmt / Expr
 src/validate.rs  статическая проверка (агенты, лимиты, типы условий, пути)
 src/interp.rs    интерпретатор AST и вычисление предикатов
 src/config.rs    парсер и исполнитель init.dfl
+src/console.rs   потокобезопасный вывод строк/блоков и формат длительности
 src/runner.rs    реализации AgentRunner: dry-run, внешний процесс и выбор адаптера
 src/adapters/    встроенные адаптеры (pi: запуск, JSONL-логи и сводка)
 examples/        примеры DFL-файлов и конфигов

@@ -1,6 +1,7 @@
 pub mod adapters;
 pub mod ast;
 pub mod config;
+pub mod console;
 pub mod error;
 pub mod interp;
 pub mod parser;

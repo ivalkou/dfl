@@ -12,6 +12,7 @@ use crate::ast::{
     is_valid_param_name, parse_template, AgentPath, AgentSpec, AgentVars, Expr, ExprKind,
     ModelProfiles, Params, Program, Stmt, StmtKind, TemplatePart,
 };
+use crate::console;
 use crate::error::{Error, Result};
 use crate::parser::parse_program;
 use crate::sexp::Span;
@@ -58,6 +59,9 @@ pub trait AgentRunner: Send + Sync {
     fn start_run(&self) -> Result<()> {
         Ok(())
     }
+
+    /// Called once after the program finishes (successfully or with an error).
+    fn finish_run(&self, _result: &Result<()>) {}
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<()>;
 }
@@ -260,30 +264,38 @@ fn run_program_with_source(
     };
     runner.configure_run(&run_dirs);
     runner.start_run()?;
-    let mut stack = Vec::new();
-    if let Some(source) = source_file {
-        let canonical = fs::canonicalize(source).map_err(|err| {
-            Error::runtime(
-                format!(
-                    "failed to resolve source file '{}': {err}",
-                    source.display()
-                ),
-                None,
-            )
-        })?;
-        stack.push(canonical);
-    }
-    exec_program(
-        program,
-        &program_workspace,
-        runner,
-        &effective_params,
-        &run_dirs,
-        models,
-        default_vars,
-        0,
-        stack,
-    )
+    let stack_result = (|| -> Result<Vec<PathBuf>> {
+        let mut stack = Vec::new();
+        if let Some(source) = source_file {
+            let canonical = fs::canonicalize(source).map_err(|err| {
+                Error::runtime(
+                    format!(
+                        "failed to resolve source file '{}': {err}",
+                        source.display()
+                    ),
+                    None,
+                )
+            })?;
+            stack.push(canonical);
+        }
+        Ok(stack)
+    })();
+    let result = match stack_result {
+        Ok(stack) => exec_program(
+            program,
+            &program_workspace,
+            runner,
+            &effective_params,
+            &run_dirs,
+            models,
+            default_vars,
+            0,
+            stack,
+        ),
+        Err(err) => Err(err),
+    };
+    runner.finish_run(&result);
+    result
 }
 
 fn resolve_program_workspace(program: &Program, base: &Path) -> Result<PathBuf> {
@@ -486,7 +498,7 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
             handle_on_fail(result, on_fail.as_deref(), ctx)
         }
         StmtKind::Log { message } => {
-            println!("[dfl] {message}");
+            console::stdout_line(&format!("[dfl] {message}"));
             Ok(())
         }
         StmtKind::Seq { body } => exec_body(body, ctx),
@@ -558,7 +570,8 @@ fn exec_stmt(stmt: &Stmt, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     ))
                 }
             };
-            for _ in 1..=max {
+            for iteration in 1..=max {
+                console::stdout_line(&format!("[dfl] until iteration={iteration}/{max}"));
                 exec_body(body, ctx)?;
                 if eval_bool(cond, ctx.workspace, &ctx.run_dirs.artifacts_dir)? {
                     return Ok(());
@@ -721,6 +734,10 @@ fn exec_run_file(target: &str, params: &Params, ctx: &mut ExecCtx<'_>, span: Spa
     }
     let mut child_stack = ctx.stack.clone();
     child_stack.push(canonical);
+    console::stdout_line(&format!(
+        "[dfl] run-file target={target} depth={}",
+        ctx.depth + 1
+    ));
     exec_program(
         &child,
         &child_workspace,

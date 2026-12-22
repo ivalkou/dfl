@@ -167,7 +167,10 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   `DFL_AGENT_MCP`, `DFL_AGENT_SKILLS` (абсолютные пути),
   `DFL_AGENT_TOOLS_SET`, `DFL_AGENT_MCP_SET`, `DFL_AGENT_SKILLS_SET`,
   `DFL_WORKSPACE`,
-  `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR`, а также лог-переменные.
+  `DFL_RUN_DIR`, `DFL_RUN_LOGS_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR`, а
+  также лог-переменные `DFL_RUN_ID`, `DFL_STEP`, `DFL_STEP_LOG`,
+  `DFL_RUN_LOG`. `DFL_LOG_DIR` агенту не пробрасывается, чтобы вложенные
+  запуски `dfl` не писали логи внутрь логов родительского запуска.
 
 ## Правила разработки
 

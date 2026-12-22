@@ -1,0 +1,121 @@
+(dfl 1
+  :name "research-plan-implement-review"
+  :description "Исследует задачу, планирует, реализует, проверяет ревьюером, исправляет замечания и готовит отчёт о результате."
+  :params (
+    (prompt :description "Задача: что нужно исследовать, спланировать и реализовать.")))
+
+;; Полный цикл выполнения задачи:
+;;   1. researcher изучает репозиторий и пишет research.md;
+;;   2. planner строит план и пишет plan.md;
+;;   3. implementer реализует план и пишет implementation.md;
+;;   4. reviewer проверяет изменения и пишет review.md;
+;;      пока в review.md нет STATUS: approved, fixer исправляет замечания
+;;      и reviewer проверяет снова (до 5 итераций);
+;;   5. reporter пишет итоговый report.md.
+;;
+;; Все handoff-файлы живут в artifacts/ текущего запуска:
+;;   research.md, plan.md, implementation.md, review.md, report.md.
+;;
+;; Запуск из корня репозитория:
+;;   dfl run workflows/research-plan-implement-review.dfl \
+;;     --workspace /path/to/project \
+;;     --prompt "Задача, которую нужно выполнить"
+;;
+;; Или из директории проекта:
+;;   dfl run /home/niambo/code/dfl/workflows/research-plan-implement-review.dfl \
+;;     --prompt "Задача, которую нужно выполнить"
+
+(agent researcher
+  :model "default"
+  :instructions "Ты исследователь. Изучай задачу и проект, но не меняй \
+                 существующие файлы проекта. Пиши только research.md."
+  :prompt "Задача: {{prompt}}\n\n\
+           Исследуй проект и эту задачу. Найди и прочитай релевантные файлы, \
+           разберись в текущем поведении и ограничениях, определи риски и \
+           критерии готовности. Не реализуй изменения. Запиши результаты \
+           исследования в research.md: контекст, релевантные файлы и \
+           модули, текущее поведение, ограничения, риски, открытые вопросы \
+           и предлагаемый подход."
+  :writes ((artifact "research.md")))
+
+(agent planner
+  :model "smart"
+  :instructions "Ты планировщик. Составляй конкретный пошаговый план \
+                 реализации по research.md. Не реализуй код, пиши только \
+                 plan.md."
+  :prompt "Задача: {{prompt}}\n\n\
+           На основе research.md составь пошаговый план реализации: какие \
+           файлы изменить или создать, в каком порядке, какие команды \
+           проверки запустить и по каким критериям считать задачу \
+           выполненной. Запиши план в plan.md."
+  :reads ((artifact "research.md"))
+  :writes ((artifact "plan.md")))
+
+(agent implementer
+  :model "default"
+  :instructions "Ты разработчик. Реализуй план в рабочей директории, \
+                 следуй существующим конвенциям проекта. Кратко фиксируй \
+                 изменения и результаты проверок в implementation.md."
+  :prompt "Задача: {{prompt}}\n\n\
+           Прочитай research.md и plan.md, реализуй план в рабочей \
+           директории. Запусти доступные проверки и тесты. Запиши в \
+           implementation.md список изменённых/созданных файлов, суть \
+           изменений, выполненные команды и их результаты, а также \
+           отклонения от плана, если они были."
+  :reads ((artifact "research.md") (artifact "plan.md"))
+  :writes ((artifact "implementation.md")))
+
+(agent reviewer
+  :model "smart"
+  :instructions "Ты код-ревьюер. Проверяй фактическое состояние рабочей \
+                 директории по задаче, research.md и plan.md. Не исправляй \
+                 код, пиши только review.md. Первой строкой review.md строго \
+                 пиши STATUS: approved или STATUS: changes-requested."
+  :prompt "Задача: {{prompt}}\n\n\
+           Проверь изменения в рабочей директории по research.md, plan.md и \
+           implementation.md. Прочитай реальные файлы и при необходимости \
+           запусти проверки. В review.md первой строкой строго напиши \
+           STATUS: approved, если задача выполнена и замечаний нет, или \
+           STATUS: changes-requested, если нужны исправления. Далее перечисли \
+           замечания с путями к файлам и конкретными требованиями к \
+           исправлению."
+  :reads ((artifact "research.md") (artifact "plan.md") (artifact "implementation.md") (optional (artifact "review.md")))
+  :writes ((artifact "review.md")))
+
+(agent fixer
+  :model "default"
+  :instructions "Ты разработчик-исправлятель. Устраняй замечания из review.md \
+                 в рабочей директории, не меняй review.md. \
+                 Обновляй implementation.md по итогам исправлений."
+  :prompt "Задача: {{prompt}}\n\n\
+           Прочитай research.md, plan.md, review.md и implementation.md. \
+           Исправь все замечания из review.md в рабочей директории и \
+           выполни нужные проверки. Обнови implementation.md: что исправлено, \
+           какие файлы затронуты и результаты проверок."
+  :reads ((artifact "research.md") (artifact "plan.md") (artifact "review.md") (artifact "implementation.md"))
+  :writes ((artifact "implementation.md")))
+
+(agent reporter
+  :model "fast"
+  :instructions "Ты готовишь итоговый отчёт для пользователя. Не меняй файлы \
+                 проекта, пиши только report.md."
+  :prompt "Задача: {{prompt}}\n\n\
+           На основе research.md, plan.md, implementation.md, review.md и \
+           фактического состояния рабочей директории подготовь итоговый \
+           отчёт в report.md: что было сделано, какие файлы изменены или \
+           созданы, результаты проверок, итоговый статус ревью, оставшиеся \
+           замечания или риски и как проверить результат. В финальном ответе \
+           кратко повтори главное."
+  :reads ((artifact "research.md") (artifact "plan.md") (artifact "implementation.md") (artifact "review.md"))
+  :writes ((artifact "report.md")))
+
+(run researcher)
+(run planner)
+(run implementer)
+(until (approved? (artifact "review.md"))
+  :max 5
+  :on-limit (log "Review did not approve within 5 iterations")
+  (run reviewer)
+  (if (not (approved? (artifact "review.md")))
+    (run fixer)))
+(run reporter)
