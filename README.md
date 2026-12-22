@@ -15,6 +15,46 @@ DFL — это небольшой S-выражение DSL для описани
 Для авторинга workflow внешним ИИ-агентом в репозитории есть skill
 `.agents/skills/dfl/SKILL.md`.
 
+## Установка
+
+DFL собирается без внешних зависимостей; нужны только `rustc` и `cargo`.
+
+Вручную из корня репозитория:
+
+```sh
+cargo install --path . --root "$HOME/.local" --force
+```
+
+Бинарник появится в `~/.local/bin/dfl`; убедитесь, что `~/.local/bin` есть в
+`PATH`, и проверьте:
+
+```sh
+dfl --help
+dfl check examples/hello.dfl
+```
+
+### Установка и настройка ИИ-агентом
+
+Если вы предоставляете внешнему ИИ-агенту доступ к репозиторию, попросите
+его следовать инструкции [AI_INSTALL.md](AI_INSTALL.md). Например, такой
+запрос:
+
+> Установи DFL из репозитория `/path/to/dfl` и настрой `~/.config/dfl/init.dfl`
+> по инструкции `AI_INSTALL.md`. Проверь наличие `cargo`, выполни
+> `cargo install --path . --root "$HOME/.local" --force`, проверь что `dfl`
+> доступен и работает, затем подбери модели `fast`, `default` и `smart` по
+> `pi --list-models` и проверь конфиг через `dfl check`.
+
+Агент должен сам:
+
+- проверить `cargo --version` и не менять окружение без согласия пользователя;
+- установить бинарник в `~/.local/bin/dfl`;
+- проверить `PATH` и работоспособность `dfl --help`;
+- прочитать существующий `init.dfl`, если он есть;
+- выбрать реальные модели из pi и записать один `set :models` со списком
+  профилей `fast`, `default`, `smart`;
+- проверить результат командой `dfl check ~/.config/dfl/init.dfl`.
+
 ## Быстрый старт
 
 ```sh
@@ -37,8 +77,9 @@ cargo run -- run examples/hello.dfl --dry-run
 пробел перед `\` сохраняется. Обычный перевод строки внутри кавычек,
 наоборот, становится частью строки. Подробнее — в `docs/language.md`.
 
-Агенты запускаются выбранным адаптером: встроенный `:adapter "pi"`
-(см. ниже) или внешняя команда `:agent-command` / `$DFL_AGENT_CMD`.
+Агенты запускаются встроенным адаптером `pi` (по умолчанию) или внешней
+командой `:agent-command` / `$DFL_AGENT_CMD` / `--agent-command` (если
+адаптер не выбран явно).
 Внешняя команда выполняется через `sh -c` в рабочей директории
 (`--workspace`, по умолчанию текущая), а описание агента передаётся в
 переменных:
@@ -191,8 +232,8 @@ dfl info examples/params.dfl
 | [run-file.dfl](examples/run-file.dfl) | `run-file` с параметром `:prompt` и контрактом родителя/ребёнка |
 | [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `contains?`, `not`, `and`, `log` |
 | [parallel.dfl](examples/parallel.dfl) | `parallel`, `read-file`, `starts-with?`, `:on-fail` |
-| [init.dfl](examples/init.dfl) | шаблон `init.dfl` со всеми ключами конфига (это конфиг, не workflow) |
-| [init.pi.dfl](examples/init.pi.dfl) | готовый конфиг для работы через pi |
+| [init.dfl](examples/init.dfl) | шаблон `init.dfl` с необязательными ключами конфига (это конфиг, не workflow) |
+| [init.pi.dfl](examples/init.pi.dfl) | пример конфига для работы через pi |
 
 ## Конфигурация на самом DFL
 
@@ -205,35 +246,40 @@ dfl info examples/params.dfl
 ;; ~/.config/dfl/init.dfl
 (dfl 1)
 
-(set :workspace "~/code/project"
-     :log-dir "~/.local/state/dfl/logs"
-     :agent-vars (model "default")
-     :adapter "pi"
-     :pi-flags ("--no-approve")
-     :dry-run #f)
-
-(set :models (default "provider/model" "medium"))
-(set :models (review "provider/reviewer" "high"))
-(log "DFL config loaded")
+(set :models
+  ((fast    "provider/fast-model"    "low")
+   (default "provider/default-model" "medium")
+   (smart   "provider/smart-model"   "high")
+   (review  "provider/reviewer"      "high")))
+(set :agent-vars (model "default" thinking "medium"))
+(set :pi-flags ("--no-approve"))
+(set :log-dir "~/.local/state/dfl/logs")
 ```
 
-Формы конфига закрыты: `set` (ключи `:workspace`, `:log-dir`, `:models`,
-`:agent-vars`, `:adapter`, `:pi-command`, `:pi-flags`, `:agent-command`,
-`:dry-run`) и `log`. Формы исполняются сверху вниз; повторный `set`
-переопределяет значение (а `set :models` добавляет или заменяет профиль по
-имени).
+Формы конфига закрыты: доступна только `set` с ключами `:log-dir`, `:models`,
+`:agent-vars`, `:adapter`, `:pi-command`, `:pi-flags`, `:agent-command`.
+Формы исполняются сверху вниз; повторный `set` переопределяет значение
+(кроме `:models`: он задаётся одним `set` со списком профилей). В конфиге
+нет `:workspace` и `:dry-run`: рабочая директория задаётся `--workspace` или
+шапкой/агентом workflow, dry-run — только CLI-флагом.
 
-- `:models` задаёт профиль модели: `(set :models (имя "конкретная-модель"
-  ["thinking"]))`; повторный `set :models` добавляет ещё один профиль:
+- `:models` задаёт профили одним `set` со списком:
   ```scheme
-  (set :models (default "provider/model" "medium"))
-  (set :models (review "provider/reviewer" "high"))
+  (set :models
+    ((fast    "provider/fast-model"    "low")
+     (default "provider/default-model" "medium")
+     (smart   "provider/smart-model"   "high")))
   ```
-  Thinking в профиле опционален. Workflow ссылается только на имя профиля:
-  `(agent reviewer :model "review" ...)` или переопределяет thinking:
-  `(agent reviewer :model ("review" "max") ...)`; конкретные модели остаются
-  в `init.dfl`. Приоритет thinking: у агента `:model ("профиль" "уровень")` →
-  thinking профиля → thinking из `:agent-vars`.
+  Формат профиля — `(имя "конкретная-модель" ["thinking"])`. Если `:models`
+  задан, профили `fast`, `default`, `smart` обязательны; свои профили
+  (например, `review`) можно добавить в тот же список. Повторный
+  `set :models` и дубликаты имён — ошибка. Thinking в профиле опционален.
+  Workflow ссылается только на имя профиля: `(agent reviewer :model "smart"
+  ...)` или переопределяет thinking: `(agent reviewer :model ("smart"
+  "max") ...)`; конкретные модели остаются в `init.dfl`. Сырые имена
+  моделей в `.dfl` не поддерживаются: без `:models` или с неизвестным
+  профилем — ошибка исполнения. Приоритет thinking: у агента `:model
+  ("профиль" "уровень")` → thinking профиля → thinking из `:agent-vars`.
 - `:agent-vars` задаёт значения по умолчанию для всех агентов одним списком:
   ```scheme
   (set :agent-vars (model "default" thinking "medium"))
@@ -250,25 +296,29 @@ dfl info examples/params.dfl
   требует эффективной модели (`:model`/`:agent-vars`).
   `--no-extensions`/`-ne` отключает и встроенный MCP/codemode, поэтому
   несовместим с `:mcp`.
-- `:adapter` выбирает встроенный адаптер (сейчас `"pi"`); CLI-флаг
-  `--adapter` и `$DFL_ADAPTER` переопределяют его.
+- `:adapter` явно выбирает встроенный адаптер (сейчас только `"pi"`); CLI-флаг
+  `--adapter` и `$DFL_ADAPTER` переопределяют его. `pi` используется по
+  умолчанию, если адаптер не выбран и внешняя команда не задана.
 - Команда вызова pi для адаптера `pi`: `--pi-command` → `$DFL_PI_CMD` →
   `:pi-command` → `$PI_BIN` (путь к бинарнику) → `"pi"`. Строка
   `:pi-command` разбирается на аргументы без shell; хвост после бинарника
   проверяется allowlist `:pi-flags` (например, `"pi --offline"`).
 - `:agent-command` (`--agent-command`, `$DFL_AGENT_CMD`) — внешний адаптер;
-  применяется, только если `:adapter` не выбран. Он запускается через
-  `sh -c` и получает `DFL_AGENT_*` и остальные env-переменные.
+  применяется, только если адаптер не выбран явно (`:adapter`, `--adapter`,
+  `$DFL_ADAPTER`). Явный `:adapter "pi"` перекрывает `:agent-command`. Он
+  запускается через `sh -c` и получает `DFL_AGENT_*` и остальные
+  env-переменные.
 
 Рабочая директория
-по умолчанию — cwd, из которой запущен `dfl`; `:workspace` в конфиге и
-`--workspace` переопределяют её глобально, `(dfl 1 :workspace ...)` — для
-файла, а `:workspace` агента — вложенно (см. [docs/language.md](docs/language.md#рабочие-директории)).
+по умолчанию — cwd, из которой запущен `dfl`; `--workspace` переопределяет её
+глобально, `(dfl 1 :workspace ...)` — для файла, а `:workspace` агента —
+вложенно (см. [docs/language.md](docs/language.md#рабочие-директории)).
 Примеры лежат в [examples/init.dfl](examples/init.dfl) и
 [examples/init.pi.dfl](examples/init.pi.dfl), полное описание — в
 [docs/language.md](docs/language.md#конфигурация). `dfl check` распознаёт
 конфиг по форме `set` и проверяет его как конфиг (парсинг, ключи, типы,
-ссылки на профили моделей).
+ссылки на профили моделей). Пошаговая инструкция по установке и настройке — в
+[AI_INSTALL.md](AI_INSTALL.md).
 
 ### Авторинг workflow ИИ-агентом (skill)
 
@@ -297,11 +347,9 @@ workflow, а создаёт и правит `.dfl` внешний ИИ-аген�
 ## Работа через pi
 
 Встроенный адаптер `pi` написан на Rust: он не требует bash или jq и
-запускает `pi` напрямую. Включается в конфиге:
-
-```scheme
-(set :adapter "pi")
-```
+запускает `pi` напрямую. Он используется по умолчанию; явно выбрать его
+можно строкой `(set :adapter "pi")` (например, чтобы перекрыть
+`:agent-command`).
 
 Адаптер запускает агента как `pi --mode json --no-session`, добавляет
 заголовок с именами входных/выходных файлов и каталогов artifacts/scratch,
@@ -329,7 +377,8 @@ JSONL-поток и stderr пишутся в логи, в терминал вы�
 
 Внешний адаптер (на любом языке) можно по-прежнему задать через
 `:agent-command` / `$DFL_AGENT_CMD` / `--agent-command`; он запускается
-через `sh -c`, получает `DFL_AGENT_*` и лог-переменные. Он используется только если `:adapter` не выбран.
+через `sh -c`, получает `DFL_AGENT_*` и лог-переменные. Он используется,
+только если адаптер не выбран явно (`:adapter`, `--adapter`, `$DFL_ADAPTER`).
 
 Пример конфига — [examples/init.pi.dfl](examples/init.pi.dfl):
 

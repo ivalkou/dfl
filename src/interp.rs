@@ -364,9 +364,12 @@ fn resolve_vars(
         None => (None, None),
         Some(name) => match profiles.get(name) {
             Some(profile) => (Some(profile.model.clone()), profile.thinking.as_deref()),
-            None if profiles.is_empty() => (Some(name.to_string()), None),
             None => {
-                let available = profiles.keys().cloned().collect::<Vec<_>>().join(", ");
+                let available = if profiles.is_empty() {
+                    "none (no :models configured)".to_string()
+                } else {
+                    profiles.keys().cloned().collect::<Vec<_>>().join(", ")
+                };
                 return Err(Error::runtime(
                     format!(
                         "{owner}: unknown model profile '{name}'; available profiles: {available}"

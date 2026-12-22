@@ -1,29 +1,32 @@
 (dfl 1)
 
 ;; Пример конфига DFL для работы через pi.
-;; Скопируй в ~/.config/dfl/init.dfl.
-;; Базовая рабочая директория по умолчанию — та, из которой запущен dfl.
-;; Глобально переопределить её можно так:
-;; (set :workspace "~/code/project")
-;; Директория логов по умолчанию — <workspace>/.dfl/runs/<run_id>/logs.
-;; Глобально переопределить её можно так:
-;; (set :log-dir "~/.local/state/dfl/logs")
+;; Скопируй в ~/.config/dfl/init.dfl и замени модели на доступные в pi
+;; (посмотреть список: pi --list-models).
+;;
+;; Встроенный адаптер pi используется по умолчанию, поэтому обязательных
+;; настроек нет. Но если задан :models, профили fast, default и smart
+;; обязательны — на них можно ссылаться в переносимых workflow.
 
-;; Профили моделей: имена, на которые ссылаются workflow через :model.
-;; (set :models (default "provider/model" "medium"))
-;; (set :models (review "provider/reviewer" "high"))
+;; Профили моделей задаются ОДНИМ set :models со списком:
+;; (имя "provider/model" ["thinking"]); thinking опционален.
+;; Свои профили можно добавлять в этот же список.
+(set :models
+  ((fast    "provider/fast-model"    "low")
+   (default "provider/default-model" "medium")
+   (smart   "provider/smart-model"   "high")
+   ;; (review "provider/reviewer" "high")
+   ))
 
 ;; Значения по умолчанию для всех агентов:
-;; (set :agent-vars (model "default" thinking "medium"))
+(set :agent-vars (model "default" thinking "medium"))
+
+;; Директория логов по умолчанию — <workspace>/.dfl/runs/<run_id>/logs.
+;; (set :log-dir "~/.local/state/dfl/logs")
 
 ;; Редкие дополнительные флаги pi (глобально для агентов):
 ;; (set :pi-flags ("--no-approve" "--offline"))
 
-;; Встроенный нативный адаптер pi (без bash/jq).
-(set :adapter "pi")
-
 ;; Команда вызова pi по умолчанию — "pi". Можно переопределить путь или
 ;; аргументы (разбор как в командной строке, без shell):
 ;; (set :pi-command "pi --offline")
-
-(log "DFL + pi config loaded")

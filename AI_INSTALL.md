@@ -1,0 +1,124 @@
+# AI install and configure DFL (`init.dfl`)
+
+Use this checklist when the user asks an AI agent to install DFL and/or
+create, update, or explain a DFL configuration file
+(`~/.config/dfl/init.dfl` or another `--config` path).
+It is separate from the workflow authoring documentation (`README.md`,
+`docs/language.md`).
+
+## Install DFL
+
+1. Verify the Rust toolchain is available:
+
+   ```sh
+   cargo --version
+   ```
+
+   DFL uses only Rust std and has no external crates. If `cargo` is missing,
+   ask the user how to install Rust before changing their environment.
+
+2. From the DFL repository root, install the binary into the user's home:
+
+   ```sh
+   cargo install --path . --root "$HOME/.local" --force
+   ```
+
+3. Make sure `$HOME/.local/bin` is on `PATH`. If it is missing, tell the
+   user which shell startup line to add (for example
+   `export PATH="$HOME/.local/bin:$PATH"`); do not silently rewrite their
+   shell configuration. In the current session use the full path
+   `~/.local/bin/dfl` or the updated `PATH`.
+
+4. Verify the installation:
+
+   ```sh
+   dfl --help
+   dfl check examples/hello.dfl
+   ```
+
+   Both commands must succeed. If `dfl` is still not found, check `PATH`
+   and the installed path `~/.local/bin/dfl`.
+
+## Rules
+
+- A config is a DFL file: `(dfl 1)` followed only by `set` forms.
+- Config keys are `:models`, `:agent-vars`, `:log-dir`, `:adapter`,
+  `:pi-command`, `:pi-flags`, and `:agent-command`.
+- `:workspace`, `:dry-run`, and `(log ...)` are not config keys/forms.
+  Workspace belongs in `--workspace` or the workflow header/agent; dry-run is
+  a CLI flag only.
+- `pi` is the default built-in adapter; `:adapter "pi"` is optional.
+- Model profiles are defined by exactly one `set :models` whose value is a
+  list of profile declarations:
+  `(set :models ((fast "provider/fast" "low") (default "provider/default" "medium") (smart "provider/smart" "high")))`.
+- When `:models` is present, the profiles `fast`, `default`, and `smart` are
+  mandatory. Additional profiles (for example `review`) are allowed only in
+  the same list. A second `set :models` or duplicate profile names are
+  errors.
+- The model string inside a profile is a concrete pi model ID in
+  `provider/model` form. Time/token thinking is optional and must be one of
+  `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
+- Workflows may reference `:model` only by profile name. Raw concrete model
+  IDs inside `.dfl` workflows are not supported. Portable workflows should
+  use only `fast`, `default`, and `smart`; custom profiles are portable only
+  to machines whose config defines the same profile name.
+- Never invent provider/model IDs. If the mapping is not obvious, ask the
+  user or inspect pi's available models first.
+- Do not put secrets, API keys, or tokens in `init.dfl`.
+
+## Setup procedure
+
+1. Inspect the machine's available pi models, if `pi` is available:
+
+   ```sh
+   pi --list-models
+   ```
+
+   `~/.pi/agent/settings.json` may help with the user's default model
+   (`defaultProvider`, `defaultModel`, `enabledModels`,
+   `defaultThinkingLevel`). `~/.pi/agent/aliases.json` is provided by a
+   local pi extension, not by standard pi; you may use it as a hint, but do
+   not assume every pi installation has it.
+
+2. Choose concrete models for the three required profiles:
+   - `fast` — cheapest/fastest suitable model, usually `low` or `medium`
+     thinking;
+   - `default` — balanced everyday model, usually `medium` thinking;
+   - `smart` — strongest model for complex work, usually `high` thinking.
+
+   If the choice is ambiguous, propose a mapping to the user instead of
+   writing guessed IDs.
+
+3. Read the existing config file first (if it exists) and preserve unrelated
+   settings and user comments. If it uses an obsolete form (repeated
+   `set :models` or a flat `(set :models (name "model"))`), convert it to one
+   nested list.
+
+4. Write the config with comments that explain the model choices, for
+   example:
+
+   ```scheme
+   (dfl 1)
+
+   ;; Profiles are defined by one set :models list.
+   ;; fast, default and smart are required; custom profiles belong here too.
+   (set :models
+     ((fast    "provider/fast-model"    "low")
+      (default "provider/default-model" "medium")
+      (smart   "provider/smart-model"   "high")))
+
+   ;; Defaults for agents that do not specify :model.
+   (set :agent-vars (model "default" thinking "medium"))
+   ```
+
+   Add only the optional keys the user actually needs (`:log-dir`,
+   `:pi-flags`, `:pi-command`, `:agent-command`, `:adapter`).
+
+5. Validate the config:
+
+   ```sh
+   dfl check ~/.config/dfl/init.dfl
+   ```
+
+   It must report `OK` and `(config)`. Report the path changed, the profile
+   mapping, and the validation result.

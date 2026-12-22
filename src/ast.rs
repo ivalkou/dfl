@@ -188,6 +188,9 @@ impl ModelProfile {
 /// Model profiles configured in `init.dfl`: abstract name -> model + thinking.
 pub type ModelProfiles = BTreeMap<String, ModelProfile>;
 
+/// Profiles every model configuration must define so workflows stay portable.
+pub const REQUIRED_MODEL_PROFILES: [&str; 3] = ["fast", "default", "smart"];
+
 /// Named workflow parameters passed from CLI (`--param`) or `run-file`.
 pub type Params = BTreeMap<String, String>;
 

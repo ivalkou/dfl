@@ -5,25 +5,21 @@
 //! ```scheme
 //! (dfl 1)
 //!
-//! (set :workspace "~/code/project"
-//!      :agent-vars (model "default" thinking "high")
-//!      :adapter "pi"
-//!      :pi-command "pi --offline"
-//!      :dry-run #f)
-//! (set :models (default "provider/model" "medium"))
-//! (set :models (smart "provider/smart" "high"))
-//! (log "DFL config loaded")
+//! (set :models
+//!   ((fast    "provider/fast-model"    "low")
+//!    (default "provider/default-model" "medium")
+//!    (smart   "provider/smart-model"   "high")))
+//! (set :agent-vars (model "default" thinking "medium"))
 //! ```
 //!
-//! The file is parsed by the same S-expression parser and executed at CLI startup:
-//! forms execute top to bottom, so `(log ...)` output follows their order.
-//! The set of forms is closed: `set` and `log`.
+//! The file is parsed by the same S-expression parser and executed at CLI startup.
+//! The set of forms is closed: only `set`.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{validate_pi_flags, AgentVars, ModelProfiles};
+use crate::ast::{validate_pi_flags, AgentVars, ModelProfiles, REQUIRED_MODEL_PROFILES};
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
 
@@ -34,9 +30,7 @@ pub struct Config {
     pub adapter: Option<String>,
     pub pi_command: Option<String>,
     pub agent_command: Option<String>,
-    pub workspace: Option<PathBuf>,
     pub log_dir: Option<PathBuf>,
-    pub dry_run: bool,
     pub pi_flags: Vec<String>,
 }
 
@@ -48,9 +42,7 @@ pub enum ConfigKey {
     Adapter,
     PiCommand,
     AgentCommand,
-    Workspace,
     LogDir,
-    DryRun,
 }
 
 impl ConfigKey {
@@ -62,9 +54,7 @@ impl ConfigKey {
             "adapter" => Some(ConfigKey::Adapter),
             "pi-command" => Some(ConfigKey::PiCommand),
             "agent-command" => Some(ConfigKey::AgentCommand),
-            "workspace" => Some(ConfigKey::Workspace),
             "log-dir" => Some(ConfigKey::LogDir),
-            "dry-run" => Some(ConfigKey::DryRun),
             _ => None,
         }
     }
@@ -72,14 +62,12 @@ impl ConfigKey {
     pub fn expected_type(self) -> &'static str {
         match self {
             ConfigKey::PiFlags => "list of strings",
-            ConfigKey::Models => "(profile \"model\" [\"thinking\"])",
-            ConfigKey::AgentVars => "list (model \"profile-or-name\" thinking \"level\")",
+            ConfigKey::Models => "list of profiles ((name \"model\" [\"thinking\"]) ...)",
+            ConfigKey::AgentVars => "list (model \"profile\" thinking \"level\")",
             ConfigKey::Adapter
             | ConfigKey::PiCommand
             | ConfigKey::AgentCommand
-            | ConfigKey::Workspace
             | ConfigKey::LogDir => "string",
-            ConfigKey::DryRun => "#t or #f",
         }
     }
 }
@@ -87,23 +75,16 @@ impl ConfigKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigValue {
     Str(String),
-    Bool(bool),
     Strings(Vec<String>),
     Vars(AgentVars),
     Profiles(ModelProfiles),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConfigAction {
-    Set {
-        key: ConfigKey,
-        value: ConfigValue,
-        span: Span,
-    },
-    Log {
-        message: String,
-        span: Span,
-    },
+pub struct ConfigAction {
+    pub key: ConfigKey,
+    pub value: ConfigValue,
+    pub span: Span,
 }
 
 pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
@@ -136,7 +117,7 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
             SexpKind::List(items) => items,
             _ => {
                 return Err(Error::parse(
-                    "expected a config form (set ...) or (log ...)",
+                    "expected a config form (set ...)",
                     Some(form.span),
                 ))
             }
@@ -147,30 +128,9 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
             .ok_or_else(|| Error::parse("empty config form", Some(form.span)))?;
         match head {
             "set" => parse_set(form_items, form.span, &mut actions)?,
-            "log" => {
-                if form_items.len() != 2 {
-                    return Err(Error::parse(
-                        "log: expected (log \"message\")",
-                        Some(form.span),
-                    ));
-                }
-                let message = match &form_items[1].kind {
-                    SexpKind::String(s) => s.clone(),
-                    _ => {
-                        return Err(Error::parse(
-                            "log: expected string",
-                            Some(form_items[1].span),
-                        ))
-                    }
-                };
-                actions.push(ConfigAction::Log {
-                    message,
-                    span: form.span,
-                });
-            }
             other => {
                 return Err(Error::parse(
-                    format!("unknown config form '{other}'; only set and log are available"),
+                    format!("unknown config form '{other}'; only set is available"),
                     Some(form.span),
                 ))
             }
@@ -190,19 +150,25 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
     while i < items.len() {
         let kw_sexp = &items[i];
         let key_name = kw_sexp.keyword().ok_or_else(|| {
-            Error::parse("set: expected a key such as :workspace", Some(kw_sexp.span))
+            Error::parse("set: expected a key such as :models", Some(kw_sexp.span))
         })?;
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :workspace, :log-dir, :dry-run"
+                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :log-dir"
                 ),
                 Some(kw_sexp.span),
             )
         })?;
+        if key == ConfigKey::Models && actions.iter().any(|action| action.key == ConfigKey::Models)
+        {
+            return Err(Error::config(
+                "duplicate key :models; define all profiles in one (set :models (...)) list",
+                Some(kw_sexp.span),
+            ));
+        }
         let value_sexp = &items[i + 1];
         let value = match (key, &value_sexp.kind) {
-            (ConfigKey::DryRun, SexpKind::Bool(b)) => ConfigValue::Bool(*b),
             (ConfigKey::PiFlags, SexpKind::List(_)) => {
                 let flags = crate::parser::parse_string_list(value_sexp, "set :pi-flags")?;
                 validate_pi_flags(&flags)
@@ -224,7 +190,6 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
             (ConfigKey::Adapter, SexpKind::String(s))
             | (ConfigKey::PiCommand, SexpKind::String(s))
             | (ConfigKey::AgentCommand, SexpKind::String(s))
-            | (ConfigKey::Workspace, SexpKind::String(s))
             | (ConfigKey::LogDir, SexpKind::String(s)) => ConfigValue::Str(s.clone()),
             _ => {
                 return Err(Error::config(
@@ -241,7 +206,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
                 ));
             }
         }
-        actions.push(ConfigAction::Set {
+        actions.push(ConfigAction {
             key,
             value,
             span: kw_sexp.span,
@@ -251,58 +216,68 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
     Ok(())
 }
 
-/// Executes config actions top to bottom and returns the resulting config and
-/// `log` messages in order of appearance.
-pub fn evaluate(actions: &[ConfigAction]) -> Result<(Config, Vec<String>)> {
+/// Executes config actions top to bottom and returns the resulting config.
+pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
     let mut config = Config::default();
-    let mut logs = Vec::new();
+    let mut models_defined = false;
     for action in actions {
-        match action {
-            ConfigAction::Set { key, value, span } => match (key, value) {
-                (ConfigKey::Models, ConfigValue::Profiles(profiles)) => {
-                    config.models.extend(profiles.clone())
-                }
-                (ConfigKey::AgentVars, ConfigValue::Vars(vars)) => config.agent_vars = vars.clone(),
-                (ConfigKey::Adapter, ConfigValue::Str(s)) => config.adapter = Some(s.clone()),
-                (ConfigKey::PiCommand, ConfigValue::Str(s)) => config.pi_command = Some(s.clone()),
-                (ConfigKey::AgentCommand, ConfigValue::Str(s)) => {
-                    config.agent_command = Some(s.clone())
-                }
-                (ConfigKey::Workspace, ConfigValue::Str(s)) => {
-                    config.workspace = Some(expand_tilde(s))
-                }
-                (ConfigKey::LogDir, ConfigValue::Str(s)) => config.log_dir = Some(expand_tilde(s)),
-                (ConfigKey::DryRun, ConfigValue::Bool(b)) => config.dry_run = *b,
-                (ConfigKey::PiFlags, ConfigValue::Strings(flags)) => {
-                    config.pi_flags = flags.clone()
-                }
-                _ => {
-                    return Err(Error::config(
-                        format!(
-                            "key :{} got a value of the wrong type",
-                            config_key_name(*key)
-                        ),
-                        Some(*span),
-                    ))
-                }
-            },
-            ConfigAction::Log { message, .. } => logs.push(message.clone()),
-        }
-    }
-    if !config.models.is_empty() {
-        let available = config.models.keys().cloned().collect::<Vec<_>>().join(", ");
-        if let Some(model) = &config.agent_vars.model {
-            if !config.models.contains_key(model) {
+        match (&action.key, &action.value) {
+            (ConfigKey::Models, ConfigValue::Profiles(profiles)) => {
+                models_defined = true;
+                config.models.extend(profiles.clone())
+            }
+            (ConfigKey::AgentVars, ConfigValue::Vars(vars)) => config.agent_vars = vars.clone(),
+            (ConfigKey::Adapter, ConfigValue::Str(s)) => config.adapter = Some(s.clone()),
+            (ConfigKey::PiCommand, ConfigValue::Str(s)) => config.pi_command = Some(s.clone()),
+            (ConfigKey::AgentCommand, ConfigValue::Str(s)) => {
+                config.agent_command = Some(s.clone())
+            }
+            (ConfigKey::LogDir, ConfigValue::Str(s)) => config.log_dir = Some(expand_tilde(s)),
+            (ConfigKey::PiFlags, ConfigValue::Strings(flags)) => config.pi_flags = flags.clone(),
+            _ => {
                 return Err(Error::config(
                     format!(
-                        "key :agent-vars references unknown model profile '{model}'; available profiles: {available}"
+                        "key :{} got a value of the wrong type",
+                        config_key_name(action.key)
                     ),
-                    None,
-                ));
+                    Some(action.span),
+                ))
             }
         }
     }
-    Ok((config, logs))
+    if models_defined {
+        let missing: Vec<&str> = REQUIRED_MODEL_PROFILES
+            .iter()
+            .copied()
+            .filter(|name| !config.models.contains_key(*name))
+            .collect();
+        if !missing.is_empty() {
+            return Err(Error::config(
+                format!(
+                    "key :models must define required profiles {}; missing: {}",
+                    REQUIRED_MODEL_PROFILES.join(", "),
+                    missing.join(", ")
+                ),
+                None,
+            ));
+        }
+    }
+    if let Some(model) = &config.agent_vars.model {
+        if !config.models.contains_key(model) {
+            let available = if config.models.is_empty() {
+                "none (no :models configured)".to_string()
+            } else {
+                config.models.keys().cloned().collect::<Vec<_>>().join(", ")
+            };
+            return Err(Error::config(
+                format!(
+                    "key :agent-vars references unknown model profile '{model}'; available profiles: {available}"
+                ),
+                None,
+            ));
+        }
+    }
+    Ok(config)
 }
 
 fn config_key_name(key: ConfigKey) -> &'static str {
@@ -313,13 +288,11 @@ fn config_key_name(key: ConfigKey) -> &'static str {
         ConfigKey::Adapter => "adapter",
         ConfigKey::PiCommand => "pi-command",
         ConfigKey::AgentCommand => "agent-command",
-        ConfigKey::Workspace => "workspace",
         ConfigKey::LogDir => "log-dir",
-        ConfigKey::DryRun => "dry-run",
     }
 }
 
-pub fn load_file(path: &Path) -> Result<(Config, Vec<String>)> {
+pub fn load_file(path: &Path) -> Result<Config> {
     let source = fs::read_to_string(path).map_err(|err| {
         Error::config(
             format!("failed to read config '{}': {err}", path.display()),
@@ -385,18 +358,25 @@ mod tests {
     fn parses_and_evaluates_config() {
         let source = r#"
             (dfl 1)
-            (set :workspace "~/proj" :dry-run #t)
-            (log "hello")
-            (set :models (default "provider/model" "medium"))
-            (set :models (smart "provider/smart" "high"))
+            (set :models
+              ((fast "provider/fast" "low")
+               (default "provider/model" "medium")
+               (smart "provider/smart" "high")
+               (custom "provider/custom")))
             (set :pi-flags ("--no-approve" "--offline"))
             (set :agent-vars (model "default" thinking "high")
                  :adapter "pi" :pi-command "pi --offline"
                  :agent-command "my-agent" :log-dir "/tmp/dfl-logs")
         "#;
         let actions = parse_config(source).unwrap();
-        let (config, logs) = evaluate(&actions).unwrap();
-        assert!(config.dry_run);
+        let config = evaluate(&actions).unwrap();
+        assert_eq!(
+            config
+                .models
+                .get("fast")
+                .map(|profile| (profile.model.as_str(), profile.thinking.as_deref())),
+            Some(("provider/fast", Some("low")))
+        );
         assert_eq!(
             config
                 .models
@@ -411,6 +391,13 @@ mod tests {
                 .map(|profile| (profile.model.as_str(), profile.thinking.as_deref())),
             Some(("provider/smart", Some("high")))
         );
+        assert_eq!(
+            config
+                .models
+                .get("custom")
+                .map(|profile| (profile.model.as_str(), profile.thinking.as_deref())),
+            Some(("provider/custom", None))
+        );
         assert_eq!(config.pi_flags, vec!["--no-approve", "--offline"]);
         assert_eq!(config.agent_vars.model.as_deref(), Some("default"));
         assert_eq!(config.agent_vars.thinking.as_deref(), Some("high"));
@@ -421,10 +408,65 @@ mod tests {
             config.log_dir.as_deref(),
             Some(std::path::Path::new("/tmp/dfl-logs"))
         );
-        assert_eq!(logs, vec!["hello".to_string()]);
-        if let Some(home) = env::var_os("HOME") {
-            assert_eq!(config.workspace, Some(PathBuf::from(home).join("proj")));
-        }
+    }
+
+    #[test]
+    fn requires_fast_default_and_smart_profiles() {
+        let actions =
+            parse_config("(dfl 1)\n(set :models ((fast \"f\") (default \"d\")))\n").unwrap();
+        let err = evaluate(&actions).unwrap_err();
+        assert!(err.message.contains("missing: smart"), "{}", err.message);
+        let actions = parse_config("(dfl 1)\n(set :models ((custom \"c\")))\n").unwrap();
+        let err = evaluate(&actions).unwrap_err();
+        assert!(
+            err.message.contains("fast, default, smart"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn models_must_be_defined_in_one_set_list() {
+        let err = parse_config(
+            "(dfl 1)\n(set :models ((fast \"f\") (default \"d\") (smart \"s\")))\n(set :models ((custom \"c\")))\n",
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("duplicate key :models"),
+            "{}",
+            err.message
+        );
+        let err = parse_config(
+            "(dfl 1)\n(set :models ((fast \"f\") (default \"d\") (smart \"s\") (fast \"f2\")))\n",
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("duplicate model profile 'fast'"),
+            "{}",
+            err.message
+        );
+        assert!(parse_config("(dfl 1)\n(set :models (default \"d\"))\n").is_err());
+    }
+
+    #[test]
+    fn agent_vars_requires_configured_profile() {
+        let actions = parse_config("(dfl 1)\n(set :agent-vars (model \"default\"))\n").unwrap();
+        let err = evaluate(&actions).unwrap_err();
+        assert!(
+            err.message.contains("unknown model profile 'default'"),
+            "{}",
+            err.message
+        );
+        let actions = parse_config(
+            "(dfl 1)\n(set :models ((fast \"f\") (default \"d\") (smart \"s\")))\n(set :agent-vars (model \"missing\"))\n",
+        )
+        .unwrap();
+        let err = evaluate(&actions).unwrap_err();
+        assert!(
+            err.message.contains("unknown model profile 'missing'"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
@@ -434,8 +476,13 @@ mod tests {
     }
 
     #[test]
-    fn meta_keys_are_not_config_keys() {
-        for key in [":meta-vars", ":meta-agent-command"] {
+    fn removed_keys_and_forms_are_rejected() {
+        for key in [
+            ":workspace",
+            ":dry-run",
+            ":meta-vars",
+            ":meta-agent-command",
+        ] {
             let source = format!("(dfl 1)\n(set {key} \"x\")");
             let err = parse_config(&source).unwrap_err();
             assert!(
@@ -444,11 +491,17 @@ mod tests {
                 err.message
             );
         }
+        let err = parse_config("(dfl 1)\n(log \"hello\")").unwrap_err();
+        assert!(
+            err.message.contains("unknown config form"),
+            "{}",
+            err.message
+        );
     }
 
     #[test]
     fn rejects_wrong_value_type() {
-        let err = parse_config("(dfl 1)\n(set :dry-run \"yes\")").unwrap_err();
+        let err = parse_config("(dfl 1)\n(set :log-dir #t)").unwrap_err();
         assert!(err.message.contains("expects"));
     }
 
@@ -462,7 +515,7 @@ mod tests {
     fn sequential_set_overrides_previous() {
         let actions =
             parse_config("(dfl 1)\n(set :log-dir \"/tmp/a\")\n(set :log-dir \"/tmp/b\")").unwrap();
-        let (config, _) = evaluate(&actions).unwrap();
+        let config = evaluate(&actions).unwrap();
         assert_eq!(
             config.log_dir.as_deref(),
             Some(std::path::Path::new("/tmp/b"))

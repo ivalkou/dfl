@@ -111,6 +111,27 @@ fn assert_described(program: &dfl::ast::Program, file: &str) {
     );
 }
 
+fn run_with_config(
+    program: &dfl::ast::Program,
+    workspace: &Path,
+    runner: &mut dyn AgentRunner,
+    config_source: &str,
+) -> Result<()> {
+    let actions = dfl::config::parse_config(config_source).unwrap();
+    let config = dfl::config::evaluate(&actions).unwrap();
+    let source = workspace.join(".test-program.dfl");
+    fs::write(&source, "").unwrap();
+    dfl::interp::run_program_from_file_with_config(
+        program,
+        workspace,
+        runner,
+        None,
+        &source,
+        &config.models,
+        &config.agent_vars,
+    )
+}
+
 #[test]
 fn example_is_valid() {
     let source = include_str!("../examples/feature-with-review.dfl");
@@ -348,7 +369,7 @@ fn default_logs_live_inside_run_dir() {
         (dfl 1)
         (agent a
           :instructions "Follow the rules."
-          :model ("provider/model" "high")
+          :model ("default" "high")
           :prompt "x"
           :writes ("out.md" "logdir.txt" "mode.txt" "instructions.txt" "model.txt" "thinking.txt"))
         (run a)
@@ -363,7 +384,8 @@ fn default_logs_live_inside_run_dir() {
         "printf '%s\\n' \"$DFL_AGENT_THINKING\" > thinking.txt"
     );
     let mut runner = SubprocessRunner::new(Some(command.into()), None);
-    run_program(&program, &temp.path, &mut runner).unwrap();
+    let config = "(dfl 1)\n(set :models ((fast \"provider/fast\" \"low\") (default \"provider/model\" \"medium\") (smart \"provider/smart\" \"high\")))\n";
+    run_with_config(&program, &temp.path, &mut runner, config).unwrap();
     let run_dir = fs::read_dir(temp.path.join(".dfl/runs"))
         .unwrap()
         .next()
@@ -1058,7 +1080,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
             (dfl 1)
             (agent worker
               :instructions "You are a careful worker."
-              :model ("provider/model" "high")
+              :model ("default" "high")
               :prompt "do task"
               :tools ("read" "write")
               :writes ("out.md"))
@@ -1068,7 +1090,8 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     .unwrap();
     let tokens = vec![stub.display().to_string()];
     let mut runner = SubprocessRunner::pi(tokens, None).unwrap();
-    run_program(&agent_program, &temp.path, &mut runner).unwrap();
+    let config = "(dfl 1)\n(set :models ((fast \"provider/fast\" \"low\") (default \"provider/model\" \"medium\") (smart \"provider/smart\" \"high\")))\n";
+    run_with_config(&agent_program, &temp.path, &mut runner, config).unwrap();
     assert!(temp.path.join("out.md").exists());
     let args = fs::read_to_string(&args_file).unwrap();
     assert!(args.contains("--mode json --no-session"));
@@ -1173,7 +1196,7 @@ printf ok > out.md
     assert!(args.contains("--no-approve"));
 
     let fallback_config = temp.path.join("fallback.dfl");
-    fs::write(&fallback_config, "(dfl 1)\n(set :adapter \"pi\")\n").unwrap();
+    fs::write(&fallback_config, "(dfl 1)\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
         .arg("run")
         .arg(&program)
@@ -1222,6 +1245,85 @@ fn cli_rejects_unknown_adapter() {
 
 #[cfg(unix)]
 #[test]
+fn explicit_adapter_overrides_agent_command() {
+    let temp = TempDir::new("adapter-precedence");
+    let args_file = temp.path.join("args.log");
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s\n' "$*" >> "__ARGS__"
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+printf ok > out.md
+"#
+    .replace("__ARGS__", &args_file.display().to_string());
+    write_executable(&stub, &script);
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent writer :prompt \"x\" :writes (\"out.md\"))\n(run writer)\n",
+    )
+    .unwrap();
+
+    // Explicit config :adapter wins over CLI --agent-command.
+    let config = temp.path.join("init.dfl");
+    fs::write(
+        &config,
+        format!(
+            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\")\n",
+            stub.display()
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--agent-command")
+        .arg("false")
+        .env_remove("DFL_ADAPTER")
+        .env_remove("DFL_PI_CMD")
+        .env_remove("DFL_AGENT_CMD")
+        .env_remove("PI_BIN")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(args_file.is_file());
+
+    // Env DFL_ADAPTER=pi wins over config :agent-command.
+    let _ = fs::remove_file(&args_file);
+    let _ = fs::remove_file(temp.path.join("out.md"));
+    let config = temp.path.join("agent-command.dfl");
+    fs::write(&config, "(dfl 1)\n(set :agent-command \"false\")\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .env("DFL_ADAPTER", "pi")
+        .env("PI_BIN", &stub)
+        .env_remove("DFL_PI_CMD")
+        .env_remove("DFL_AGENT_CMD")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(args_file.is_file());
+}
+
+#[cfg(unix)]
+#[test]
 fn agent_vars_config_defaults_merge_and_inherit_run_file() {
     let temp = TempDir::new("agent-vars-config");
     let args_file = temp.path.join("args.log");
@@ -1242,7 +1344,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     fs::write(
         &config,
         format!(
-            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\" :pi-flags (\"--no-approve\"))\n(set :models (global \"global/model\"))\n(set :models (large \"provider/large\" \"high\"))\n(set :agent-vars (model \"global\" thinking \"low\"))\n",
+            "(dfl 1)\n(set :adapter \"pi\" :pi-command \"{}\" :pi-flags (\"--no-approve\"))\n(set :models ((fast \"fast/model\") (default \"default/model\") (smart \"smart/model\") (global \"global/model\") (large \"provider/large\" \"high\")))\n(set :agent-vars (model \"global\" thinking \"low\"))\n",
             stub.display()
         ),
     )
@@ -1303,9 +1405,12 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     assert!(
         dfl::config::parse_config("(dfl 1)\n(set :agent-vars (thinking \"ultra\"))\n").is_err()
     );
-    assert!(dfl::config::parse_config("(dfl 1)\n(set :models (bad \"m\" \"ultra\"))\n").is_err());
+    assert!(dfl::config::parse_config(
+        "(dfl 1)\n(set :models ((fast \"f\") (default \"m\" \"ultra\") (smart \"s\")))\n"
+    )
+    .is_err());
     let actions = dfl::config::parse_config(
-        "(dfl 1)\n(set :models (default \"m\") :agent-vars (model \"missing\"))\n",
+        "(dfl 1)\n(set :models ((fast \"f\") (default \"m\") (smart \"s\")) :agent-vars (model \"missing\"))\n",
     )
     .unwrap();
     assert!(dfl::config::evaluate(&actions).is_err());
@@ -1318,7 +1423,7 @@ fn unknown_model_profile_is_rejected() {
     let config = temp.path.join("init.dfl");
     fs::write(
         &config,
-        "(dfl 1)\n(set :models (default \"provider/model\"))\n",
+        "(dfl 1)\n(set :models ((fast \"provider/fast\") (default \"provider/model\") (smart \"provider/smart\")))\n",
     )
     .unwrap();
     let program = temp.path.join("program.dfl");
@@ -1341,6 +1446,36 @@ fn unknown_model_profile_is_rejected() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("unknown model profile 'missing'"),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn model_reference_requires_configured_profile() {
+    let temp = TempDir::new("model-without-config");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("program.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent a :prompt \"x\" :model \"fast\")\n(run a)\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unknown model profile 'fast'") && stderr.contains("no :models"),
         "stderr: {stderr}"
     );
 }
@@ -1617,7 +1752,7 @@ fn dry_run_renders_effective_pi_argv() {
               :mcp ("docs")
               :skills ("skill-a")
               :pi-flags ("--no-approve")
-              :model ("provider/model" "high")
+              :model ("default" "high")
               :prompt "do")
             (run a)
         "#,
@@ -1626,7 +1761,7 @@ fn dry_run_renders_effective_pi_argv() {
     let config = temp.path.join("init.dfl");
     fs::write(
         &config,
-        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"pi --offline\")\n",
+        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"pi --offline\")\n(set :models ((fast \"f\" \"low\") (default \"provider/model\" \"medium\") (smart \"s\" \"high\")))\n",
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
@@ -1698,7 +1833,7 @@ fn provider_flag_requires_model_in_dry_run() {
 
     fs::write(
         &config,
-        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"pi --provider anthropic\" :agent-vars (model \"claude\"))\n",
+        "(dfl 1)\n(set :adapter \"pi\" :pi-command \"pi --provider anthropic\")\n(set :models ((fast \"f\") (default \"claude\") (smart \"s\")))\n(set :agent-vars (model \"default\"))\n",
     )
     .unwrap();
     let output = run(&config);
@@ -1771,17 +1906,12 @@ fn mcp_with_no_extensions_is_rejected() {
 #[test]
 fn cli_flags_env_and_config_precedence() {
     let temp = TempDir::new("cli-precedence");
-    let config_ws = temp.path.join("config-ws");
     let cli_ws = temp.path.join("cli-ws");
-    fs::create_dir_all(&config_ws).unwrap();
     fs::create_dir_all(&cli_ws).unwrap();
     let config = temp.path.join("init.dfl");
     fs::write(
         &config,
-        format!(
-            "(dfl 1)\n(set :workspace \"{}\" :agent-command \"false\" :log-dir \"config-logs\")\n",
-            config_ws.display()
-        ),
+        "(dfl 1)\n(set :agent-command \"false\" :log-dir \"config-logs\")\n",
     )
     .unwrap();
     let program = temp.path.join("task.dfl");
@@ -1824,7 +1954,6 @@ fn cli_flags_env_and_config_precedence() {
     );
     assert!(cli_ws.join("out.md").exists());
     assert!(cli_ws.join("prompt.txt").exists());
-    assert!(!config_ws.join("out.md").exists());
     assert!(cli_logs.is_dir());
     assert!(!env_logs.exists());
     assert!(
@@ -1832,21 +1961,20 @@ fn cli_flags_env_and_config_precedence() {
             .contains("Task: CLI TASK")
     );
 
-    // Config workspace and command, overridden by DFL_AGENT_CMD/DFL_LOG_DIR.
+    // File workspace and config command, overridden by DFL_AGENT_CMD/DFL_LOG_DIR.
+    let config_ws = temp.path.join("config-ws");
+    fs::create_dir_all(&config_ws).unwrap();
     let config_fallback = temp.path.join("init-fallback.dfl");
     fs::write(
         &config_fallback,
-        format!(
-            "(dfl 1)\n(set :workspace \"{}\" :agent-command \"false\" :log-dir \"config-logs\")\n",
-            config_ws.display()
-        ),
+        "(dfl 1)\n(set :agent-command \"false\" :log-dir \"config-logs\")\n",
     )
     .unwrap();
     let fallback_program = temp.path.join("fallback.dfl");
     fs::write(
         &fallback_program,
         r#"
-            (dfl 1)
+            (dfl 1 :workspace "config-ws")
             (agent writer
               :prompt "x"
               :writes ("env.txt"))
@@ -1856,6 +1984,7 @@ fn cli_flags_env_and_config_precedence() {
     .unwrap();
     let fallback_logs = temp.path.join("fallback-logs");
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .current_dir(&temp.path)
         .arg("run")
         .arg(&fallback_program)
         .arg("--config")
@@ -3100,23 +3229,25 @@ fn cli_check_validates_workflows_and_configs() {
     fs::write(&empty_config, "(dfl 1)\n").unwrap();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
-        .arg("check")
-        .arg(examples.join("init.pi.dfl"))
-        .arg("--config")
-        .arg(&empty_config)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("OK:") && stdout.contains("(config)"),
-        "{stdout}"
-    );
+    for name in ["init.dfl", "init.pi.dfl"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+            .arg("check")
+            .arg(examples.join(name))
+            .arg("--config")
+            .arg(&empty_config)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{name}: stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("OK:") && stdout.contains("(config)"),
+            "{name}: {stdout}"
+        );
+    }
 
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
         .arg("check")

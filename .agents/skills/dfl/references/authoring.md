@@ -36,7 +36,9 @@ at `../../../docs/language.md` from the skill root.
   `--prompt` fills the special `prompt` parameter.
 - Prefer omitting `:model` so config `:agent-vars` defaults apply. Include
   `:model` only when the user explicitly names a profile configured in
-  `init.dfl`; never invent profile names or concrete model ids.
+  `init.dfl`; never invent profile names or concrete model ids. Portable
+  workflows should use the required `fast`, `default`, or `smart` profiles;
+  custom profiles are allowed when the target `init.dfl` defines them.
 - Include `:name` and `:description` in the header when they help identify the
   workflow; `dfl info` prints them with declared parameters.
 

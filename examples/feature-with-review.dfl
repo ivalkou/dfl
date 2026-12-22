@@ -37,7 +37,7 @@
   :instructions "Ты код-ревьюер. Проверяй код по plan.md и task.md. \
                  В review.md первой строкой строго пиши STATUS: approved \
                  или STATUS: changes-requested, затем замечания."
-  :model "review"
+  :model "smart"
   :prompt "Задача: {{task}}.\n\n\
            Проверь текущую итерацию по plan.md и task.md и запиши review.md."
   :reads ((artifact "plan.md") (artifact "task.md") "src/")

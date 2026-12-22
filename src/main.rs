@@ -144,16 +144,13 @@ fn run_cli() -> Result<()> {
     }
 
     // The config is executed at startup for check and run.
-    let (config, config_logs) = load_startup_config(config_arg.as_deref())?;
-    for message in config_logs {
-        println!("[dfl] {message}");
-    }
+    let config = load_startup_config(config_arg.as_deref())?;
 
     let env_adapter = env::var("DFL_ADAPTER")
         .ok()
         .filter(|value| !value.trim().is_empty());
-    let effective_adapter = adapter_arg.or(env_adapter).or(config.adapter);
-    if let Some(adapter) = effective_adapter.as_deref() {
+    let selected_adapter = adapter_arg.or(env_adapter).or(config.adapter);
+    if let Some(adapter) = selected_adapter.as_deref() {
         if adapter != "pi" {
             return Err(Error::config(
                 format!("unknown agent adapter '{adapter}'; available adapters: pi"),
@@ -172,6 +169,7 @@ fn run_cli() -> Result<()> {
     let effective_agent_command = agent_command_arg
         .or(env_agent_command)
         .or(config.agent_command);
+    let use_pi = selected_adapter.is_some() || effective_agent_command.is_none();
     let config_models = config.models.clone();
     let config_agent_vars = config.agent_vars.clone();
     let config_pi_flags = config.pi_flags.clone();
@@ -183,7 +181,6 @@ fn run_cli() -> Result<()> {
         )
     })?;
     let effective_workspace = workspace_arg
-        .or(config.workspace)
         .map(|path| {
             if path.is_absolute() {
                 path
@@ -197,7 +194,6 @@ fn run_cli() -> Result<()> {
         .filter(|value| !value.trim().is_empty())
         .map(|value| config::expand_tilde(&value));
     let cli_or_env_log_dir = log_dir_arg.or(env_log_dir);
-    let effective_dry_run = dry_run_arg || config.dry_run;
 
     let source = fs::read_to_string(&file).map_err(|err| {
         Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
@@ -239,7 +235,7 @@ fn run_cli() -> Result<()> {
                     None,
                 ));
             }
-            let pi_tokens = if effective_adapter.is_some() {
+            let pi_tokens = if use_pi {
                 let mut tokens = if let Some(raw) = effective_pi_command.as_deref() {
                     parse_command_line(raw)?
                 } else if let Some(pi_bin) = pi_bin.as_deref() {
@@ -253,7 +249,7 @@ fn run_cli() -> Result<()> {
             } else {
                 None
             };
-            if effective_dry_run {
+            if dry_run_arg {
                 let mut runner = DryRunRunner::new(pi_tokens);
                 interp::run_program_from_file_with_config_and_params(
                     &program,
@@ -377,13 +373,13 @@ fn print_program_info(path: &std::path::Path, program: &Program) {
     }
 }
 
-fn load_startup_config(explicit: Option<&std::path::Path>) -> Result<(Config, Vec<String>)> {
+fn load_startup_config(explicit: Option<&std::path::Path>) -> Result<Config> {
     let (path, explicit_or_env) = config::resolve_config_path(explicit);
     let Some(path) = path else {
-        return Ok((Config::default(), Vec::new()));
+        return Ok(Config::default());
     };
     if !explicit_or_env && !path.exists() {
-        return Ok((Config::default(), Vec::new()));
+        return Ok(Config::default());
     }
     config::load_file(&path)
 }
@@ -412,12 +408,13 @@ Commands:
   check  parse and validate a DFL workflow or config file
   info   print workflow metadata and declared parameters
   run    execute a DFL file; --prompt and --param expand {{name}} in prompts
-  --adapter selects a built-in adapter (pi); --pi-command overrides the pi
-  invocation command; --agent-command is the external command fallback.
+  --adapter selects a built-in adapter (pi, the default); --pi-command
+  overrides the pi invocation command; --agent-command is the external
+  command used when no adapter is selected explicitly.
 
 Working directory:
   defaults to the cwd where dfl was launched;
-  --workspace <dir> or (set :workspace ...) in the config overrides it globally;
+  --workspace <dir> overrides it globally;
   (dfl 1 :workspace \"sub\") overrides it for the file;
   agent :workspace \"sub\" overrides it for that agent.
 

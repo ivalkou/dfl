@@ -60,12 +60,12 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
     раскрывает `{{prompt}}`; `:instructions` добавляется через
     `--append-system-prompt` (`DFL_AGENT_INSTRUCTIONS`);
   - `:model` ссылается на профиль из `:models` в `init.dfl`, а не на конкретную
-    модель: `:model review` или `:model ("review" "high")` (второй элемент —
+    модель: `:model smart` или `:model ("smart" "max")` (второй элемент —
     thinking из `off|minimal|low|medium|high|xhigh|max`). Разрешённые значения
     передаются как `DFL_AGENT_MODEL`/`DFL_AGENT_THINKING`. Глобальные defaults —
-    `(set :agent-vars (model "profile" thinking "level"))`; при заданных
-    `:models` неизвестный профиль — ошибка. Defaults наследуются и агентами
-    из `run-file`;
+    `(set :agent-vars (model "default" thinking "level"))`. Сырые имена
+    моделей в `.dfl` не подставляются: при отсутствии `:models` или неизвестном
+    профиле — ошибка. Defaults наследуются и агентами из `run-file`;
   - `:tools` — allowlist инструментов; не указан — дефолт pi; `:tools ()` —
     `--no-tools`; `:exclude-tools` — `--exclude-tools`;
   - `:mcp` — allowlist MCP-серверов по именам: `mcp__<server>__*` с заменой
@@ -106,8 +106,8 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   каждый `run` ссылается на объявленного агента, статическая проверка типов
   и арности встроенных функций.
 - Пути артефактов, `:workspace` и `:log-dir` в `.dfl` файле — только
-  относительные, без `..` и `~`. В `init.dfl`, `--workspace`, `--log-dir`
-  и переменных окружения допустимы абсолютные пути и `~`.
+  относительные, без `..` и `~`. В `:log-dir` конфига, `--workspace`,
+  `--log-dir` и переменных окружения допустимы абсолютные пути и `~`.
 - Все пути, разрешаемые DFL (workspace, агенты, артефакты, предикаты,
   `run-file`, run-директории), проверяются канонически:
   симлинк, ведущий за пределы разрешённой базы, — ошибка. `(artifact "...")`
@@ -119,8 +119,8 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 ## Рабочие директории и логи
 
 - База по умолчанию — cwd, из которой запущен `dfl`.
-- Приоритет workspace: `--workspace` / `:workspace` в конфиге →
-  `(dfl 1 :workspace ...)` → `agent :workspace`.
+- Приоритет workspace: `--workspace` → `(dfl 1 :workspace ...)` →
+  `agent :workspace` (по умолчанию cwd).
 - Приоритет логов: `--log-dir` → `$DFL_LOG_DIR` →
   `(dfl 1 :log-dir ...)` → `:log-dir` в `init.dfl` → по умолчанию
   `<workspace>/.dfl/runs/<run_id>/logs` (при явном override — `<log_dir>/<run_id>`).
@@ -132,21 +132,26 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 
 ## Конфигурация и pi
 
-- Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` и `log`. Ключи `set`:
-  `:workspace`, `:log-dir`, `:models`, `:agent-vars`, `:adapter`,
-  `:pi-command`, `:pi-flags`, `:agent-command`, `:dry-run`.
+- Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` (других форм нет). Ключи
+  `set`: `:log-dir`, `:models`, `:agent-vars`, `:adapter`, `:pi-command`,
+  `:pi-flags`, `:agent-command`. `:workspace` и `:dry-run` в конфиге не
+  поддерживаются (workspace — `--workspace`/шапка/агент, dry-run — только CLI).
   `:pi-flags` — глобальные редкие флаги pi из allowlist для агентов.
-  `:models` — запись профиля `(имя "конкретная-модель" ["thinking"])`;
-  повторный `set :models` добавляет профиль. Конкретные модели и thinking по
-  умолчанию держатся в `init.dfl`, а workflow ссылается на имена профилей.
-  Приоритет thinking: у агента явный `:model ("имя" "уровень")` → thinking
-  профиля → thinking из `:agent-vars`.
+  `:models` — список профилей `(имя "конкретная-модель" ["thinking"])` в
+  одном `set :models`; если `:models` задан, профили `fast`, `default`,
+  `smart` обязательны, дополнительные профили разрешены в том же списке
+  (повторный `set :models` и дубликаты имён — ошибка). Конкретные модели и
+  thinking по умолчанию держатся в `init.dfl`, а workflow ссылается на имена
+  профилей. Приоритет thinking: у агента явный `:model ("имя" "уровень")` →
+  thinking профиля → thinking из `:agent-vars`.
 - Встроенные адаптеры пишутся на Rust (`src/adapters/<name>.rs`), без
-  bash/jq и внешних crates; сейчас есть `pi`. `:agent-command` — внешний
-  адаптер через `sh -c`, используется только если `:adapter` не выбран.
-- Выбор адаптера: CLI `--adapter` → `$DFL_ADAPTER` → `:adapter`. Команда pi:
-  CLI `--pi-command` → `$DFL_PI_CMD` → `:pi-command` → `$PI_BIN` → `"pi"`;
-  строка разбирается на аргументы без shell; хвост после бинарника
+  bash/jq и внешних crates; сейчас есть `pi`, и он используется по умолчанию.
+  `:agent-command` — внешний адаптер через `sh -c`, используется, только если
+  адаптер не выбран явно.
+- Выбор адаптера: CLI `--adapter` → `$DFL_ADAPTER` → `:adapter` (явный выбор;
+  без него при наличии `:agent-command` работает внешняя команда, иначе `pi`).
+  Команда pi: CLI `--pi-command` → `$DFL_PI_CMD` → `:pi-command` → `$PI_BIN` →
+  `"pi"`; строка разбирается на аргументы без shell; хвост после бинарника
   проверяется allowlist `:pi-flags`.
 - Конфиг исполняется при старте `dfl`; путь: `--config` → `$DFL_CONFIG` →
   `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
