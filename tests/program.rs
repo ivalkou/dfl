@@ -3710,6 +3710,81 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
 
 #[cfg(unix)]
 #[test]
+fn cli_tool_events_include_indented_detail_and_jsonl_field() {
+    let temp = TempDir::new("tool-detail");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n",
+    )
+    .unwrap();
+    let workspace = fs::canonicalize(&temp.path).unwrap();
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c1","toolName":"read","args":{"path":"@WORKSPACE@/src/lib.rs"}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c1","toolName":"read","isError":false}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c2","toolName":"bash","args":{"command":"cargo test\n  --all-targets"}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c2","toolName":"bash","isError":false}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c3","toolName":"edit","args":{"path":"@WORKSPACE@/src/lib.rs","edits":[{},{}]}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c3","toolName":"edit","isError":true}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#
+    .replace("@WORKSPACE@", &workspace.display().to_string());
+    write_executable(&stub, &script);
+
+    let logs = temp.path.join("logs-text");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("[pi] tool read ok step=1 agent=worker\n  src/lib.rs\n"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("[pi] tool bash ok step=1 agent=worker\n  \"cargo test --all-targets\"\n"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("[pi] tool edit error step=1 agent=worker\n  src/lib.rs (2 edits)\n"),
+        "stdout: {stdout}"
+    );
+
+    let logs_jsonl = temp.path.join("logs-jsonl");
+    let output = cli_run(&program, &temp.path, Some(&logs_jsonl), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let events = parse_jsonl_stdout(&stdout);
+    let tools = events_of(&events, "tool");
+    assert_eq!(tools.len(), 3, "stdout: {stdout}");
+    assert_eq!(tools[0].str_field("detail"), "src/lib.rs");
+    assert_eq!(tools[1].str_field("detail"), "\"cargo test --all-targets\"");
+    assert_eq!(tools[2].str_field("detail"), "src/lib.rs (2 edits)");
+    assert!(!tools[2].bool_field("ok"));
+}
+
+#[cfg(unix)]
+#[test]
 fn cli_parallel_steps_have_distinct_numbers() {
     let temp = TempDir::new("console-parallel");
     let config = temp.path.join("init.dfl");
@@ -4599,6 +4674,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     assert_eq!(tool.str_field("agent"), "worker");
     assert_eq!(tool.str_field("tool"), "read");
     assert!(tool.bool_field("ok"));
+    assert!(tool.null_field("detail"));
 
     let final_event = &events[3];
     assert_eq!(final_event.u64_field("step"), 1);

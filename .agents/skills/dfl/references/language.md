@@ -206,8 +206,11 @@ model-ref   = symbol | string | "(" (symbol | string) string ")" ;
 - Во время реального запуска в stdout печатается ход выполнения: стартовая
   строка `[dfl] run_id=... logs=...`, для каждого агентского шага
   `[dfl] step N start ...` и `[dfl] step N ok|failed ...` с длительностью,
-  живые события инструментов `pi`, атрибутированные финальный текст, trace и
-  хвост stderr шага, маркеры `[dfl] until iteration=i/max` и
+  живые события инструментов `pi` (заголовок `[pi] tool ... step=N agent=...`
+  и при наличии `args` — короткое английское описание следующей строкой с
+  отступом в 2 пробела: путь, команда, число правок, задача субагента или
+  запрос; длинные значения обрезаются с `…`), атрибутированные финальный
+  текст, trace и хвост stderr шага, маркеры `[dfl] until iteration=i/max` и
   `[dfl] run-file target=... depth=...`, а по завершении (включая ошибку)
   итог `[dfl] done ok|failed run_id=... steps=... ok=... failed=... duration=... logs=... artifacts=...`
   и для адаптера `pi` строка `[dfl] stats: tools=... errors=... turns=... tokens=... (in ..., out ..., cache ...) cost=...`
@@ -252,7 +255,7 @@ shell-редирекцией (`> events.jsonl`); путь `--output` не при
 | --- | --- |
 | `run_start` | `run_id`, `logs`, `artifacts`, `workspace` |
 | `step_start` | `run_id`, `step`, `agent`, `workspace`, `model`, `thinking` |
-| `tool` | `run_id`, `step`, `agent`, `tool`, `ok` |
+| `tool` | `run_id`, `step`, `agent`, `tool`, `ok`, `detail` (`null`, если описание недоступно) |
 | `agent_final` | `run_id`, `step`, `agent`, `text` (при непустом финальном тексте) |
 | `trace` | `run_id`, `step`, `agent`, `step_log` |
 | `step_end` | `run_id`, `step`, `agent`, `ok`, `duration_ms`, `error` |

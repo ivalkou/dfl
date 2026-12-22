@@ -420,6 +420,7 @@ cat /tmp/dfl-hello/hello.txt
 [dfl] run_id=... logs=...
 [dfl] step 1 start agent=researcher workspace=/path model=provider/model thinking=high
 [pi] tool read ok step=1 agent=researcher
+  src/main.rs
 [pi] step 1 agent=researcher final:
 <финальный текст ассистента>
 [pi] trace: .../001-agent.jsonl step=1 agent=researcher
@@ -436,9 +437,16 @@ cat /tmp/dfl-hello/hello.txt
   именем `NNN-agent.jsonl`.
 - Встроенный адаптер `pi` читает JSONL-поток по мере поступления: события
   `tool_execution_end` выводятся сразу как `[pi] tool ... step=N agent=...`;
-  после завершения шага печатаются атрибутированные финальный текст,
-  `[pi] trace:` и последние 5 строк stderr. Полный JSONL и stderr остаются в
-  `NNN-agent.jsonl` / `*.stderr.log` без изменений.
+  если для вызова был получен `tool_execution_start.args`, следующей строкой
+  с отступом в 2 пробела печатается короткое английское описание: путь
+  файла (`read`/`write`/`edit`, пути сокращаются относительно workspace и
+  `.dfl/runs/<run_id>/` → `artifacts/...`/`tmp/...`), число правок (`edit`),
+  команда в кавычках (`bash`), агент и фрагмент задачи (`subagent`),
+  паттерн/запрос (`grep`/`find`/`tool_search`/MCP); длинные значения
+  обрезаются с `…`. Если `args` нет или тул неизвестен, остаётся только
+  строка заголовка. После завершения шага печатаются атрибутированные
+  финальный текст, `[pi] trace:` и последние 5 строк stderr. Полный JSONL и
+  stderr остаются в `NNN-agent.jsonl` / `*.stderr.log` без изменений.
 - Внешний `:agent-command` (`sh -c`) получает строки `start`/`ok|failed`. В
   режиме `text` его stdout/stderr наследуются без перехвата; в режиме `jsonl`
   stdout агента перенаправляется в stderr, чтобы не загрязнять NDJSON-поток.
@@ -475,7 +483,7 @@ cat /tmp/dfl-hello/hello.txt
 | --- | --- |
 | `run_start` | `run_id`, `logs`, `artifacts`, `workspace` |
 | `step_start` | `run_id`, `step`, `agent`, `workspace`, `model`, `thinking` |
-| `tool` | `run_id`, `step`, `agent`, `tool`, `ok` |
+| `tool` | `run_id`, `step`, `agent`, `tool`, `ok`, `detail` (`null`, если описание недоступно) |
 | `agent_final` | `run_id`, `step`, `agent`, `text` (при непустом финальном тексте) |
 | `trace` | `run_id`, `step`, `agent`, `step_log` |
 | `step_end` | `run_id`, `step`, `agent`, `ok`, `duration_ms`, `error` |
