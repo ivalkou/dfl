@@ -9,6 +9,7 @@ pub mod report;
 pub mod runner;
 pub mod sexp;
 pub mod validate;
+pub mod workflow_picker;
 
 pub use error::{Error, Phase, Result};
 pub use parser::parse_program;

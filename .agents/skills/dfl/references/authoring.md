@@ -40,7 +40,9 @@ at `../../../docs/language.md` from the skill root.
   workflows should use the required `fast`, `default`, or `smart` profiles;
   custom profiles are allowed when the target `init.dfl` defines them.
 - Include `:name` and `:description` in the header when they help identify the
-  workflow; `dfl info` prints them with declared parameters.
+  workflow; `dfl info` prints them with declared parameters, and `dfl run`
+  without a file shows them in the interactive picker, so give every declared
+  parameter a `:description` and a sensible `:default` where possible.
 
 ## Validation loop
 

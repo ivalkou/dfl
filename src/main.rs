@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
 
 use dfl::adapters::pi::{parse_command_line, validate_pi_command};
 use dfl::ast::Program;
@@ -10,6 +11,7 @@ use dfl::error::{Error, Result};
 use dfl::interp;
 use dfl::report::OutputFormat;
 use dfl::runner::{DryRunRunner, SubprocessRunner};
+use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
 
 fn main() {
     if let Err(err) = run_cli() {
@@ -117,7 +119,9 @@ fn run_cli() -> Result<()> {
         i += 1;
     }
 
-    let file = file.ok_or_else(|| Error::parse("DFL file (.dfl) was not specified", None))?;
+    if command != "run" && file.is_none() {
+        return Err(Error::parse("DFL file (.dfl) was not specified", None));
+    }
     if let Some(prompt) = prompt_arg {
         if cli_params.contains_key("prompt") {
             return Err(Error::parse(
@@ -136,6 +140,9 @@ fn run_cli() -> Result<()> {
     }
 
     if command == "info" {
+        let file = file
+            .as_ref()
+            .ok_or_else(|| Error::parse("DFL file (.dfl) was not specified", None))?;
         if workspace_arg.is_some()
             || config_arg.is_some()
             || adapter_arg.is_some()
@@ -150,11 +157,11 @@ fn run_cli() -> Result<()> {
                 None,
             ));
         }
-        let source = fs::read_to_string(&file).map_err(|err| {
+        let source = fs::read_to_string(file).map_err(|err| {
             Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
         })?;
         let program = dfl::check_source(&source)?;
-        print_program_info(&file, &program);
+        print_program_info(file, &program);
         return Ok(());
     }
 
@@ -210,12 +217,14 @@ fn run_cli() -> Result<()> {
         .map(|value| config::expand_tilde(&value));
     let cli_or_env_log_dir = log_dir_arg.or(env_log_dir);
 
-    let source = fs::read_to_string(&file).map_err(|err| {
-        Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
-    })?;
-
     match command {
         "check" => {
+            let file = file
+                .as_ref()
+                .ok_or_else(|| Error::parse("DFL file (.dfl) was not specified", None))?;
+            let source = fs::read_to_string(file).map_err(|err| {
+                Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
+            })?;
             if looks_like_config(&source) {
                 let actions = dfl::config::parse_config(&source).map_err(|mut err| {
                     err.message = format!("{}: {}", file.display(), err.message);
@@ -240,7 +249,19 @@ fn run_cli() -> Result<()> {
             Ok(())
         }
         "run" => {
-            let program = dfl::check_source(&source)?;
+            let (file, program, run_params) = match file {
+                Some(file) => {
+                    let source = fs::read_to_string(&file).map_err(|err| {
+                        Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
+                    })?;
+                    let program = dfl::check_source(&source)?;
+                    (file, program, cli_params.clone())
+                }
+                None => match select_run_workflow(&launch_dir, &cli_params)? {
+                    Some(selected) => selected,
+                    None => return Ok(()),
+                },
+            };
             if !effective_workspace.is_dir() {
                 return Err(Error::runtime(
                     format!(
@@ -270,7 +291,7 @@ fn run_cli() -> Result<()> {
                     &program,
                     &effective_workspace,
                     &mut runner,
-                    &cli_params,
+                    &run_params,
                     &file,
                     &config_models,
                     &config_agent_vars,
@@ -318,7 +339,7 @@ fn run_cli() -> Result<()> {
                     &program,
                     &effective_workspace,
                     &mut runner,
-                    &cli_params,
+                    &run_params,
                     &file,
                     &config_models,
                     &config_agent_vars,
@@ -341,22 +362,65 @@ fn looks_like_config(source: &str) -> bool {
     })
 }
 
-fn escape_info_value(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
+type SelectedRunWorkflow = (PathBuf, Program, BTreeMap<String, String>);
+
+fn select_run_workflow(
+    launch_dir: &Path,
+    initial_params: &BTreeMap<String, String>,
+) -> Result<Option<SelectedRunWorkflow>> {
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Err(Error::runtime(
+            "interactive workflow selection requires stdin and stderr to be terminals; pass a DFL file explicitly: dfl run <file.dfl>",
+            None,
+        ));
+    }
+    let dirs = workflow_picker::default_workflow_dirs(launch_dir);
+    let scan = workflow_picker::scan_workflow_dirs(&dirs);
+    for warning in &scan.warnings {
+        eprintln!("warning: {warning}");
+    }
+    if scan.candidates.is_empty() {
+        let dir_list = dirs
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(Error::runtime(
+            format!(
+                "no workflows found in: {dir_list}; place .dfl files in .dfl/workflows or the global workflows directory, or pass a DFL file explicitly"
+            ),
+            None,
+        ));
+    }
+
+    let stdin = std::io::stdin();
+    let mut reader = stdin.lock();
+    let stderr = std::io::stderr();
+    let mut writer = stderr.lock();
+    let outcome = workflow_picker::select_workflow(
+        &scan.candidates,
+        initial_params,
+        &mut reader,
+        &mut writer,
+    )?;
+    match outcome {
+        SelectionOutcome::Cancelled => {
+            writeln!(writer, "Cancelled.")
+                .map_err(|err| Error::runtime(format!("failed to write prompt: {err}"), None))?;
+            writer
+                .flush()
+                .map_err(|err| Error::runtime(format!("failed to flush prompt: {err}"), None))?;
+            Ok(None)
+        }
+        SelectionOutcome::Selected(selection) => {
+            let mut candidates = scan.candidates;
+            let candidate = candidates.swap_remove(selection.index);
+            Ok(Some((candidate.path, candidate.program, selection.params)))
         }
     }
-    out
 }
 
-fn print_program_info(path: &std::path::Path, program: &Program) {
+fn print_program_info(path: &Path, program: &Program) {
     println!("file: {}", path.display());
     if let Some(name) = &program.name {
         println!("name: {}", escape_info_value(name));
@@ -414,7 +478,7 @@ DFL — Dark Factory Language
 Usage:
   dfl check <file.dfl> [--config <path>]
   dfl info <file.dfl>
-  dfl run <file.dfl> [--workspace <dir>] [--prompt <text>]
+  dfl run [<file.dfl>] [--workspace <dir>] [--prompt <text>]
                      [--param <name=value>]...
                      [--config <path>] [--adapter pi]
                      [--pi-command <cmd>] [--agent-command <cmd>]
@@ -423,7 +487,12 @@ Usage:
 Commands:
   check  parse and validate a DFL workflow or config file
   info   print workflow metadata and declared parameters
-  run    execute a DFL file; --prompt and --param expand {{name}} in prompts
+  run    execute a DFL file; --prompt and --param expand {{name}} in prompts.
+         Without a file, list workflows from <cwd>/.dfl/workflows and
+         $XDG_CONFIG_HOME/dfl/workflows (~/.config/dfl/workflows) on stderr
+         and prompt for a number (requires TTY stdin and stderr; empty line,
+         q, quit, or EOF cancels with exit code 0). Missing declared :params
+         are asked in declaration order; already passed values are skipped.
   --adapter selects a built-in adapter (pi, the default); --pi-command
   overrides the pi invocation command; --agent-command is the external
   command used when no adapter is selected explicitly.

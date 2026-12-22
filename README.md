@@ -176,6 +176,44 @@ dfl run examples/params.dfl --param service=api --param env=prod
 dfl info examples/params.dfl
 ```
 
+### Интерактивный выбор workflow
+
+`dfl run` без файла ищет обычные `*.dfl` без рекурсии и переходов по
+симлинкам в `<cwd>/.dfl/workflows` и глобальном
+`$XDG_CONFIG_HOME/dfl/workflows` (или `~/.config/dfl/workflows`), показывает
+в stderr нумерованный список с именем, описанием и путём и предлагает выбрать
+номер. Для выбранного workflow недостающие объявленные `:params` спрашиваются
+по одному в порядке объявления (Enter берёт `:default`; уже переданные
+`--param`/`--prompt` пропускаются). Пустая строка, `q`, `quit`, EOF или
+`Ctrl-C` прерывают выбор или ввод без создания run-директорий; отмена через
+`q`/EOF возвращает код `0` и `Cancelled.` в stderr. Диалог требует TTY для
+stdin и stderr, поэтому в скриптах и при `--output jsonl` stdout остаётся
+чистым, а без TTY команда сразу просит передать файл явно.
+
+```sh
+mkdir -p .dfl/workflows
+cp examples/params.dfl .dfl/workflows/
+dfl run --dry-run
+```
+
+```text
+Available workflows:
+  1. service-report
+     description: Готовит отчёт по сервису в выбранном окружении.
+     path: /project/.dfl/workflows/params.dfl
+Select workflow number (empty line or q to cancel): 1
+Parameter: service (required)
+  description: Имя сервиса
+Value (q to cancel): api
+Parameter: env (optional, default: "dev")
+  description: Окружение: dev или prod
+Value (empty line uses default "dev", q to cancel):
+```
+
+Невалидные `.dfl` в каталогах пропускаются с предупреждением в stderr;
+база workspace и относительных путей остаётся `cwd`/`--workspace`, а не
+каталогом файла. `dfl check` и `dfl info` по-прежнему требуют файл.
+
 Из DFL можно запустить другой `.dfl` файл с промптом или именованными
 параметрами:
 
@@ -229,7 +267,7 @@ dfl info examples/params.dfl
 | [file-options.dfl](examples/file-options.dfl) | файловые `:workspace` и `:log-dir` |
 | [feature-with-review.dfl](examples/feature-with-review.dfl) | метаданные, `:params` с default, `(artifact ...)`, `:reads`/`:writes`, `until`, `approved?`, `:on-limit` |
 | [external-prompt.dfl](examples/external-prompt.dfl) | `{{prompt}}`, `--prompt` и контракт `:params` |
-| [params.dfl](examples/params.dfl) | метаданные, `:params` (обязательный/default), `--param`, `dfl info` |
+| [params.dfl](examples/params.dfl) | метаданные, `:params` (обязательный/default), `--param`, `dfl info`, интерактивный ввод в `dfl run` без файла |
 | [run-file.dfl](examples/run-file.dfl) | `run-file` с параметром `:prompt` и контрактом родителя/ребёнка |
 | [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `contains?`, `not`, `and`, `log` |
 | [parallel.dfl](examples/parallel.dfl) | `parallel`, `read-file`, `starts-with?`, `:on-fail` |

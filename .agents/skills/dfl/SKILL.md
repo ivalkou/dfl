@@ -35,6 +35,11 @@ itself has no runtime meta-agent or `generate` form.
 4. When relevant, inspect metadata and parameters with `dfl info <file.dfl>`
    and check runtime readiness with `dfl run <file.dfl> --dry-run` in an
    isolated workspace; read `references/authoring.md` for dry-run caveats.
+   The file argument can be omitted only for an interactive `dfl run`: it
+   lists `.dfl` files from `<cwd>/.dfl/workflows` and the global
+   `$XDG_CONFIG_HOME/dfl/workflows` (or `~/.config/dfl/workflows`) on stderr,
+   prompts for a number and missing `:params`, and requires TTY stdin/stderr
+   (`q`/EOF cancels; see `references/language.md`).
    For scripts or pipelines, `dfl run <file.dfl> --output jsonl` emits one JSON
    event per stdout line (see `references/language.md` for the event schema).
 5. Report which files changed and confirm that `dfl check` passed. Static

@@ -5225,3 +5225,62 @@ fn cli_output_jsonl_streams_events_before_completion() {
     assert_eq!(events.last().unwrap().kind(), "done");
     assert_eq!(events.last().unwrap().str_field("status"), "ok");
 }
+
+#[test]
+fn cli_run_without_file_requires_tty_and_keeps_usage() {
+    let temp = TempDir::new("run-without-file");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let input = temp.path.join("stdin.txt");
+    fs::write(&input, "1\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg("--config")
+        .arg(&config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--output")
+        .arg("jsonl")
+        .stdin(Stdio::from(fs::File::open(&input).unwrap()))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).is_empty(),
+        "stdout must stay empty: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("interactive workflow selection requires stdin and stderr to be terminals"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("dfl run <file.dfl>"), "stderr: {stderr}");
+
+    for command in ["check", "info"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+            .arg(command)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{command}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("DFL file (.dfl) was not specified"),
+            "{command} stderr: {stderr}"
+        );
+    }
+
+    let help = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(stdout.contains("dfl run [<file.dfl>]"), "stdout: {stdout}");
+    assert!(stdout.contains(".dfl/workflows"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("$XDG_CONFIG_HOME/dfl/workflows"),
+        "stdout: {stdout}"
+    );
+}
