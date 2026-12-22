@@ -164,12 +164,12 @@ fn example_is_valid() {
     let agent_output = include_str!("../examples/agent-output.dfl");
     let program = dfl::check_source(agent_output).expect("agent output example must validate");
     assert_described(&program, "agent-output.dfl");
+    let agent_context = include_str!("../examples/agent-context.dfl");
+    let program = dfl::check_source(agent_context).expect("agent context example must validate");
+    assert_described(&program, "agent-context.dfl");
     let init = include_str!("../examples/init.dfl");
     let actions = dfl::config::parse_config(init).expect("init example must parse");
     dfl::config::evaluate(&actions).expect("init example must evaluate");
-    let init_pi = include_str!("../examples/init.pi.dfl");
-    let actions = dfl::config::parse_config(init_pi).expect("init.pi example must parse");
-    dfl::config::evaluate(&actions).expect("init.pi example must evaluate");
 }
 
 #[test]
@@ -3355,25 +3355,24 @@ fn cli_check_validates_workflows_and_configs() {
     fs::write(&empty_config, "(dfl 1)\n").unwrap();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
 
-    for name in ["init.dfl", "init.pi.dfl"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
-            .arg("check")
-            .arg(examples.join(name))
-            .arg("--config")
-            .arg(&empty_config)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{name}: stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.contains("ok ") && stdout.contains("  config  forms "),
-            "{name}: {stdout}"
-        );
-    }
+    let name = "init.dfl";
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("check")
+        .arg(examples.join(name))
+        .arg("--config")
+        .arg(&empty_config)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{name}: stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("ok ") && stdout.contains("  config  forms "),
+        "{name}: {stdout}"
+    );
 
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
         .arg("check")

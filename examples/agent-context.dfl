@@ -1,0 +1,33 @@
+(dfl 1
+  :name "agent-context-demo"
+  :description "Показывает управление контекстом агента: :system-prompt, :instructions, :tools, :exclude-tools, :mcp, :skills и :pi-flags.")
+
+;; Управление контекстом и инструментами агента.
+;;
+;; Запуск из корня репозитория в изолированном workspace:
+;;   mkdir -p /tmp/dfl-agent-context
+;;   dfl run examples/agent-context.dfl --workspace /tmp/dfl-agent-context
+;;
+;; :system-prompt заменяет системный промпт pi (--system-prompt), а
+;; :instructions добавляется отдельно (--append-system-prompt).
+;; :tools задаёт явный allowlist инструментов; :exclude-tools исключает
+;; из него перечисленные инструменты (здесь bash исключён из allowlist).
+;; :mcp () и :skills () безопасно отключают MCP-серверы и discovery скиллов.
+;; Для реального использования замените их, например:
+;;   :mcp ("docs")              — сервер docs должен быть настроен в mcp.json;
+;;   :skills ("skills/reviewer") — путь относительно workspace агента,
+;;                                директория должна существовать.
+;; :pi-flags принимает только узкий allowlist; здесь отключены context files.
+
+(agent writer
+  :system-prompt "Ты редактор кратких инструкций. Следуй только запросу пользователя."
+  :instructions "Пиши файлы только в текущую рабочую директорию."
+  :tools ("read" "write" "edit" "bash")
+  :exclude-tools ("bash")
+  :mcp ()
+  :skills ()
+  :pi-flags ("--no-context-files")
+  :prompt "Создай файл context.txt с одной строкой: Context controls work."
+  :writes ("context.txt"))
+
+(run writer)

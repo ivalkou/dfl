@@ -1,18 +1,28 @@
 (dfl 1
   :name "external-prompt-demo"
-  :description "Планирует, реализует и проверяет задачу из внешнего промпта."
+  :description "Планирует и реализует задачу из внешнего промпта: handoff-файлы в artifacts/, исходники в переданном workspace."
   :params (
     (prompt :description "Задача, которую должен выполнить процесс.")))
 
 ;; Универсальный процесс с внешним промптом.
 ;;
-;; Запуск из корня репозитория:
+;; Запуск из корня репозитория в изолированном workspace:
+;;   mkdir -p /tmp/dfl-external-prompt
 ;;   dfl info examples/external-prompt.dfl
-;;   dfl run examples/external-prompt.dfl --prompt "Добавь поддержку X"
+;;   dfl run examples/external-prompt.dfl \
+;;     --workspace /tmp/dfl-external-prompt --prompt "Добавь поддержку X"
 ;;
 ;; {{prompt}} в промптах агентов заменяется на внешний промпт.
 ;; Параметр prompt объявлен в :params, поэтому check проверяет
 ;; плейсхолдер, а run требует передать --prompt или --param prompt=...
+;;
+;; Агент пишет исходники в src/ внутри выбранного --workspace
+;; (/tmp/dfl-external-prompt/src), а не в исходники репозитория DFL.
+;; Handoff-файлы plan.md и task.md живут в artifacts/ текущего запуска.
+;;
+;; В --dry-run агенты не выполняются, поэтому planner не создаёт plan.md
+;; и dry-run ожидаемо останавливается перед coder на отсутствующем входе
+;; (artifact "plan.md"); это ограничение dry-run, а не ошибка workflow.
 
 (agent planner
   :instructions "Ты планировщик. Составляй конкретный \
@@ -25,7 +35,10 @@
   :instructions "Ты разработчик. Реализуй план в src/ \
                  и фиксируй шаги в task.md."
   :prompt "Задача: {{prompt}}\n\n\
-           Прочитай plan.md, реализуй план и запиши task.md."
+           Прочитай входной artifact plan.md: его абсолютный путь \
+           передан в DFL_AGENT_READS (файл лежит в artifacts/ запуска, \
+           каталог также доступен в DFL_ARTIFACTS_DIR). \
+           Реализуй план в src/ и запиши task.md."
   :reads ((artifact "plan.md"))
   :writes ((artifact "task.md") "src/"))
 

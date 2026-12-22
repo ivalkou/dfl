@@ -12,10 +12,19 @@
 ;; ещё нет, а начиная со второй reviewer создаёт его в artifacts/, и coder
 ;; получает его как обычный вход.
 ;;
-;; Запуск из корня репозитория (задача по умолчанию — экспорт отчёта в CSV;
-;; её можно переопределить через --param task=...):
+;; Prerequisite: configured :models with the smart profile (for example
+;; examples/init.dfl, replacing its placeholder models for a real run).
+;; Задача по умолчанию — экспорт отчёта в CSV; её можно переопределить
+;; через --param task=...
+;;
+;; Запуск из корня репозитория:
 ;;   dfl info examples/feature-with-review.dfl
-;;   dfl run examples/feature-with-review.dfl --workspace /tmp/dfl-feature
+;;   dfl run examples/feature-with-review.dfl \
+;;     --workspace /tmp/dfl-feature --config examples/init.dfl
+;;
+;; В --dry-run planner не выполняется и не создаёт plan.md, поэтому dry-run
+;; ожидаемо останавливается перед обязательным чтением (artifact "plan.md");
+;; это ограничение dry-run, а не ошибка workflow.
 
 (agent planner
   :instructions "Ты планировщик. Составляй конкретный \

@@ -111,19 +111,44 @@ a DFL file, loaded from `--config`, `$DFL_CONFIG`,
 
 ## Examples
 
+All workflow examples are safe to run in an isolated workspace such as
+`--workspace /tmp/dfl-example`; files are then written only under `/tmp`.
+Some examples require configured `:models` (marked below): use a real
+`--config` or `examples/init.dfl` for dry-run checks after replacing its
+placeholder model IDs. In dry-run, producer/consumer examples that read an
+artifact created by an earlier agent can stop on the missing producer file;
+that is a dry-run limitation, not a workflow error.
+
+### Basics
+
 | File | Demonstrates |
 | --- | --- |
 | [hello.dfl](examples/hello.dfl) | Minimal agent with `:instructions` and `:writes`. |
-| [file-options.dfl](examples/file-options.dfl) | Header `:workspace` and `:log-dir`. |
-| [feature-with-review.dfl](examples/feature-with-review.dfl) | Metadata, `:params` default, artifacts, `until`, `approved?`, `:on-limit`. |
-| [external-prompt.dfl](examples/external-prompt.dfl) | `{{prompt}}` and `--prompt` contract. |
-| [params.dfl](examples/params.dfl) | Required/default parameters, `--param`, `dfl info`. |
-| [run-file.dfl](examples/run-file.dfl) | `run-file` with parent/child parameters. |
-| [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `contains?`, `not`, `and`, `log`. |
-| [parallel.dfl](examples/parallel.dfl) | `parallel`, `on-fail`, `read-file`, `starts-with?`. |
-| [agent-output.dfl](examples/agent-output.dfl) | Agent final-text output passed via `{{output:...}}` with `:tools ()` and no handoff files. |
-| [init.dfl](examples/init.dfl) | Config template (not a workflow). |
-| [init.pi.dfl](examples/init.pi.dfl) | `init.dfl` example tuned for pi. |
+| [params.dfl](examples/params.dfl) | Required/default parameters, `--param`, `dfl info`, and picker metadata. |
+| [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `contains?`, `not`, `and`, `or`, `string=?`, `string-contains?`, `string-append`, `log`. |
+| [parallel.dfl](examples/parallel.dfl) | `parallel`, `:on-fail` on `run`, `read-file`, `starts-with?`, and artifacts. |
+
+### Composition and workspaces
+
+| File | Demonstrates |
+| --- | --- |
+| [file-options.dfl](examples/file-options.dfl) | Base/program/agent `:workspace` levels and header `:log-dir` resolution. |
+| [external-prompt.dfl](examples/external-prompt.dfl) | `{{prompt}}`, `--prompt`, declared `prompt` parameter, artifacts and normal `:writes`. |
+| [run-file.dfl](examples/run-file.dfl) | `run-file` with parent/child parameters in a shared run. |
+
+### Advanced
+
+| File | Demonstrates |
+| --- | --- |
+| [feature-with-review.dfl](examples/feature-with-review.dfl) | Metadata, `:params` default, artifacts, `optional` reads, `until`, `approved?`, `:on-limit`; requires configured `:models` (`smart`). |
+| [agent-output.dfl](examples/agent-output.dfl) | `:model` with thinking override, `{{output:...}}`, `{{output?:...}}`, `(output "...")`, `:tools ()`; requires configured `:models` (`default`, `smart`) and the built-in pi adapter. |
+| [agent-context.dfl](examples/agent-context.dfl) | `:system-prompt`, `:instructions`, `:tools` allowlist, `:exclude-tools`, `:mcp`, `:skills`, `:pi-flags`. |
+
+### Configuration
+
+| File | Demonstrates |
+| --- | --- |
+| [init.dfl](examples/init.dfl) | Config template (not a workflow): `:models` profiles and commented options. |
 
 ## Repository layout
 

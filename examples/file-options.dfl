@@ -1,22 +1,30 @@
 (dfl 1
-  :workspace "."
+  :workspace "app"
   :log-dir ".dfl/file-logs"
   :name "file-options-demo"
-  :description "Показывает файловые :workspace и :log-dir: агент создаёт hello.txt в выбранной директории.")
+  :description "Показывает три уровня workspace и :log-dir: агент пишет hello.txt в app/sub, логи — в .dfl/file-logs от base workspace.")
 
-;; Файловые опции:
-;;   :workspace "."             — рабочая директория файла (здесь cwd);
-;;   :log-dir ".dfl/file-logs"  — логи в <workspace>/.dfl/file-logs/<run_id>/
-;;                                вместо <workspace>/.dfl/runs/<run_id>/logs/.
+;; Файловые опции и три уровня workspace:
+;;   base workspace    — --workspace /tmp/dfl-file-options;
+;;   program workspace — :workspace "app" в шапке (относительно base);
+;;   agent workspace   — :workspace "sub" у агента (относительно program).
 ;;
-;; :workspace агента задаётся относительно program workspace
-;; (например, :workspace "sub"); директория должна существовать до запуска.
+;; :workspace агента должен существовать до запуска, поэтому создайте
+;; /tmp/dfl-file-options/app/sub. Агент создаёт hello.txt в agent workspace:
+;;   /tmp/dfl-file-options/app/sub/hello.txt
+;;
+;; :log-dir ".dfl/file-logs" в шапке разрешается относительно base workspace
+;; (а не относительно app или app/sub), поэтому при явном :log-dir логи
+;; попадут в /tmp/dfl-file-options/.dfl/file-logs/<run_id>/, а run-директория
+;; с artifacts/ и tmp/ — в /tmp/dfl-file-options/app/.dfl/runs/<run_id>/.
 ;;
 ;; Запуск из корня репозитория:
-;;   mkdir -p /tmp/dfl-options
-;;   dfl run examples/file-options.dfl --workspace /tmp/dfl-options
+;;   mkdir -p /tmp/dfl-file-options/app/sub
+;;   dfl run examples/file-options.dfl --workspace /tmp/dfl-file-options
+;;   cat /tmp/dfl-file-options/app/sub/hello.txt
 
 (agent writer
+  :workspace "sub"
   :prompt "Создай в текущей директории файл hello.txt \
            с текстом: Hello from DFL!"
   :writes ("hello.txt"))

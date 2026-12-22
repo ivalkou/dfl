@@ -6,14 +6,24 @@
 
 ;; Запуск другого DFL-файла с внешним промптом.
 ;;
-;; Выполняй из корня репозитория:
+;; Путь к дочернему workflow разрешается от program workspace, поэтому
+;; скопируйте его в изолированный workspace и запускайте оттуда:
+;;   mkdir -p /tmp/dfl-run-file/examples
+;;   cp examples/external-prompt.dfl /tmp/dfl-run-file/examples/
 ;;   dfl info examples/run-file.dfl
-;;   dfl run examples/run-file.dfl --prompt "Добавь поддержку X"
+;;   dfl run examples/run-file.dfl \
+;;     --workspace /tmp/dfl-run-file --prompt "Добавь поддержку X"
 ;;
-;; Путь к запускаемому файлу считается от рабочей директории текущей
-;; программы (program workspace).
+;; Копия нужна именно потому, что run-file ищет examples/external-prompt.dfl
+;; внутри program workspace (/tmp/dfl-run-file), а не рядом с этим файлом.
+;; Оба workflow пишут только внутрь /tmp/dfl-run-file.
+;;
 ;; Дочерний файл выполняется в том же run_id и разделяет artifacts/, tmp/
 ;; и логи; {{prompt}} здесь передаёт внешний промпт родителя.
+;; В --dry-run дочерний planner не выполняется, поэтому запуск ожидаемо
+;; остановится на отсутствующем (artifact "plan.md") — это то же
+;; ограничение dry-run для цепочки producer/consumer, а не ошибка примера.
+;;
 ;; Параметр :prompt — именованная форма; устаревшая позиционная строка
 ;; (run-file "examples/external-prompt.dfl" "{{prompt}}") тоже работает.
 

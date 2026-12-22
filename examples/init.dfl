@@ -11,7 +11,9 @@
 ;; Профили моделей задаются ОДНИМ set :models со списком.
 ;; Формат записи: (имя "provider/model" ["thinking"]).
 ;; fast, default и smart обязательны; thinking опционален.
-;; Замените "provider/...-model" на реальные модели вашего провайдера pi.
+;; Значения provider/... ниже — заглушки для dfl check и --dry-run.
+;; Перед реальным запуском замените их на доступные вам модели pi
+;; (список моделей: pi --list-models).
 (set :models
   ((fast    "provider/fast-model"    "low")
    (default "provider/default-model" "medium")
