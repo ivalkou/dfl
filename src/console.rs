@@ -677,12 +677,27 @@ pub fn marker_step_start() -> &'static str {
     }
 }
 
-pub fn marker_tool(ok: bool) -> &'static str {
-    match (decorations_enabled(), ok) {
-        (true, true) => "▸",
-        (true, false) => "✗",
-        (false, true) => ">",
-        (false, false) => "x",
+pub fn marker_tool_active() -> &'static str {
+    if decorations_enabled() {
+        "▸"
+    } else {
+        ">"
+    }
+}
+
+pub fn marker_tool_ok() -> &'static str {
+    if decorations_enabled() {
+        "✓"
+    } else {
+        "ok"
+    }
+}
+
+pub fn marker_tool_error() -> &'static str {
+    if decorations_enabled() {
+        "✗"
+    } else {
+        "x"
     }
 }
 

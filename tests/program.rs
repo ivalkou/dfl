@@ -3764,17 +3764,14 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("  > read\n    src/lib.rs\n"),
+        stdout.contains("  ok read src/lib.rs\n"),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("  > bash\n    cargo test\n      --all-targets\n"),
+        stdout.contains("  ok bash cargo test --all-targets\n"),
         "stdout: {stdout}"
     );
-    assert!(
-        stdout.contains("  x edit\n    src/lib.rs\n"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("  x edit src/lib.rs\n"), "stdout: {stdout}");
 
     let logs_jsonl = temp.path.join("logs-jsonl");
     let output = cli_run(&program, &temp.path, Some(&logs_jsonl), &config)
@@ -3833,19 +3830,10 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("  > bash\n    echo ok\n"),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains(
-            "    ... 5 lines omitted (use --verbose)\n    l6\n    l7\n    l8\n    l9\n    l10\n"
-        ),
-        "stdout: {stdout}"
-    );
-    assert!(!stdout.contains("    l1\n"), "stdout: {stdout}");
-    assert!(!stdout.contains("    l4\n"), "stdout: {stdout}");
-    assert!(!stdout.contains("    l5\n"), "stdout: {stdout}");
+    assert!(stdout.contains("  ok bash echo ok\n"), "stdout: {stdout}");
+    for line in ["l1", "l4", "l5", "l10", "omitted"] {
+        assert!(!stdout.contains(line), "stdout: {stdout}");
+    }
 
     let verbose_logs = temp.path.join("logs-verbose");
     let output = cli_run(&program, &temp.path, Some(&verbose_logs), &config)
@@ -3909,27 +3897,16 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("  ok read src/lib.rs:5-14\n"), "{stdout}");
+    assert!(stdout.contains("  ok edit src/lib.rs  +1 -1\n"), "{stdout}");
+    assert!(stdout.contains("  ok write out.md\n"), "{stdout}");
+    assert!(stdout.contains("  ok grep /fn main/ in src\n"), "{stdout}");
     assert!(
-        stdout.contains("  > read\n    src/lib.rs:5-14\n"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("  > edit\n    src/lib.rs\n    - old\n    + new\n"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("  > write\n    out.md\n    a\n    b\n"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("  > grep\n    /fn main/ in src\n"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("  > mcp__docs__search\n    query=\"q\"\n"),
+        stdout.contains("  ok mcp__docs__search query=\"q\"\n"),
         "{stdout}"
     );
     assert!(!stdout.contains("Successfully"), "{stdout}");
+    assert!(!stdout.contains("    - old"), "{stdout}");
 }
 
 #[cfg(unix)]
@@ -4057,7 +4034,7 @@ fn pi_adapter_streams_tools_and_attributes_output() {
     loop {
         match receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(line) => {
-                if line.trim_start().starts_with("> read") {
+                if line.trim_start().starts_with("ok read") {
                     assert!(
                         child.try_wait().unwrap().is_none(),
                         "tool event appeared only after pi exited"
@@ -4086,7 +4063,7 @@ fn pi_adapter_streams_tools_and_attributes_output() {
     assert_eq!(
         combined
             .lines()
-            .filter(|line| line.trim_start().starts_with("> read"))
+            .filter(|line| line.trim_start().starts_with("ok read"))
             .count(),
         1,
         "stdout: {combined}"
@@ -4163,7 +4140,7 @@ fn pi_adapter_keeps_summary_on_nonzero_exit_and_hides_it_on_invalid_stream() {
     assert!(!output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stdout.contains("  > read"), "{stdout}");
+    assert!(stdout.contains("  ok read"), "{stdout}");
     assert!(stdout.contains("  final:\n    bye"), "{stdout}");
     assert!(stdout.contains("  trace  "), "{stdout}");
     assert!(stdout.contains("failed step 1  a  "), "{stdout}");
@@ -4196,7 +4173,7 @@ fn pi_adapter_keeps_summary_on_nonzero_exit_and_hides_it_on_invalid_stream() {
     assert!(!output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stdout.contains("  > read"), "{stdout}");
+    assert!(stdout.contains("  ok read"), "{stdout}");
     assert!(!stdout.contains("  trace  "), "{stdout}");
     assert!(!stdout.contains("final:"), "{stdout}");
     assert!(stdout.contains("failed step 1  a  "), "{stdout}");
@@ -4538,16 +4515,24 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     let raw = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
     let raw = raw.replace('\r', "");
     assert!(
-        raw.contains("  ▸ bash\n    echo first\n    first out\n"),
-        "missing grouped first call block: {raw:?}"
+        raw.contains("  ✓ bash echo first"),
+        "missing completed first call: {raw:?}"
     );
     assert!(
-        raw.contains("  ▸ bash\n    echo second\n    second out\n"),
-        "missing grouped second call block: {raw:?}"
+        raw.contains("  ✓ bash echo second"),
+        "missing completed second call: {raw:?}"
     );
     assert!(
-        raw.find("    second out\n").unwrap() < raw.find("    first out\n").unwrap(),
+        raw.find("  ✓ bash echo second").unwrap() < raw.find("  ✓ bash echo first").unwrap(),
         "completed parallel calls should print in completion order: {raw:?}"
+    );
+    assert!(
+        !raw.contains("first partial"),
+        "live partial leaked: {raw:?}"
+    );
+    assert!(
+        !raw.contains("second partial"),
+        "live partial leaked: {raw:?}"
     );
 }
 
@@ -4592,11 +4577,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     let raw = String::from_utf8_lossy(&output.stdout)
         .replace("\r\n", "\n")
         .replace('\r', "");
-    let expected = format!(
-        "  ▸ bash\n    echo {}\n    {}\n    ok\n",
-        "x".repeat(71),
-        "x".repeat(69)
-    );
+    let expected = format!("  ✓ bash echo {}\n  {}\n", "x".repeat(66), "x".repeat(74));
     assert!(raw.contains(&expected), "missing wrapped input: {raw:?}");
     assert!(!raw.contains("x…"), "long input was truncated: {raw:?}");
 }
