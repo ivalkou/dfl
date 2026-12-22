@@ -9,13 +9,17 @@
 ;; Если плейсхолдер есть, а --prompt не передан — ошибка исполнения.
 
 (agent planner
-  :instructions "Ты планировщик. Составляй конкретный пошаговый план реализации задачи."
-  :prompt "Задача: {{prompt}}\n\nСоставь план и запиши его в plan.md."
+  :instructions "Ты планировщик. Составляй конкретный \
+                 пошаговый план реализации задачи."
+  :prompt "Задача: {{prompt}}\n\n\
+           Составь план и запиши его в plan.md."
   :writes ((artifact "plan.md")))
 
 (agent coder
-  :instructions "Ты разработчик. Реализуй план в src/ и фиксируй шаги в task.md."
-  :prompt "Задача: {{prompt}}\n\nПрочитай plan.md, реализуй план и запиши task.md."
+  :instructions "Ты разработчик. Реализуй план в src/ \
+                 и фиксируй шаги в task.md."
+  :prompt "Задача: {{prompt}}\n\n\
+           Прочитай plan.md, реализуй план и запиши task.md."
   :reads ((artifact "plan.md"))
   :writes ((artifact "task.md") "src/"))
 

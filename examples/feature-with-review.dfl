@@ -13,18 +13,23 @@
 ;;   dfl run examples/feature-with-review.dfl --workspace /tmp/dfl-feature
 
 (agent planner
-  :instructions "Ты планировщик. Составляй конкретный пошаговый план реализации задачи."
+  :instructions "Ты планировщик. Составляй конкретный \
+                 пошаговый план реализации задачи."
   :prompt "Составь план и запиши его в plan.md."
   :writes ((artifact "plan.md")))
 
 (agent coder
-  :instructions "Ты разработчик. Реализуй план в src/, фиксируй шаги в task.md и учитывай замечания review.md, если он есть."
+  :instructions "Ты разработчик. Реализуй план в src/, \
+                 фиксируй шаги в task.md и учитывай \
+                 замечания review.md, если он есть."
   :prompt "Реализуй plan.md и запиши task.md."
   :reads ((artifact "plan.md"))
   :writes ((artifact "task.md") "src/"))
 
 (agent reviewer
-  :instructions "Ты код-ревьюер. Проверяй код по plan.md и task.md. В review.md первой строкой строго пиши STATUS: approved или STATUS: changes-requested, затем замечания."
+  :instructions "Ты код-ревьюер. Проверяй код по plan.md и task.md. \
+                 В review.md первой строкой строго пиши STATUS: approved \
+                 или STATUS: changes-requested, затем замечания."
   :model "review"
   :prompt "Проверь текущую итерацию и запиши review.md."
   :reads ((artifact "plan.md") (artifact "task.md") "src/")

@@ -9,11 +9,13 @@
 ;; дописывает его. Второй if логирует итог.
 
 (agent writer
-  :prompt "Создай в текущей директории файл note.md с текстом: STATUS: approved"
+  :prompt "Создай в текущей директории файл note.md \
+           с текстом: STATUS: approved"
   :writes ("note.md"))
 
 (agent reviser
-  :prompt "Файл note.md не содержит STATUS: approved. Добавь в него строку STATUS: approved."
+  :prompt "Файл note.md не содержит STATUS: approved. \
+           Добавь в него строку STATUS: approved."
   :reads ("note.md")
   :writes ("note.md"))
 

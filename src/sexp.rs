@@ -1,7 +1,8 @@
 //! Minimal S-expression parser with source positions.
 //!
-//! Supports lists, escaped strings, symbols, keywords
-//! (`:keyword`), integers, boolean literals `#t` / `#f`, and `;` comments.
+//! Supports lists, escaped strings (including R7RS-style line continuations),
+//! symbols, keywords (`:keyword`), integers, boolean literals `#t` / `#f`,
+//! and `;` comments.
 
 use crate::error::{Error, Result};
 
@@ -179,18 +180,40 @@ impl Parser {
                         span: self.span_from(start),
                     })
                 }
-                Some('\\') => match self.bump() {
-                    Some('n') => out.push('\n'),
-                    Some('t') => out.push('\t'),
-                    Some('r') => out.push('\r'),
-                    Some('\\') => out.push('\\'),
-                    Some('"') => out.push('"'),
-                    Some('0') => out.push('\0'),
+                Some('\\') => match self.peek() {
+                    Some('n') => {
+                        self.bump();
+                        out.push('\n');
+                    }
+                    Some('t') => {
+                        self.bump();
+                        out.push('\t');
+                    }
+                    Some('r') => {
+                        self.bump();
+                        out.push('\r');
+                    }
+                    Some('\\') => {
+                        self.bump();
+                        out.push('\\');
+                    }
+                    Some('"') => {
+                        self.bump();
+                        out.push('"');
+                    }
+                    Some('0') => {
+                        self.bump();
+                        out.push('\0');
+                    }
+                    Some(' ' | '\t' | '\n' | '\r') => {
+                        self.consume_line_continuation()?;
+                    }
                     Some(other) => {
+                        self.bump();
                         return Err(Error::parse(
                             format!("unknown escape sequence: \\{other}"),
                             Some(self.here()),
-                        ))
+                        ));
                     }
                     None => {
                         return Err(Error::parse("unclosed string: expected '\"'", Some(start)))
@@ -199,6 +222,42 @@ impl Parser {
                 Some(c) => out.push(c),
             }
         }
+    }
+
+    /// Consume an R7RS-style line continuation: optional intraline whitespace
+    /// before the line ending, the line ending itself, and optional
+    /// intraline whitespace at the start of the next line.
+    fn consume_line_continuation(&mut self) -> Result<()> {
+        let start = self.here();
+        let first = self.peek().unwrap_or(' ');
+        while matches!(self.peek(), Some(' ') | Some('\t')) {
+            self.bump();
+        }
+        match self.peek() {
+            Some('\n') => {
+                self.bump();
+            }
+            Some('\r') => {
+                self.bump();
+                if self.peek() != Some('\n') {
+                    return Err(Error::parse(
+                        format!("unknown escape sequence: \\{first}"),
+                        Some(start),
+                    ));
+                }
+                self.bump();
+            }
+            _ => {
+                return Err(Error::parse(
+                    format!("unknown escape sequence: \\{first}"),
+                    Some(start),
+                ));
+            }
+        }
+        while matches!(self.peek(), Some(' ') | Some('\t')) {
+            self.bump();
+        }
+        Ok(())
     }
 
     fn parse_atom(&mut self, start: Span) -> Result<Sexp> {
@@ -288,6 +347,29 @@ mod tests {
         assert_eq!(list[3].kind, SexpKind::String("hi\n\"x\"".into()));
         assert_eq!(list[4].kind, SexpKind::Keyword("reads".into()));
         assert_eq!(list[5].kind, SexpKind::List(vec![]));
+    }
+
+    #[test]
+    fn parses_line_continuations_in_strings() {
+        let forms = parse("(x \"alpha \\\n  beta \\\n\tgamma\")").unwrap();
+        let SexpKind::List(items) = &forms[0].kind else {
+            panic!("expected list");
+        };
+        assert_eq!(items[1].kind, SexpKind::String("alpha beta gamma".into()));
+
+        let forms = parse("(x \"a\\\r\n  b\")").unwrap();
+        let SexpKind::List(items) = &forms[0].kind else {
+            panic!("expected list");
+        };
+        assert_eq!(items[1].kind, SexpKind::String("ab".into()));
+    }
+
+    #[test]
+    fn rejects_whitespace_escape_without_line_ending() {
+        let err = parse("(x \"a\\ b\")").unwrap_err();
+        assert!(err.message.contains("unknown escape sequence"));
+        let err = parse("(x \"a\\").unwrap_err();
+        assert!(err.message.contains("unclosed string"));
     }
 
     #[test]

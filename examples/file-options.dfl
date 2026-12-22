@@ -13,7 +13,8 @@
 ;;   dfl run examples/file-options.dfl --workspace /tmp/dfl-options
 
 (agent writer
-  :prompt "Создай в текущей директории файл hello.txt с текстом: Hello from DFL!"
+  :prompt "Создай в текущей директории файл hello.txt \
+           с текстом: Hello from DFL!"
   :writes ("hello.txt"))
 
 (run writer)
