@@ -468,6 +468,21 @@ terminal width with an ellipsis (`COLUMNS` is used as a fallback when the
 terminal size cannot be queried), except the `final:` agent response block and
 the final `resume` command line, which are never width-truncated; stderr
 diagnostics keep their full text.
+Real `run` and `resume` invocations in text mode on an interactive terminal
+(announced through OSC 2 with an ST terminator) set the terminal title to
+`dfl run <run_id>` or `dfl resume <run_id>`. While one agent step is active
+the title becomes `<base> - step <n> <agent>`; when several parallel steps are
+active it becomes `<base> - <K> agents`. Control characters in the title are
+replaced with spaces and the result is capped at 120 characters; prompts,
+parameters, paths, and models are never included. On completion, including
+cooperative failure and SIGINT/SIGTERM interruption, DFL sends an empty OSC 2
+to clear the title. The previous title is not read or restored, tmux/screen
+passthrough is not added, and cleanup cannot run on SIGKILL or abort. Title
+updates share the stdout lock but do not clear the spinner status area, move
+the cursor, or emit newlines. Title control uses the same gating as
+decorations (`--output text`, TTY stdout, `TERM` not `dumb`); `NO_COLOR` does
+not affect it, and piped output, `--output jsonl`, `check`, `info`, picker,
+and `--dry-run` do not touch the title.
 `--output jsonl` never emits colors, markers, the spinner, or width
 truncation.
 
@@ -486,39 +501,41 @@ Real runs print:
   `> step <n>  <agent>  model <model>  thinking <thinking>  workspace <path>`,
   where `model ...` and `thinking ...` appear only when resolved. The
   workspace is always shown.
-- Built-in pi tool events are rendered like the pi UI: a call header (and
-  preview block where applicable) two-space indented under the step, followed
-  by result preview lines indented four spaces. Errors use `x` (`✗`) and a red
-  header.
-  - `bash`/`shell`: `> $ <command>`; multiline commands continue on indented
-    lines, and a timeout is shown dim as `(timeout Ns)`.
-  - `read`/`read_file`: `> read  <path>[:start-end]` computed from
-    `offset`/`limit`.
-  - `edit`/`edit_file`: `> edit  <path>` followed by diff lines (`-` red, `+`
-    green) taken from `result.details.diff` (or `patch`), falling back to
-    `- old`/`+ new` lines built from `args.edits`/`oldText`/`newText`. On
+- Built-in pi tool events use the tool name as-is: a header line with marker,
+  optional parallel tag, and bold tool name two-space indented under the step,
+  followed by the tool input on the next line, indented four spaces and dimmed
+  on a terminal. Result preview lines are printed below the input in normal
+  (non-dim) color, also indented four spaces, so input and output are
+  color-separated. Errors use `x` (`✗`) and a red header. The input line(s):
+  - `bash`/`shell`: the whitespace-collapsed command in quotes (`"..."`),
+    truncated to 80 characters unless `--verbose`; a timeout is appended as
+    `(timeout Ns)`; `$` is not used and the tool name stays `bash`.
+  - `read`/`read_file`: `<path>[:start-end]` computed from `offset`/`limit`.
+  - `edit`/`edit_file`: `<path>` followed by diff lines (`-` red, `+` green,
+    context dim) taken from `result.details.diff` (or `patch`), falling back
+    to `- old`/`+ new` lines built from `args.edits`/`oldText`/`newText`. On
     success the technical result text is suppressed when a diff is shown; on
-    error the error text is shown.
-  - `write`/`write_file`: `> write  <path>` followed by a preview of
+    error the error text is shown in the result block.
+  - `write`/`write_file`: `<path>` followed by a dim preview of
     `args.content`. On success the technical result text is suppressed when a
     content preview is shown; on error the error text is shown.
-  - `grep`/`search`: `> grep  /<pattern>/ in <path>` with optional `(glob)` and
+  - `grep`/`search`: `/<pattern>/ in <path>` with optional `(glob)` and
     `limit N`.
-  - `find`/`glob`: `> find  <pattern> in <path>` with optional `(limit N)`.
-  - `ls`/`list`: `> ls  <path>` with optional `(limit N)`.
-  - `subagent`/`task`: `> subagent  <summary>`.
-  - other/MCP tools: `> <tool>  key=value ...` with a compact JSON-like
-    argument summary capped at 160 characters unless `--verbose` (which lists
-    arguments on indented lines).
+  - `find`/`glob`: `<pattern> in <path>` with optional `(limit N)`.
+  - `ls`/`list`: `<path>` with optional `(limit N)`.
+  - `subagent`/`task`: `<summary>`.
+  - other/MCP tools: `key=value ...` with a compact JSON-like argument summary
+    capped at 160 characters unless `--verbose` (which lists arguments on
+    separate indented lines).
   Tool paths are relative to the workspace (a leading `.dfl/runs/<run_id>/` is
-  stripped so artifacts/tmp appear as such). Call previews (multiline command,
-  write content, edit diff) and result previews use the same rule: at most 3
-  first and 3 last lines with `... <N> line|lines omitted (use --verbose)`
-  between them (singular `line` for 1); 6 lines or fewer print in full, and
-  `--verbose` prints everything with no omission line. Result text is taken
-  from `tool_execution_end.result.content` items of type `text`. In parallel
+  stripped so artifacts/tmp appear as such). Call previews (write content,
+  edit diff) and result previews use the same rule: at most 3 first and 3 last
+  lines with `... <N> line|lines omitted (use --verbose)` between them
+  (singular `line` for 1); 6 lines or fewer print in full, and `--verbose`
+  prints everything with no omission line. Result text is taken from
+  `tool_execution_end.result.content` items of type `text`. In parallel
   execution, when more than one step is active, tool headers carry a dim
-  `[step <n> <agent>]` tag before the title.
+  `[step <n> <agent>]` tag before the tool name.
   JSONL `tool.detail` keeps the compact legacy summary independent of
   `--verbose` and TTY detection: path/edit count/quoted command/subagent/
   pattern/generic recognized field, truncated to 72/80 characters with `…`
@@ -604,7 +621,9 @@ stdout: one JSON object per line, UTF-8, LF-terminated, flushed after each
 line. Stdout contains only NDJSON event objects: no colors, no decorative
 markers, no console prefixes, and no agent stdout; stderr is used for
 diagnostics/errors. `--verbose` has no effect on JSONL output or its schema. Exit codes are `0`/`1`/`130`
-(`130` for an interrupted run). Each event has a
+(`130` for an interrupted run). Terminal title control is disabled in JSONL
+mode, so no OSC sequences are written to stdout or stderr; piped text output
+likewise contains no escape sequences. Each event has a
 string `type`; durations (`duration_ms`) are milliseconds and counts/tokens/
 cost are raw JSON numbers, not human-formatted strings. Missing
 `model`/`thinking`/`cost`/`error` values are `null`; multiline strings are

@@ -69,12 +69,16 @@ interrupted or failed step. It accepts only `--workspace` (to locate the run),
 the environment or CLI. Text-mode console output uses terminal colors, Unicode
 markers, and a spinner when stdout is a TTY; `NO_COLOR` disables colors,
 `TERM=dumb` disables decorations, and piped output stays plain ASCII.
-Tool events are rendered pi-style: the call first (`$ command`, `read
-path:range`, `edit path` + diff, `write path` + content preview, `grep /pattern/
-in path`), then the result preview with the first and last lines and an
-omission marker in the middle. `--verbose` expands everything fully, echoes all
-pi stderr, expands dry-run prompt fields, and disables terminal-width line
-truncation. Agent `final:` responses and the `resume` command hint are never
+During real text-mode runs on an interactive terminal, DFL temporarily sets
+the terminal title to `dfl run <run_id>` (or `dfl resume <run_id>`, with the
+active step or parallel count) and clears it on exit; piped output,
+`--output jsonl`, and `TERM=dumb` leave the title untouched.
+Tool events keep the tool name as-is on the header line, show the input
+(command, `path:range`, diff, write content, or `/pattern/ in path`) on the
+next dimmed line(s), and print the result preview separately below in normal
+color with the first and last lines and an omission marker in the middle.
+`--verbose` expands everything fully, echoes all pi stderr, expands dry-run
+prompt fields, and disables terminal-width line truncation. Agent `final:` responses and the `resume` command hint are never
 width-truncated (see [docs/runtime.md](docs/runtime.md)). Failed or interrupted
 runs print a copy-paste `dfl resume` hint at the bottom when a journal exists.
 The interactive `dfl run` picker lists workflows compactly on stderr with the

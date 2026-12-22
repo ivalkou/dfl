@@ -4,7 +4,8 @@
 //! `NO_COLOR` is set or `TERM=dumb`. Unicode markers and the activity spinner
 //! require an interactive terminal with `TERM` not `dumb` (they are not
 //! affected by `NO_COLOR`). Piped output and JSONL mode use plain ASCII text
-//! without escape sequences.
+//! without escape sequences. Real text-mode runs on an interactive terminal
+//! also maintain an OSC 2 terminal title that is cleared on completion.
 
 use std::cell::Cell;
 use std::env;
@@ -17,7 +18,12 @@ use std::time::{Duration, Instant};
 static STDERR_LOCK: Mutex<()> = Mutex::new(());
 
 static NEXT_ACTIVITY: AtomicU64 = AtomicU64::new(1);
+static NEXT_TITLE_RUN: AtomicU64 = AtomicU64::new(1);
+static NEXT_TITLE_STEP: AtomicU64 = AtomicU64::new(1);
 static VERBOSE: AtomicBool = AtomicBool::new(false);
+const TITLE_MAX_CHARS: usize = 120;
+const TITLE_OSC_PREFIX: &str = "\x1b]2;";
+const TITLE_OSC_SUFFIX: &str = "\x1b\\";
 
 thread_local! {
     static INDENT: Cell<usize> = const { Cell::new(0) };
@@ -30,12 +36,21 @@ struct Activity {
     started: Instant,
 }
 
+struct TitleStep {
+    id: u64,
+    step: usize,
+    agent: String,
+}
+
 struct StdoutState {
     activities: Vec<Activity>,
     status_lines: usize,
     cursor_hidden: bool,
     footer_hint: String,
     ticker_started: bool,
+    title_base: Option<String>,
+    title_steps: Vec<TitleStep>,
+    title_run_id: Option<u64>,
 }
 
 static STDOUT_STATE: Mutex<StdoutState> = Mutex::new(StdoutState {
@@ -44,6 +59,9 @@ static STDOUT_STATE: Mutex<StdoutState> = Mutex::new(StdoutState {
     cursor_hidden: false,
     footer_hint: String::new(),
     ticker_started: false,
+    title_base: None,
+    title_steps: Vec::new(),
+    title_run_id: None,
 });
 
 fn lock(mutex: &Mutex<()>) -> MutexGuard<'_, ()> {
@@ -315,6 +333,10 @@ fn decorations_for(tty: bool, term: Option<&str>) -> bool {
     tty && term != Some("dumb")
 }
 
+fn title_enabled_for(text_mode: bool, tty: bool, term: Option<&str>) -> bool {
+    text_mode && decorations_for(tty, term)
+}
+
 fn color_for(tty: bool, term: Option<&str>, no_color: bool) -> bool {
     decorations_for(tty, term) && !no_color
 }
@@ -336,6 +358,12 @@ pub fn decorations_enabled() -> bool {
 /// Whether the activity spinner may be drawn on stdout.
 pub fn spinner_enabled() -> bool {
     decorations_enabled()
+}
+
+/// Whether a text-mode run may update the terminal title on stdout.
+pub fn title_enabled(text_mode: bool) -> bool {
+    let term = term_value();
+    title_enabled_for(text_mode, stdout_tty(), term.as_deref())
 }
 
 fn color_out() -> bool {
@@ -606,6 +634,128 @@ impl Drop for ActivityGuard {
         } else if spinner_enabled() {
             draw_status(&mut state);
         }
+    }
+}
+
+fn format_base_title(resume: bool, run_id: &str) -> String {
+    format!("dfl {} {run_id}", if resume { "resume" } else { "run" })
+}
+
+fn format_step_title(base: &str, steps: &[(usize, &str)]) -> String {
+    match steps {
+        [] => base.to_string(),
+        [(step, agent)] => format!("{base} - step {step} {agent}"),
+        steps => format!("{base} - {} agents", steps.len()),
+    }
+}
+
+fn sanitize_title(text: &str) -> String {
+    text.chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .take(TITLE_MAX_CHARS)
+        .collect()
+}
+
+fn encode_title_osc(title: &str) -> String {
+    let sanitized = sanitize_title(title);
+    format!("{TITLE_OSC_PREFIX}{sanitized}{TITLE_OSC_SUFFIX}")
+}
+
+fn current_run_title(state: &StdoutState) -> Option<String> {
+    let base = state.title_base.as_ref()?;
+    let steps: Vec<(usize, &str)> = state
+        .title_steps
+        .iter()
+        .map(|step| (step.step, step.agent.as_str()))
+        .collect();
+    Some(format_step_title(base, &steps))
+}
+
+fn write_title_sequence(bytes: &[u8]) {
+    #[cfg(not(test))]
+    write_stdout_raw(bytes);
+    #[cfg(test)]
+    let _ = bytes;
+}
+
+fn write_state_title(state: &StdoutState) {
+    if let Some(title) = current_run_title(state) {
+        let sequence = encode_title_osc(&title);
+        write_title_sequence(sequence.as_bytes());
+    }
+}
+
+/// Starts maintaining the terminal title for a real run. The title is cleared
+/// on drop; disabled guards are no-ops.
+pub fn begin_run_title(enabled: bool, resume: bool, run_id: &str) -> RunTitleGuard {
+    if !enabled {
+        return RunTitleGuard { id: None };
+    }
+    let id = NEXT_TITLE_RUN.fetch_add(1, Ordering::Relaxed);
+    let mut state = lock_stdout_state();
+    state.title_run_id = Some(id);
+    state.title_base = Some(format_base_title(resume, run_id));
+    state.title_steps.clear();
+    write_state_title(&state);
+    RunTitleGuard { id: Some(id) }
+}
+
+pub struct RunTitleGuard {
+    id: Option<u64>,
+}
+
+impl Drop for RunTitleGuard {
+    fn drop(&mut self) {
+        let Some(id) = self.id else {
+            return;
+        };
+        let mut state = lock_stdout_state();
+        if state.title_run_id != Some(id) {
+            return;
+        }
+        state.title_run_id = None;
+        state.title_base = None;
+        state.title_steps.clear();
+        write_title_sequence(b"\x1b]2;\x1b\\");
+    }
+}
+
+/// Registers an active step in the terminal title. The step is removed on
+/// drop; guards created after a run ended or while disabled are no-ops.
+pub fn begin_step_title(enabled: bool, step: usize, agent: &str) -> TitleStepGuard {
+    if !enabled {
+        return TitleStepGuard { id: None };
+    }
+    let mut state = lock_stdout_state();
+    if state.title_base.is_none() {
+        return TitleStepGuard { id: None };
+    }
+    let id = NEXT_TITLE_STEP.fetch_add(1, Ordering::Relaxed);
+    state.title_steps.push(TitleStep {
+        id,
+        step,
+        agent: agent.to_string(),
+    });
+    write_state_title(&state);
+    TitleStepGuard { id: Some(id) }
+}
+
+pub struct TitleStepGuard {
+    id: Option<u64>,
+}
+
+impl Drop for TitleStepGuard {
+    fn drop(&mut self) {
+        let Some(id) = self.id else {
+            return;
+        };
+        let mut state = lock_stdout_state();
+        let previous_len = state.title_steps.len();
+        state.title_steps.retain(|step| step.id != id);
+        if state.title_steps.len() == previous_len || state.title_base.is_none() {
+            return;
+        }
+        write_state_title(&state);
     }
 }
 
@@ -904,5 +1054,168 @@ mod tests {
         assert_eq!(paint(true, "36", "x"), "\x1b[36mx\x1b[0m");
         assert_eq!(paint(true, "1;31", "x"), "\x1b[1;31mx\x1b[0m");
         assert_eq!(paint(false, "36", "x"), "x");
+    }
+
+    static TITLE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_title_tests() -> MutexGuard<'static, ()> {
+        TITLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn reset_title_state() {
+        let mut state = lock_stdout_state();
+        state.title_base = None;
+        state.title_steps.clear();
+        state.title_run_id = None;
+    }
+
+    fn current_title_snapshot() -> Option<String> {
+        let state = lock_stdout_state();
+        current_run_title(&state)
+    }
+
+    #[test]
+    fn title_osc_encodes_regular_and_empty() {
+        assert_eq!(encode_title_osc("dfl run r1"), "\x1b]2;dfl run r1\x1b\\");
+        assert_eq!(encode_title_osc(""), "\x1b]2;\x1b\\");
+        assert!(!encode_title_osc("dfl run r1").contains('\n'));
+    }
+
+    #[test]
+    fn title_gating_requires_text_tty_and_sane_term() {
+        assert!(title_enabled_for(true, true, Some("xterm-256color")));
+        assert!(title_enabled_for(true, true, None));
+        assert!(!title_enabled_for(false, true, Some("xterm-256color")));
+        assert!(!title_enabled_for(true, false, Some("xterm-256color")));
+        assert!(!title_enabled_for(true, true, Some("dumb")));
+    }
+
+    #[test]
+    fn title_formats_run_resume_single_and_parallel_steps() {
+        let run = format_base_title(false, "r1");
+        let resume = format_base_title(true, "r1");
+        assert_eq!(run, "dfl run r1");
+        assert_eq!(resume, "dfl resume r1");
+        assert_eq!(format_step_title(&run, &[]), "dfl run r1");
+        assert_eq!(
+            format_step_title(&run, &[(1, "writer")]),
+            "dfl run r1 - step 1 writer"
+        );
+        assert_eq!(
+            format_step_title(&resume, &[(1, "writer"), (2, "reviewer")]),
+            "dfl resume r1 - 2 agents"
+        );
+    }
+
+    #[test]
+    fn title_sanitizes_control_characters() {
+        let encoded = encode_title_osc("a\x1b]2;EVIL\x07b\nc\rd\te\u{009b}f\u{007f}g");
+        let payload = encoded
+            .strip_prefix("\x1b]2;")
+            .unwrap()
+            .strip_suffix("\x1b\\")
+            .unwrap();
+        assert!(!payload.contains('\x1b'));
+        assert!(!payload.contains('\x07'));
+        assert!(payload.chars().all(|ch| !ch.is_control()));
+        assert_eq!(encoded.matches("\x1b]").count(), 1);
+        assert_eq!(payload, "a ]2;EVIL b c d e f g");
+    }
+
+    #[test]
+    fn title_limits_length_on_char_boundaries() {
+        let ascii = encode_title_osc(&"a".repeat(300));
+        let ascii_payload = ascii
+            .strip_prefix("\x1b]2;")
+            .unwrap()
+            .strip_suffix("\x1b\\")
+            .unwrap();
+        assert_eq!(ascii_payload.chars().count(), TITLE_MAX_CHARS);
+        assert_eq!(ascii_payload.len(), TITLE_MAX_CHARS);
+
+        let utf8 = encode_title_osc(&"界".repeat(200));
+        let utf8_payload = utf8
+            .strip_prefix("\x1b]2;")
+            .unwrap()
+            .strip_suffix("\x1b\\")
+            .unwrap();
+        assert_eq!(utf8_payload.chars().count(), TITLE_MAX_CHARS);
+        assert_eq!(utf8_payload.len(), TITLE_MAX_CHARS * 3);
+        assert!(utf8.ends_with("\x1b\\"));
+    }
+
+    #[test]
+    fn title_tracks_parallel_steps_deterministically() {
+        let _lock = lock_title_tests();
+        reset_title_state();
+        let run = begin_run_title(true, false, "r1");
+        assert_eq!(current_title_snapshot().as_deref(), Some("dfl run r1"));
+
+        let first = begin_step_title(true, 1, "alpha");
+        assert_eq!(
+            current_title_snapshot().as_deref(),
+            Some("dfl run r1 - step 1 alpha")
+        );
+        let second = begin_step_title(true, 2, "beta");
+        assert_eq!(
+            current_title_snapshot().as_deref(),
+            Some("dfl run r1 - 2 agents")
+        );
+
+        drop(first);
+        assert_eq!(
+            current_title_snapshot().as_deref(),
+            Some("dfl run r1 - step 2 beta")
+        );
+        drop(second);
+        assert_eq!(current_title_snapshot().as_deref(), Some("dfl run r1"));
+
+        drop(run);
+        assert_eq!(current_title_snapshot(), None);
+        {
+            let state = lock_stdout_state();
+            assert!(state.title_base.is_none());
+            assert!(state.title_steps.is_empty());
+            assert!(state.title_run_id.is_none());
+        }
+    }
+
+    #[test]
+    fn title_stale_guards_are_noops_after_run_changes() {
+        let _lock = lock_title_tests();
+        reset_title_state();
+        let old_run = begin_run_title(true, false, "r1");
+        let old_step = begin_step_title(true, 1, "old");
+        let new_run = begin_run_title(true, true, "r2");
+
+        drop(old_run);
+        assert_eq!(current_title_snapshot().as_deref(), Some("dfl resume r2"));
+        drop(old_step);
+        assert_eq!(current_title_snapshot().as_deref(), Some("dfl resume r2"));
+
+        drop(new_run);
+        assert_eq!(current_title_snapshot(), None);
+    }
+
+    #[test]
+    fn title_disabled_guards_do_not_change_state() {
+        let _lock = lock_title_tests();
+        reset_title_state();
+        let disabled_run = begin_run_title(false, false, "ignored");
+        let disabled_step = begin_step_title(false, 1, "ignored");
+        assert_eq!(current_title_snapshot(), None);
+        drop(disabled_step);
+        drop(disabled_run);
+        assert_eq!(current_title_snapshot(), None);
+
+        let run = begin_run_title(true, false, "r3");
+        let disabled_step = begin_step_title(false, 1, "ignored");
+        assert_eq!(current_title_snapshot().as_deref(), Some("dfl run r3"));
+        drop(disabled_step);
+        assert_eq!(current_title_snapshot().as_deref(), Some("dfl run r3"));
+        drop(run);
+        assert_eq!(current_title_snapshot(), None);
     }
 }

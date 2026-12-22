@@ -279,6 +279,7 @@ pub struct SubprocessRunner {
     verbose: bool,
     state: Mutex<RunnerState>,
     write_lock: Mutex<()>,
+    title_guard: Mutex<Option<console::RunTitleGuard>>,
 }
 
 impl SubprocessRunner {
@@ -293,6 +294,7 @@ impl SubprocessRunner {
             verbose: false,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
+            title_guard: Mutex::new(None),
         }
     }
 
@@ -308,6 +310,7 @@ impl SubprocessRunner {
             verbose: false,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
+            title_guard: Mutex::new(None),
         })
     }
 
@@ -765,7 +768,14 @@ impl AgentRunner for SubprocessRunner {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.started.get_or_insert_with(Instant::now);
         }
-        self.prepare_run()
+        self.prepare_run()?;
+        let title_enabled = console::title_enabled(!self.output_format.is_jsonl());
+        let title_guard = console::begin_run_title(title_enabled, self.resume, &self.run_id);
+        *self
+            .title_guard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(title_guard);
+        Ok(())
     }
 
     fn finish_run(&self, result: &Result<()>) {
@@ -914,6 +924,12 @@ impl AgentRunner for SubprocessRunner {
                 console::stdout_unlimited_line(&line);
             }
         }
+        let title_guard = self
+            .title_guard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        drop(title_guard);
     }
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
@@ -940,6 +956,8 @@ impl AgentRunner for SubprocessRunner {
         let reads = Self::resolve_paths(&agent.reads, workspace, &run_dirs)?;
         let writes = Self::resolve_paths(&agent.writes, workspace, &run_dirs)?;
         let (step, run_log, step_log) = self.prepare_step("agent")?;
+        let title_enabled = console::title_enabled(!self.output_format.is_jsonl());
+        let _title_step = console::begin_step_title(title_enabled, step, &agent.name);
         let run_dir = self.run_dir()?;
         let step_log_text = step_log.display().to_string();
         let skills_log = agent

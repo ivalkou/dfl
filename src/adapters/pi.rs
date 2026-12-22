@@ -1137,8 +1137,12 @@ fn diff_line_style(line: &str) -> String {
     } else if line.starts_with('-') {
         console::red(line)
     } else {
-        line.to_string()
+        console::dim(line)
     }
+}
+
+fn push_tool_input_line(out: &mut String, indent: &str, text: &str) {
+    out.push_str(&format!("\n{indent}    {}", console::dim(text)));
 }
 
 fn push_preview_lines<S>(out: &mut String, indent: &str, lines: &[&str], verbose: bool, style: S)
@@ -1197,64 +1201,37 @@ fn render_tool_event(
         String::new()
     };
     let title_text = call.map(|call| call.tool.as_str()).unwrap_or(fallback_tool);
-    let title = |name: &str| {
-        if is_error {
-            console::bold_red(name)
-        } else {
-            console::bold(name)
-        }
+    let title = if is_error {
+        console::bold_red(title_text)
+    } else {
+        console::bold(title_text)
     };
-    let mut out = format!("{indent}  {marker} {tag}");
+    let mut out = format!("{indent}  {marker} {tag}{title}");
     let mut suppress_result = false;
     match call.map(|call| &call.render) {
         Some(ToolRender::Bash { command, timeout }) => {
             if let Some(command) = command {
-                out.push_str(&console::bold("$"));
-                let mut command_lines = command.lines();
-                let first = command_lines.next().unwrap_or("");
-                if first.is_empty() {
-                    out.push_str(&format!(" {}", title(title_text)));
-                } else {
-                    out.push(' ');
-                    out.push_str(first);
-                }
+                let mut detail = quote_snippet(command, verbose, console::ellipsis());
                 if let Some(timeout) = timeout {
-                    out.push_str(&format!(
-                        "  {}",
-                        console::dim(&format!("(timeout {timeout}s)"))
-                    ));
+                    detail.push_str(&format!("  (timeout {timeout}s)"));
                 }
-                let rest: Vec<String> = command_lines.map(str::to_string).collect();
-                if !rest.is_empty() {
-                    let refs: Vec<&str> = rest.iter().map(String::as_str).collect();
-                    push_preview_lines(&mut out, &indent, &refs, verbose, |line| line.to_string());
-                }
-            } else {
-                out.push_str(&title(title_text));
-                if let Some(timeout) = timeout {
-                    out.push_str(&format!(
-                        "  {}",
-                        console::dim(&format!("(timeout {timeout}s)"))
-                    ));
-                }
+                push_tool_input_line(&mut out, &indent, &detail);
+            } else if let Some(timeout) = timeout {
+                push_tool_input_line(&mut out, &indent, &format!("(timeout {timeout}s)"));
             }
         }
         Some(ToolRender::Read { path, range }) => {
-            out.push_str(&title(title_text));
-            if let Some(path) = path {
-                out.push_str(&format!("  {}", console::cyan(path)));
-            }
-            if !range.is_empty() {
-                out.push_str(&console::yellow(range));
+            let detail = format!("{}{}", path.as_deref().unwrap_or_default(), range.as_str());
+            if !detail.is_empty() {
+                push_tool_input_line(&mut out, &indent, &detail);
             }
         }
         Some(ToolRender::Edit {
             path,
             fallback_diff,
         }) => {
-            out.push_str(&title(title_text));
             if let Some(path) = path {
-                out.push_str(&format!("  {}", console::cyan(path)));
+                push_tool_input_line(&mut out, &indent, path);
             }
             if !is_error {
                 let details_diff = details_diff_lines(result_details);
@@ -1270,15 +1247,14 @@ fn render_tool_event(
             }
         }
         Some(ToolRender::Write { path, content }) => {
-            out.push_str(&title(title_text));
             if let Some(path) = path {
-                out.push_str(&format!("  {}", console::cyan(path)));
+                push_tool_input_line(&mut out, &indent, path);
             }
             if let Some(content) = content {
                 let lines = trimmed_lines(content);
                 if !lines.is_empty() {
                     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-                    push_preview_lines(&mut out, &indent, &refs, verbose, |line| line.to_string());
+                    push_preview_lines(&mut out, &indent, &refs, verbose, console::dim);
                     if !is_error {
                         suppress_result = true;
                     }
@@ -1291,71 +1267,58 @@ fn render_tool_event(
             glob,
             limit,
         }) => {
-            out.push_str(&title(title_text));
-            out.push_str(&format!("  {}", console::cyan(&format!("/{pattern}/"))));
-            out.push_str(&format!(
-                " {} {}",
-                console::dim("in"),
-                console::cyan(path.as_deref().unwrap_or("."))
-            ));
+            let mut detail = format!("/{pattern}/ in {}", path.as_deref().unwrap_or("."));
             if let Some(glob) = glob {
-                out.push_str(&format!("  {}", console::dim(&format!("({glob})"))));
+                detail.push_str(&format!("  ({glob})"));
             }
             if let Some(limit) = limit {
-                out.push_str(&format!("  {}", console::dim(&format!("limit {limit}"))));
+                detail.push_str(&format!("  limit {limit}"));
             }
+            push_tool_input_line(&mut out, &indent, &detail);
         }
         Some(ToolRender::Find {
             pattern,
             path,
             limit,
         }) => {
-            out.push_str(&title(title_text));
+            let mut detail = String::new();
             if let Some(pattern) = pattern {
-                out.push_str(&format!("  {}", console::cyan(pattern)));
+                detail.push_str(pattern);
+                detail.push(' ');
             }
-            out.push_str(&format!(
-                " {} {}",
-                console::dim("in"),
-                console::cyan(path.as_deref().unwrap_or("."))
-            ));
+            detail.push_str(&format!("in {}", path.as_deref().unwrap_or(".")));
             if let Some(limit) = limit {
-                out.push_str(&format!("  {}", console::dim(&format!("(limit {limit})"))));
+                detail.push_str(&format!("  (limit {limit})"));
             }
+            push_tool_input_line(&mut out, &indent, &detail);
         }
         Some(ToolRender::Ls { path, limit }) => {
-            out.push_str(&title(title_text));
-            out.push_str(&format!(
-                "  {}",
-                console::cyan(path.as_deref().unwrap_or("."))
-            ));
+            let mut detail = path.as_deref().unwrap_or(".").to_string();
             if let Some(limit) = limit {
-                out.push_str(&format!("  {}", console::dim(&format!("(limit {limit})"))));
+                detail.push_str(&format!("  (limit {limit})"));
             }
+            push_tool_input_line(&mut out, &indent, &detail);
         }
-        Some(ToolRender::Subagent { summary }) => {
-            out.push_str(&title(title_text));
-            if let Some(summary) = summary {
-                out.push_str(&format!("  {summary}"));
-            }
+        Some(ToolRender::Subagent {
+            summary: Some(summary),
+        }) => {
+            push_tool_input_line(&mut out, &indent, summary);
         }
+        Some(ToolRender::Subagent { summary: None }) => {}
         Some(ToolRender::Generic {
             summary,
             verbose_lines,
         }) => {
-            out.push_str(&title(title_text));
             if verbose && !verbose_lines.is_empty() {
                 let refs: Vec<&str> = verbose_lines.iter().map(String::as_str).collect();
                 push_preview_lines(&mut out, &indent, &refs, true, console::dim);
             } else if let Some(summary) = summary {
                 if !summary.is_empty() {
-                    out.push_str(&format!("  {}", console::dim(summary)));
+                    push_tool_input_line(&mut out, &indent, summary);
                 }
             }
         }
-        None => {
-            out.push_str(&title(title_text));
-        }
+        None => {}
     }
     if !suppress_result && !result_text.is_empty() {
         let lines: Vec<&str> = result_text.lines().collect();
@@ -1717,7 +1680,10 @@ mod tests {
             None,
             false,
         );
-        assert!(capped.contains("$ echo ok"));
+        assert!(
+            capped.contains("  > bash\n    \"echo ok\"\n    one"),
+            "{capped}"
+        );
         assert!(capped.contains("\n    one\n    two\n    three\n"));
         assert!(!capped.contains("\n    four"));
         assert!(capped.contains(&format!(
@@ -1759,7 +1725,10 @@ mod tests {
             parse_json_line(r#"{"path":"/work/repo/src/lib.rs","offset":1,"limit":460}"#).unwrap();
         let call = build_tool_call("read", &args, workspace, "run-1", false);
         let rendered = render_tool_event(1, "w", Some(&call), "read", false, "", None, false);
-        assert!(rendered.contains("read  src/lib.rs:1-460"), "{rendered}");
+        assert!(
+            rendered.contains("  > read\n    src/lib.rs:1-460"),
+            "{rendered}"
+        );
 
         let args = parse_json_line(
             r#"{"path":"/work/repo/src/lib.rs","edits":[{"oldText":"old line","newText":"new line"}]}"#,
@@ -1776,7 +1745,10 @@ mod tests {
             None,
             false,
         );
-        assert!(rendered.contains("edit  src/lib.rs"), "{rendered}");
+        assert!(
+            rendered.contains("  > edit\n    src/lib.rs\n    - old line"),
+            "{rendered}"
+        );
         assert!(rendered.contains("\n    - old line"), "{rendered}");
         assert!(rendered.contains("\n    + new line"), "{rendered}");
         assert!(!rendered.contains("Successfully"), "{rendered}");
@@ -1809,7 +1781,10 @@ mod tests {
             None,
             false,
         );
-        assert!(rendered.contains("write  notes.md"), "{rendered}");
+        assert!(
+            rendered.contains("  > write\n    notes.md\n    one"),
+            "{rendered}"
+        );
         assert!(
             rendered.contains("\n    one\n    two\n    three\n"),
             "{rendered}"
@@ -1823,8 +1798,10 @@ mod tests {
         let args = parse_json_line(r#"{"pattern":"fn main","path":"/work/repo/src"}"#).unwrap();
         let call = build_tool_call("grep", &args, workspace, "run-1", false);
         let rendered = render_tool_event(1, "w", Some(&call), "grep", false, "", None, false);
-        assert!(rendered.contains("/fn main/"), "{rendered}");
-        assert!(rendered.contains("in src"), "{rendered}");
+        assert!(
+            rendered.contains("  > grep\n    /fn main/ in src"),
+            "{rendered}"
+        );
 
         let args = parse_json_line(r#"{"query":"DFL output"}"#).unwrap();
         let call = build_tool_call("mcp__docs__search", &args, workspace, "run-1", false);
@@ -1839,7 +1816,7 @@ mod tests {
             false,
         );
         assert!(
-            rendered.contains("mcp__docs__search") && rendered.contains("query=\"DFL output\""),
+            rendered.contains("  > mcp__docs__search\n    query=\"DFL output\""),
             "{rendered}"
         );
     }

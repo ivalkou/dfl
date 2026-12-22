@@ -3764,15 +3764,15 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("  > read  src/lib.rs\n"),
+        stdout.contains("  > read\n    src/lib.rs\n"),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("  > $ cargo test\n      --all-targets\n"),
+        stdout.contains("  > bash\n    \"cargo test --all-targets\"\n"),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("  x edit  src/lib.rs\n"),
+        stdout.contains("  x edit\n    src/lib.rs\n"),
         "stdout: {stdout}"
     );
 
@@ -3833,7 +3833,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("  > $ echo ok\n    l1\n    l2\n    l3\n"),
+        stdout.contains("  > bash\n    \"echo ok\"\n    l1\n    l2\n    l3\n"),
         "stdout: {stdout}"
     );
     assert!(
@@ -3904,18 +3904,24 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("  > read  src/lib.rs:5-14\n"), "{stdout}");
     assert!(
-        stdout.contains("  > edit  src/lib.rs\n    - old\n    + new\n"),
+        stdout.contains("  > read\n    src/lib.rs:5-14\n"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("  > write  out.md\n    a\n    b\n"),
+        stdout.contains("  > edit\n    src/lib.rs\n    - old\n    + new\n"),
         "{stdout}"
     );
-    assert!(stdout.contains("  > grep  /fn main/ in src\n"), "{stdout}");
     assert!(
-        stdout.contains("  > mcp__docs__search  query=\"q\"\n"),
+        stdout.contains("  > write\n    out.md\n    a\n    b\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  > grep\n    /fn main/ in src\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  > mcp__docs__search\n    query=\"q\"\n"),
         "{stdout}"
     );
     assert!(!stdout.contains("Successfully"), "{stdout}");
@@ -5331,6 +5337,88 @@ fn cli_output_jsonl_redirects_external_agent_stdout() {
     assert!(stdout.contains("run "), "{stdout}");
     assert!(stdout.contains("  logs  "), "{stdout}");
     assert!(!stdout.contains("\"type\":\"run_start\""), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_text_mode_pipes_do_not_emit_title_osc() {
+    let temp = TempDir::new("text-title-osc");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let output = cli_run(&program, &temp.path, Some(&temp.path.join("logs")), &config)
+        .arg("--agent-command")
+        .arg("printf agent-out; printf agent-err >&2")
+        .arg("--output")
+        .arg("text")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("agent-out"), "{stdout}");
+    assert!(!stdout.contains("\x1b]"), "{stdout}");
+    assert!(!stderr.contains("\x1b]"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_jsonl_mode_pipes_do_not_emit_title_osc() {
+    let temp = TempDir::new("jsonl-title-osc");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let output = cli_run(&program, &temp.path, Some(&temp.path.join("logs")), &config)
+        .arg("--agent-command")
+        .arg(":")
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stdout.contains("\x1b]"), "{stdout}");
+    assert!(!stderr.contains("\x1b]"), "{stderr}");
+    let events = parse_jsonl_stdout(&stdout);
+    assert_eq!(
+        event_types(&events),
+        vec!["run_start", "step_start", "step_end", "done"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn dry_run_pipes_do_not_emit_title_osc() {
+    let temp = TempDir::new("dry-run-title-osc");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let output = cli_run(&program, &temp.path, None, &config)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stdout.contains("\x1b]"), "{stdout}");
+    assert!(!stderr.contains("\x1b]"), "{stderr}");
+    assert!(stdout.contains("dry-run"), "{stdout}");
 }
 
 #[cfg(unix)]
