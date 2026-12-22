@@ -80,6 +80,11 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 - `:pi-flags` accepts only the narrow allowlist in `language.md`; `--provider`
   requires an effective model. For an external `:agent-command`, pi flags and
   pi context controls are not applied.
+- `init.dfl` may set `:agent-timeout` as a positive integer duration with a
+  lowercase `s`, `m`, or `h` suffix (for example `"30m"`); default is 30
+  minutes and there is no per-agent or CLI override. A timed-out agent step
+  fails the run (`failed`, exit 1) but remains resumable; cancellation remains
+  `interrupted` (exit 130).
 
 ## Validation loop
 

@@ -235,6 +235,7 @@ fn run_cli() -> Result<()> {
     let config_agent_vars = config.agent_vars.clone();
     let config_pi_flags = config.pi_flags.clone();
     let config_log_dir = config.log_dir;
+    let config_agent_timeout = config.agent_timeout;
     let launch_dir = env::current_dir().map_err(|err| {
         Error::runtime(
             format!("failed to determine current directory: {err}"),
@@ -384,6 +385,7 @@ fn run_cli() -> Result<()> {
                     log_base: effective_log_base.clone(),
                     pi_tokens: pi_snapshot,
                     agent_command: agent_snapshot,
+                    agent_timeout: config_agent_timeout,
                 };
                 let mut runner = if let Some(tokens) = pi_tokens {
                     SubprocessRunner::pi(tokens, effective_log_dir)?
@@ -392,7 +394,8 @@ fn run_cli() -> Result<()> {
                 };
                 runner = runner
                     .with_output_format(output_arg)
-                    .with_verbose(verbose_arg);
+                    .with_verbose(verbose_arg)
+                    .with_agent_timeout(config_agent_timeout);
                 if let Some(base) = effective_log_base {
                     runner = runner.confine_log_to(base);
                 }
@@ -499,7 +502,8 @@ fn run_resume(
     runner = runner
         .for_resume(meta.run_id.clone())
         .with_output_format(output)
-        .with_verbose(verbose);
+        .with_verbose(verbose)
+        .with_agent_timeout(meta.agent_timeout);
     if let Some(base) = meta.log_base.clone() {
         runner = runner.confine_log_to(base);
     }

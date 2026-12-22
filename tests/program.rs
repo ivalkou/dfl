@@ -6317,6 +6317,415 @@ fn only_run_dir(workspace: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
+fn pid_is_alive(pid: u32) -> bool {
+    let proc_stat = format!("/proc/{pid}/stat");
+    match fs::read_to_string(&proc_stat) {
+        Ok(stat) => {
+            let Some(rest) = stat.rsplit(')').next() else {
+                return true;
+            };
+            let state = rest.trim_start().chars().next();
+            !matches!(state, Some('Z') | Some('X'))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false),
+    }
+}
+
+#[cfg(unix)]
+fn command_with_deadline(
+    mut command: Command,
+    deadline: Duration,
+) -> (std::process::Output, Duration) {
+    let started = Instant::now();
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().expect("spawn command");
+    loop {
+        match child.try_wait().unwrap() {
+            Some(_) => break,
+            None if started.elapsed() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("command did not finish within {deadline:?}");
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    let output = child.wait_with_output().expect("collect command output");
+    (output, started.elapsed())
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_agent_timeout_kills_external_process_group() {
+    let temp = TempDir::new("agent-timeout-external");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :agent-timeout \"1s\")\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent worker :prompt "x")
+(run worker)
+"#,
+    )
+    .unwrap();
+    let parent_pid = temp.path.join("parent.pid");
+    let child_pid = temp.path.join("child.pid");
+    let stub = temp.path.join("slow-agent");
+    let script = format!(
+        r#"#!/bin/sh
+echo $$ > "{parent}"
+trap '' TERM
+(sleep 30) &
+child=$!
+echo "$child" > "{child}"
+wait "$child"
+"#,
+        parent = parent_pid.display(),
+        child = child_pid.display()
+    );
+    write_executable(&stub, &script);
+
+    let started = Instant::now();
+    let output = cli_run(&program, &temp.path, None, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("agent 'worker' timed out after 1s"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(900),
+        "elapsed: {elapsed:?}"
+    );
+    assert!(elapsed < Duration::from_secs(8), "elapsed: {elapsed:?}");
+
+    let run_dir = only_run_dir(&temp.path);
+    let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"status\":\"failed\""), "{journal}");
+    let run_log = fs::read_to_string(run_dir.join("logs/run.jsonl")).unwrap();
+    assert!(run_log.contains("\"type\":\"step_end\""), "{run_log}");
+    assert!(run_log.contains("\"ok\":false"), "{run_log}");
+    assert!(
+        run_log.contains("agent 'worker' timed out after 1s"),
+        "{run_log}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("failed"), "stdout: {stdout}");
+
+    let parent: u32 = fs::read_to_string(&parent_pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let child: u32 = fs::read_to_string(&child_pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    for pid in [parent, child] {
+        assert!(
+            wait_for(Duration::from_secs(3), || !pid_is_alive(pid)),
+            "process {pid} is still alive"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_agent_timeout_pi_adapter_preserves_partial_logs_and_cleans_group() {
+    let temp = TempDir::new("agent-timeout-pi");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :agent-timeout \"1s\")\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent worker :prompt "x")
+(run worker)
+"#,
+    )
+    .unwrap();
+    let parent_pid = temp.path.join("pi.pid");
+    let child_pid = temp.path.join("pi-child.pid");
+    let stub = temp.path.join("fake-pi");
+    let script = format!(
+        r#"#!/bin/sh
+echo $$ > "{parent}"
+printf '%s\n' '{{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}}'
+printf '%s\n' '{{"type":"tool_execution_end","toolName":"read","isError":false}}'
+printf '{{"type":"message'
+trap '' TERM
+(sleep 30) &
+child=$!
+echo "$child" > "{child}"
+wait "$child"
+"#,
+        parent = parent_pid.display(),
+        child = child_pid.display()
+    );
+    write_executable(&stub, &script);
+    let logs = temp.path.join("logs");
+
+    let started = Instant::now();
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(&stub)
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("agent 'worker' timed out after 1s"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("does not end with LF"), "stderr: {stderr}");
+    assert!(!stderr.contains("agent_settled"), "stderr: {stderr}");
+    assert!(!stderr.contains("no JSONL events"), "stderr: {stderr}");
+    assert!(
+        elapsed >= Duration::from_millis(900),
+        "elapsed: {elapsed:?}"
+    );
+    assert!(elapsed < Duration::from_secs(8), "elapsed: {elapsed:?}");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let events = parse_jsonl_stdout(&stdout);
+    let step_ends = events_of(&events, "step_end");
+    assert_eq!(step_ends.len(), 1);
+    assert!(!step_ends[0].bool_field("ok"));
+    assert!(step_ends[0]
+        .str_field("error")
+        .contains("agent 'worker' timed out after 1s"));
+    let done = events.last().expect("done event");
+    assert_eq!(done.kind(), "done");
+    assert_eq!(done.str_field("status"), "failed");
+    assert!(done
+        .str_field("error")
+        .contains("agent 'worker' timed out after 1s"));
+    assert!(events_of(&events, "agent_final").is_empty());
+
+    let run_dir = only_run_dir(&temp.path);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    let step_log = logs.join(&run_id).join("001-agent.jsonl");
+    let step_text = fs::read_to_string(&step_log).unwrap();
+    assert!(step_text.contains("\"type\":\"session\""), "{step_text}");
+    assert!(step_text.contains("\"type\":\"message"), "{step_text}");
+    assert!(logs.join(&run_id).join("001-agent.stderr.log").is_file());
+    let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"status\":\"failed\""), "{journal}");
+
+    let parent: u32 = fs::read_to_string(&parent_pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let child: u32 = fs::read_to_string(&child_pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    for pid in [parent, child] {
+        assert!(
+            wait_for(Duration::from_secs(3), || !pid_is_alive(pid)),
+            "process {pid} is still alive"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_agent_timeout_allows_fast_steps() {
+    let temp = TempDir::new("agent-timeout-fast");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :agent-timeout \"1s\")\n").unwrap();
+
+    let external_program = temp.path.join("external.dfl");
+    fs::write(
+        &external_program,
+        r#"(dfl 1)
+(agent writer :prompt "x" :writes ("external.txt"))
+(run writer)
+"#,
+    )
+    .unwrap();
+    let stub = temp.path.join("fast-agent");
+    write_executable(&stub, "#!/bin/sh\nprintf ok > external.txt\n");
+    let output = cli_run(&external_program, &temp.path, None, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("external.txt")).unwrap(),
+        "ok"
+    );
+
+    let pi_program = temp.path.join("pi.dfl");
+    fs::write(
+        &pi_program,
+        r#"(dfl 1)
+(agent writer :prompt "x" :writes ("pi.txt"))
+(run writer)
+"#,
+    )
+    .unwrap();
+    let pi_stub = temp.path.join("fast-pi");
+    write_executable(
+        &pi_stub,
+        r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf ok > pi.txt
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#,
+    );
+    let output = cli_run(&pi_program, &temp.path, None, &config)
+        .arg("--pi-command")
+        .arg(&pi_stub)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(temp.path.join("pi.txt")).unwrap(), "ok");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_preserves_original_agent_timeout() {
+    let temp = TempDir::new("agent-timeout-resume");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :agent-timeout \"1s\")\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent worker :prompt "x")
+(run worker)
+"#,
+    )
+    .unwrap();
+    let stub = temp.path.join("sleep-agent");
+    write_executable(&stub, "#!/bin/sh\nsleep 30\n");
+
+    let first_command = {
+        let mut command = cli_run(&program, &temp.path, None, &config);
+        command.arg("--agent-command").arg(&stub);
+        command
+    };
+    let (first, first_elapsed) = command_with_deadline(first_command, Duration::from_secs(6));
+    assert_eq!(first.status.code(), Some(1));
+    let first_stderr = String::from_utf8_lossy(&first.stderr);
+    assert!(
+        first_stderr.contains("agent 'worker' timed out after 1s"),
+        "stderr: {first_stderr}"
+    );
+    assert!(
+        first_elapsed >= Duration::from_millis(900) && first_elapsed < Duration::from_secs(4),
+        "elapsed: {first_elapsed:?}"
+    );
+    let run_dir = only_run_dir(&temp.path);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"agent_timeout_secs\":1"), "{journal}");
+
+    fs::write(&config, "(dfl 1)\n(set :agent-timeout \"30m\")\n").unwrap();
+    let resumed_command = cli_resume(&run_id, &temp.path);
+    let (resumed, resumed_elapsed) = command_with_deadline(resumed_command, Duration::from_secs(6));
+    assert_eq!(resumed.status.code(), Some(1));
+    let resumed_stderr = String::from_utf8_lossy(&resumed.stderr);
+    assert!(
+        resumed_stderr.contains("agent 'worker' timed out after 1s"),
+        "stderr: {resumed_stderr}"
+    );
+    assert!(
+        resumed_elapsed >= Duration::from_millis(800) && resumed_elapsed < Duration::from_secs(4),
+        "elapsed: {resumed_elapsed:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_agent_timeout_is_per_invocation_in_parallel_and_seq() {
+    let temp = TempDir::new("agent-timeout-per-invocation");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :agent-timeout \"1s\")\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent slow :prompt "s")
+(agent quick :prompt "q" :writes ("quick.txt"))
+(agent after :prompt "a" :writes ("after.txt"))
+(parallel
+  (run slow :on-fail (log "slow timed out"))
+  (run quick))
+(run after)
+"#,
+    )
+    .unwrap();
+    let stub = temp.path.join("agent.sh");
+    write_executable(
+        &stub,
+        r#"#!/bin/sh
+case "$DFL_AGENT_NAME" in
+  slow) sleep 30 ;;
+  quick) printf quick > quick.txt ;;
+  after) printf after > after.txt ;;
+esac
+"#,
+    );
+    let command = {
+        let mut command = cli_run(&program, &temp.path, None, &config);
+        command.arg("--agent-command").arg(&stub);
+        command
+    };
+    let (output, elapsed) = command_with_deadline(command, Duration::from_secs(8));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(elapsed < Duration::from_secs(5), "elapsed: {elapsed:?}");
+    assert_eq!(
+        fs::read_to_string(temp.path.join("quick.txt")).unwrap(),
+        "quick"
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("after.txt")).unwrap(),
+        "after"
+    );
+    let run_dir = only_run_dir(&temp.path);
+    let run_log = fs::read_to_string(run_dir.join("logs/run.jsonl")).unwrap();
+    assert!(
+        run_log.contains("agent 'slow' timed out after 1s"),
+        "{run_log}"
+    );
+    let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"status\":\"done\""), "{journal}");
+}
+
+#[cfg(unix)]
 #[test]
 fn cli_resume_skips_completed_steps_and_retries_failed_step() {
     let temp = TempDir::new("resume-failed-step");

@@ -377,6 +377,7 @@ fn run_program_with_source(
                 agent_command: setup.agent_command,
                 models: models.clone(),
                 agent_vars: default_vars.clone(),
+                agent_timeout: setup.agent_timeout,
             };
             let journal = Journal::create(&run_dir.join(JOURNAL_FILE), meta)?;
             if base_workspace != program_workspace {

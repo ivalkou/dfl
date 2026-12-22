@@ -92,9 +92,11 @@ rolled back, so re-run steps should be idempotent.
 
 The default built-in adapter is `pi`; an external command can be used through
 `:agent-command`, `$DFL_AGENT_CMD`, or `--agent-command` when no adapter is
-selected explicitly. Configuration (`init.dfl`) is itself a DFL file, loaded
-from `--config`, `$DFL_CONFIG`, `$XDG_CONFIG_HOME/dfl/init.dfl`, or
-`~/.config/dfl/init.dfl`.
+selected explicitly. Each agent invocation has a 30-minute wall-clock timeout
+by default; override it in `init.dfl` with `(set :agent-timeout "30m")`
+(positive integer plus `s`, `m`, or `h`). Configuration (`init.dfl`) is itself
+a DFL file, loaded from `--config`, `$DFL_CONFIG`,
+`$XDG_CONFIG_HOME/dfl/init.dfl`, or `~/.config/dfl/init.dfl`.
 
 ## Documentation
 

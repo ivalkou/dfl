@@ -19,7 +19,7 @@
     ":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":max"
     ":on-limit" ":on-fail" ":workspace" ":log-dir" ":models" ":agent-vars"
-    ":adapter" ":pi-command" ":agent-command"
+    ":adapter" ":pi-command" ":agent-command" ":agent-timeout"
     ":name" ":description" ":author" ":params" ":default"))
 
 ; Named run-file parameters and other keyword-like options.

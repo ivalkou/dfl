@@ -4,6 +4,7 @@
 pub enum Json {
     Null,
     Bool(bool),
+    UInt(u64),
     Number(f64),
     String(String),
     Array(Vec<Json>),
@@ -37,15 +38,20 @@ impl Json {
 
     pub fn as_f64(&self) -> Option<f64> {
         match self {
+            Json::UInt(value) => Some(*value as f64),
             Json::Number(value) => Some(*value),
             _ => None,
         }
     }
 
     pub fn as_u64(&self) -> Option<u64> {
-        self.as_f64()
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .map(|value| value as u64)
+        match self {
+            Json::UInt(value) => Some(*value),
+            _ => self
+                .as_f64()
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .map(|value| value as u64),
+        }
     }
 
     pub fn as_array(&self) -> Option<&[Json]> {
@@ -119,7 +125,7 @@ impl JsonParser<'_> {
                 self.literal("null")?;
                 Ok(Json::Null)
             }
-            b'-' | b'0'..=b'9' => self.number().map(Json::Number),
+            b'-' | b'0'..=b'9' => self.number(),
             _ => Err(()),
         }
     }
@@ -131,9 +137,10 @@ impl JsonParser<'_> {
         Ok(())
     }
 
-    fn number(&mut self) -> std::result::Result<f64, ()> {
+    fn number(&mut self) -> std::result::Result<Json, ()> {
         let start = self.pos;
-        if self.peek() == Some(b'-') {
+        let negative = self.peek() == Some(b'-');
+        if negative {
             self.pos += 1;
         }
         match self.peek() {
@@ -150,7 +157,9 @@ impl JsonParser<'_> {
             }
             _ => return Err(()),
         }
+        let mut has_fraction_or_exponent = false;
         if self.peek() == Some(b'.') {
+            has_fraction_or_exponent = true;
             self.pos += 1;
             let frac = self.pos;
             while matches!(self.peek(), Some(b'0'..=b'9')) {
@@ -161,6 +170,7 @@ impl JsonParser<'_> {
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
+            has_fraction_or_exponent = true;
             self.pos += 1;
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
@@ -174,7 +184,12 @@ impl JsonParser<'_> {
             }
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-        text.parse::<f64>().map_err(|_| ())
+        if !negative && !has_fraction_or_exponent {
+            if let Ok(value) = text.parse::<u64>() {
+                return Ok(Json::UInt(value));
+            }
+        }
+        text.parse::<f64>().map(Json::Number).map_err(|_| ())
     }
 
     fn object(&mut self) -> std::result::Result<Json, ()> {

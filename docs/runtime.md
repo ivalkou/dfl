@@ -45,7 +45,20 @@ the final configuration.
 | `:pi-command` | string | Command line for the built-in pi adapter, parsed without a shell at run/dry-run time. Supports whitespace-separated arguments, single/double quotes, and backslash escapes; quotes must be balanced and the line non-empty. The tail after the executable is validated by the pi-flag allowlist. See precedence below. |
 | `:pi-flags` | list of strings | Global rare pi flags in the same narrow allowlist as agent `:pi-flags` (see [language.md](language.md)). Entries are validated when the config is parsed. The `--provider` model requirement is checked only when building a pi argv at run/dry-run time. |
 | `:agent-command` | string | External command run through `sh -c` when no adapter is selected explicitly. Not parsed by DFL; non-empty string required. |
+| `:agent-timeout` | string duration | Wall-clock timeout for each agent invocation. Value is a positive integer with a mandatory lowercase suffix `s`, `m`, or `h` (for example `"45s"`, `"30m"`, `"2h"`). Default is 30 minutes (`1800` seconds). Empty strings, zero, signs/decimals/whitespace, missing or unknown/uppercase suffixes, and overflow are config errors with the key and source span. Repeated `set` keeps the last value. Applies to both the built-in pi adapter and an external `:agent-command`; there is no CLI, environment, or per-agent override. The limit is per invocation, measured in wall-clock time from process spawn until the direct child exits; parallel branches and `run-file` agents each get their own deadline. |
 | `:log-dir` | string | Default log root. Non-empty; leading `~` or `~/` is expanded using `HOME`. A relative path is resolved against the base workspace; absolute paths and `~` are allowed and are not confinement-checked. Overridden by CLI/environment as described under Logs. |
+
+`:agent-timeout` is a global config-only setting; it is not overridable by a
+CLI flag, environment variable, or agent option. When an agent invocation
+reaches the timeout, DFL stops its whole process group with SIGTERM, sends
+SIGKILL after a two-second grace period, waits until the process group is
+gone, and fails the step with the runtime error
+`agent '<name>' timed out after <duration>` (for example `after 1s` or
+`after 30m`). The run status is `failed` with exit code `1` (it is not an
+interrupted run) and remains resumable; partial step logs and stderr logs are
+preserved. SIGINT/SIGTERM cancellation keeps precedence and still yields
+`interrupted`/exit code `130`. Dry-run does not execute agents, so it only
+validates the timeout setting.
 
 The model string inside a `:models` profile is the concrete model identifier
 passed to pi. DFL validates only that it is non-empty; the `provider/model`
@@ -72,8 +85,8 @@ command work. If an explicit `--config` or `$DFL_CONFIG` path is missing,
 loading fails with an error. If the default path is missing, built-in defaults
 are used. A config parse/evaluation error aborts the command. `info` and
 `resume` never load configuration: `resume` restores the effective adapter,
-model profiles, agent defaults, log directory, and parameters recorded in the
-run journal when the run started.
+model profiles, agent defaults, agent timeout, log directory, and parameters
+recorded in the run journal when the run started.
 
 Runtime setting precedence is CLI flag over environment variable over config
 file over built-in default:
@@ -233,8 +246,9 @@ validates each effective pi argv (including models, MCP conflicts, and
 `dfl resume <run_id>` resumes a run that was interrupted, failed, or was
 terminated by a crash. The command does not take a workflow file or any
 launch flags: the canonical root workflow path, effective parameters, base and
-program workspaces, log root/base, adapter configuration, model profiles, and
-agent defaults are restored from the run journal. `--config`, `--adapter`,
+program workspaces, log root/base, adapter configuration, model profiles,
+agent defaults, and the effective agent timeout are restored from the run
+journal. `--config`, `--adapter`,
 `--pi-command`, `--agent-command`, `--log-dir`, `--prompt`, `--param`, and
 `--dry-run` are rejected; only `--workspace` (for locating the run directory),
 `--verbose`, and `--output` are accepted.
@@ -397,7 +411,7 @@ a trailing incomplete line after a hard crash is ignored on load.
 
 | `type` | Fields / meaning |
 | --- | --- |
-| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data (`pi_tokens` or `agent_command`), `models`, and `agent_vars`. Written once at run creation. |
+| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data (`pi_tokens` or `agent_command`), `models`, `agent_vars`, and `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`). Written once at run creation. |
 | `source` | A loaded included source file: `path`, `fingerprint` (FNV-1a). Added for each `run-file` target using the lexical workspace-relative target path, so retargeting a symlink is detected; duplicated paths must keep the same fingerprint. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
 | `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output string or `null`), `error` (string or `null` for caught failures). |
@@ -406,7 +420,11 @@ a trailing incomplete line after a hard crash is ignored on load.
 Because `leaf` records include captured agent output, `journal.jsonl` may
 contain sensitive model text just like the step logs. Journal format version
 mismatch or corruption is an error, and a run directory without `journal.jsonl`
-(older runs) is not resumable. The journal is created
+(older runs) is not resumable. A version-1 journal whose `meta` omits
+`agent_timeout_secs` (or stores `null`) resumes with the default 30-minute
+timeout; malformed values (zero, negative, fractional, non-numeric, or
+overflow) are journal load errors. `resume` uses the stored timeout instead of
+the current `init.dfl`. The journal is created
 for every fresh real run produced by the CLI; library-embedded interpreter
 calls without journal setup and dry-runs do not create one.
 
@@ -704,9 +722,12 @@ The adapter launches the effective pi executable directly without a shell,
 from the agent workspace, with stdin null and env as in Agent environment.
 Stdout is written to `NNN-agent.jsonl` and parsed as a JSONL stream; stderr is
 written to `NNN-agent.stderr.log`. The child runs in its own process group;
-on SIGINT/SIGTERM DFL signals the group (TERM, then KILL after a grace period),
-reaps the process, and returns an interrupted step error while keeping partial
-step logs. External `:agent-command` processes are supervised the same way.
+on SIGINT/SIGTERM DFL signals the group (TERM, then KILL after a two-second
+grace period), reaps the process, and returns an interrupted step error while
+keeping partial step logs. If the configured `:agent-timeout` expires first,
+the same process-group termination runs and the step fails with a timeout
+error while preserving partial logs. External `:agent-command` processes are
+supervised the same way.
 
 Pi argv is built in this order: global command tail (from configured pi
 command plus config `:pi-flags`, validated by the allowlist), agent
@@ -793,9 +814,11 @@ DFL runs the command string with `sh -c <command>` in the agent workspace.
 The command inherits stdin and receives the Agent environment variables above
 including `DFL_AGENT_*` and log paths. DFL does not parse the shell command
 and does not apply pi `:pi-flags`, `:pi-command`, `PI_BIN`, or pi context
-flags to it. A non-zero exit status or failure to start is a runtime error.
-Empty `NNN-agent.jsonl` and `NNN-agent.stderr.log` files are still created for
-the step; external command stdout is not written to the step log.
+flags to it. A non-zero exit status or failure to start is a runtime error,
+and the configured `:agent-timeout` stops the external command's process group
+the same way as the pi adapter. Empty `NNN-agent.jsonl` and
+`NNN-agent.stderr.log` files are still created for the step; external command
+stdout is not written to the step log.
 
 In text mode the external command's stdout and stderr are inherited (DFL adds
 only its step start/end lines). In `jsonl` mode the command's stdout is

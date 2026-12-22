@@ -9,7 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::ast::AgentSpec;
 use crate::cancel;
@@ -57,6 +57,7 @@ impl PiAdapter {
         run_id: &str,
         output_format: OutputFormat,
         verbose: bool,
+        agent_timeout: Duration,
         stats: &mut PiStats,
     ) -> Result<Option<String>> {
         let mut args = agent_flags(&self.tokens, agent)?;
@@ -74,6 +75,7 @@ impl PiAdapter {
             run_id,
             output_format,
             verbose,
+            agent_timeout,
             stats,
         )
     }
@@ -92,6 +94,7 @@ impl PiAdapter {
         run_id: &str,
         output_format: OutputFormat,
         verbose: bool,
+        agent_timeout: Duration,
         stats: &mut PiStats,
     ) -> Result<Option<String>> {
         let open = |path: &Path| {
@@ -146,13 +149,48 @@ impl PiAdapter {
         let mut fatal_error: Option<String> = None;
         let mut status: Option<ExitStatus> = None;
         let mut buffer = [0u8; 8192];
+        let started = Instant::now();
         let mut child_cancel = cancel::ChildCancel::new();
+        let mut timed_out = false;
         'drain: loop {
+            let cancelled = cancel::is_cancelled();
+            if !cancelled && !timed_out && status.is_none() {
+                match cancel::check_deadline(&mut child, started, agent_timeout) {
+                    Ok(cancel::DeadlineState::NotDue) => {}
+                    Ok(cancel::DeadlineState::Exited(exit_status)) => status = Some(exit_status),
+                    Ok(cancel::DeadlineState::TimedOut) => {
+                        timed_out = true;
+                        child_cancel.request_stop(child.id());
+                    }
+                    Err(err) => {
+                        fatal_error = Some(format!("failed to wait for {what}: {err}"));
+                        break 'drain;
+                    }
+                }
+            }
             child_cancel.poll(child.id());
             let mut read_some = false;
             loop {
-                if cancel::is_cancelled() {
+                if cancel::is_cancelled() || timed_out {
                     break;
+                }
+                if status.is_none() {
+                    match cancel::check_deadline(&mut child, started, agent_timeout) {
+                        Ok(cancel::DeadlineState::NotDue) => {}
+                        Ok(cancel::DeadlineState::Exited(exit_status)) => {
+                            status = Some(exit_status);
+                        }
+                        Ok(cancel::DeadlineState::TimedOut) => {
+                            timed_out = true;
+                            child_cancel.request_stop(child.id());
+                            child_cancel.poll(child.id());
+                            break;
+                        }
+                        Err(err) => {
+                            fatal_error = Some(format!("failed to wait for {what}: {err}"));
+                            break 'drain;
+                        }
+                    }
                 }
                 match capture.reader.read(&mut buffer) {
                     Ok(0) => break,
@@ -168,8 +206,14 @@ impl PiAdapter {
                             ));
                             break 'drain;
                         }
+                        if cancel::is_cancelled() || timed_out {
+                            break;
+                        }
                         pending.extend_from_slice(chunk);
                         while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
+                            if cancel::is_cancelled() || timed_out {
+                                break;
+                            }
                             let line: Vec<u8> = pending.drain(..=position).collect();
                             if first_error.is_some() {
                                 continue;
@@ -202,7 +246,8 @@ impl PiAdapter {
                 }
             }
             if status.is_some() {
-                if !cancel::is_cancelled() || !cancel::process_group_alive(child.id()) {
+                let stopping = cancel::is_cancelled() || timed_out;
+                if !stopping || !cancel::process_group_alive(child.id()) {
                     break;
                 }
                 thread::sleep(Duration::from_millis(5));
@@ -223,17 +268,38 @@ impl PiAdapter {
         }
         if let Some(err) = fatal_error {
             *stats = summary.stats.clone();
-            let _ = child.kill();
-            let _ = child.wait();
+            cancel::terminate_and_reap(&mut child, &mut child_cancel);
             return Err(Error::runtime(format!("{what}: {err}"), None));
         }
         if cancel::is_cancelled() {
             *stats = summary.stats.clone();
             if status.is_none() {
-                let _ = child.kill();
-                let _ = child.wait();
+                cancel::terminate_and_reap(&mut child, &mut child_cancel);
             }
             return Err(Error::interrupted(format!("{what} interrupted")));
+        }
+        if timed_out {
+            // Preserve any partial output still buffered in the capture file
+            // without feeding it into normal stream validation/summary output.
+            let mut tail = [0u8; 8192];
+            loop {
+                match capture.reader.read(&mut tail) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let _ = step_file.write_all(&tail[..n]);
+                    }
+                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            *stats = summary.stats.clone();
+            return Err(Error::runtime(
+                format!(
+                    "{what} timed out after {}",
+                    crate::config::format_timeout(agent_timeout)
+                ),
+                None,
+            ));
         }
         let status = status.expect("child status is observed before leaving the drain loop");
         let summary_result = if total_bytes == 0 {
@@ -1067,6 +1133,7 @@ fn json_value_preview(value: &Json) -> String {
     match value {
         Json::Null => "null".to_string(),
         Json::Bool(value) => value.to_string(),
+        Json::UInt(value) => value.to_string(),
         Json::Number(value) => {
             if value.is_finite() {
                 format!("{value}")

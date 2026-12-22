@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::adapters::pi::{agent_flags, format_pi_argv, PiAdapter, PiStats};
 use crate::ast::{AgentPath, AgentSpec};
 use crate::cancel;
+use crate::config;
 use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, RunDirs};
@@ -277,6 +278,7 @@ pub struct SubprocessRunner {
     resume: bool,
     output_format: OutputFormat,
     verbose: bool,
+    agent_timeout: Duration,
     state: Mutex<RunnerState>,
     write_lock: Mutex<()>,
     title_guard: Mutex<Option<console::RunTitleGuard>>,
@@ -292,6 +294,7 @@ impl SubprocessRunner {
             resume: false,
             output_format: OutputFormat::Text,
             verbose: false,
+            agent_timeout: config::DEFAULT_AGENT_TIMEOUT,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
             title_guard: Mutex::new(None),
@@ -308,6 +311,7 @@ impl SubprocessRunner {
             resume: false,
             output_format: OutputFormat::Text,
             verbose: false,
+            agent_timeout: config::DEFAULT_AGENT_TIMEOUT,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
             title_guard: Mutex::new(None),
@@ -336,6 +340,12 @@ impl SubprocessRunner {
     /// Disables console truncation of tool output, stderr tails, and dry-run text.
     pub fn with_verbose(mut self, verbose: bool) -> Self {
         self.verbose = verbose;
+        self
+    }
+
+    /// Sets the wall-clock timeout for each agent invocation.
+    pub fn with_agent_timeout(mut self, timeout: Duration) -> Self {
+        self.agent_timeout = timeout;
         self
     }
 
@@ -616,6 +626,7 @@ impl SubprocessRunner {
         envs: &[(String, String)],
         what: &str,
         output_format: OutputFormat,
+        agent_timeout: Duration,
     ) -> Result<()> {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(command).current_dir(workspace);
@@ -632,23 +643,43 @@ impl SubprocessRunner {
         let mut child = cmd
             .spawn()
             .map_err(|err| Error::runtime(format!("failed to start {what} via sh: {err}"), None))?;
+        let started = Instant::now();
         let mut child_cancel = cancel::ChildCancel::new();
+        let mut timed_out = false;
         let mut status = None;
         let status = loop {
+            let cancelled = cancel::is_cancelled();
+            if !cancelled && !timed_out && status.is_none() {
+                match cancel::check_deadline(&mut child, started, agent_timeout) {
+                    Ok(cancel::DeadlineState::NotDue) => {}
+                    Ok(cancel::DeadlineState::Exited(exited)) => status = Some(exited),
+                    Ok(cancel::DeadlineState::TimedOut) => {
+                        timed_out = true;
+                        child_cancel.request_stop(child.id());
+                    }
+                    Err(err) => {
+                        cancel::terminate_and_reap(&mut child, &mut child_cancel);
+                        return Err(Error::runtime(
+                            format!("failed to wait for {what}: {err}"),
+                            None,
+                        ));
+                    }
+                }
+            }
             child_cancel.poll(child.id());
             if let Some(exited) = status {
-                if !cancel::is_cancelled() || !cancel::process_group_alive(child.id()) {
+                let stopping = cancel::is_cancelled() || timed_out;
+                if !stopping || !cancel::process_group_alive(child.id()) {
                     break exited;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(5));
                 continue;
             }
             match child.try_wait() {
                 Ok(Some(exited)) => status = Some(exited),
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
                 Err(err) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    cancel::terminate_and_reap(&mut child, &mut child_cancel);
                     return Err(Error::runtime(
                         format!("failed to wait for {what}: {err}"),
                         None,
@@ -658,6 +689,15 @@ impl SubprocessRunner {
         };
         if cancel::is_cancelled() {
             return Err(Error::interrupted(format!("{what} interrupted")));
+        }
+        if timed_out {
+            return Err(Error::runtime(
+                format!(
+                    "{what} timed out after {}",
+                    config::format_timeout(agent_timeout)
+                ),
+                None,
+            ));
         }
         if !status.success() {
             return Err(Error::runtime(
@@ -1086,6 +1126,7 @@ impl AgentRunner for SubprocessRunner {
                 &envs,
                 &format!("agent '{}'", agent.name),
                 self.output_format,
+                self.agent_timeout,
             )
             .map(|_| None),
             RunnerCommand::Pi(adapter) => {
@@ -1110,6 +1151,7 @@ impl AgentRunner for SubprocessRunner {
                         &self.run_id,
                         self.output_format,
                         self.verbose,
+                        self.agent_timeout,
                         &mut stats,
                     )
                 };

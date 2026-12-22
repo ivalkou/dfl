@@ -18,12 +18,16 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::ast::{validate_pi_flags, AgentVars, ModelProfiles, REQUIRED_MODEL_PROFILES};
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Default wall-clock limit for one agent invocation: 30 minutes.
+pub const DEFAULT_AGENT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub models: ModelProfiles,
     pub agent_vars: AgentVars,
@@ -32,6 +36,22 @@ pub struct Config {
     pub agent_command: Option<String>,
     pub log_dir: Option<PathBuf>,
     pub pi_flags: Vec<String>,
+    pub agent_timeout: Duration,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            models: ModelProfiles::new(),
+            agent_vars: AgentVars::default(),
+            adapter: None,
+            pi_command: None,
+            agent_command: None,
+            log_dir: None,
+            pi_flags: Vec::new(),
+            agent_timeout: DEFAULT_AGENT_TIMEOUT,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +63,7 @@ pub enum ConfigKey {
     PiCommand,
     AgentCommand,
     LogDir,
+    AgentTimeout,
 }
 
 impl ConfigKey {
@@ -55,6 +76,7 @@ impl ConfigKey {
             "pi-command" => Some(ConfigKey::PiCommand),
             "agent-command" => Some(ConfigKey::AgentCommand),
             "log-dir" => Some(ConfigKey::LogDir),
+            "agent-timeout" => Some(ConfigKey::AgentTimeout),
             _ => None,
         }
     }
@@ -68,6 +90,9 @@ impl ConfigKey {
             | ConfigKey::PiCommand
             | ConfigKey::AgentCommand
             | ConfigKey::LogDir => "string",
+            ConfigKey::AgentTimeout => {
+                "duration string (positive integer with s, m, or h suffix, e.g. \"30m\")"
+            }
         }
     }
 }
@@ -78,6 +103,7 @@ pub enum ConfigValue {
     Strings(Vec<String>),
     Vars(AgentVars),
     Profiles(ModelProfiles),
+    Timeout(Duration),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,7 +181,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :log-dir"
+                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :log-dir, :agent-timeout"
                 ),
                 Some(kw_sexp.span),
             )
@@ -191,6 +217,15 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
             | (ConfigKey::PiCommand, SexpKind::String(s))
             | (ConfigKey::AgentCommand, SexpKind::String(s))
             | (ConfigKey::LogDir, SexpKind::String(s)) => ConfigValue::Str(s.clone()),
+            (ConfigKey::AgentTimeout, SexpKind::String(s)) => {
+                let timeout = parse_duration(s).map_err(|message| {
+                    Error::config(
+                        format!("set :agent-timeout: {message}"),
+                        Some(value_sexp.span),
+                    )
+                })?;
+                ConfigValue::Timeout(timeout)
+            }
             _ => {
                 return Err(Error::config(
                     format!("key :{key_name} expects {}", key.expected_type()),
@@ -234,6 +269,9 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
             }
             (ConfigKey::LogDir, ConfigValue::Str(s)) => config.log_dir = Some(expand_tilde(s)),
             (ConfigKey::PiFlags, ConfigValue::Strings(flags)) => config.pi_flags = flags.clone(),
+            (ConfigKey::AgentTimeout, ConfigValue::Timeout(timeout)) => {
+                config.agent_timeout = *timeout
+            }
             _ => {
                 return Err(Error::config(
                     format!(
@@ -289,6 +327,47 @@ fn config_key_name(key: ConfigKey) -> &'static str {
         ConfigKey::PiCommand => "pi-command",
         ConfigKey::AgentCommand => "agent-command",
         ConfigKey::LogDir => "log-dir",
+        ConfigKey::AgentTimeout => "agent-timeout",
+    }
+}
+
+fn parse_duration(value: &str) -> std::result::Result<Duration, String> {
+    let example = "expected a positive integer followed by s, m, or h (for example \"30m\")";
+    let Some(last) = value.as_bytes().last().copied() else {
+        return Err(format!("invalid duration: {example}"));
+    };
+    let (digits, multiplier) = match last {
+        b's' => (&value[..value.len() - 1], 1u64),
+        b'm' => (&value[..value.len() - 1], 60u64),
+        b'h' => (&value[..value.len() - 1], 3600u64),
+        _ => return Err(format!("invalid duration '{value}': {example}")),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!("invalid duration '{value}': {example}"));
+    }
+    let amount: u64 = digits
+        .parse()
+        .map_err(|_| format!("invalid duration '{value}': number is too large"))?;
+    if amount == 0 {
+        return Err(format!(
+            "invalid duration '{value}': duration must be greater than zero"
+        ));
+    }
+    let seconds = amount
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("invalid duration '{value}': duration overflows seconds"))?;
+    Ok(Duration::from_secs(seconds))
+}
+
+/// Formats an effective agent timeout for error messages.
+pub fn format_timeout(timeout: Duration) -> String {
+    let seconds = timeout.as_secs();
+    if seconds > 0 && seconds % 3600 == 0 {
+        format!("{}h", seconds / 3600)
+    } else if seconds > 0 && seconds % 60 == 0 {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{seconds}s")
     }
 }
 
@@ -509,6 +588,81 @@ mod tests {
     fn rejects_unknown_form() {
         let err = parse_config("(dfl 1)\n(run a)").unwrap_err();
         assert!(err.message.contains("unknown config form"));
+    }
+
+    #[test]
+    fn agent_timeout_defaults_to_thirty_minutes() {
+        let config = Config::default();
+        assert_eq!(config.agent_timeout, Duration::from_secs(1800));
+        let actions = parse_config("(dfl 1)\n(set :log-dir \"/tmp/logs\")\n").unwrap();
+        let config = evaluate(&actions).unwrap();
+        assert_eq!(config.agent_timeout, DEFAULT_AGENT_TIMEOUT);
+        assert_eq!(config.agent_timeout.as_secs(), 1800);
+    }
+
+    #[test]
+    fn agent_timeout_accepts_supported_duration_units() {
+        for (raw, seconds) in [("1s", 1u64), ("30m", 1800), ("2h", 7200)] {
+            let source = format!("(dfl 1)\n(set :agent-timeout \"{raw}\")\n");
+            let actions = parse_config(&source).unwrap();
+            let config = evaluate(&actions).unwrap();
+            assert_eq!(config.agent_timeout, Duration::from_secs(seconds), "{raw}");
+        }
+    }
+
+    #[test]
+    fn agent_timeout_last_set_wins() {
+        let actions =
+            parse_config("(dfl 1)\n(set :agent-timeout \"1s\")\n(set :agent-timeout \"2h\")\n")
+                .unwrap();
+        let config = evaluate(&actions).unwrap();
+        assert_eq!(config.agent_timeout, Duration::from_secs(7200));
+    }
+
+    #[test]
+    fn agent_timeout_rejects_wrong_type() {
+        let err = parse_config("(dfl 1)\n(set :agent-timeout 30)").unwrap_err();
+        assert!(
+            err.message.contains(":agent-timeout expects"),
+            "{}",
+            err.message
+        );
+        assert!(err.message.contains("duration string"), "{}", err.message);
+    }
+
+    #[test]
+    fn agent_timeout_rejects_invalid_durations() {
+        let invalid = [
+            "",
+            "0s",
+            "-1s",
+            "1.5m",
+            "30",
+            "30min",
+            " 30m",
+            "30m ",
+            "30M",
+            "s",
+            "99999999999999999999999999999999s",
+            "18446744073709551615h",
+        ];
+        for raw in invalid {
+            let source = format!("(dfl 1)\n(set :agent-timeout \"{raw}\")\n");
+            let err = parse_config(&source).unwrap_err();
+            assert!(
+                err.message.contains(":agent-timeout"),
+                "{raw:?}: {}",
+                err.message
+            );
+            assert!(
+                err.message.contains("invalid duration")
+                    || err.message.contains("duration must be greater than zero")
+                    || err.message.contains("number is too large")
+                    || err.message.contains("duration overflows seconds"),
+                "{raw:?}: {}",
+                err.message
+            );
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Process interruption handling and child process supervision.
 
 use std::io;
+use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -60,21 +61,104 @@ impl ChildCancel {
         }
     }
 
-    /// Forwards a pending cancellation to the child process group with a grace period.
-    pub fn poll(&mut self, pid: u32) {
-        if !is_cancelled() {
-            return;
+    /// Explicitly requests termination of the process group (for example after a timeout).
+    pub fn request_stop(&mut self, pid: u32) {
+        if self.signalled_at.is_none() {
+            terminate_process_group(pid, false);
+            self.signalled_at = Some(Instant::now());
         }
-        match self.signalled_at {
-            None => {
-                terminate_process_group(pid, false);
-                self.signalled_at = Some(Instant::now());
-            }
-            Some(at) if !self.forced && at.elapsed() >= Duration::from_secs(2) => {
+    }
+
+    /// Forwards a pending cancellation to the child process group with a grace period
+    /// and escalates an already requested stop to SIGKILL after the grace period.
+    pub fn poll(&mut self, pid: u32) {
+        let pending_cancel = is_cancelled();
+        if pending_cancel && self.signalled_at.is_none() {
+            self.request_stop(pid);
+        }
+        if let Some(at) = self.signalled_at {
+            if !self.forced && at.elapsed() >= Duration::from_secs(2) {
                 terminate_process_group(pid, true);
                 self.forced = true;
             }
-            Some(_) => {}
+        }
+    }
+
+    /// Returns true once the escalation to SIGKILL has been sent.
+    pub fn is_forced(&self) -> bool {
+        self.forced
+    }
+}
+
+/// Result of checking an agent deadline.
+#[derive(Debug)]
+pub enum DeadlineState {
+    NotDue,
+    Exited(ExitStatus),
+    TimedOut,
+}
+
+/// Checks whether `timeout` has elapsed since `started`.
+///
+/// Before reporting a timeout, the direct child is polled so a process that
+/// already exited at the boundary keeps its actual exit status.
+pub fn check_deadline(
+    child: &mut Child,
+    started: Instant,
+    timeout: Duration,
+) -> io::Result<DeadlineState> {
+    if started.elapsed() < timeout {
+        return Ok(DeadlineState::NotDue);
+    }
+    match child.try_wait()? {
+        Some(status) => Ok(DeadlineState::Exited(status)),
+        None => Ok(DeadlineState::TimedOut),
+    }
+}
+
+/// Guarantees termination and reaping of the direct child and its process
+/// group after a stop was initiated or a supervision error occurred.
+///
+/// Requests SIGTERM if no stop was requested yet, escalates to SIGKILL after
+/// the shared grace period even if non-blocking waits fail, reaps the direct
+/// child, and waits until no process remains in the group.
+pub fn terminate_and_reap(child: &mut Child, child_cancel: &mut ChildCancel) {
+    #[cfg(not(unix))]
+    {
+        let _ = child_cancel;
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        child_cancel.request_stop(pid);
+        let mut reaped = false;
+        loop {
+            child_cancel.poll(pid);
+            if !reaped {
+                match child.try_wait() {
+                    Ok(Some(_)) => reaped = true,
+                    Ok(None) => {}
+                    Err(_) => {
+                        // A non-blocking wait can fail (for example after the child
+                        // was reaped elsewhere). Keep escalating until SIGKILL has
+                        // been sent, then reap the direct child with a blocking wait.
+                        if child_cancel.is_forced() {
+                            let _ = child.wait();
+                            reaped = true;
+                        }
+                    }
+                }
+            }
+            if reaped && !process_group_alive(pid) {
+                break;
+            }
+            if !reaped && !process_group_alive(pid) {
+                let _ = child.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }
@@ -158,10 +242,97 @@ mod imp {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn process_alive_checks_current_pid() {
         assert!(process_alive(std::process::id()));
         assert!(!process_alive(u32::MAX));
+    }
+
+    #[test]
+    fn check_deadline_reports_exited_child_at_boundary() {
+        let mut child = Command::new("sh").arg("-c").arg("exit 0").spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now() - Duration::from_secs(5);
+        match check_deadline(&mut child, started, Duration::from_secs(1)).unwrap() {
+            DeadlineState::Exited(status) => assert!(status.success()),
+            other => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("expected exited child status, got {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn check_deadline_splits_running_and_timeout_states() {
+        let mut child = Command::new("sh").arg("-c").arg("sleep 5").spawn().unwrap();
+        let running = check_deadline(&mut child, Instant::now(), Duration::from_secs(5)).unwrap();
+        assert!(matches!(running, DeadlineState::NotDue));
+        let elapsed = Instant::now() - Duration::from_secs(5);
+        let timed_out = check_deadline(&mut child, elapsed, Duration::from_secs(1)).unwrap();
+        assert!(matches!(timed_out, DeadlineState::TimedOut));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn terminate_and_reap_kills_group_ignoring_term_after_stop_requested() {
+        let base = std::env::temp_dir().join(format!("dfl-cancel-cleanup-{}", std::process::id()));
+        let pid_file = base.with_extension("parent.pid");
+        let child_file = base.with_extension("child.pid");
+        let _ = fs::remove_file(&pid_file);
+        let _ = fs::remove_file(&child_file);
+        let script = format!(
+            "trap '' TERM\necho $$ > \"{}\"\n(sleep 30) &\necho $! > \"{}\"\nwait\n",
+            pid_file.display(),
+            child_file.display()
+        );
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command.process_group(0);
+        let mut child = command.spawn().unwrap();
+        let pid = child.id();
+        let mut child_cancel = ChildCancel::new();
+        let spawned = Instant::now();
+        while !(pid_file.exists() && child_file.exists()) {
+            assert!(
+                spawned.elapsed() < Duration::from_secs(3),
+                "test agent did not start"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child_cancel.request_stop(pid);
+        std::thread::sleep(Duration::from_millis(20));
+        let started = Instant::now();
+        terminate_and_reap(&mut child, &mut child_cancel);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(1500),
+            "stop escalated too early: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(6),
+            "cleanup took too long: {elapsed:?}"
+        );
+        assert!(!process_group_alive(pid));
+        for file in [&pid_file, &child_file] {
+            let parsed: u32 = fs::read_to_string(file).unwrap().trim().parse().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while process_alive(parsed) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!process_alive(parsed), "process {parsed} is still alive");
+        }
+        let _ = fs::remove_file(&pid_file);
+        let _ = fs::remove_file(&child_file);
     }
 }
