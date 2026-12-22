@@ -199,8 +199,11 @@ line `params:` followed by one line per parameter in declaration order.
 
 With a file, `run` loads the startup config, validates the workflow, requires
 the effective workspace to be an existing directory, applies the parameter
-contract, and executes statements. Errors before the first run event produce
-empty stdout, `error: ...` on stderr, and exit code `1`. Parameters follow the
+contract, and executes statements. Errors before a resumable journal/run setup
+exists (CLI/config/read/parse/validation/parameter errors) produce empty
+stdout, `error: ...` on stderr, and exit code `1`; a startup failure after the
+journal is created (for example log-file setup failure) prints the failed done
+summary and resume hint before exiting. Parameters follow the
 language contract: with `:params`, missing required or unknown parameters fail
 before run directories are created; `:params ()` rejects any parameter;
 without `:params`, open mode applies. `run-file` applies the child's contract
@@ -459,8 +462,14 @@ markers, and an activity spinner. Colors are disabled when `NO_COLOR` is set
 to a non-empty value or `TERM=dumb`; `TERM=dumb` also disables Unicode markers
 and the spinner. When stdout is not a terminal (pipes, files, CI), text mode
 uses the same layout with plain ASCII markers and no escape sequences.
-Diagnostics on stderr use the same TTY/`NO_COLOR`/`TERM` gating. `--output
-jsonl` never emits colors, markers, or the spinner.
+Diagnostics on stderr use the same TTY/`NO_COLOR`/`TERM` gating. Without
+`--verbose`, each stdout console line on a TTY is truncated to the current
+terminal width with an ellipsis (`COLUMNS` is used as a fallback when the
+terminal size cannot be queried), except the `final:` agent response block and
+the final `resume` command line, which are never width-truncated; stderr
+diagnostics keep their full text.
+`--output jsonl` never emits colors, markers, the spinner, or width
+truncation.
 
 Plain-mode markers are listed first, with the decorated-TTY marker in
 parentheses when it differs: step start `>` (`▶`), tool ok `>` (`▸`), tool
@@ -477,32 +486,43 @@ Real runs print:
   `> step <n>  <agent>  model <model>  thinking <thinking>  workspace <path>`,
   where `model ...` and `thinking ...` appear only when resolved. The
   workspace is always shown.
-- Built-in pi tool events: `  > <tool>  <detail>` (two-space indent under the
-  step; errors use `x` and the tool name is red on a terminal). When the
-  adapter recognized arguments, `<detail>` is a short English summary: path
-  (relative to workspace; a leading `.dfl/runs/<run_id>/` is stripped so
-  artifacts/tmp appear as such), `edit` edit count, quoted command for `bash`,
-  subagent agent/task summary, grep/find pattern and optional path,
-  tool_search query/name, or a generic recognized string field (`path`,
-  `file_path`, `file`, `command`, `pattern`, `query`, `url`, `prompt`, `task`,
-  `name`, `title`, or `description`). Unknown tools use the generic fallback:
-  recognized keys are checked first, then any other non-empty string value in
-  the arguments object; so a detail may appear even for an unknown tool. The
-  header line alone remains only when no recognized non-empty string argument
-  is available (or a known tool lacks its expected field). Paths are truncated
-  to 72 characters from the left and snippets collapse whitespace then truncate
-  to 80 characters from the right, each with an ellipsis (`…` on a decorated
-  TTY, `...` in plain output); snippets are quoted. JSONL `tool.detail` always
-  uses the default 72/80-character truncation with `…`, independent of
-  `--verbose` and TTY detection.
-  Tool result text is taken from `tool_execution_end.result.content` items of
-  type `text` and printed below the header, indented four spaces, one result
-  line per output line. By default only the first 5 result lines are printed
-  followed by `... <N> more lines (use --verbose)`; `--verbose` prints all
-  result lines and drops the hint, and also removes the 72/80-character detail
-  truncation. When a tool has no result text only the header and detail (if
-  any) are printed. In parallel execution, when more than one step is active,
-  tool headers carry a dim `[step <n> <agent>]` tag before the tool name.
+- Built-in pi tool events are rendered like the pi UI: a call header (and
+  preview block where applicable) two-space indented under the step, followed
+  by result preview lines indented four spaces. Errors use `x` (`✗`) and a red
+  header.
+  - `bash`/`shell`: `> $ <command>`; multiline commands continue on indented
+    lines, and a timeout is shown dim as `(timeout Ns)`.
+  - `read`/`read_file`: `> read  <path>[:start-end]` computed from
+    `offset`/`limit`.
+  - `edit`/`edit_file`: `> edit  <path>` followed by diff lines (`-` red, `+`
+    green) taken from `result.details.diff` (or `patch`), falling back to
+    `- old`/`+ new` lines built from `args.edits`/`oldText`/`newText`. On
+    success the technical result text is suppressed when a diff is shown; on
+    error the error text is shown.
+  - `write`/`write_file`: `> write  <path>` followed by a preview of
+    `args.content`. On success the technical result text is suppressed when a
+    content preview is shown; on error the error text is shown.
+  - `grep`/`search`: `> grep  /<pattern>/ in <path>` with optional `(glob)` and
+    `limit N`.
+  - `find`/`glob`: `> find  <pattern> in <path>` with optional `(limit N)`.
+  - `ls`/`list`: `> ls  <path>` with optional `(limit N)`.
+  - `subagent`/`task`: `> subagent  <summary>`.
+  - other/MCP tools: `> <tool>  key=value ...` with a compact JSON-like
+    argument summary capped at 160 characters unless `--verbose` (which lists
+    arguments on indented lines).
+  Tool paths are relative to the workspace (a leading `.dfl/runs/<run_id>/` is
+  stripped so artifacts/tmp appear as such). Call previews (multiline command,
+  write content, edit diff) and result previews use the same rule: at most 3
+  first and 3 last lines with `... <N> line|lines omitted (use --verbose)`
+  between them (singular `line` for 1); 6 lines or fewer print in full, and
+  `--verbose` prints everything with no omission line. Result text is taken
+  from `tool_execution_end.result.content` items of type `text`. In parallel
+  execution, when more than one step is active, tool headers carry a dim
+  `[step <n> <agent>]` tag before the title.
+  JSONL `tool.detail` keeps the compact legacy summary independent of
+  `--verbose` and TTY detection: path/edit count/quoted command/subagent/
+  pattern/generic recognized field, truncated to 72/80 characters with `…`
+  (unknown tools fall back to the first recognized non-empty string argument).
 - After a valid pi stream, if the last assistant text is non-empty, an
   indented `final:` line is printed followed by the text, indented four
   spaces; then `trace  <step_log>` is printed on stdout. The last five lines
@@ -527,17 +547,27 @@ Real runs print:
   `steps`/`ok`/`failed` and `stats` count agent attempts performed by this
   invocation. Token counts and cost use compact human formatting; durations
   print seconds below one minute and `XmYYs`/`XhYYmZZs` for longer runs.
-- While a built-in pi step runs in text mode on a decorated terminal, a
-  single-line spinner shows `⠋ step <n>  <agent>  <elapsed>` (for several
-  parallel steps: `⠋ <n> <agent> <elapsed> · ...`). The status line is cleared
-  before any other console output and when the step ends. The spinner is
-  never drawn in plain output or in `jsonl` mode.
+  When the run status is `failed` or `interrupted` and a resumable journal
+  exists, a final `resume     dfl resume <run_id>` column is printed; it adds
+  ` --workspace <dir>` (shell-quoted when needed) only when the current working
+  directory is not the run's base workspace. Successful runs, dry-runs, and
+  failures before journal creation do not print a resume line. The resume
+  command line is never width-truncated so it remains copy-pasteable.
+- While a built-in pi step runs in text mode on a decorated terminal, the
+  status area has a spinner line `⠋ step <n>  <agent>  <elapsed>` (for several
+  parallel steps: `⠋ <n> <agent> <elapsed> · ...`) and a separate footer line
+  `Ctrl+C to interrupt  ·  run <run_id>`. The terminal cursor is hidden while
+  the status area is drawn and restored when it is cleared. The status area is
+  cleared before any other console output and when the step ends; it is never
+  drawn in plain output or in `jsonl` mode.
 
 `--verbose` is text-mode only and does not depend on TTY detection (piped
-output can be verbose). It disables console truncation: all tool result lines
-(and untruncated tool details), all pi stderr lines, and full multiline
-dry-run prompt fields. `final:` agent text is already printed in full. JSONL
-events and schema are unaffected by `--verbose`.
+output can be verbose). It disables console truncation: terminal-width line
+truncation, tool result omission (all lines are printed, with untruncated
+details), pi stderr tail limiting (all lines are echoed), and dry-run prompt
+field truncation. The `final:` agent response is always printed in full (never
+width-truncated even without `--verbose`). JSONL events and schema are
+unaffected by `--verbose`.
 
 Dry-run text output emits one block per executed agent statement:
 
@@ -767,15 +797,25 @@ duplicate paths are removed. Each file is parsed and validated: invalid files
 are skipped with a `warning: ...` line on stderr; valid files are listed with
 display name `:name` (falling back to the file stem without `.dfl`, or
 `workflow` if empty) and description `:description` (or `(no description)`).
-Metadata/escaping matches `dfl info` (single-line). The numbered list is
-printed in this form:
+Metadata/escaping matches `dfl info` (single-line). The dialog uses the
+standard terminal palette on an interactive stderr unless `NO_COLOR` is set or
+`TERM=dumb`; prompt text is plain ASCII. The numbered list is printed in this
+form, with one blank line between entries:
 
 ```text
-Available workflows:
-  1. <name>
-     description: <description>
-     path: <full path>
+Available workflows (2):
+
+   1  <name>  <description>
+      <full path>
+
+   2  <name>  <description>
+      <full path>
 ```
+
+The selection prompt is `? Select workflow number [1-<N>] (empty line or q to
+cancel): ` (for one candidate, `[1]`). The `?` marker, numbers, names,
+descriptions, paths, and prompts are styled with standard colors when
+available; descriptions and paths are dim, names/indexes are emphasized.
 
 Selection reads lines from stdin (trailing LF and optional preceding CR are
 removed before processing):
@@ -787,11 +827,14 @@ removed before processing):
   without starting the interpreter or creating run directories/logs. `Ctrl-C`
   is left as normal SIGINT.
 
-After selecting a workflow, missing declared `:params` are asked in declaration
-order. Already supplied `--param`/`--prompt` values are skipped. Prompts show
-the escaped parameter name, `(required)` or `(optional, default: "...")`, and
-an optional indented description; the value prompt says `Value (q to cancel):`
-or `Value (empty line uses default "...", q to cancel):`. Input handling:
+After selecting a workflow, missing declared `:params` are asked in
+declaration order. Already supplied `--param`/`--prompt` values are skipped.
+Each parameter block is preceded by a blank line and starts with
+`Parameter <i>/<n>: <name> (required)` or
+`Parameter <i>/<n>: <name> (optional, default: "...")`; an optional
+description follows indented two spaces on its own line. The value prompt says
+`Value (q to cancel):` or `Value (empty line uses default "...", q to cancel):`.
+Input handling:
 
 - EOF, exact `q`/`quit` (case-insensitive), or cancellation at any parameter
   prompt cancels the entire selection with the same `Cancelled.` behavior.

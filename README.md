@@ -69,9 +69,18 @@ interrupted or failed step. It accepts only `--workspace` (to locate the run),
 the environment or CLI. Text-mode console output uses terminal colors, Unicode
 markers, and a spinner when stdout is a TTY; `NO_COLOR` disables colors,
 `TERM=dumb` disables decorations, and piped output stays plain ASCII.
-`--verbose` expands truncated tool output, pi stderr, and dry-run prompt fields
-(see [docs/runtime.md](docs/runtime.md)). Recovery is at-least-once at statement granularity:
-workspace files are not rolled back, so re-run steps should be idempotent.
+Tool events are rendered pi-style: the call first (`$ command`, `read
+path:range`, `edit path` + diff, `write path` + content preview, `grep /pattern/
+in path`), then the result preview with the first and last lines and an
+omission marker in the middle. `--verbose` expands everything fully, echoes all
+pi stderr, expands dry-run prompt fields, and disables terminal-width line
+truncation. Agent `final:` responses and the `resume` command hint are never
+width-truncated (see [docs/runtime.md](docs/runtime.md)). Failed or interrupted
+runs print a copy-paste `dfl resume` hint at the bottom when a journal exists.
+The interactive `dfl run` picker lists workflows compactly on stderr with the
+same standard colors and clear prompts for selection and declared parameters.
+Recovery is at-least-once at statement granularity: workspace files are not
+rolled back, so re-run steps should be idempotent.
 
 The default built-in adapter is `pi`; an external command can be used through
 `:agent-command`, `$DFL_AGENT_CMD`, or `--agent-command` when no adapter is

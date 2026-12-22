@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::env;
 use std::io::{self, IsTerminal, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 static STDERR_LOCK: Mutex<()> = Mutex::new(());
 
 static NEXT_ACTIVITY: AtomicU64 = AtomicU64::new(1);
+static VERBOSE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static INDENT: Cell<usize> = const { Cell::new(0) };
@@ -31,13 +32,17 @@ struct Activity {
 
 struct StdoutState {
     activities: Vec<Activity>,
-    status_visible: bool,
+    status_lines: usize,
+    cursor_hidden: bool,
+    footer_hint: String,
     ticker_started: bool,
 }
 
 static STDOUT_STATE: Mutex<StdoutState> = Mutex::new(StdoutState {
     activities: Vec::new(),
-    status_visible: false,
+    status_lines: 0,
+    cursor_hidden: false,
+    footer_hint: String::new(),
     ticker_started: false,
 });
 
@@ -61,6 +66,249 @@ fn stdout_tty() -> bool {
 fn stderr_tty() -> bool {
     static TTY: OnceLock<bool> = OnceLock::new();
     *TTY.get_or_init(|| io::stderr().is_terminal())
+}
+
+/// Disables line-length truncation of stdout console lines.
+pub fn set_verbose(enabled: bool) {
+    VERBOSE.store(enabled, Ordering::Relaxed);
+}
+
+#[repr(C)]
+struct Winsize {
+    ws_row: u16,
+    ws_col: u16,
+    ws_xpixel: u16,
+    ws_ypixel: u16,
+}
+
+#[cfg(unix)]
+fn terminal_width_for_fd(fd: i32) -> Option<usize> {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    ))]
+    const TIOCGWINSZ: std::ffi::c_ulong = 0x4008_7468;
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    )))]
+    const TIOCGWINSZ: std::ffi::c_ulong = 0x5413;
+
+    extern "C" {
+        fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
+    }
+    let mut winsize = Winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let result = unsafe { ioctl(fd, TIOCGWINSZ, &mut winsize as *mut Winsize) };
+    if result == 0 && winsize.ws_col > 0 {
+        Some(winsize.ws_col as usize)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(unix))]
+fn terminal_width_for_fd(_fd: i32) -> Option<usize> {
+    None
+}
+
+fn terminal_width(fd: i32) -> Option<usize> {
+    terminal_width_for_fd(fd).or_else(|| {
+        env::var("COLUMNS")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .filter(|width| *width > 0)
+    })
+}
+
+fn char_width(ch: char) -> usize {
+    let code = ch as u32;
+    if code < 0x20 || (0x7f..0xa0).contains(&code) {
+        return 0;
+    }
+    if matches!(
+        code,
+        0x0300..=0x036f
+            | 0x1ab0..=0x1aff
+            | 0x1dc0..=0x1dff
+            | 0x20d0..=0x20ff
+            | 0xfe20..=0xfe2f
+            | 0xfe00..=0xfe0f
+            | 0x200b..=0x200f
+            | 0x2060..=0x2064
+    ) {
+        return 0;
+    }
+    if matches!(
+        code,
+        0x1100..=0x115f
+            | 0x2329..=0x232a
+            | 0x2e80..=0xa4cf
+            | 0xac00..=0xd7a3
+            | 0xf900..=0xfaff
+            | 0xfe10..=0xfe19
+            | 0xfe30..=0xfe6f
+            | 0xff00..=0xff60
+            | 0xffe0..=0xffe6
+            | 0x1f300..=0x1faff
+            | 0x20000..=0x3fffd
+    ) {
+        return 2;
+    }
+    1
+}
+
+fn next_width(ch: char, column: usize) -> usize {
+    if ch == '\t' {
+        8 - (column % 8)
+    } else {
+        char_width(ch)
+    }
+}
+
+fn visible_width(text: &str) -> usize {
+    let mut width = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            skip_escape(&mut chars);
+        } else {
+            width += next_width(ch, width);
+        }
+    }
+    width
+}
+
+fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.next() {
+        Some('[') => {
+            for ch in chars.by_ref() {
+                if ('@'..='~').contains(&ch) {
+                    break;
+                }
+            }
+        }
+        Some(']') => {
+            let mut previous_escape = false;
+            for ch in chars.by_ref() {
+                if ch == '\x07' || (previous_escape && ch == '\\') {
+                    break;
+                }
+                previous_escape = ch == '\x1b';
+            }
+        }
+        _ => {}
+    }
+}
+
+fn truncate_visible(line: &str, width: usize, ellipsis: &str) -> String {
+    if line.contains("\x1b]") || visible_width(line) <= width {
+        return line.to_string();
+    }
+    let ellipsis_width = visible_width(ellipsis);
+    if width <= ellipsis_width {
+        return ellipsis.chars().take(width).collect();
+    }
+    let keep = width - ellipsis_width;
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut had_escape = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            out.push(ch);
+            had_escape = true;
+            match chars.next() {
+                Some('[') => {
+                    out.push('[');
+                    for escape_char in chars.by_ref() {
+                        out.push(escape_char);
+                        if ('@'..='~').contains(&escape_char) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    out.push(']');
+                    let mut previous_escape = false;
+                    for escape_char in chars.by_ref() {
+                        out.push(escape_char);
+                        if escape_char == '\x07' || (previous_escape && escape_char == '\\') {
+                            break;
+                        }
+                        previous_escape = escape_char == '\x1b';
+                    }
+                }
+                Some(other) => out.push(other),
+                None => {}
+            }
+            continue;
+        }
+        let char_width = next_width(ch, used);
+        if char_width == 0 {
+            out.push(ch);
+            continue;
+        }
+        if used + char_width > keep {
+            break;
+        }
+        out.push(ch);
+        used += char_width;
+    }
+    out.push_str(ellipsis);
+    if had_escape {
+        out.push_str("\x1b[0m");
+    }
+    out
+}
+
+fn fit_output_line(line: &str) -> String {
+    if VERBOSE.load(Ordering::Relaxed) || !stdout_tty() {
+        return line.to_string();
+    }
+    let Some(width) = terminal_width(1) else {
+        return line.to_string();
+    };
+    truncate_visible(line, width, ellipsis())
+}
+
+fn fit_output_lines(text: &str) -> String {
+    if VERBOSE.load(Ordering::Relaxed) || !stdout_tty() {
+        return text.to_string();
+    }
+    let Some(width) = terminal_width(1) else {
+        return text.to_string();
+    };
+    text.split('\n')
+        .map(|line| truncate_visible(line, width, ellipsis()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn decorations_for(tty: bool, term: Option<&str>) -> bool {
@@ -176,6 +424,31 @@ pub fn stderr_warn(text: &str) -> String {
 /// Styled stderr text for muted echoed diagnostics.
 pub fn stderr_dim(text: &str) -> String {
     paint(color_err(), "2", text)
+}
+
+/// Whether standard colors may be used on stderr.
+pub fn stderr_colors_enabled() -> bool {
+    color_err()
+}
+
+/// Bold stderr text for interactive prompts.
+pub fn stderr_bold(text: &str) -> String {
+    paint(color_err(), "1", text)
+}
+
+/// Cyan stderr text for interactive prompts.
+pub fn stderr_cyan(text: &str) -> String {
+    paint(color_err(), "36", text)
+}
+
+/// Bold cyan stderr text for interactive prompts.
+pub fn stderr_bold_cyan(text: &str) -> String {
+    paint(color_err(), "1;36", text)
+}
+
+/// Yellow stderr text for interactive prompts.
+pub fn stderr_yellow(text: &str) -> String {
+    paint(color_err(), "33", text)
 }
 
 /// Styled stderr text for error diagnostics.
@@ -304,6 +577,22 @@ pub fn active_count() -> usize {
     lock_stdout_state().activities.len()
 }
 
+/// Sets the persistent footer hint drawn below the spinner status line.
+pub fn set_footer_hint(hint: Option<String>) {
+    let mut state = lock_stdout_state();
+    state.footer_hint = hint.unwrap_or_default();
+    if state.activities.is_empty() {
+        clear_status(&mut state);
+    } else {
+        draw_status(&mut state);
+    }
+}
+
+/// Clears the persistent footer hint.
+pub fn clear_footer_hint() {
+    set_footer_hint(None);
+}
+
 pub struct ActivityGuard {
     id: u64,
 }
@@ -346,7 +635,7 @@ fn format_elapsed_short(elapsed: Duration) -> String {
     }
 }
 
-fn render_status(state: &StdoutState) -> String {
+fn render_spinner_line(state: &StdoutState) -> String {
     let elapsed = state
         .activities
         .first()
@@ -380,6 +669,14 @@ fn render_status(state: &StdoutState) -> String {
     }
 }
 
+fn render_status_lines(state: &StdoutState) -> Vec<String> {
+    let mut lines = vec![fit_output_line(&render_spinner_line(state))];
+    if !state.footer_hint.is_empty() {
+        lines.push(fit_output_line(&state.footer_hint));
+    }
+    lines
+}
+
 fn write_stdout_raw(bytes: &[u8]) {
     let stdout = io::stdout();
     let mut handle = stdout.lock();
@@ -387,11 +684,31 @@ fn write_stdout_raw(bytes: &[u8]) {
     let _ = handle.flush();
 }
 
-fn clear_status(state: &mut StdoutState) {
-    if state.status_visible {
-        write_stdout_raw(b"\r\x1b[K");
-        state.status_visible = false;
+fn clear_status_area(state: &mut StdoutState) {
+    if state.status_lines == 0 {
+        return;
     }
+    let mut sequence = String::new();
+    for index in 0..state.status_lines {
+        if index > 0 {
+            sequence.push_str("\x1b[1A");
+        }
+        sequence.push_str("\r\x1b[K");
+    }
+    write_stdout_raw(sequence.as_bytes());
+    state.status_lines = 0;
+}
+
+fn show_cursor(state: &mut StdoutState) {
+    if state.cursor_hidden {
+        write_stdout_raw(b"\x1b[?25h");
+        state.cursor_hidden = false;
+    }
+}
+
+fn clear_status(state: &mut StdoutState) {
+    clear_status_area(state);
+    show_cursor(state);
 }
 
 fn draw_status(state: &mut StdoutState) {
@@ -399,21 +716,54 @@ fn draw_status(state: &mut StdoutState) {
         clear_status(state);
         return;
     }
-    let line = render_status(state);
-    write_stdout_raw(format!("\r\x1b[K{line}").as_bytes());
-    state.status_visible = true;
+    clear_status_area(state);
+    let lines = render_status_lines(state);
+    let mut sequence = String::new();
+    if !state.cursor_hidden {
+        sequence.push_str("\x1b[?25l");
+        state.cursor_hidden = true;
+    }
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            sequence.push_str("\r\n");
+        }
+        sequence.push_str("\r\x1b[K");
+        sequence.push_str(line);
+    }
+    write_stdout_raw(sequence.as_bytes());
+    state.status_lines = lines.len();
 }
 
 pub fn stdout_line(line: &str) {
+    let fitted = fit_output_lines(line);
+    let mut out = String::with_capacity(fitted.len() + 1);
+    out.push_str(&fitted);
+    out.push('\n');
+    write_stdout(out.as_bytes());
+}
+
+/// Writes one stdout line without terminal-width truncation.
+pub fn stdout_unlimited_line(line: &str) {
     let mut out = String::with_capacity(line.len() + 1);
     out.push_str(line);
     out.push('\n');
     write_stdout(out.as_bytes());
 }
 
-pub fn stdout_block(block: &str) {
+/// Writes a stdout block without terminal-width truncation.
+pub fn stdout_unlimited_block(block: &str) {
     let mut out = String::with_capacity(block.len() + 1);
     out.push_str(block);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    write_stdout(out.as_bytes());
+}
+
+pub fn stdout_block(block: &str) {
+    let fitted = fit_output_lines(block);
+    let mut out = String::with_capacity(fitted.len() + 1);
+    out.push_str(&fitted);
     if !out.ends_with('\n') {
         out.push('\n');
     }
@@ -431,7 +781,7 @@ pub(crate) fn stdout_jsonl(line: &str) {
 
 fn write_stdout(bytes: &[u8]) {
     let mut state = lock_stdout_state();
-    clear_status(&mut state);
+    clear_status_area(&mut state);
     write_stdout_raw(bytes);
     draw_status(&mut state);
 }
@@ -441,7 +791,7 @@ pub fn stderr_line(line: &str) {
     out.push_str(line);
     out.push('\n');
     let mut state = lock_stdout_state();
-    clear_status(&mut state);
+    clear_status_area(&mut state);
     {
         let _guard = lock(&STDERR_LOCK);
         let stderr = io::stderr();
@@ -527,6 +877,26 @@ mod tests {
         assert!(!color_for(true, Some("xterm"), true));
         assert!(!color_for(true, Some("dumb"), false));
         assert!(!color_for(false, Some("xterm"), false));
+    }
+
+    #[test]
+    fn truncates_visible_width_preserving_ansi() {
+        assert_eq!(truncate_visible("short", 10, "…"), "short");
+        assert_eq!(truncate_visible("abcdefghij", 5, "…"), "abcd…");
+        let styled = "\x1b[36mabcdefghij\x1b[0m";
+        let fitted = truncate_visible(styled, 5, "…");
+        assert_eq!(visible_width(&fitted), 5);
+        assert!(fitted.starts_with("\x1b[36m"));
+        assert!(fitted.ends_with("…\x1b[0m"));
+        assert_eq!(truncate_visible("abcdef", 1, "…"), "…");
+        assert_eq!(truncate_visible("abcdef", 0, "…"), "");
+        assert_eq!(visible_width("\x1b[1;36mabc\x1b[0m"), 3);
+        assert_eq!(visible_width("界界界"), 6);
+        assert_eq!(truncate_visible("界界界", 5, "…"), "界界…");
+        assert_eq!(visible_width("e\u{0301}"), 1);
+        assert_eq!(visible_width("a\tb"), 9);
+        let osc = "\x1b]8;;http://example.com\x1b\\link\x1b]8;;\x1b\\";
+        assert_eq!(truncate_visible(osc, 3, "…"), osc);
     }
 
     #[test]

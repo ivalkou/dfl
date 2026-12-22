@@ -125,6 +125,8 @@ fn run_cli() -> Result<()> {
         i += 1;
     }
 
+    console::set_verbose(verbose_arg);
+
     if command == "resume" {
         let run_id = file
             .as_ref()
@@ -557,6 +559,7 @@ fn select_run_workflow(
         initial_params,
         &mut reader,
         &mut writer,
+        console::stderr_colors_enabled(),
     )?;
     match outcome {
         SelectionOutcome::Cancelled => {
@@ -675,9 +678,9 @@ Commands:
   human-readable) or jsonl (one JSON event object per line, flushed
   immediately). Diagnostics and errors always go to stderr; exit codes are
   0 (ok), 1 (error), or 130 (interrupted by SIGINT/SIGTERM).
-  --verbose disables console truncation in text mode (full tool output,
-  full pi stderr tail, full dry-run prompt fields); jsonl output is unchanged.
-  --output and --verbose are not accepted by check or info.
+  --verbose disables console truncation in text mode (terminal-width line
+  limit, tool output omission, pi stderr tail, dry-run prompt fields); jsonl
+  output is unchanged. --output and --verbose are not accepted by check or info.
 
 Working directory:
   defaults to the cwd where dfl was launched;

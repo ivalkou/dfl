@@ -1,5 +1,6 @@
 //! Agent runner implementations for the CLI.
 
+use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 #[cfg(unix)]
@@ -257,6 +258,8 @@ enum RunnerCommand {
 #[derive(Default)]
 struct RunnerState {
     run_dirs: Option<RunDirs>,
+    base_workspace: Option<PathBuf>,
+    resumable: bool,
     next_step: usize,
     steps_run: usize,
     steps_ok: usize,
@@ -495,6 +498,15 @@ impl SubprocessRunner {
                 workspace,
             )
         });
+        if !self.output_format.is_jsonl() {
+            console::set_footer_hint(Some(format!(
+                "{} {}  {}  run {}",
+                console::bold_yellow("Ctrl+C"),
+                "to interrupt",
+                console::dim("·"),
+                console::dim(&self.run_id)
+            )));
+        }
         Ok(())
     }
 
@@ -720,6 +732,22 @@ impl AgentRunner for SubprocessRunner {
         state.run_dirs = Some(dirs.clone());
     }
 
+    fn configure_base_workspace(&self, base: &Path) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.base_workspace = Some(base.to_path_buf());
+    }
+
+    fn configure_resumable(&self, resumable: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.resumable = resumable;
+    }
+
     fn start_run(&self) -> Result<()> {
         if self.resume {
             let dir = self.run_dir()?;
@@ -741,7 +769,8 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn finish_run(&self, result: &Result<()>) {
-        let (steps, steps_ok, started, run_dirs, pi_steps, pi_stats) = {
+        console::clear_footer_hint();
+        let (steps, steps_ok, started, run_dirs, pi_steps, pi_stats, base_workspace, resumable) = {
             let state = self
                 .state
                 .lock()
@@ -753,6 +782,8 @@ impl AgentRunner for SubprocessRunner {
                 state.run_dirs.clone(),
                 state.pi_steps,
                 state.pi_stats.clone(),
+                state.base_workspace.clone(),
+                state.resumable,
             )
         };
         let steps_failed = steps.saturating_sub(steps_ok);
@@ -857,7 +888,31 @@ impl AgentRunner for SubprocessRunner {
                     format_pi_stats_line(&pi_stats)
                 ));
             }
+            let mut resume_line = None;
+            if status != "ok" && resumable {
+                if let Some(base) = &base_workspace {
+                    let mut command = format!("dfl resume {}", self.run_id);
+                    let cwd_matches = env::current_dir()
+                        .and_then(fs::canonicalize)
+                        .map(|cwd| cwd == *base)
+                        .unwrap_or(false);
+                    if !cwd_matches {
+                        command.push_str(&format!(
+                            " --workspace {}",
+                            shell_quote(&base.display().to_string())
+                        ));
+                    }
+                    resume_line = Some(format!(
+                        "  {} {}",
+                        console::bold(&format!("{:<10}", "resume")),
+                        command
+                    ));
+                }
+            }
             console::stdout_block(&text);
+            if let Some(line) = resume_line {
+                console::stdout_unlimited_line(&line);
+            }
         }
     }
 
@@ -1124,9 +1179,55 @@ fn format_pi_stats_line(stats: &PiStats) -> String {
     line
 }
 
+fn shell_quote(value: &str) -> String {
+    let needs_quotes = value.chars().any(|ch| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '\'' | '"'
+                    | '\\'
+                    | '$'
+                    | '`'
+                    | '&'
+                    | ';'
+                    | '('
+                    | ')'
+                    | '|'
+                    | '<'
+                    | '>'
+                    | '*'
+                    | '?'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '#'
+                    | '!'
+            )
+    });
+    if needs_quotes {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    } else {
+        value.to_string()
+    }
+}
+
 fn unix_millis() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_quotes_paths_with_spaces_and_metacharacters() {
+        assert_eq!(shell_quote("/tmp/work"), "/tmp/work");
+        assert_eq!(shell_quote("/tmp/work space"), "'/tmp/work space'");
+        assert_eq!(shell_quote("/tmp/a'b"), "'/tmp/a'\\''b'");
+        assert_eq!(shell_quote("/tmp/a$b"), "'/tmp/a$b'");
+    }
 }

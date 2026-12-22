@@ -574,9 +574,55 @@ impl PiStats {
     }
 }
 
-struct ToolDetail {
-    console: String,
-    event: String,
+struct ToolCallEntry {
+    event_detail: Option<String>,
+    call: ToolCall,
+}
+
+struct ToolCall {
+    tool: String,
+    render: ToolRender,
+}
+
+enum ToolRender {
+    Bash {
+        command: Option<String>,
+        timeout: Option<String>,
+    },
+    Read {
+        path: Option<String>,
+        range: String,
+    },
+    Edit {
+        path: Option<String>,
+        fallback_diff: Vec<String>,
+    },
+    Write {
+        path: Option<String>,
+        content: Option<String>,
+    },
+    Grep {
+        pattern: String,
+        path: Option<String>,
+        glob: Option<String>,
+        limit: Option<String>,
+    },
+    Find {
+        pattern: Option<String>,
+        path: Option<String>,
+        limit: Option<String>,
+    },
+    Ls {
+        path: Option<String>,
+        limit: Option<String>,
+    },
+    Subagent {
+        summary: Option<String>,
+    },
+    Generic {
+        summary: Option<String>,
+        verbose_lines: Vec<String>,
+    },
 }
 
 struct PiStreamSummary {
@@ -591,7 +637,7 @@ struct PiStreamSummary {
     saw_terminal: bool,
     last_text: String,
     stats: PiStats,
-    tool_details: HashMap<String, ToolDetail>,
+    tool_calls: HashMap<String, ToolCallEntry>,
 }
 
 impl PiStreamSummary {
@@ -615,7 +661,7 @@ impl PiStreamSummary {
             saw_terminal: false,
             last_text: String::new(),
             stats: PiStats::default(),
-            tool_details: HashMap::new(),
+            tool_calls: HashMap::new(),
         }
     }
 
@@ -666,22 +712,12 @@ impl PiStreamSummary {
                     value.get("toolCallId").and_then(Json::as_str),
                     value.get("args"),
                 ) {
-                    if let Some(event) =
-                        describe_tool(tool, args, &self.workspace, &self.run_id, false, "…")
-                    {
-                        let ellipsis = console::ellipsis();
-                        let console = describe_tool(
-                            tool,
-                            args,
-                            &self.workspace,
-                            &self.run_id,
-                            self.verbose,
-                            ellipsis,
-                        )
-                        .unwrap_or_else(|| event.clone());
-                        self.tool_details
-                            .insert(id.to_string(), ToolDetail { console, event });
-                    }
+                    let event_detail =
+                        describe_tool(tool, args, &self.workspace, &self.run_id, false, "…");
+                    let call =
+                        build_tool_call(tool, args, &self.workspace, &self.run_id, self.verbose);
+                    self.tool_calls
+                        .insert(id.to_string(), ToolCallEntry { event_detail, call });
                 }
             }
             "tool_execution_end" => {
@@ -693,27 +729,29 @@ impl PiStreamSummary {
                     .get("isError")
                     .and_then(Json::as_bool)
                     .unwrap_or(false);
-                let detail = value
+                let entry = value
                     .get("toolCallId")
                     .and_then(Json::as_str)
-                    .and_then(|id| self.tool_details.remove(id));
-                let detail_text = detail.as_ref().map(|detail| detail.console.as_str());
-                let detail_event = detail.as_ref().map(|detail| detail.event.as_str());
+                    .and_then(|id| self.tool_calls.remove(id));
+                let detail_event = entry
+                    .as_ref()
+                    .and_then(|entry| entry.event_detail.as_deref());
+                let call = entry.as_ref().map(|entry| &entry.call);
                 self.stats.tools += 1;
                 if is_error {
                     self.stats.tool_errors += 1;
                 }
-                let result_text = value
-                    .get("result")
-                    .map(extract_tool_result_text)
-                    .unwrap_or_default();
-                let text = format_tool_event(
+                let result = value.get("result");
+                let result_text = result.map(extract_tool_result_text).unwrap_or_default();
+                let result_details = result.and_then(|result| result.get("details"));
+                let text = render_tool_event(
                     self.step,
                     &self.agent,
+                    call,
                     tool,
                     is_error,
-                    detail_text,
                     &result_text,
+                    result_details,
                     self.verbose,
                 );
                 report::emit_line(self.output_format, &text, || {
@@ -792,7 +830,7 @@ impl PiStreamSummary {
                 block_lines.push(format!("{indent}    {line}"));
             }
             let block = block_lines.join("\n");
-            report::emit_block(self.output_format, &block, || {
+            report::emit_unlimited_block(self.output_format, &block, || {
                 format!(
                     "{{\"type\":\"agent_final\",\"run_id\":{},\"step\":{},\"agent\":{},\"text\":{}}}",
                     json_string(&self.run_id),
@@ -838,7 +876,8 @@ impl PiStreamSummary {
 
 const MAX_DETAIL_CHARS: usize = 80;
 const MAX_PATH_CHARS: usize = 72;
-const MAX_TOOL_OUTPUT_LINES: usize = 5;
+const TOOL_OUTPUT_HEAD_LINES: usize = 3;
+const TOOL_OUTPUT_TAIL_LINES: usize = 3;
 
 fn extract_tool_result_text(result: &Json) -> String {
     if let Some(text) = result.as_str() {
@@ -859,13 +898,291 @@ fn extract_tool_result_text(result: &Json) -> String {
     texts.join("\n")
 }
 
-fn format_tool_event(
+fn call_display_path(raw: &str, workspace: &Path, run_id: &str) -> String {
+    display_path(raw, workspace, run_id, true, console::ellipsis())
+}
+
+fn scalar_field(args: &Json, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(value) = args.get(key) {
+            if let Some(text) = value.as_str() {
+                if !text.is_empty() {
+                    return Some(text.to_string());
+                }
+            } else if let Some(number) = value.as_u64() {
+                return Some(number.to_string());
+            } else if let Some(number) = value.as_f64() {
+                if number.is_finite() {
+                    return Some(format!("{number}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_range(args: &Json) -> String {
+    let offset = args.get("offset").and_then(Json::as_u64);
+    let limit = args.get("limit").and_then(Json::as_u64);
+    match (offset, limit) {
+        (None, None) => String::new(),
+        (offset, None) => format!(":{}", offset.unwrap_or(1)),
+        (offset, Some(0)) => format!(":{}", offset.unwrap_or(1)),
+        (offset, Some(limit)) => {
+            let start = offset.unwrap_or(1);
+            format!(":{start}-{}", start + limit - 1)
+        }
+    }
+}
+
+fn append_edit_pair(lines: &mut Vec<String>, old: Option<&str>, new: Option<&str>) {
+    if let Some(old) = old {
+        for line in old.lines() {
+            lines.push(format!("- {line}"));
+        }
+    }
+    if let Some(new) = new {
+        for line in new.lines() {
+            lines.push(format!("+ {line}"));
+        }
+    }
+}
+
+fn edit_fallback_diff(args: &Json) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(edits) = args.get("edits").and_then(Json::as_array) {
+        for edit in edits {
+            let old = string_field(edit, &["oldText", "old_string", "old"]);
+            let new = string_field(edit, &["newText", "new_string", "new"]);
+            append_edit_pair(&mut lines, old, new);
+        }
+    } else {
+        let old = string_field(args, &["oldText", "old_string", "old"]);
+        let new = string_field(args, &["newText", "new_string", "new"]);
+        append_edit_pair(&mut lines, old, new);
+    }
+    lines
+}
+
+fn json_value_preview(value: &Json) -> String {
+    match value {
+        Json::Null => "null".to_string(),
+        Json::Bool(value) => value.to_string(),
+        Json::Number(value) => {
+            if value.is_finite() {
+                format!("{value}")
+            } else {
+                "null".to_string()
+            }
+        }
+        Json::String(value) => json_string(value),
+        Json::Array(items) => {
+            let items: Vec<String> = items.iter().map(json_value_preview).collect();
+            format!("[{}]", items.join(","))
+        }
+        Json::Object(entries) => {
+            let entries: Vec<String> = entries
+                .iter()
+                .map(|(key, value)| format!("{}:{}", json_string(key), json_value_preview(value)))
+                .collect();
+            format!("{{{}}}", entries.join(","))
+        }
+    }
+}
+
+fn generic_args_summary(args: &Json) -> String {
+    match args {
+        Json::Object(entries) if !entries.is_empty() => entries
+            .iter()
+            .map(|(key, value)| format!("{key}={}", json_value_preview(value)))
+            .collect::<Vec<_>>()
+            .join(" "),
+        other => format!("args={}", json_value_preview(other)),
+    }
+}
+
+fn generic_verbose_lines(args: &Json) -> Vec<String> {
+    let mut lines = Vec::new();
+    match args {
+        Json::Object(entries) => {
+            for (key, value) in entries {
+                if let Json::String(text) = value {
+                    let mut text_lines = text.lines();
+                    match text_lines.next() {
+                        Some(first) => {
+                            lines.push(format!("{key}: {first}"));
+                            for rest in text_lines {
+                                lines.push(format!("  {rest}"));
+                            }
+                        }
+                        None => lines.push(format!("{key}: ")),
+                    }
+                } else {
+                    lines.push(format!("{key}: {}", json_value_preview(value)));
+                }
+            }
+        }
+        other => lines.push(format!("args: {}", json_value_preview(other))),
+    }
+    lines
+}
+
+fn generic_render(args: &Json, verbose: bool) -> ToolRender {
+    let summary = generic_args_summary(args);
+    let summary = if verbose {
+        summary
+    } else {
+        truncate_right(&summary, 160, console::ellipsis())
+    };
+    let verbose_lines = if verbose {
+        generic_verbose_lines(args)
+    } else {
+        Vec::new()
+    };
+    ToolRender::Generic {
+        summary: if summary.is_empty() {
+            None
+        } else {
+            Some(summary)
+        },
+        verbose_lines,
+    }
+}
+
+fn build_tool_call(
+    tool: &str,
+    args: &Json,
+    workspace: &Path,
+    run_id: &str,
+    verbose: bool,
+) -> ToolCall {
+    let lower = tool.to_ascii_lowercase();
+    let render = match lower.as_str() {
+        "bash" | "shell" => ToolRender::Bash {
+            command: string_field(args, &["command"]).map(str::to_string),
+            timeout: scalar_field(args, &["timeout"]),
+        },
+        "read" | "read_file" => ToolRender::Read {
+            path: string_field(args, &["path", "file_path", "file"])
+                .map(|path| call_display_path(path, workspace, run_id)),
+            range: read_range(args),
+        },
+        "edit" | "edit_file" => ToolRender::Edit {
+            path: string_field(args, &["path", "file_path", "file"])
+                .map(|path| call_display_path(path, workspace, run_id)),
+            fallback_diff: edit_fallback_diff(args),
+        },
+        "write" | "write_file" => ToolRender::Write {
+            path: string_field(args, &["path", "file_path", "file"])
+                .map(|path| call_display_path(path, workspace, run_id)),
+            content: string_field(args, &["content"]).map(str::to_string),
+        },
+        "grep" | "search" => match string_field(args, &["pattern", "query"]) {
+            Some(pattern) => ToolRender::Grep {
+                pattern: pattern.to_string(),
+                path: string_field(args, &["path", "file_path", "file"])
+                    .map(|path| call_display_path(path, workspace, run_id)),
+                glob: string_field(args, &["glob"]).map(str::to_string),
+                limit: scalar_field(args, &["limit"]),
+            },
+            None => generic_render(args, verbose),
+        },
+        "find" | "glob" => ToolRender::Find {
+            pattern: string_field(args, &["pattern", "glob", "query"]).map(str::to_string),
+            path: string_field(args, &["path", "file_path", "file"])
+                .map(|path| call_display_path(path, workspace, run_id)),
+            limit: scalar_field(args, &["limit"]),
+        },
+        "ls" | "list" => ToolRender::Ls {
+            path: string_field(args, &["path", "file_path", "file"])
+                .map(|path| call_display_path(path, workspace, run_id)),
+            limit: scalar_field(args, &["limit"]),
+        },
+        "subagent" | "task" => ToolRender::Subagent {
+            summary: describe_subagent(args, verbose, console::ellipsis()),
+        },
+        _ => generic_render(args, verbose),
+    };
+    ToolCall {
+        tool: tool.to_string(),
+        render,
+    }
+}
+
+fn trimmed_lines(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+fn details_diff_lines(details: Option<&Json>) -> Vec<String> {
+    let Some(details) = details else {
+        return Vec::new();
+    };
+    for key in ["diff", "patch"] {
+        if let Some(text) = details.get(key).and_then(Json::as_str) {
+            if !text.is_empty() {
+                return text.lines().map(str::to_string).collect();
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn diff_line_style(line: &str) -> String {
+    if line.starts_with('+') {
+        console::green(line)
+    } else if line.starts_with('-') {
+        console::red(line)
+    } else {
+        line.to_string()
+    }
+}
+
+fn push_preview_lines<S>(out: &mut String, indent: &str, lines: &[&str], verbose: bool, style: S)
+where
+    S: Fn(&str) -> String,
+{
+    let total = lines.len();
+    if total == 0 {
+        return;
+    }
+    let head = TOOL_OUTPUT_HEAD_LINES;
+    let tail = TOOL_OUTPUT_TAIL_LINES;
+    if verbose || total <= head + tail {
+        for line in lines {
+            out.push_str(&format!("\n{indent}    {}", style(line)));
+        }
+        return;
+    }
+    for line in &lines[..head] {
+        out.push_str(&format!("\n{indent}    {}", style(line)));
+    }
+    let omitted = total - head - tail;
+    let noun = if omitted == 1 { "line" } else { "lines" };
+    out.push_str(&format!(
+        "\n{indent}    {}",
+        console::yellow(&format!(
+            "{} {omitted} {noun} omitted (use --verbose)",
+            console::ellipsis()
+        ))
+    ));
+    for line in &lines[total - tail..] {
+        out.push_str(&format!("\n{indent}    {}", style(line)));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tool_event(
     step: usize,
     agent: &str,
-    tool: &str,
+    call: Option<&ToolCall>,
+    fallback_tool: &str,
     is_error: bool,
-    detail: Option<&str>,
     result_text: &str,
+    result_details: Option<&Json>,
     verbose: bool,
 ) -> String {
     let indent = console::line_indent();
@@ -874,39 +1191,175 @@ fn format_tool_event(
     } else {
         console::cyan(console::marker_tool(true))
     };
-    let name = if is_error {
-        console::bold_red(tool)
-    } else {
-        console::bold(tool)
-    };
     let tag = if console::active_count() > 1 {
         format!("{}  ", console::dim(&format!("[step {step} {agent}]")))
     } else {
         String::new()
     };
-    let mut out = format!("{indent}  {marker} {tag}{name}");
-    if let Some(detail) = detail {
-        out.push_str(&format!("  {}", console::dim(detail)));
-    }
-    let lines: Vec<&str> = result_text.lines().collect();
-    let total = lines.len();
-    let shown = if verbose {
-        total
-    } else {
-        total.min(MAX_TOOL_OUTPUT_LINES)
+    let title_text = call.map(|call| call.tool.as_str()).unwrap_or(fallback_tool);
+    let title = |name: &str| {
+        if is_error {
+            console::bold_red(name)
+        } else {
+            console::bold(name)
+        }
     };
-    for line in &lines[..shown] {
-        out.push_str(&format!("\n{indent}    {line}"));
+    let mut out = format!("{indent}  {marker} {tag}");
+    let mut suppress_result = false;
+    match call.map(|call| &call.render) {
+        Some(ToolRender::Bash { command, timeout }) => {
+            if let Some(command) = command {
+                out.push_str(&console::bold("$"));
+                let mut command_lines = command.lines();
+                let first = command_lines.next().unwrap_or("");
+                if first.is_empty() {
+                    out.push_str(&format!(" {}", title(title_text)));
+                } else {
+                    out.push(' ');
+                    out.push_str(first);
+                }
+                if let Some(timeout) = timeout {
+                    out.push_str(&format!(
+                        "  {}",
+                        console::dim(&format!("(timeout {timeout}s)"))
+                    ));
+                }
+                let rest: Vec<String> = command_lines.map(str::to_string).collect();
+                if !rest.is_empty() {
+                    let refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+                    push_preview_lines(&mut out, &indent, &refs, verbose, |line| line.to_string());
+                }
+            } else {
+                out.push_str(&title(title_text));
+                if let Some(timeout) = timeout {
+                    out.push_str(&format!(
+                        "  {}",
+                        console::dim(&format!("(timeout {timeout}s)"))
+                    ));
+                }
+            }
+        }
+        Some(ToolRender::Read { path, range }) => {
+            out.push_str(&title(title_text));
+            if let Some(path) = path {
+                out.push_str(&format!("  {}", console::cyan(path)));
+            }
+            if !range.is_empty() {
+                out.push_str(&console::yellow(range));
+            }
+        }
+        Some(ToolRender::Edit {
+            path,
+            fallback_diff,
+        }) => {
+            out.push_str(&title(title_text));
+            if let Some(path) = path {
+                out.push_str(&format!("  {}", console::cyan(path)));
+            }
+            if !is_error {
+                let details_diff = details_diff_lines(result_details);
+                let diff: Vec<&str> = if !details_diff.is_empty() {
+                    details_diff.iter().map(String::as_str).collect()
+                } else {
+                    fallback_diff.iter().map(String::as_str).collect()
+                };
+                if !diff.is_empty() {
+                    push_preview_lines(&mut out, &indent, &diff, verbose, diff_line_style);
+                    suppress_result = true;
+                }
+            }
+        }
+        Some(ToolRender::Write { path, content }) => {
+            out.push_str(&title(title_text));
+            if let Some(path) = path {
+                out.push_str(&format!("  {}", console::cyan(path)));
+            }
+            if let Some(content) = content {
+                let lines = trimmed_lines(content);
+                if !lines.is_empty() {
+                    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+                    push_preview_lines(&mut out, &indent, &refs, verbose, |line| line.to_string());
+                    if !is_error {
+                        suppress_result = true;
+                    }
+                }
+            }
+        }
+        Some(ToolRender::Grep {
+            pattern,
+            path,
+            glob,
+            limit,
+        }) => {
+            out.push_str(&title(title_text));
+            out.push_str(&format!("  {}", console::cyan(&format!("/{pattern}/"))));
+            out.push_str(&format!(
+                " {} {}",
+                console::dim("in"),
+                console::cyan(path.as_deref().unwrap_or("."))
+            ));
+            if let Some(glob) = glob {
+                out.push_str(&format!("  {}", console::dim(&format!("({glob})"))));
+            }
+            if let Some(limit) = limit {
+                out.push_str(&format!("  {}", console::dim(&format!("limit {limit}"))));
+            }
+        }
+        Some(ToolRender::Find {
+            pattern,
+            path,
+            limit,
+        }) => {
+            out.push_str(&title(title_text));
+            if let Some(pattern) = pattern {
+                out.push_str(&format!("  {}", console::cyan(pattern)));
+            }
+            out.push_str(&format!(
+                " {} {}",
+                console::dim("in"),
+                console::cyan(path.as_deref().unwrap_or("."))
+            ));
+            if let Some(limit) = limit {
+                out.push_str(&format!("  {}", console::dim(&format!("(limit {limit})"))));
+            }
+        }
+        Some(ToolRender::Ls { path, limit }) => {
+            out.push_str(&title(title_text));
+            out.push_str(&format!(
+                "  {}",
+                console::cyan(path.as_deref().unwrap_or("."))
+            ));
+            if let Some(limit) = limit {
+                out.push_str(&format!("  {}", console::dim(&format!("(limit {limit})"))));
+            }
+        }
+        Some(ToolRender::Subagent { summary }) => {
+            out.push_str(&title(title_text));
+            if let Some(summary) = summary {
+                out.push_str(&format!("  {summary}"));
+            }
+        }
+        Some(ToolRender::Generic {
+            summary,
+            verbose_lines,
+        }) => {
+            out.push_str(&title(title_text));
+            if verbose && !verbose_lines.is_empty() {
+                let refs: Vec<&str> = verbose_lines.iter().map(String::as_str).collect();
+                push_preview_lines(&mut out, &indent, &refs, true, console::dim);
+            } else if let Some(summary) = summary {
+                if !summary.is_empty() {
+                    out.push_str(&format!("  {}", console::dim(summary)));
+                }
+            }
+        }
+        None => {
+            out.push_str(&title(title_text));
+        }
     }
-    if shown < total {
-        out.push_str(&format!(
-            "\n{indent}    {}",
-            console::yellow(&format!(
-                "{} {} more lines (use --verbose)",
-                console::ellipsis(),
-                total - shown
-            ))
-        ));
+    if !suppress_result && !result_text.is_empty() {
+        let lines: Vec<&str> = result_text.lines().collect();
+        push_preview_lines(&mut out, &indent, &lines, verbose, |line| line.to_string());
     }
     out
 }
@@ -1251,35 +1704,144 @@ mod tests {
         .unwrap();
         let result_text = extract_tool_result_text(value.get("result").unwrap());
         assert_eq!(result_text, "one\ntwo\nthree\nfour\nfive\nsix\nseven");
-        let capped = format_tool_event(
+        let args = parse_json_line(r#"{"command":"echo ok"}"#).unwrap();
+        let workspace = Path::new("/work");
+        let call = build_tool_call("bash", &args, workspace, "run-1", false);
+        let capped = render_tool_event(
             1,
             "worker",
+            Some(&call),
             "bash",
             false,
-            Some("\"cmd\""),
             &result_text,
+            None,
             false,
         );
-        assert!(capped.contains("  five\n"));
-        assert!(!capped.contains("\n    six"));
+        assert!(capped.contains("$ echo ok"));
+        assert!(capped.contains("\n    one\n    two\n    three\n"));
+        assert!(!capped.contains("\n    four"));
         assert!(capped.contains(&format!(
-            "{} 2 more lines (use --verbose)",
+            "\n    {} 1 line omitted (use --verbose)\n    five\n    six\n    seven",
             console::ellipsis()
         )));
-        let full = format_tool_event(
+        let full = render_tool_event(
             1,
             "worker",
+            Some(&call),
             "bash",
             false,
-            Some("\"cmd\""),
             &result_text,
+            None,
             true,
         );
-        assert!(full.contains("\n    six\n    seven"));
-        assert!(!full.contains("more lines"));
-        let failed = format_tool_event(1, "worker", "edit", true, None, "bad", false);
+        assert!(full.contains("\n    four\n    five\n    six\n    seven"));
+        assert!(!full.contains("omitted"));
+        let longer: String = (1..=10)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let capped_long = render_tool_event(1, "worker", None, "read", false, &longer, None, false);
+        assert!(capped_long.contains("\n    1\n    2\n    3\n"));
+        assert!(capped_long.contains(&format!(
+            "\n    {} 4 lines omitted (use --verbose)\n    8\n    9\n    10",
+            console::ellipsis()
+        )));
+        assert!(!capped_long.contains("\n    4"));
+        let failed = render_tool_event(1, "worker", None, "edit", true, "bad", None, false);
         assert!(failed.contains("bad"));
         assert!(failed.contains("edit"));
+    }
+
+    #[test]
+    fn renders_pi_like_tool_calls() {
+        let workspace = Path::new("/work/repo");
+        let args =
+            parse_json_line(r#"{"path":"/work/repo/src/lib.rs","offset":1,"limit":460}"#).unwrap();
+        let call = build_tool_call("read", &args, workspace, "run-1", false);
+        let rendered = render_tool_event(1, "w", Some(&call), "read", false, "", None, false);
+        assert!(rendered.contains("read  src/lib.rs:1-460"), "{rendered}");
+
+        let args = parse_json_line(
+            r#"{"path":"/work/repo/src/lib.rs","edits":[{"oldText":"old line","newText":"new line"}]}"#,
+        )
+        .unwrap();
+        let call = build_tool_call("edit", &args, workspace, "run-1", false);
+        let rendered = render_tool_event(
+            1,
+            "w",
+            Some(&call),
+            "edit",
+            false,
+            "Successfully replaced 1 block(s).",
+            None,
+            false,
+        );
+        assert!(rendered.contains("edit  src/lib.rs"), "{rendered}");
+        assert!(rendered.contains("\n    - old line"), "{rendered}");
+        assert!(rendered.contains("\n    + new line"), "{rendered}");
+        assert!(!rendered.contains("Successfully"), "{rendered}");
+        let details = parse_json_line(r#"{"diff":"+ changed"}"#).unwrap();
+        let rendered = render_tool_event(
+            1,
+            "w",
+            Some(&call),
+            "edit",
+            false,
+            "Successfully replaced 1 block(s).",
+            Some(&details),
+            false,
+        );
+        assert!(rendered.contains("\n    + changed"), "{rendered}");
+        assert!(!rendered.contains("- old line"), "{rendered}");
+
+        let args = parse_json_line(
+            r#"{"path":"/work/repo/notes.md","content":"one\ntwo\nthree\nfour\nfive\nsix\nseven"}"#,
+        )
+        .unwrap();
+        let call = build_tool_call("write", &args, workspace, "run-1", false);
+        let rendered = render_tool_event(
+            1,
+            "w",
+            Some(&call),
+            "write",
+            false,
+            "Successfully wrote file",
+            None,
+            false,
+        );
+        assert!(rendered.contains("write  notes.md"), "{rendered}");
+        assert!(
+            rendered.contains("\n    one\n    two\n    three\n"),
+            "{rendered}"
+        );
+        assert!(rendered.contains(&format!(
+            "\n    {} 1 line omitted (use --verbose)\n    five\n    six\n    seven",
+            console::ellipsis()
+        )));
+        assert!(!rendered.contains("Successfully"), "{rendered}");
+
+        let args = parse_json_line(r#"{"pattern":"fn main","path":"/work/repo/src"}"#).unwrap();
+        let call = build_tool_call("grep", &args, workspace, "run-1", false);
+        let rendered = render_tool_event(1, "w", Some(&call), "grep", false, "", None, false);
+        assert!(rendered.contains("/fn main/"), "{rendered}");
+        assert!(rendered.contains("in src"), "{rendered}");
+
+        let args = parse_json_line(r#"{"query":"DFL output"}"#).unwrap();
+        let call = build_tool_call("mcp__docs__search", &args, workspace, "run-1", false);
+        let rendered = render_tool_event(
+            1,
+            "w",
+            Some(&call),
+            "mcp__docs__search",
+            false,
+            "",
+            None,
+            false,
+        );
+        assert!(
+            rendered.contains("mcp__docs__search") && rendered.contains("query=\"DFL output\""),
+            "{rendered}"
+        );
     }
 
     #[test]

@@ -200,19 +200,93 @@ pub fn escape_info_value(value: &str) -> String {
     out
 }
 
+struct PickerStyle {
+    enabled: bool,
+}
+
+impl PickerStyle {
+    fn new(enabled: bool) -> Self {
+        Self { enabled }
+    }
+
+    fn bold(&self, text: &str) -> String {
+        if self.enabled {
+            crate::console::stderr_bold(text)
+        } else {
+            text.to_string()
+        }
+    }
+
+    fn dim(&self, text: &str) -> String {
+        if self.enabled {
+            crate::console::stderr_dim(text)
+        } else {
+            text.to_string()
+        }
+    }
+
+    fn cyan(&self, text: &str) -> String {
+        if self.enabled {
+            crate::console::stderr_cyan(text)
+        } else {
+            text.to_string()
+        }
+    }
+
+    fn bold_cyan(&self, text: &str) -> String {
+        if self.enabled {
+            crate::console::stderr_bold_cyan(text)
+        } else {
+            text.to_string()
+        }
+    }
+
+    fn yellow(&self, text: &str) -> String {
+        if self.enabled {
+            crate::console::stderr_yellow(text)
+        } else {
+            text.to_string()
+        }
+    }
+
+    fn red(&self, text: &str) -> String {
+        if self.enabled {
+            crate::console::stderr_red(text)
+        } else {
+            text.to_string()
+        }
+    }
+}
+
+fn selection_choices(count: usize) -> String {
+    if count == 1 {
+        "1".to_string()
+    } else {
+        format!("1-{count}")
+    }
+}
+
 /// Prints the numbered workflow list to the given writer.
 pub fn write_workflow_list<W: Write>(
     candidates: &[WorkflowCandidate],
     writer: &mut W,
+    styled: bool,
 ) -> Result<()> {
-    write_prompt(writer, "Available workflows:\n")?;
+    let style = PickerStyle::new(styled);
+    write_prompt(
+        writer,
+        &format!(
+            "{}\n\n",
+            style.bold(&format!("Available workflows ({}):", candidates.len()))
+        ),
+    )?;
     for (index, candidate) in candidates.iter().enumerate() {
+        let number = style.bold_cyan(&format!("{:>2}", index + 1));
+        let name = style.bold(&escape_info_value(&candidate.name));
+        let description = style.dim(&escape_info_value(&candidate.description));
         let entry = format!(
-            "  {}. {}\n     description: {}\n     path: {}\n",
-            index + 1,
-            escape_info_value(&candidate.name),
-            escape_info_value(&candidate.description),
-            candidate.path.display()
+            "  {number}  {name}  {description}\n      {}\n\n",
+            style.dim(&candidate.path.display().to_string())
         );
         write_prompt(writer, &entry)?;
     }
@@ -226,16 +300,23 @@ pub fn select_workflow<R: BufRead, W: Write>(
     initial_params: &Params,
     reader: &mut R,
     writer: &mut W,
+    styled: bool,
 ) -> Result<SelectionOutcome> {
     if candidates.is_empty() {
         return Err(Error::runtime("no workflows available to select", None));
     }
 
-    write_workflow_list(candidates, writer)?;
+    let style = PickerStyle::new(styled);
+    write_workflow_list(candidates, writer, styled)?;
+    let choices = selection_choices(candidates.len());
     let selected_index = loop {
         write_prompt(
             writer,
-            "Select workflow number (empty line or q to cancel): ",
+            &format!(
+                "{} Select workflow number [{}] (empty line or q to cancel): ",
+                style.bold_cyan("?"),
+                choices
+            ),
         )?;
         flush_prompt(writer)?;
         let Some(line) = read_input_line(reader)? else {
@@ -253,7 +334,13 @@ pub fn select_workflow<R: BufRead, W: Write>(
             _ => {
                 write_prompt(
                     writer,
-                    &format!("Invalid selection '{}'.\n", escape_info_value(trimmed)),
+                    &format!(
+                        "{}\n",
+                        style.red(&format!(
+                            "Invalid selection '{}'.",
+                            escape_info_value(trimmed)
+                        ))
+                    ),
                 )?;
             }
         }
@@ -261,7 +348,7 @@ pub fn select_workflow<R: BufRead, W: Write>(
 
     let candidate = &candidates[selected_index];
     let mut params = initial_params.clone();
-    if !collect_missing_params(&candidate.program, &mut params, reader, writer)? {
+    if !collect_missing_params(&candidate.program, &mut params, reader, writer, &style)? {
         return Ok(SelectionOutcome::Cancelled);
     }
     Ok(SelectionOutcome::Selected(Selection {
@@ -275,16 +362,20 @@ fn collect_missing_params<R: BufRead, W: Write>(
     params: &mut Params,
     reader: &mut R,
     writer: &mut W,
+    style: &PickerStyle,
 ) -> Result<bool> {
     let Some(specs) = &program.params else {
         return Ok(true);
     };
+    let total = specs.len();
+    let mut position = 0;
     for spec in specs {
+        position += 1;
         if params.contains_key(&spec.name) {
             continue;
         }
         loop {
-            write_parameter_prompt(spec, writer)?;
+            write_parameter_prompt(spec, writer, style, position, total)?;
             flush_prompt(writer)?;
             let Some(line) = read_input_line(reader)? else {
                 return Ok(false);
@@ -300,8 +391,11 @@ fn collect_missing_params<R: BufRead, W: Write>(
                 write_prompt(
                     writer,
                     &format!(
-                        "Parameter '{}' is required.\n",
-                        escape_info_value(&spec.name)
+                        "{}\n",
+                        style.yellow(&format!(
+                            "Parameter '{}' is required.",
+                            escape_info_value(&spec.name)
+                        ))
                     ),
                 )?;
                 continue;
@@ -313,31 +407,44 @@ fn collect_missing_params<R: BufRead, W: Write>(
     Ok(true)
 }
 
-fn write_parameter_prompt<W: Write>(spec: &ParamSpec, writer: &mut W) -> Result<()> {
-    let mut header = format!("Parameter: {}", escape_info_value(&spec.name));
+fn write_parameter_prompt<W: Write>(
+    spec: &ParamSpec,
+    writer: &mut W,
+    style: &PickerStyle,
+    position: usize,
+    total: usize,
+) -> Result<()> {
+    let mut header = format!(
+        "Parameter {position}/{total}: {}",
+        style.bold_cyan(&escape_info_value(&spec.name))
+    );
     match &spec.default {
         Some(default) => header.push_str(&format!(
-            " (optional, default: \"{}\")\n",
-            escape_info_value(default)
+            " {}",
+            style.dim(&format!(
+                "(optional, default: \"{}\")",
+                escape_info_value(default)
+            ))
         )),
-        None => header.push_str(" (required)\n"),
+        None => header.push_str(&format!(" {}", style.dim("(required)"))),
     }
-    write_prompt(writer, &header)?;
+    write_prompt(writer, &format!("\n{header}\n"))?;
     if let Some(description) = &spec.description {
         write_prompt(
             writer,
-            &format!("  description: {}\n", escape_info_value(description)),
+            &format!("  {}\n", style.dim(&escape_info_value(description))),
         )?;
     }
     match &spec.default {
         Some(default) => write_prompt(
             writer,
             &format!(
-                "Value (empty line uses default \"{}\", q to cancel): ",
+                "{} (empty line uses default \"{}\", q to cancel): ",
+                style.cyan("Value"),
                 escape_info_value(default)
             ),
         )?,
-        None => write_prompt(writer, "Value (q to cancel): ")?,
+        None => write_prompt(writer, &format!("{} (q to cancel): ", style.cyan("Value")))?,
     }
     Ok(())
 }
@@ -436,7 +543,7 @@ mod tests {
     ) -> (SelectionOutcome, String) {
         let mut reader = Cursor::new(input.as_bytes().to_vec());
         let mut output = Vec::new();
-        let outcome = select_workflow(candidates, params, &mut reader, &mut output)
+        let outcome = select_workflow(candidates, params, &mut reader, &mut output, false)
             .expect("dialog should succeed");
         (
             outcome,
@@ -536,11 +643,13 @@ mod tests {
     fn list_escapes_multiline_metadata_and_shows_path() {
         let item = candidate("multi", "line one\nline two", "(dfl 1)\n(log \"x\")\n");
         let mut output = Vec::new();
-        write_workflow_list(&[item], &mut output).unwrap();
+        write_workflow_list(&[item], &mut output, false).unwrap();
         let text = String::from_utf8(output).unwrap();
-        assert!(text.contains("1. multi"), "{text}");
-        assert!(text.contains("description: line one\\nline two"), "{text}");
-        assert!(text.contains("path: /tmp/multi.dfl"), "{text}");
+        assert!(text.contains("Available workflows (1):"), "{text}");
+        assert!(
+            text.contains("   1  multi  line one\\nline two\n      /tmp/multi.dfl\n\n"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -591,11 +700,11 @@ mod tests {
             selection.params.get("middle").map(String::as_str),
             Some("third value")
         );
-        let zeta = output.find("Parameter: zeta").unwrap();
-        let alpha = output.find("Parameter: alpha").unwrap();
-        let middle = output.find("Parameter: middle").unwrap();
+        let zeta = output.find("Parameter 1/3: zeta").unwrap();
+        let alpha = output.find("Parameter 2/3: alpha").unwrap();
+        let middle = output.find("Parameter 3/3: middle").unwrap();
         assert!(zeta < alpha && alpha < middle, "{output}");
-        assert!(output.contains("description: first"), "{output}");
+        assert!(output.contains("\n  first\n"), "{output}");
         assert!(output.contains("default: \"fallback\""), "{output}");
     }
 
@@ -621,8 +730,8 @@ mod tests {
             selection.params.get("middle").map(String::as_str),
             Some("given")
         );
-        assert!(!output.contains("Parameter: zeta"), "{output}");
-        assert!(!output.contains("Parameter: middle"), "{output}");
+        assert!(!output.contains("Parameter 1/3"), "{output}");
+        assert!(!output.contains("Parameter 3/3"), "{output}");
 
         let required = candidate(
             "required",
@@ -676,7 +785,7 @@ mod tests {
         };
         assert_eq!(selection.index, 0);
         assert!(selection.params.is_empty());
-        assert!(!output.contains("Parameter:"), "{output}");
+        assert!(!output.contains("Parameter "), "{output}");
     }
 
     #[test]
@@ -710,13 +819,15 @@ mod tests {
             &Params::new(),
             &mut reader,
             &mut FailingWriter,
+            false,
         )
         .unwrap_err();
         assert!(err.message.contains("failed to write prompt"), "{err}");
 
         let mut reader = std::io::BufReader::new(FailingReader);
         let mut output = Vec::new();
-        let err = select_workflow(&[item], &Params::new(), &mut reader, &mut output).unwrap_err();
+        let err =
+            select_workflow(&[item], &Params::new(), &mut reader, &mut output, false).unwrap_err();
         assert!(err.message.contains("failed to read input"), "{err}");
     }
 }

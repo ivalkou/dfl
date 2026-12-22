@@ -67,6 +67,12 @@ pub trait AgentRunner: Send + Sync {
     /// Called once before program statements are executed.
     fn configure_run(&self, _dirs: &RunDirs) {}
 
+    /// Records the canonical base workspace for the current invocation.
+    fn configure_base_workspace(&self, _base: &Path) {}
+
+    /// Records whether the current invocation has a resumable run journal.
+    fn configure_resumable(&self, _resumable: bool) {}
+
     /// Called after `configure_run` and before the first statement.
     fn start_run(&self) -> Result<()> {
         Ok(())
@@ -472,10 +478,13 @@ fn run_program_with_source(
         artifacts_dir,
         tmp_dir,
     };
+    runner.configure_base_workspace(&base_workspace);
+    runner.configure_resumable(journal.is_some());
     runner.configure_run(&run_dirs);
     if let Err(err) = runner.start_run() {
         if let Some(journal) = &journal {
             let _ = journal.set_status("failed");
+            runner.finish_run(&Err(err.clone()));
         }
         return Err(err);
     }

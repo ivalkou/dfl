@@ -49,6 +49,15 @@ pub fn emit_block(format: OutputFormat, text: &str, event: impl FnOnce() -> Stri
     }
 }
 
+/// Like [`emit_block`], but text-mode lines are not truncated to the terminal
+/// width (used for full agent responses).
+pub fn emit_unlimited_block(format: OutputFormat, text: &str, event: impl FnOnce() -> String) {
+    match format {
+        OutputFormat::Text => console::stdout_unlimited_block(text),
+        OutputFormat::Jsonl => console::stdout_jsonl(&event()),
+    }
+}
+
 /// Quotes a string as a JSON string literal.
 pub fn json_string(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);

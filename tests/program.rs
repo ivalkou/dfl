@@ -3768,11 +3768,11 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("  > bash  \"cargo test --all-targets\"\n"),
+        stdout.contains("  > $ cargo test\n      --all-targets\n"),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("  x edit  src/lib.rs (2 edits)\n"),
+        stdout.contains("  x edit  src/lib.rs\n"),
         "stdout: {stdout}"
     );
 
@@ -3833,15 +3833,14 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("  > bash  \"echo ok\"\n    l1\n    l2\n    l3\n    l4\n    l5\n"),
+        stdout.contains("  > $ echo ok\n    l1\n    l2\n    l3\n"),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("    ... 2 more lines (use --verbose)"),
+        stdout.contains("    ... 1 line omitted (use --verbose)\n    l5\n    l6\n    l7\n"),
         "stdout: {stdout}"
     );
-    assert!(!stdout.contains("    l6"), "stdout: {stdout}");
-    assert!(!stdout.contains("    l7"), "stdout: {stdout}");
+    assert!(!stdout.contains("    l4"), "stdout: {stdout}");
 
     let verbose_logs = temp.path.join("logs-verbose");
     let output = cli_run(&program, &temp.path, Some(&verbose_logs), &config)
@@ -3856,8 +3855,70 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("    l6\n    l7\n"), "stdout: {stdout}");
-    assert!(!stdout.contains("more lines"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("    l4\n    l5\n    l6\n    l7\n"),
+        "stdout: {stdout}"
+    );
+    assert!(!stdout.contains("omitted"), "stdout: {stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_tool_calls_render_pi_style() {
+    let temp = TempDir::new("tool-calls-pi-style");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n",
+    )
+    .unwrap();
+    let workspace = fs::canonicalize(&temp.path).unwrap();
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c1","toolName":"read","args":{"path":"@WORKSPACE@/src/lib.rs","offset":5,"limit":10}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c1","toolName":"read","isError":false}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c2","toolName":"edit","args":{"path":"@WORKSPACE@/src/lib.rs","edits":[{"oldText":"old","newText":"new"}]}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c2","toolName":"edit","isError":false,"result":{"content":[{"type":"text","text":"Successfully replaced 1 block(s)."}]}}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c3","toolName":"write","args":{"path":"@WORKSPACE@/out.md","content":"a\nb"}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c3","toolName":"write","isError":false,"result":{"content":[{"type":"text","text":"Successfully wrote file"}]}}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c4","toolName":"grep","args":{"pattern":"fn main","path":"@WORKSPACE@/src"}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c4","toolName":"grep","isError":false}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c5","toolName":"mcp__docs__search","args":{"query":"q"}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c5","toolName":"mcp__docs__search","isError":false}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#
+    .replace("@WORKSPACE@", &workspace.display().to_string());
+    write_executable(&stub, &script);
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("  > read  src/lib.rs:5-14\n"), "{stdout}");
+    assert!(
+        stdout.contains("  > edit  src/lib.rs\n    - old\n    + new\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  > write  out.md\n    a\n    b\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("  > grep  /fn main/ in src\n"), "{stdout}");
+    assert!(
+        stdout.contains("  > mcp__docs__search  query=\"q\"\n"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Successfully"), "{stdout}");
 }
 
 #[cfg(unix)]
@@ -4465,6 +4526,67 @@ if [ -f allow ]; then printf ok > out.txt; else exit 1; fi
     assert!(stdout.contains("resume "), "{stdout}");
     assert!(stdout.contains("    l6\n    l7\n"), "{stdout}");
     assert!(!stdout.contains("more lines"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_failed_run_shows_resume_command_only_when_needed() {
+    let temp = TempDir::new("resume-hint");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+
+    let ok_output = cli_run(&program, &temp.path, None, &config)
+        .arg("--agent-command")
+        .arg(":")
+        .output()
+        .unwrap();
+    assert!(ok_output.status.success());
+    let ok_stdout = String::from_utf8_lossy(&ok_output.stdout);
+    assert!(!ok_stdout.contains("dfl resume "), "{ok_stdout}");
+
+    let space_dir = temp.path.join("work space");
+    fs::create_dir_all(&space_dir).unwrap();
+    let from_cwd = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .arg("--agent-command")
+        .arg("exit 3")
+        .current_dir(&space_dir)
+        .output()
+        .unwrap();
+    assert!(!from_cwd.status.success());
+    let stdout = String::from_utf8_lossy(&from_cwd.stdout);
+    let resume_line = stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with("resume"))
+        .unwrap_or_else(|| panic!("missing resume line: {stdout}"));
+    assert!(resume_line.contains("dfl resume "), "{resume_line}");
+    assert!(!resume_line.contains("--workspace"), "{resume_line}");
+
+    let from_elsewhere = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .arg("--agent-command")
+        .arg("exit 3")
+        .arg("--workspace")
+        .arg(&space_dir)
+        .current_dir(&temp.path)
+        .output()
+        .unwrap();
+    assert!(!from_elsewhere.status.success());
+    let stdout = String::from_utf8_lossy(&from_elsewhere.stdout);
+    let resume_line = stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with("resume"))
+        .unwrap_or_else(|| panic!("missing resume line: {stdout}"));
+    assert!(resume_line.contains("--workspace '"), "{resume_line}");
+    assert!(resume_line.contains("work space'"), "{resume_line}");
 }
 
 #[cfg(unix)]
