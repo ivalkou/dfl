@@ -518,7 +518,7 @@ fn run_cli() -> Result<()> {
                     return run();
                 };
                 let result = tty.watch(run);
-                if wait_for_action(tty, &runner, result)? {
+                if resume_after_pause(tty, result)? {
                     run_resume(
                         runner.run_id().unwrap(),
                         &effective_workspace,
@@ -535,31 +535,22 @@ fn run_cli() -> Result<()> {
     }
 }
 
-// A retry always goes through normal journal validation, never a fresh run.
-fn wait_for_action(
-    tty: &mut Terminal,
-    runner: &SubprocessRunner,
-    result: Result<()>,
-) -> Result<bool> {
+// Only an explicit Esc pause keeps the executing session open.
+fn resume_after_pause(tty: &mut Terminal, result: Result<()>) -> Result<bool> {
     let paused = cancel::take_pause();
-    if !runner.started() {
-        return result.map(|_| false);
+    let Err(err) = result else { return Ok(false) };
+    if cancel::stopping() {
+        return Err(Error::interrupted("execution interrupted"));
     }
-    match &result {
-        Ok(()) => console::stdout_unlimited_line("Completed · Ctrl+C exit"),
-        Err(_) if cancel::stopping() => return Err(Error::interrupted("execution interrupted")),
-        Err(err) if paused && err.is_interrupted() => console::stdout_unlimited_line(
-            "Paused · Enter resume (restart unfinished steps) · Ctrl+C exit",
-        ),
-        Err(err) => {
-            console::stderr_line(&console::stderr_error_line(&err.to_string()));
-            console::stdout_unlimited_line("Failed · Enter retry · Ctrl+C exit");
-        }
+    if !paused || !err.is_interrupted() {
+        return Err(console::compact_run_error(err));
     }
+    console::stdout_unlimited_line(
+        "Paused · Enter resume (restart unfinished steps) · Ctrl+C exit",
+    );
     loop {
         match tty.key()? {
-            Key::Enter if result.is_err() => return Ok(true),
-            Key::Exit if result.is_ok() => return Ok(false),
+            Key::Enter => return Ok(true),
             Key::Exit => return Err(Error::interrupted("execution interrupted")),
             _ => {}
         }
@@ -635,7 +626,7 @@ fn run_resume(
             return run();
         };
         let result = tty.watch(run);
-        if !wait_for_action(tty, &runner, result)? {
+        if !resume_after_pause(tty, result)? {
             return Ok(());
         }
     }
@@ -856,7 +847,8 @@ Commands:
          --output are accepted. Retrying requires unchanged sources.
          Interactive text: omit the ID to browse sessions (/ search), or
          open a completed run read-only. Esc pauses execution, Enter resumes
-         or retries, and Ctrl+C stops execution or closes the result.
+         a pause, and Ctrl+C stops execution or closes a read-only result.
+         Execution exits automatically on success (0) or failure (1).
   run    execute a DFL file; --prompt and --param expand {{{{name}}}} in agent
          :prompt, bash command/:env values, and run-file parameter values,
          and define values read by (param \"name\") in expressions.

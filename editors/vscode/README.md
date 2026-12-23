@@ -5,7 +5,8 @@ basic language configuration for `.dfl` files. No build step is required.
 
 Run `dfl resume` in the integrated terminal on macOS or Linux to browse sessions for
 the current workspace. The [session controls](../../docs/runtime.md#interactive-sessions)
-belong to the CLI, not the extension.
+belong to the CLI, not the extension. Terminal tasks finish automatically on
+success or failure.
 
 ## Install
 

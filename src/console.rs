@@ -864,6 +864,16 @@ pub fn yellow(text: &str) -> String {
     paint(color_out(), "33", text)
 }
 
+/// Keep parallel labels distinct without using success or failure colors.
+pub(crate) fn parallel_label(step: usize, text: &str) -> String {
+    let palette = ["1;36", "1;35", "1;94", "1;33"];
+    paint(
+        color_out(),
+        palette[step.saturating_sub(1) % palette.len()],
+        text,
+    )
+}
+
 pub fn bold_cyan(text: &str) -> String {
     paint(color_out(), "1;36", text)
 }
@@ -1316,6 +1326,115 @@ fn render_decorated_lines(
         push_body_line(&mut lines, body_indent, &rendered);
     }
     lines
+}
+
+/// Pick the first useful error and its context, or the tail for unstructured text.
+pub(crate) fn error_excerpt(text: &str, limit: usize) -> (Vec<&str>, usize) {
+    let lines: Vec<_> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.len() <= limit {
+        return (lines, 0);
+    }
+    let start = lines
+        .iter()
+        .position(|line| {
+            let lower = line.to_ascii_lowercase();
+            ["error", "failed", "fatal", "exception", "panic"]
+                .iter()
+                .any(|word| lower.contains(word))
+        })
+        .unwrap_or(lines.len() - limit);
+    let shown = &lines[start..(start + limit).min(lines.len())];
+    (shown.to_vec(), lines.len() - shown.len())
+}
+
+pub(crate) fn omitted_lines(n: usize) -> String {
+    format!("… {n} more {}", if n == 1 { "line" } else { "lines" })
+}
+
+pub(crate) fn diagnostic_text(line: &str) -> String {
+    sanitize_decorated_line(line).replace('\t', "    ")
+}
+
+pub(crate) fn terminal_diagnostics() -> bool {
+    decorations_enabled() && stderr_tty()
+}
+
+pub(crate) fn compact_stderr() -> bool {
+    terminal_diagnostics() && !VERBOSE.load(Ordering::Relaxed)
+}
+
+fn fit_diagnostic(line: &str) -> String {
+    match terminal_width(2) {
+        Some(width) => truncate_visible(line, width.saturating_sub(1).max(1), "…"),
+        None => line.to_string(),
+    }
+}
+
+/// Format the CLI diagnostic only; keep the original error for logs and JSONL.
+pub fn compact_run_error(mut err: crate::error::Error) -> crate::error::Error {
+    if !compact_stderr() {
+        return err;
+    }
+    let message = std::mem::take(&mut err.message);
+    let (lines, omitted) = error_excerpt(&message, 5);
+    // main adds the error prefix and source location after terminal cleanup.
+    let prefix = visible_width(&stderr_error_line(&err.to_string()));
+    let mut first = diagnostic_text(lines.first().copied().unwrap_or_default());
+    if let Some(width) = terminal_width(2) {
+        first = truncate_visible(&first, width.saturating_sub(prefix + 1).max(1), "…");
+    }
+    let mut out = vec![first];
+    for line in lines.iter().skip(1) {
+        out.push(fit_diagnostic(&format!(
+            "    {}",
+            stderr_red(&diagnostic_text(line))
+        )));
+    }
+    if omitted > 0 {
+        out.push(fit_diagnostic(&stderr_dim(&format!(
+            "    {}",
+            omitted_lines(omitted)
+        ))));
+    }
+    err.message = out.join("\n");
+    err
+}
+
+pub(crate) fn echo_step_stderr(
+    path: &std::path::Path,
+    prefix: &str,
+    verbose: bool,
+    text_mode: bool,
+) {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let compact = text_mode && !verbose && compact_stderr();
+    let lines: Vec<_> = content.lines().collect();
+    let start = if verbose {
+        0
+    } else {
+        lines.len().saturating_sub(5)
+    };
+    for line in &lines[start..] {
+        if compact {
+            stderr_line(&fit_diagnostic(&format!(
+                "{prefix}{}",
+                diagnostic_text(line)
+            )));
+        } else {
+            stderr_line(&format!("{prefix}{line}"));
+        }
+    }
+    if compact && start > 0 {
+        stderr_line(&fit_diagnostic(&stderr_dim(&format!(
+            "    {}",
+            omitted_lines(start)
+        ))));
+    }
 }
 
 /// Formats a `warning:` prefix for stderr diagnostics.
@@ -1871,10 +1990,9 @@ fn render_spinner_line(state: &StdoutState) -> String {
             .activities
             .iter()
             .map(|activity| {
-                let mut part = format!(
-                    "{} {}",
-                    dim(&activity.step.to_string()),
-                    cyan(&activity.agent)
+                let mut part = parallel_label(
+                    activity.step,
+                    &format!("{} {}", activity.step, activity.agent),
                 );
                 if let Some(model) = &activity.model {
                     part.push_str(&format!("  {}", cyan(model)));
@@ -2173,6 +2291,18 @@ mod tests {
         assert!(!color_for(true, Some("xterm"), true));
         assert!(!color_for(true, Some("dumb"), false));
         assert!(!color_for(false, Some("xterm"), false));
+    }
+
+    #[test]
+    fn error_previews_keep_context_and_count_nonempty_lines() {
+        assert_eq!(
+            error_excerpt("start\n\n ERROR[E01]\n  at x\nnoise", 2),
+            (vec![" ERROR[E01]", "  at x"], 2)
+        );
+        assert_eq!(error_excerpt("a\nb\nc", 2), (vec!["b", "c"], 1));
+        assert_eq!(error_excerpt("a\nb\nFatal", 2), (vec!["Fatal"], 2));
+        assert_eq!(error_excerpt("one\ntwo", 2), (vec!["one", "two"], 0));
+        assert_eq!(error_excerpt(" \n", 2), (vec![], 0));
     }
 
     #[test]

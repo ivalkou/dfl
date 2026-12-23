@@ -17,7 +17,7 @@ include the phase, line and column when available.
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Success, including dismissal of a successful run or cancellation of a picker. |
+| `0` | Success, including closing a read-only result or cancellation of a picker. |
 | `1` | Error, including an unhandled step timeout. |
 | `130` | SIGINT or SIGTERM during execution, or Ctrl+C while running or paused. |
 
@@ -101,7 +101,7 @@ process group is gone, and fails the step with the runtime error
 `after 30m`). A timed-out bash step fails with
 `bash '<name>' timed out after <duration>` when named and
 `bash timed out after <duration>` when unnamed. An unhandled timeout fails the
-run (exit `1` outside interactive sessions). A journaled run remains resumable. DFL keeps partial step
+run (exit `1`). A journaled run remains resumable. DFL keeps partial step
 logs and stderr logs. SIGINT/SIGTERM cancellation takes precedence and
 yields `interrupted` with exit code `130`. Dry-run does
 not execute agents or bash steps; it renders the effective bash timeout.
@@ -367,9 +367,10 @@ filename has separate terminal requirements.
 | State | Action |
 | --- | --- |
 | Running | Press Esc to request cooperative cancellation immediately. DFL stops active work and keeps the session open. |
-| Paused or failed with a resumable journal | Press Enter to resume from the journal. DFL skips completed work and retries the interrupted or failed step. |
+| Paused | Press Enter to resume from the journal. DFL skips completed work and restarts the interrupted step. |
 | Running or paused | Press Ctrl+C to stop and exit with code 130. |
-| Successful or viewing a completed run | The result stays visible. Press Ctrl+C to close it with code 0. |
+| Execution finished | DFL prints the summary and exits without waiting for input: `0` on success or `1` on failure. Use `dfl resume <run_id>` to retry a failed run. |
+| Viewing a completed run | The result stays visible. Press Ctrl+C to close it with code 0. |
 
 Esc does not freeze a process. Cancellation can take time while child processes
 stop. Before you retry, check for partial changes: DFL does not undo them,
@@ -708,8 +709,11 @@ TTY/`NO_COLOR`/`TERM` gating. Without
 `--verbose`, each stdout console line on a TTY is truncated to the current
 terminal width with an ellipsis (`COLUMNS` is used as a fallback when the
 terminal size cannot be queried), except the `final:` agent response block and
-the final `resume` command line, which are never width-truncated; stderr
-diagnostics keep their full text. Without `--verbose`, long body lines of the
+the final `resume` command line, which are never width-truncated. On a
+decorated terminal, DFL limits child stderr lines to the terminal width.
+Interactive run failures show up to five nonempty lines of the error and
+list the paths of nonempty step logs.
+Redirected diagnostics retain their previous layout. Without `--verbose`, long body lines of the
 agent final response on a TTY are word-wrapped to the terminal width instead
 of being truncated (continuation lines keep the block indentation, and words
 longer than the available width are split by characters); the `final:` and
@@ -782,8 +786,12 @@ lines. Updates add no output. JSONL emits one `tool` event per completion.
   `read`, `N match|matches` for `grep` (`0 matches` for a "No matches"
   result), and `+A -R` diffstat for `edit` (only non-zero parts are shown).
   `write`, `bash`, and other tools add no stat.
-- Failed calls print available error text on the following line(s), indented
-  four spaces and red, without truncation. Input contents, result bodies,
+- In compact TTY output, failed calls show up to two nonempty error lines
+  in red, indented four spaces and clipped to the terminal width. For long
+  tool and run errors, DFL starts at the first line containing `error`,
+  `failed`, `fatal`, `exception` or `panic` (case-insensitive), or shows the
+  last lines if none match. A dim line counts omitted lines. Plain output
+  and `--verbose` keep full tool errors. Input contents, result bodies,
   and diffs are not printed in the collapsed view.
 - The expanded `--verbose` view prints the call header followed by input
   and result lines indented four spaces (inputs dimmed, results in normal
@@ -796,8 +804,9 @@ on continuation lines instead of being truncated with an ellipsis; piped
 output stays unwrapped. Pi supplies `result`; Codex supplies
 `aggregated_output` or, if absent, `result`. DFL displays a string, text items
 from a `content` array, or a `text` field if there is no such array. In parallel
-execution, when more than one step is active, tool lines carry a dim
-`[step <n> <agent>]` tag before the tool name.
+execution, when more than one step is active, tool lines carry a bold
+`[step <n> <agent>]` tag before the tool name. The tag and the corresponding
+spinner label share a color chosen by step number. `NO_COLOR` keeps the text.
 
 JSONL `tool.detail` keeps the compact legacy summary independent of
 `--verbose` and TTY detection: path/edit count/quoted command/subagent/
@@ -816,7 +825,9 @@ the last five lines of readable UTF-8 stderr as
 | Pi | Text blocks from the last assistant message, joined with `\n` | After a valid stream, even on non-zero exit. The exit still fails the step. |
 | Codex | The `--output-last-message` file | Only after a zero exit, a valid completed stream and a successful file read. |
 
-If reporting fails, inspect the [attempt logs](#attempt-logs). A tool failure
+In text mode with both output streams on a decorated terminal, DFL also
+shows the stderr excerpt when a built-in adapter fails before reporting.
+Use the [attempt logs](#attempt-logs) for full output. A tool failure
 can appear in the display and statistics without failing the agent step.
 
 In plain/non-TTY mode (and `TERM=dumb`) the block keeps the legacy raw

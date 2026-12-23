@@ -807,21 +807,20 @@ impl PiStreamSummary {
                 json_string(&step_log.display().to_string()),
             )
         });
-        if let Ok(stderr) = fs::read_to_string(stderr_log) {
-            let lines: Vec<&str> = stderr.lines().collect();
-            let start = if self.verbose {
-                0
-            } else {
-                lines.len().saturating_sub(5)
-            };
-            for line in &lines[start..] {
-                console::stderr_line(&format!(
-                    "{indent}{}  step {}  {}  {line}",
-                    console::stderr_warn("stderr"),
-                    self.step,
-                    self.agent
-                ));
-            }
+        // For TTY text the runner also covers streams that never reach report().
+        if !(self.output_format.is_text() && console::terminal_diagnostics()) {
+            let prefix = format!(
+                "{indent}{}  step {}  {}  ",
+                console::stderr_warn("stderr"),
+                self.step,
+                self.agent
+            );
+            console::echo_step_stderr(
+                stderr_log,
+                &prefix,
+                self.verbose,
+                self.output_format.is_text(),
+            );
         }
         (!self.last_text.is_empty()).then(|| std::mem::take(&mut self.last_text))
     }
@@ -1455,7 +1454,10 @@ fn render_tool_result(
 
 fn tool_parallel_tag(step: usize, agent: &str) -> String {
     if console::active_count() > 1 {
-        format!("{}  ", console::dim(&format!("[step {step} {agent}]")))
+        format!(
+            "{}  ",
+            console::parallel_label(step, &format!("[step {step} {agent}]"))
+        )
     } else {
         String::new()
     }
@@ -1636,17 +1638,35 @@ fn render_tool_line(
     };
     let tag = tool_parallel_tag(step, agent);
     let title_text = call.map(|call| call.tool.as_str()).unwrap_or(fallback_tool);
-    let title = if is_error {
-        console::bold_red(title_text)
-    } else {
-        console::bold(title_text)
-    };
+    let title = console::bold(title_text);
     let mut out = format!("{indent}  {marker} {tag}{title}");
     if let Some(summary) = tool_call_summary(call) {
         out.push(' ');
         out.push_str(&console::dim(&summary));
     }
-    if is_error {
+    if is_error && console::decorations_enabled() {
+        let (lines, omitted) = console::error_excerpt(result_text, 2);
+        if omitted > 0 {
+            out.push_str(&format!(
+                "  {}",
+                console::dim(&format!("{} lines", lines.len() + omitted))
+            ));
+        }
+        for line in lines {
+            out.push('\n');
+            out.push_str(&console::fit_output_line(&format!(
+                "{indent}    {}",
+                console::red(&console::diagnostic_text(line))
+            )));
+        }
+        if omitted > 0 {
+            out.push('\n');
+            out.push_str(&console::fit_output_line(&format!(
+                "{indent}    {}",
+                console::dim(&console::omitted_lines(omitted))
+            )));
+        }
+    } else if is_error {
         let error = result_text.trim_end();
         if !error.is_empty() {
             for line in error.lines() {

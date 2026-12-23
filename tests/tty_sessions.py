@@ -18,13 +18,15 @@ import time
 
 
 class Session:
-    def __init__(self, *args, term="xterm"):
+    def __init__(self, *args, term="xterm", colors=False):
         self.args = args
         self.output = b""
         self.pid, self.fd = pty.fork()
         if not self.pid:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
             env = dict(PATH="/usr/bin:/bin", HOME=os.getcwd(), TERM=term, NO_COLOR="1")
+            if colors:
+                del env["NO_COLOR"]
             # Keep the slave open to check restoration before PTY hangup. Caught
             # signals reset to default on exec, so only this observer ignores them.
             for sig in (signal.SIGINT, signal.SIGTERM):
@@ -146,8 +148,7 @@ with Session("run", source.name, "--config", "init.dfl", "--param", "question=fi
     run, = (work / ".dfl/runs").iterdir()
     assert statuses(run)[-1] == "interrupted"
     tty.send(b"\r")
-    tty.expect("Completed", "Ctrl+C exit")
-    tty.exit()
+    tty.finish()
 assert statuses(run)[-1] == "done"
 assert (work / "trace").read_text().splitlines() == ["once", "attempt", "attempt"]
 
@@ -156,10 +157,14 @@ Path("retry.dfl").write_text('''(dfl 1)
 (bash "echo attempt >> trace; if mkdir first; then exit 7; fi")
 ''')
 with Session("run", "retry.dfl", "--config", "init.dfl") as tty:
-    tty.expect("Failed", "Enter")
-    tty.send(b"\r")
-    tty.expect("Completed", "Ctrl+C exit")
-    tty.exit()
+    tty.expect("failed", "dfl resume")
+    tty.finish(1)
+    assert b"Enter retry" not in tty.output
+failed, = (p for p in Path(".dfl/runs").iterdir() if p.is_dir())
+assert statuses(failed)[-1] == "failed"
+with Session("resume", failed.name) as tty:
+    tty.finish()
+assert statuses(failed)[-1] == "done"
 assert Path("trace").read_text().splitlines() == ["once", "attempt", "attempt"]
 
 Path("cancel.dfl").write_text('(dfl 1)\n(bash "touch started; sleep 30")\n')
@@ -204,14 +209,13 @@ with Session("resume") as tty:
     journal.write_bytes(original)
 
 # A nested run in the adapter's background process group must finish without
-# reading the foreground session's keys or opening its own completion prompt.
+# reading the foreground session's keys.
 Path("inner.dfl").write_text('(dfl 1)\n(log "inner-result")\n')
 Path("outer.dfl").write_text('(dfl 1)\n(agent nested :prompt "test")\n(run nested)\n')
 command = f"{shlex.quote(sys.argv[1])} run inner.dfl --config init.dfl && touch returned"
 with Session("run", "outer.dfl", "--config", "init.dfl", "--agent-command", command) as tty:
     tty.wait(Path("returned").exists, "nested run to exit without input")
-    tty.expect("Completed", "Ctrl+C exit")
-    tty.exit()
+    tty.finish()
 
 with Session("run", "inner.dfl", "--config", "init.dfl", term="dumb") as tty:
     tty.expect("inner-result")
@@ -221,6 +225,58 @@ with Session("run", "inner.dfl", "--config", "init.dfl", "--output", "jsonl") as
     tty.expect('"done"')
     tty.finish()
     assert [json.loads(line)["type"] for line in tty.output.splitlines()][-1] == "done"
+
+# The two streams share the same colored step labels. Only the compact
+# terminal view shortens tool errors, not the trace or verbose output.
+Path("parallel.dfl").write_text('''(dfl 1)
+(agent left :prompt "test")
+(agent right :prompt "test")
+(parallel (run left) (run right))
+''')
+message = "building\nERROR[E01]: mismatch\nlocation: " + "x" * 240 + "\nextra detail\nlast detail"
+events = [
+    {"type": "session", "version": 3, "id": "test", "timestamp": "2024-01-01T00:00:00Z", "cwd": "/tmp"},
+    {"type": "tool_execution_start", "toolName": "bash", "toolCallId": "1", "args": {"command": "compile"}},
+    {"type": "tool_execution_end", "toolName": "bash", "toolCallId": "1", "isError": True,
+     "result": {"content": [{"type": "text", "text": message}]}},
+    {"type": "agent_settled", "aborted": False},
+]
+Path("events").write_text("".join(json.dumps(event) + "\n" for event in events))
+stub = Path("fake-pi")
+stub.write_text("#!/bin/sh\nsleep 0.2\ncat events\n")
+stub.chmod(0o700)
+args = ("run", "parallel.dfl", "--config", "init.dfl", "--adapter", "pi", "--pi-command", "./fake-pi")
+with Session(*args, colors=True) as tty:
+    tty.expect("done", "ERROR[E01]", "location:", "5 lines", "3 more lines")
+    assert b"extra detail" not in tty.output and b"x" * 160 not in tty.output
+    assert re.search(rb"\x1b\[1;3[56]m\[step [12] (left|right)\]", tty.output)
+    assert b"\x1b[1;36m1 " in tty.output and b"\x1b[1;35m2 " in tty.output
+    tty.finish()
+assert any(b"extra detail" in p.read_bytes() for p in Path(".dfl/runs").glob("*/logs/*-agent.jsonl"))
+with Session(*args, "--verbose") as tty:
+    tty.expect("done", "building", "extra detail", "last detail")
+    assert b"3 more lines" not in tty.output
+    tty.finish()
+
+# Even an invalid adapter stream must show stderr once, with a usable path.
+stub.write_text("#!/bin/sh\nprintf '%s\\n' one two three four five six seven >&2\nexit 1\n")
+with Session("run", "outer.dfl", "--config", "init.dfl", "--pi-command", "./fake-pi") as tty:
+    tty.expect("dfl resume", "2 more lines", "001-agent.stderr.log")
+    assert tty.output.count(b"stderr  step 1  nested  ") == 5
+    assert b"nested  two" not in tty.output
+    assert str(Path.cwd()).encode() + b"/.dfl/runs/" in tty.output
+    tty.finish(1)
+
+Path("failure.dfl").write_text('(dfl 1)\n(fail "intro\nFatal: problem\nA1\nA2\nA3\nA4\nA5\nA6")\n')
+with Session("run", "failure.dfl", "--config", "init.dfl") as tty:
+    tty.expect("Fatal: problem", "A4", "3 more lines")
+    tty.finish(1)
+    assert b"A5" not in tty.output and b"intro" not in tty.output
+    assert tty.output.count(b"Fatal: problem") == 1
+    failure_id = re.search(rb"dfl resume ([0-9-]+)", tty.output)[1].decode()
+with Session("resume", failure_id, "--verbose") as tty:
+    tty.expect("Fatal: problem", "intro", "A6")
+    tty.finish(1)
 
 # The oldest session is reachable only through its locator. No workflow,
 # configuration, or writable journal should be needed to inspect it.
@@ -235,7 +291,7 @@ with Session("resume", run.name) as tty:
     tty.exit()
 assert snapshot() == before
 with Session("resume") as tty:
-    tty.expect("Resume", "history.dfl", "findme by input", run.name, "cancel.dfl")
+    tty.expect("Resume sessions", "cancel.dfl")
     tty.send(b"/another term\r")
     tty.expect("Read only", "Ctrl+C exit", "archived-result")
     tty.exit()

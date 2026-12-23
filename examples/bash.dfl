@@ -10,7 +10,7 @@
 ;;   mkdir -p /tmp/dfl-bash
 ;;   dfl run examples/bash.dfl --workspace /tmp/dfl-bash
 ;;   cat /tmp/dfl-bash/bash-result.txt
-;; In an interactive session, press Enter after success. To inspect the saved
+;; DFL exits after execution. To inspect the saved
 ;; result without repeating the shell commands, select bash.dfl in:
 ;;   dfl resume --workspace /tmp/dfl-bash
 

@@ -4,7 +4,7 @@
 ;; Minimal mode for .dfl files based on lisp-data-mode.
 ;; Requires Emacs 28+ (or any version with lisp-data-mode).
 ;; Use a macOS or Linux terminal rather than a compilation buffer for the interactive
-;; `dfl resume` session picker.
+;; `dfl resume` session picker. Runs exit on success or failure without a keypress.
 
 ;;; Code:
 

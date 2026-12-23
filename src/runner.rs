@@ -432,14 +432,6 @@ impl SubprocessRunner {
         self
     }
 
-    pub fn started(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .started
-            .is_some()
-    }
-
     /// Reuses an existing run directory and appends to its logs.
     pub fn for_resume(mut self, run_id: impl Into<String>) -> Self {
         self.run_id = run_id.into();
@@ -814,18 +806,16 @@ impl SubprocessRunner {
         Ok(out)
     }
 
-    fn echo_stderr_tail(stderr_log: &Path, step: usize, label: &str, verbose: bool) {
-        let Ok(content) = fs::read_to_string(stderr_log) else {
-            return;
-        };
-        let lines: Vec<&str> = content.lines().collect();
-        let start = if verbose {
-            0
-        } else {
-            lines.len().saturating_sub(5)
-        };
-        for line in &lines[start..] {
-            console::stderr_line(&format!("stderr  step {step}  {label}  {line}"));
+    fn failure_log(&self, step: usize, path: &Path) {
+        if self.output_format.is_text()
+            && !self.verbose
+            && console::compact_stderr()
+            && path.metadata().is_ok_and(|m| m.len() > 0)
+        {
+            console::stderr_line(&console::stderr_dim(&format!(
+                "    log  step {step}  {}",
+                console::diagnostic_text(&path.to_string_lossy())
+            )));
         }
     }
 
@@ -1422,7 +1412,13 @@ impl AgentRunner for SubprocessRunner {
             )
         });
         if result.is_err() {
-            Self::echo_stderr_tail(&stderr_log, step, &label, self.verbose);
+            console::echo_step_stderr(
+                &stderr_log,
+                &format!("stderr  step {step}  {label}  "),
+                self.verbose,
+                self.output_format.is_text(),
+            );
+            self.failure_log(step, &stderr_log);
         }
         log_result?;
         result
@@ -1645,6 +1641,19 @@ impl AgentRunner for SubprocessRunner {
                         RunnerCommand::Shell(_) => unreachable!(),
                     }
                 };
+                // A failed or invalid stream can bypass the adapter's final report.
+                // On a terminal, echo stderr here once for either outcome.
+                if self.output_format.is_text()
+                    && console::terminal_diagnostics()
+                    && !result.as_ref().is_err_and(|e| e.is_interrupted())
+                {
+                    let prefix = format!(
+                        "{indent}{}  step {step}  {}  ",
+                        console::stderr_warn("stderr"),
+                        agent.name
+                    );
+                    console::echo_step_stderr(&stderr_log, &prefix, self.verbose, true);
+                }
                 pi_step_stats = Some(stats);
                 result
             }
@@ -1705,6 +1714,10 @@ impl AgentRunner for SubprocessRunner {
                 error,
             )
         });
+        if result.as_ref().is_err_and(|e| !e.is_interrupted()) {
+            self.failure_log(step, &step_log);
+            self.failure_log(step, &Self::stderr_log_path(&step_log));
+        }
         log_result?;
         result
     }

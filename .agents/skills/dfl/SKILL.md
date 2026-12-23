@@ -66,7 +66,8 @@ Example `summary.dfl` for either built-in adapter:
    just to validate it. For requested unattended runs, supply the file and
    `--output jsonl` to avoid terminal prompts. Noninteractive `resume` needs
    an unfinished run ID. See [interactive sessions](references/runtime.md#interactive-sessions)
-   for the session picker, retry controls and completed results.
+   for the session picker, pause controls and completed results. Execution
+   exits automatically on success or failure.
 4. Report changed paths, which checks ran, their outcomes and any remaining
    warnings or runtime assumptions. Distinguish static checks from previews
    and real runs.

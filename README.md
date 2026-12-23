@@ -158,16 +158,17 @@ and Linux (64-bit x86 and Arm, glibc or musl on Linux). Both stdin and stdout
 must be terminals and `TERM` must not be `dumb`.
 
 - Press **Esc** to stop active work and keep the session open. Press **Enter**
-  after a pause or failure to retry from the journal. The interrupted step
+  after a pause to resume from the journal. The interrupted step
   starts over, so check for partial changes before you retry.
 - Press **Ctrl+C** while running or paused to stop and exit with code 130.
-- After success, press **Ctrl+C** to close the result.
+- Execution exits automatically on success (`0`) or failure (`1`). Use
+  `dfl resume <run_id>` to retry a failed run.
 
 Run `dfl resume` in the same workspace to find a session. Press **/** to search
 by workflow filename, input name or value, or run ID. Select with **↑** or **↓**,
 press **Enter** to open, or **Esc** to cancel. If you know the ID, use
 `dfl resume <run_id>`. Completed runs open read-only with a summary and saved
-outputs, not a transcript.
+outputs, not a transcript. Press **Ctrl+C** to close the read-only view.
 
 For automation, use `--output jsonl`. Noninteractive [resume](docs/runtime.md#dfl-resume)
 requires an ID and rejects completed runs. Dry runs and `dfl exec` do not
