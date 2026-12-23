@@ -943,11 +943,11 @@ impl PiStreamSummary {
         }
         let indent = console::line_indent();
         if !self.last_text.is_empty() {
-            let mut block_lines = vec![format!("{indent}  {}", console::dim("final:"))];
-            for line in self.last_text.lines() {
-                block_lines.push(format!("{indent}    {line}"));
-            }
-            let block = block_lines.join("\n");
+            let block = if self.output_format.is_jsonl() {
+                String::new()
+            } else {
+                console::final_response_block(&self.last_text, &indent, self.step, &self.agent)
+            };
             report::emit_unlimited_block(self.output_format, &block, || {
                 format!(
                     "{{\"type\":\"agent_final\",\"run_id\":{},\"step\":{},\"agent\":{},\"text\":{}}}",

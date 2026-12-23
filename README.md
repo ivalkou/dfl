@@ -82,8 +82,7 @@ finishes). Inputs, result bodies, and diffs are not printed. On a TTY, long tool
 their indentation preserved instead of being cut with an ellipsis. Piped text
 output and JSONL emit the tool once at completion. `--verbose` switches to the
 expanded view (full results and inputs), echoes all pi stderr, expands dry-run
-prompt fields, and disables terminal-width truncation/wrapping. Agent `final:` responses and the `resume` command hint are never
-width-truncated (see [docs/runtime.md](docs/runtime.md)). Failed or interrupted
+prompt fields, and disables terminal-width truncation/wrapping. On a decorated TTY terminal, the final agent response is shown as a prominent Markdown-rendered block with a `◆ final  step <n>  <agent>` header (structure and markers remain under `NO_COLOR`, without ANSI); plain/non-TTY, `TERM=dumb`, and JSONL output keep the raw response and existing contracts. Agent final responses and the `resume` command hint are never width-truncated or wrapped (see [docs/runtime.md](docs/runtime.md)). Failed or interrupted
 runs print a copy-paste `dfl resume` hint at the bottom when a journal exists.
 The interactive `dfl run` picker lists workflows compactly on stderr with the
 same standard colors and clear prompts for selection and declared parameters.

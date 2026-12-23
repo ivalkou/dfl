@@ -485,9 +485,12 @@ is a TTY) with `TERM` not `dumb`, text mode uses standard terminal colors
 (SGR 30-37/90-97 plus bold and dim; no RGB or 256-color codes), Unicode
 markers, and an activity spinner. Colors are disabled when `NO_COLOR` is set
 to a non-empty value or `TERM=dumb`; `TERM=dumb` also disables Unicode markers
-and the spinner. When stdout is not a terminal (pipes, files, CI), text mode
-uses the same layout with plain ASCII markers and no escape sequences.
-Diagnostics on stderr use the same TTY/`NO_COLOR`/`TERM` gating. Without
+and the spinner. When stdout is not a terminal (pipes, files, CI) or
+`TERM=dumb`, text mode uses the legacy plain layout with ASCII markers and no
+escape sequences; on a decorated terminal the final agent response gets a
+Markdown-rendered block described below, and `NO_COLOR` keeps that structure
+while dropping all SGR styling. Diagnostics on stderr use the same
+TTY/`NO_COLOR`/`TERM` gating. Without
 `--verbose`, each stdout console line on a TTY is truncated to the current
 terminal width with an ellipsis (`COLUMNS` is used as a fallback when the
 terminal size cannot be queried), except the `final:` agent response block and
@@ -580,13 +583,28 @@ Real runs print:
   `--verbose` and TTY detection: path/edit count/quoted command/subagent/
   pattern/generic recognized field, truncated to 72/80 characters with `…`
   (unknown tools fall back to the first recognized non-empty string argument).
-- After a valid pi stream, if the last assistant text is non-empty, an
-  indented `final:` line is printed followed by the text, indented four
-  spaces; then `trace  <step_log>` is printed on stdout. The last five lines
-  of pi stderr (if the file is UTF-8 readable) are echoed to stderr as
-  `stderr  step <n>  <agent>  <line>`; `--verbose` echoes all lines instead of
-  the last five. These summaries are produced whenever the stream is valid,
-  even if pi later exits with a non-zero status.
+- After a valid pi stream, if the last assistant text is non-empty, a final
+  response block is printed, then `trace  <step_log>` is printed on stdout.
+  In plain/non-TTY mode (and `TERM=dumb`) the block keeps the legacy raw
+  layout: an indented `final:` line followed by the original text, indented
+  four spaces. On a decorated terminal it is separated by blank lines, starts
+  with a bold cyan `◆ final  step <n>  <agent>` header, and renders a small
+  Markdown subset: ATX headings, bold/italic, inline code, fenced code blocks
+  (```/~~~, content indented two extra spaces, no inline parsing inside),
+  bullet lists (markers become `•`), ordered lists (numbering preserved),
+  block quotes (`>` becomes `›`), and inline links `[label](url)` as
+  `label (url)`. Unsupported forms (tables, HTML, horizontal rules, unclosed
+  markers) and unknown lines fall back to literal text. Original ESC and
+  control characters from model text are neutralized in the decorated block
+  (`ESC` as `^[`, other controls as U+FFFD) while tabs are preserved. With
+  `NO_COLOR` the same decorated structure and Unicode markers are emitted
+  without any SGR sequences. The final response is never width-truncated or
+  wrapped, `--verbose` does not change its rendering, and the block is written
+  atomically relative to the spinner status area and active tool lines. The
+  last five lines of pi stderr (if the file is UTF-8 readable) are echoed to
+  stderr as `stderr  step <n>  <agent>  <line>`; `--verbose` echoes all lines
+  instead of the last five. These summaries are produced whenever the stream
+  is valid, even if pi later exits with a non-zero status.
 - Step end: `ok step <n>  <agent>  <duration>` or
   `failed step <n>  <agent>  <duration>` (decorated terminal shows a green
   `✓` or red `✗` marker instead of the status word).
@@ -623,8 +641,9 @@ output can be verbose). It switches tool rendering to the expanded view and
 disables console truncation: terminal-width line truncation/wrapping, tool
 result omission (all lines are printed, with untruncated details), pi stderr
 tail limiting (all lines are echoed), and dry-run prompt field truncation. The
-`final:` agent response is always printed in full (never width-truncated even
-without `--verbose`). JSONL events and schema are unaffected by `--verbose`.
+final agent response is always printed in full (never width-truncated or
+wrapped even without `--verbose`); its decorated Markdown rendering does not
+depend on `--verbose`. JSONL events and schema are unaffected by `--verbose`.
 
 Dry-run text output emits one block per executed agent statement:
 
@@ -680,7 +699,7 @@ Real-run events:
 | `run_resume` | `run_id`, `logs`, `artifacts`, `workspace` |
 | `step_start` | `run_id`, `step`, `agent`, `workspace`, `model`, `thinking` |
 | `tool` | `run_id`, `step`, `agent`, `tool`, `ok`, `detail` (`null` when no detail) |
-| `agent_final` | `run_id`, `step`, `agent`, `text` (only emitted when non-empty) |
+| `agent_final` | `run_id`, `step`, `agent`, `text` (only emitted when non-empty; raw last assistant text, never Markdown-rendered or control-sanitized) |
 | `trace` | `run_id`, `step`, `agent`, `step_log` |
 | `step_end` | `run_id`, `step`, `agent`, `ok`, `duration_ms`, `error` |
 | `log` | `run_id`, `message` (raw message text, without a console marker prefix) |
@@ -696,7 +715,10 @@ including on failure or interruption (`step_end.ok=false`,
 stderr). `steps`/`ok`/`failed` and `stats` on a resume count attempts in the
 current invocation. `stats` is emitted before `done` in JSONL mode and
 only if at least one pi step ran; in text mode the stats line follows `done`.
-`tools`, `tool_errors`, `turns`, and token counts in `stats` are aggregated
+`agent_final.text` always carries the original last assistant text from pi;
+the Markdown renderer and control-character neutralization apply only to the
+decorated TTY text block and never affect JSONL. `tools`, `tool_errors`,
+`turns`, and token counts in `stats` are aggregated
 from the pi JSONL stream; `cost` is `null` unless the provider reported a
 cost, and `cost_reported` is true if any cost was reported. Errors before
 `start_run()` (CLI/config/read/parse/validation/parameter errors) produce an

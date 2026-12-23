@@ -5316,6 +5316,66 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
 
 #[cfg(unix)]
 #[test]
+fn final_markdown_stays_raw_in_pipes_and_jsonl() {
+    let temp = TempDir::new("final-markdown-contract");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let markdown = "# Heading\n**bold** `code`\n- item\n```\nlet x = 1;\n```";
+    let json_text = markdown.replace('\n', "\\n");
+    let stub = temp.path.join("fake-pi");
+    let script = format!(
+        "#!/bin/sh\n\
+         printf '%s\\n' '{{\"type\":\"session\",\"version\":3}}'\n\
+         printf '%s\\n' '{{\"type\":\"message_end\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"{json_text}\"}}]}}}}'\n\
+         printf '%s\\n' '{{\"type\":\"agent_settled\",\"aborted\":false}}'\n"
+    );
+    write_executable(&stub, &script);
+    let logs = temp.path.join("logs");
+    let output = cli_run(&program, &temp.path, Some(&logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let expected_block = "  final:\n    # Heading\n    **bold** `code`\n    - item\n    ```\n    let x = 1;\n    ```";
+    assert!(stdout.contains(expected_block), "{stdout}");
+    assert!(!stdout.contains('\x1b'), "{stdout}");
+    assert!(!stdout.contains("◆ final"), "{stdout}");
+
+    let jsonl_logs = temp.path.join("jsonl-logs");
+    let jsonl_output = cli_run(&program, &temp.path, Some(&jsonl_logs), &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        jsonl_output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&jsonl_output.stderr)
+    );
+    let jsonl_stdout = String::from_utf8_lossy(&jsonl_output.stdout);
+    assert!(!jsonl_stdout.contains('\x1b'), "{jsonl_stdout}");
+    assert!(!jsonl_stdout.contains("◆ final"), "{jsonl_stdout}");
+    let events = parse_jsonl_stdout(&jsonl_stdout);
+    assert_eq!(events.len(), jsonl_stdout.lines().count());
+    let finals = events_of(&events, "agent_final");
+    assert_eq!(finals.len(), 1, "stdout: {jsonl_stdout}");
+    assert_eq!(finals[0].u64_field("step"), 1);
+    assert_eq!(finals[0].str_field("agent"), "a");
+    assert_eq!(finals[0].str_field("text"), markdown);
+}
+
+#[cfg(unix)]
+#[test]
 fn cli_output_jsonl_reports_step_failure_and_early_errors() {
     let temp = TempDir::new("jsonl-failure");
     let config = temp.path.join("init.dfl");

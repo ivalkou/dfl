@@ -605,6 +605,352 @@ pub fn bold_yellow(text: &str) -> String {
     paint(color_out(), "1;33", text)
 }
 
+/// Renders the final agent response block for text mode. On decorated TTYs
+/// (TTY stdout with `TERM` not `dumb`) this returns a prominent Markdown-styled
+/// block; otherwise it preserves the legacy plain `final:` layout.
+pub fn final_response_block(text: &str, indent: &str, step: usize, agent: &str) -> String {
+    final_response_block_with(
+        text,
+        indent,
+        step,
+        agent,
+        decorations_enabled(),
+        color_out(),
+    )
+}
+
+fn final_response_block_with(
+    text: &str,
+    indent: &str,
+    step: usize,
+    agent: &str,
+    decorated: bool,
+    colors: bool,
+) -> String {
+    if !decorated {
+        let mut block_lines = vec![format!("{indent}  final:")];
+        for line in text.lines() {
+            block_lines.push(format!("{indent}    {line}"));
+        }
+        return block_lines.join("\n");
+    }
+    let body_indent = format!("{indent}    ");
+    let header_text = format!("◆ final  step {step}  {}", sanitize_decorated_line(agent));
+    let header = paint(colors, "1;36", &header_text);
+    let mut out = String::with_capacity(text.len() + 64);
+    out.push('\n');
+    out.push_str(indent);
+    out.push_str("  ");
+    out.push_str(&header);
+    out.push('\n');
+    for line in render_decorated_lines(text, &body_indent, colors) {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.push('\n');
+    out
+}
+
+fn sanitize_decorated_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for ch in line.chars() {
+        match ch {
+            '\t' => out.push('\t'),
+            '\x1b' => out.push_str("^["),
+            ch if ch.is_control() => out.push('\u{fffd}'),
+            ch => out.push(ch),
+        }
+    }
+    out
+}
+
+fn emit_styled(out: &mut String, colors: bool, base: &str, extra: &str, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if !colors || (base.is_empty() && extra.is_empty()) {
+        out.push_str(text);
+        return;
+    }
+    out.push_str("\x1b[");
+    out.push_str(base);
+    if !base.is_empty() && !extra.is_empty() {
+        out.push(';');
+    }
+    out.push_str(extra);
+    out.push('m');
+    out.push_str(text);
+    out.push_str("\x1b[0m");
+}
+
+fn flush_pending(out: &mut String, colors: bool, base: &str, pending: &mut String) {
+    if !pending.is_empty() {
+        emit_styled(out, colors, base, "", pending);
+        pending.clear();
+    }
+}
+
+fn inline_render(text: &str, colors: bool, base: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    if n == 0 {
+        return String::new();
+    }
+    let mut next_backtick = vec![n; n + 1];
+    let mut next_double_star = vec![n; n + 1];
+    let mut next_single_star = vec![n; n + 1];
+    let mut next_double_under = vec![n; n + 1];
+    let mut next_single_under = vec![n; n + 1];
+    let mut next_bracket = vec![n; n + 1];
+    let mut next_paren = vec![n; n + 1];
+    for index in (0..n).rev() {
+        let ch = chars[index];
+        let next = index + 1;
+
+        let mut backtick = next_backtick[next];
+        if ch == '`' {
+            backtick = index;
+        }
+        next_backtick[index] = backtick;
+
+        let mut double_star = next_double_star[next];
+        if ch == '*' && next < n && chars[next] == '*' {
+            double_star = index;
+        }
+        next_double_star[index] = double_star;
+
+        let mut single_star = next_single_star[next];
+        if ch == '*' && (index == 0 || chars[index - 1] != '*') && (next >= n || chars[next] != '*')
+        {
+            single_star = index;
+        }
+        next_single_star[index] = single_star;
+
+        let mut double_under = next_double_under[next];
+        if ch == '_' && next < n && chars[next] == '_' {
+            double_under = index;
+        }
+        next_double_under[index] = double_under;
+
+        let mut single_under = next_single_under[next];
+        if ch == '_' && (index == 0 || chars[index - 1] != '_') && (next >= n || chars[next] != '_')
+        {
+            single_under = index;
+        }
+        next_single_under[index] = single_under;
+
+        let mut bracket = next_bracket[next];
+        if ch == ']' {
+            bracket = index;
+        }
+        next_bracket[index] = bracket;
+
+        let mut paren = next_paren[next];
+        if ch == ')' {
+            paren = index;
+        }
+        next_paren[index] = paren;
+    }
+
+    let mut out = String::with_capacity(text.len() + text.len() / 4);
+    let mut pending = String::new();
+    let mut index = 0;
+    while index < n {
+        let ch = chars[index];
+        if ch == '`' {
+            let close = next_backtick[index + 1];
+            if close < n && close > index + 1 {
+                flush_pending(&mut out, colors, base, &mut pending);
+                let content: String = chars[index + 1..close].iter().collect();
+                emit_styled(&mut out, colors, base, "33", &content);
+                index = close + 1;
+                continue;
+            }
+            pending.push(ch);
+            index += 1;
+            continue;
+        }
+        if ch == '*' || ch == '_' {
+            let (next_double, next_single) = if ch == '*' {
+                (&next_double_star, &next_single_star)
+            } else {
+                (&next_double_under, &next_single_under)
+            };
+            if index + 1 < n && chars[index + 1] == ch {
+                let close = next_double[index + 2];
+                if close < n && close > index + 2 {
+                    flush_pending(&mut out, colors, base, &mut pending);
+                    let content: String = chars[index + 2..close].iter().collect();
+                    emit_styled(&mut out, colors, base, "1", &content);
+                    index = close + 2;
+                    continue;
+                }
+                pending.push(ch);
+                index += 1;
+                continue;
+            }
+            let can_open = ch != '_' || index == 0 || !chars[index - 1].is_alphanumeric();
+            if can_open {
+                let close = next_single[index + 1];
+                if close < n && close > index + 1 {
+                    let can_close =
+                        ch != '_' || close + 1 >= n || !chars[close + 1].is_alphanumeric();
+                    if can_close {
+                        flush_pending(&mut out, colors, base, &mut pending);
+                        let content: String = chars[index + 1..close].iter().collect();
+                        emit_styled(&mut out, colors, base, "3", &content);
+                        index = close + 1;
+                        continue;
+                    }
+                }
+            }
+            pending.push(ch);
+            index += 1;
+            continue;
+        }
+        if ch == '[' {
+            let close_label = next_bracket[index + 1];
+            if close_label < n && close_label + 1 < n && chars[close_label + 1] == '(' {
+                let close_url = next_paren[close_label + 2];
+                if close_url < n {
+                    flush_pending(&mut out, colors, base, &mut pending);
+                    let label: String = chars[index + 1..close_label].iter().collect();
+                    let url: String = chars[close_label + 2..close_url].iter().collect();
+                    emit_styled(&mut out, colors, base, "36", &label);
+                    out.push_str(" (");
+                    emit_styled(&mut out, colors, base, "2", &url);
+                    out.push(')');
+                    index = close_url + 1;
+                    continue;
+                }
+            }
+            pending.push(ch);
+            index += 1;
+            continue;
+        }
+        pending.push(ch);
+        index += 1;
+    }
+    flush_pending(&mut out, colors, base, &mut pending);
+    out
+}
+
+fn split_leading_indent(line: &str) -> (&str, &str) {
+    let mut end = 0;
+    for (index, ch) in line.char_indices() {
+        if ch == ' ' || ch == '\t' {
+            end = index + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    line.split_at(end)
+}
+
+fn render_heading(line: &str, colors: bool) -> Option<String> {
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    let leading = &line[..line.len() - trimmed.len()];
+    if leading.chars().count() > 3 {
+        return None;
+    }
+    let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let after = trimmed.trim_start_matches('#');
+    match after.chars().next() {
+        Some(' ') | Some('\t') => {}
+        _ => return None,
+    }
+    let content = after.trim_start_matches([' ', '\t']).trim_end();
+    Some(inline_render(content, colors, "1;36"))
+}
+
+fn parse_opening_fence(trimmed: &str) -> Option<(char, usize)> {
+    let ch = trimmed.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let run = trimmed
+        .chars()
+        .take_while(|candidate| *candidate == ch)
+        .count();
+    if run < 3 {
+        return None;
+    }
+    let rest = trimmed.trim_start_matches(ch);
+    if ch == '`' && rest.contains('`') {
+        return None;
+    }
+    Some((ch, run))
+}
+
+fn push_body_line(lines: &mut Vec<String>, body_indent: &str, rendered: &str) {
+    if rendered.is_empty() {
+        lines.push(String::new());
+    } else {
+        lines.push(format!("{body_indent}{rendered}"));
+    }
+}
+
+fn render_decorated_lines(text: &str, body_indent: &str, colors: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for raw_line in text.lines() {
+        let line = sanitize_decorated_line(raw_line);
+        if let Some((fence_ch, fence_len)) = fence {
+            let trimmed = line.trim_start();
+            let run = trimmed.chars().take_while(|ch| *ch == fence_ch).count();
+            let rest = trimmed.trim_start_matches(fence_ch);
+            if run >= fence_len && rest.trim().is_empty() {
+                fence = None;
+                continue;
+            }
+            if line.is_empty() {
+                lines.push(String::new());
+            } else {
+                lines.push(format!("{body_indent}  {line}"));
+            }
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if let Some((fence_ch, fence_len)) = parse_opening_fence(trimmed) {
+            fence = Some((fence_ch, fence_len));
+            continue;
+        }
+        if let Some(rendered) = render_heading(&line, colors) {
+            push_body_line(&mut lines, body_indent, &rendered);
+            continue;
+        }
+        let (lead, rest) = split_leading_indent(&line);
+        let mut rest_chars = rest.chars();
+        if let Some(first) = rest_chars.next() {
+            let second = rest_chars.next();
+            if matches!(first, '-' | '+' | '*') && matches!(second, Some(' ') | Some('\t')) {
+                let tail = &rest[first.len_utf8()..];
+                let mut rendered = String::with_capacity(rest.len() + 8);
+                rendered.push_str(lead);
+                rendered.push_str(&paint(colors, "36", "•"));
+                rendered.push_str(&inline_render(tail, colors, ""));
+                push_body_line(&mut lines, body_indent, &rendered);
+                continue;
+            }
+            if first == '>' && (matches!(second, Some(' ') | Some('\t')) || second.is_none()) {
+                let tail = &rest[first.len_utf8()..];
+                let mut rendered = String::with_capacity(rest.len() + 4);
+                rendered.push_str(lead);
+                rendered.push('›');
+                rendered.push_str(&inline_render(tail, colors, ""));
+                push_body_line(&mut lines, body_indent, &rendered);
+                continue;
+            }
+        }
+        let rendered = inline_render(&line, colors, "");
+        push_body_line(&mut lines, body_indent, &rendered);
+    }
+    lines
+}
+
 /// Formats a `warning:` prefix for stderr diagnostics.
 pub fn warning_prefix() -> String {
     paint(color_err(), "1;33", "warning")
@@ -1616,5 +1962,155 @@ mod tests {
         assert_eq!(current_title_snapshot().as_deref(), Some("dfl run r3"));
         drop(run);
         assert_eq!(current_title_snapshot(), None);
+    }
+
+    #[test]
+    fn final_block_legacy_layout_is_byte_identical() {
+        let text = "# Title\n**bold** and `code`";
+        let block = final_response_block_with(text, "", 2, "writer", false, false);
+        assert_eq!(block, "  final:\n    # Title\n    **bold** and `code`");
+        assert!(!block.contains('\x1b'));
+        let nested = final_response_block_with("line", "    ", 1, "a", false, false);
+        assert_eq!(nested, "      final:\n        line");
+    }
+
+    #[test]
+    fn final_block_decorated_with_colors_renders_markdown() {
+        let text =
+            "# Heading\nThis is **bold** and *italic* and `code` and [link](https://x.test).";
+        let block = final_response_block_with(text, "", 2, "writer", true, true);
+        assert!(
+            block.starts_with("\n  \x1b[1;36m◆ final  step 2  writer\x1b[0m\n"),
+            "{block:?}"
+        );
+        assert!(block.ends_with("\n\n"), "{block:?}");
+        assert!(block.contains("    \x1b[1;36mHeading\x1b[0m"), "{block:?}");
+        assert!(block.contains("\x1b[1mbold\x1b[0m"), "{block:?}");
+        assert!(block.contains("\x1b[3mitalic\x1b[0m"), "{block:?}");
+        assert!(block.contains("\x1b[33mcode\x1b[0m"), "{block:?}");
+        assert!(block.contains("\x1b[36mlink\x1b[0m"), "{block:?}");
+        assert!(block.contains("\x1b[2mhttps://x.test\x1b[0m"), "{block:?}");
+        assert!(!block.contains("**"), "{block:?}");
+        assert!(!block.contains("*italic*"), "{block:?}");
+        assert!(!block.contains("`code`"), "{block:?}");
+        assert!(!block.contains("[link]"), "{block:?}");
+        let resets = block.matches("\x1b[0m").count();
+        let opens = block.matches("\x1b[").count() - resets;
+        assert_eq!(opens, resets, "unbalanced SGR in {block:?}");
+    }
+
+    #[test]
+    fn final_block_decorated_without_colors_has_structure_only() {
+        let text = "# Heading\n**bold** *italic* `code` [link](https://x.test)\n- item\n> quote";
+        let block = final_response_block_with(text, "", 3, "worker", true, false);
+        assert!(!block.contains('\x1b'), "{block:?}");
+        assert!(
+            block.starts_with("\n  ◆ final  step 3  worker\n"),
+            "{block:?}"
+        );
+        assert!(block.ends_with("\n\n"), "{block:?}");
+        assert!(block.contains("    Heading\n"), "{block:?}");
+        assert!(
+            block.contains("    bold italic code link (https://x.test)"),
+            "{block:?}"
+        );
+        assert!(block.contains("    • item"), "{block:?}");
+        assert!(block.contains("    › quote"), "{block:?}");
+    }
+
+    #[test]
+    fn final_block_renders_fenced_code_without_inline_markdown() {
+        let text =
+            "```rust\nlet x = **not bold**;\n\n  indented\n```\nafter\n~~~\n# not heading\n~~~";
+        let block = final_response_block_with(text, "", 1, "a", true, true);
+        assert!(!block.contains("```"), "{block:?}");
+        assert!(!block.contains("~~~"), "{block:?}");
+        assert!(!block.contains("rust"), "{block:?}");
+        assert!(block.contains("      let x = **not bold**;"), "{block:?}");
+        assert!(block.contains("        indented"), "{block:?}");
+        assert!(block.contains("    after"), "{block:?}");
+        assert!(block.contains("      # not heading"), "{block:?}");
+        assert!(!block.contains("\x1b[1mnot bold"), "{block:?}");
+
+        let unclosed = final_response_block_with("```\nline **x**\nmore", "", 1, "a", true, false);
+        assert!(unclosed.contains("      line **x**"), "{unclosed:?}");
+        assert!(unclosed.contains("      more"), "{unclosed:?}");
+    }
+
+    #[test]
+    fn final_block_renders_lists_quotes_and_blank_lines() {
+        let text = "- item\n  * nested\n1. **ordered**\n> quote **b**\nplain\n\nend";
+        let block = final_response_block_with(text, "", 1, "a", true, false);
+        assert!(block.contains("    • item\n"), "{block:?}");
+        assert!(block.contains("      • nested\n"), "{block:?}");
+        assert!(block.contains("    1. ordered\n"), "{block:?}");
+        assert!(block.contains("    › quote b\n"), "{block:?}");
+        assert!(block.contains("    plain\n\n    end\n"), "{block:?}");
+
+        let single = final_response_block_with("single", "", 1, "a", true, false);
+        assert_eq!(single, "\n  ◆ final  step 1  a\n    single\n\n");
+    }
+
+    #[test]
+    fn final_block_falls_back_to_literal_unsupported_markdown() {
+        let text = "| a | b |\n|---|---|\n<b>x</b>\n---\n#not-a-heading\nunclosed **bold and `code and [label](url";
+        let block = final_response_block_with(text, "", 1, "a", true, false);
+        for expected in [
+            "| a | b |",
+            "|---|---|",
+            "<b>x</b>",
+            "---",
+            "#not-a-heading",
+            "unclosed **bold and `code and [label](url",
+        ] {
+            assert!(
+                block.contains(expected),
+                "missing {expected:?} in {block:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn final_block_keeps_long_and_unicode_lines_unwrapped() {
+        let long = "x".repeat(500);
+        let text = format!("{long}\nпривет 界 e\u{0301}");
+        let block = final_response_block_with(&text, "", 1, "a", true, false);
+        assert_eq!(block.matches(&long).count(), 1, "{block:?}");
+        assert!(block.contains("привет 界 e\u{0301}"), "{block:?}");
+        let body_lines: Vec<&str> = block.lines().collect();
+        assert!(body_lines.iter().any(|line| line == &format!("    {long}")));
+    }
+
+    #[test]
+    fn final_block_neutralizes_control_sequences_only_in_decorated_mode() {
+        let text = "safe\x1b[31mred\x1b]2;evil\x07 \u{009b}end\nplain\u{0001}tail";
+        let block = final_response_block_with(text, "", 1, "a", true, true);
+        assert!(!block.contains("\x1b[31m"), "{block:?}");
+        assert!(!block.contains("\x1b]2;"), "{block:?}");
+        assert!(!block.contains('\x07'), "{block:?}");
+        assert!(!block.contains('\u{009b}'), "{block:?}");
+        assert!(!block.contains('\u{0001}'), "{block:?}");
+        assert!(block.contains("^["), "{block:?}");
+        assert!(block.contains('\u{fffd}'), "{block:?}");
+        let resets = block.matches("\x1b[0m").count();
+        let opens = block.matches("\x1b[").count() - resets;
+        assert_eq!(opens, resets, "unbalanced SGR in {block:?}");
+
+        let legacy = final_response_block_with(text, "", 1, "a", false, false);
+        assert!(legacy.contains("\x1b[31m"), "{legacy:?}");
+        assert!(legacy.contains('\x07'), "{legacy:?}");
+    }
+
+    #[test]
+    fn final_block_renders_large_markdown_linear() {
+        let unit = "привет **жирный** `код` ";
+        let text = unit.repeat(15_000);
+        assert!(text.len() >= 512 * 1024);
+        let block = final_response_block_with(&text, "", 1, "a", true, true);
+        assert!(block.len() > text.len());
+        assert_eq!(block.matches("жирный").count(), 15_000);
+        assert!(!block.contains("**"));
+        assert!(!block.contains('`'));
+        assert!(block.starts_with("\n  \x1b[1;36m◆ final  step 1  a\x1b[0m\n"));
     }
 }
