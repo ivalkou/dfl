@@ -402,6 +402,19 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
                 span,
             })
         }
+        "fail" => {
+            if items.len() != 2 {
+                return Err(Error::parse(
+                    "fail: expected (fail \"message\")",
+                    Some(span),
+                ));
+            }
+            let message = as_string(&items[1], "fail: message")?.to_string();
+            Ok(Stmt {
+                kind: StmtKind::Fail { message },
+                span,
+            })
+        }
         "return" => {
             if items.len() > 2 {
                 return Err(Error::parse(
@@ -458,7 +471,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "until" => parse_until(items, span),
         other => Err(Error::parse(
             format!(
-                "unknown form '{other}'; expected run, run-file, log, bash, return, seq, parallel, if, or until"
+                "unknown form '{other}'; expected run, run-file, log, fail, bash, return, seq, parallel, if, or until"
             ),
             Some(span),
         )),
@@ -707,6 +720,16 @@ fn parse_expr(sexp: &Sexp) -> Result<Expr> {
                 let agent = as_string(&items[1], "output: agent name")?.to_string();
                 return Ok(Expr {
                     kind: ExprKind::Output(agent),
+                    span,
+                });
+            }
+            if name == "param" {
+                if items.len() != 2 {
+                    return Err(Error::parse("param: expected (param \"name\")", Some(span)));
+                }
+                let param = as_string(&items[1], "param: name")?.to_string();
+                return Ok(Expr {
+                    kind: ExprKind::Param(param),
                     span,
                 });
             }
@@ -1154,6 +1177,63 @@ mod tests {
                 assert_eq!(body.len(), 1);
             }
             other => panic!("unexpected stmt: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_fail_and_param_expressions() {
+        let program = parse_program("(dfl 1)\n(fail \"stop\")\n").unwrap();
+        match &program.body[0].kind {
+            StmtKind::Fail { message } => assert_eq!(message, "stop"),
+            other => panic!("unexpected stmt: {other:?}"),
+        }
+
+        let program = parse_program("(dfl 1)\n(return (param \"mode\"))\n").unwrap();
+        match &program.body[0].kind {
+            StmtKind::Return {
+                value: Some(expr), ..
+            } => match &expr.kind {
+                ExprKind::Param(name) => assert_eq!(name, "mode"),
+                other => panic!("unexpected expr: {other:?}"),
+            },
+            other => panic!("unexpected stmt: {other:?}"),
+        }
+
+        let program = parse_program(
+            "(dfl 1)\n(if (equal? (param \"mode\") \"ok\") (log \"yes\") (fail \"no\"))\n",
+        )
+        .unwrap();
+        match &program.body[0].kind {
+            StmtKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                assert!(matches!(cond.kind, ExprKind::Call { .. }));
+                assert!(matches!(then_branch.kind, StmtKind::Log { .. }));
+                assert!(matches!(
+                    else_branch.as_deref().map(|stmt| &stmt.kind),
+                    Some(StmtKind::Fail { message }) if message == "no"
+                ));
+            }
+            other => panic!("unexpected stmt: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_fail_and_param() {
+        let invalid = [
+            "(dfl 1)\n(fail)",
+            "(dfl 1)\n(fail 42)",
+            "(dfl 1)\n(fail \"a\" \"b\")",
+            "(dfl 1)\n(fail #t)",
+            "(dfl 1)\n(return (param))",
+            "(dfl 1)\n(return (param \"a\" \"b\"))",
+            "(dfl 1)\n(return (param mode))",
+            "(dfl 1)\n(return (param #t))",
+        ];
+        for source in invalid {
+            assert!(parse_program(source).is_err(), "source accepted: {source}");
         }
     }
 }

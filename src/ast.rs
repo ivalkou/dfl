@@ -379,6 +379,10 @@ pub enum StmtKind {
     Log {
         message: String,
     },
+    /// Abort the current program with an explicit error message.
+    Fail {
+        message: String,
+    },
     /// Stop the current program and optionally return a string output to the parent.
     Return {
         value: Option<Expr>,
@@ -429,6 +433,8 @@ pub enum ExprKind {
     Artifact(String),
     /// Returns the captured final text output of a previously run agent.
     Output(String),
+    /// Reads an effective workflow parameter value by name.
+    Param(String),
     Call {
         name: String,
         args: Vec<Expr>,

@@ -4,13 +4,13 @@
 ((symbol) @keyword
   (#any-of? @keyword
     "dfl" "agent" "run" "run-file" "bash" "return" "until" "seq"
-    "parallel" "if" "log" "set" "optional"))
+    "parallel" "if" "log" "fail" "set" "optional"))
 
 ; Built-in pure predicates and functions.
 ((symbol) @function.builtin
   (#any-of? @function.builtin
     "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
-    "and" "or" "concat" "artifact" "output"))
+    "and" "or" "concat" "artifact" "output" "param"))
 
 ; Keyword arguments such as :prompt, :model, :reads, :writes, :workspace.
 ((symbol) @property

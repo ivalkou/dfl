@@ -13,8 +13,8 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 - The language is closed: use only forms, options, and expressions from the
   specification. Never invent keys, variables, functions, macros, or
   `ask-human`.
-- Prefer existing constructs (`run`, `run-file`, `log`, `bash`, `return`,
-  `seq`, `parallel`, `if`, `until`) and minimal changes. Use inline `(bash ...)`
+- Prefer existing constructs (`run`, `run-file`, `log`, `fail`, `bash`,
+  `return`, `seq`, `parallel`, `if`, `until`) and minimal changes. Use inline `(bash ...)`
   statements only for deterministic shell steps; they run arbitrary host
   commands (not sandboxed) in the program workspace.
 - There is no runtime meta-agent or `generate` form; authoring is done by the
@@ -90,6 +90,13 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 - Placeholder names use `[A-Za-z_][A-Za-z0-9_-]*`; `on-fail` is reserved.
   Invalid names and unmatched delimiters remain literal text. Defaults and
   metadata are not template-expanded.
+- Expressions can read effective parameter values with `(param "name")`
+  (string, defaults applied). With `:params`, the name must be declared by
+  `:params` (validation error otherwise); without `:params`, a missing value
+  fails at runtime. `(fail "message")` aborts the current program with an
+  explicit error; the message is non-empty literal text, not template-expanded.
+  A parent `run-file :on-fail` can catch a child's `fail`; `fail` is allowed in
+  `parallel` and fails that branch.
 - Prefer omitting `:model` so config `:agent-vars` defaults apply. Include
   `:model` only when the user explicitly names a profile configured in
   `init.dfl`; never invent profile names or concrete model ids. Portable
@@ -141,8 +148,9 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   (an `ok`/`✓` line).
 - Use `dfl info path/to/file.dfl` to inspect metadata and parameters.
 - `dfl check` validates `bash` command presence, `:timeout` syntax, `:env`
-  names/duplicates, template placeholders, and output-name uniqueness; it
-  cannot execute the shell command.
+  names/duplicates, template placeholders, output-name uniqueness, `fail`
+  message presence, and `(param ...)` names/declarations; it cannot execute
+  the shell command.
 - `dfl check` resolves workflow `:model` profiles against the startup config:
   without `:models`, missing profiles print warnings and still succeed; with
   `:models`, an unknown profile is an error. Static check limits: it does not

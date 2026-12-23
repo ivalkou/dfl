@@ -66,6 +66,10 @@ has no runtime meta-agent or `generate` form.
    `(run-file result "child.dfl" ...)`, then uses `{{output:result}}` or
    `(output "result")`. A child that does not execute `return` succeeds with
    no output; `return` inside `parallel` is rejected by validation.
+   `(param "name")` reads an effective workflow parameter in expressions
+   (declared by `:params` when present), and `(fail "message")` aborts the
+   current program with an explicit error (a parent `run-file :on-fail` can
+   catch a child's `fail`).
    Runs that are interrupted or fail (including agent timeout, 30 minutes per
    invocation by default and configurable via `(set :agent-timeout "30m")` in
    `init.dfl`) can be resumed with `dfl resume <run_id>`; the journal under

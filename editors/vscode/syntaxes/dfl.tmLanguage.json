@@ -79,11 +79,11 @@
     },
     "builtin": {
       "name": "support.function.builtin.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|not|and|or|concat|artifact|output)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|not|and|or|concat|artifact|output|param)(?![A-Za-z0-9_?!+*/<>=.-])"
     },
     "form": {
       "name": "keyword.other.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|run-file|run|bash|return|until|seq|parallel|if|log|set|optional)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|run-file|run|bash|return|until|seq|parallel|if|log|fail|set|optional)(?![A-Za-z0-9_?!+*/<>=.-])"
     },
     "symbol": {
       "name": "variable.other.symbol.dfl",

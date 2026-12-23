@@ -52,6 +52,12 @@ pub fn validate(program: &Program) -> Result<()> {
         validate_params(params)?;
         validate_template_placeholders(program, params)?;
     }
+    let declared_params = program.params.as_ref().map(|params| {
+        params
+            .iter()
+            .map(|param| param.name.as_str())
+            .collect::<HashSet<_>>()
+    });
 
     let mut agent_names = HashSet::new();
     let mut agents: HashMap<&str, &AgentSpec> = HashMap::new();
@@ -83,9 +89,21 @@ pub fn validate(program: &Program) -> Result<()> {
     for stmt in &program.body {
         if terminated {
             let mut ignored = available.clone();
-            let _ = validate_stmt(stmt, &agents, &output_names, &mut ignored)?;
+            let _ = validate_stmt(
+                stmt,
+                &agents,
+                &output_names,
+                &mut ignored,
+                declared_params.as_ref(),
+            )?;
         } else {
-            terminated = validate_stmt(stmt, &agents, &output_names, &mut available)?;
+            terminated = validate_stmt(
+                stmt,
+                &agents,
+                &output_names,
+                &mut available,
+                declared_params.as_ref(),
+            )?;
         }
     }
     Ok(())
@@ -150,7 +168,7 @@ fn collect_output_names(stmt: &Stmt, output_names: &mut HashSet<String>) -> Resu
                 collect_output_names(fallback, output_names)?;
             }
         }
-        StmtKind::Log { .. } | StmtKind::Return { .. } => {}
+        StmtKind::Log { .. } | StmtKind::Fail { .. } | StmtKind::Return { .. } => {}
         StmtKind::Seq { body } | StmtKind::Parallel { body } => {
             for child in body {
                 collect_output_names(child, output_names)?;
@@ -287,7 +305,7 @@ fn check_stmt_placeholders(stmt: &Stmt, declared: &HashSet<&str>) -> Result<()> 
                 check_stmt_placeholders(fallback, declared)?;
             }
         }
-        StmtKind::Log { .. } | StmtKind::Return { .. } => {}
+        StmtKind::Log { .. } | StmtKind::Fail { .. } | StmtKind::Return { .. } => {}
         StmtKind::Seq { body } | StmtKind::Parallel { body } => {
             for child in body {
                 check_stmt_placeholders(child, declared)?;
@@ -604,7 +622,7 @@ fn stmt_return_span(stmt: &Stmt) -> Option<Span> {
         StmtKind::Run { on_fail, .. }
         | StmtKind::RunFile { on_fail, .. }
         | StmtKind::Bash { on_fail, .. } => on_fail.as_deref().and_then(stmt_return_span),
-        StmtKind::Log { .. } => None,
+        StmtKind::Log { .. } | StmtKind::Fail { .. } => None,
         StmtKind::Seq { body } | StmtKind::Parallel { body } => {
             body.iter().find_map(stmt_return_span)
         }
@@ -648,17 +666,20 @@ fn expr_template_span(expr: &Expr) -> Option<Span> {
             has_placeholder.then_some(expr.span)
         }
         ExprKind::Call { args, .. } => args.iter().find_map(expr_template_span),
-        ExprKind::Bool(_) | ExprKind::Artifact(_) | ExprKind::Output(_) => None,
+        ExprKind::Bool(_) | ExprKind::Artifact(_) | ExprKind::Output(_) | ExprKind::Param(_) => {
+            None
+        }
     }
 }
 
-/// Validates one statement and returns true when every continuing path from
-/// it ends in `return` (so statements after it are unreachable).
+/// Validates one statement and returns true when no path from it completes
+/// normally (it always returns or fails, so statements after it are unreachable).
 fn validate_stmt(
     stmt: &Stmt,
     agents: &HashMap<&str, &AgentSpec>,
     outputs: &HashSet<String>,
     available: &mut HashSet<String>,
+    declared_params: Option<&HashSet<&str>>,
 ) -> Result<bool> {
     match &stmt.kind {
         StmtKind::Run { agent, on_fail } => {
@@ -679,8 +700,13 @@ fn validate_stmt(
             success_available.insert(agent.clone());
             if let Some(fallback) = on_fail {
                 let mut fallback_available = available.clone();
-                let fallback_terminates =
-                    validate_stmt(fallback, agents, outputs, &mut fallback_available)?;
+                let fallback_terminates = validate_stmt(
+                    fallback,
+                    agents,
+                    outputs,
+                    &mut fallback_available,
+                    declared_params,
+                )?;
                 *available = merge_on_fail_available(
                     success_available,
                     &fallback_available,
@@ -721,8 +747,13 @@ fn validate_stmt(
             }
             if let Some(fallback) = on_fail {
                 let mut fallback_available = available.clone();
-                let fallback_terminates =
-                    validate_stmt(fallback, agents, outputs, &mut fallback_available)?;
+                let fallback_terminates = validate_stmt(
+                    fallback,
+                    agents,
+                    outputs,
+                    &mut fallback_available,
+                    declared_params,
+                )?;
                 *available = merge_on_fail_available(
                     success_available,
                     &fallback_available,
@@ -790,8 +821,13 @@ fn validate_stmt(
             }
             if let Some(fallback) = on_fail {
                 let mut fallback_available = available.clone();
-                let fallback_terminates =
-                    validate_stmt(fallback, agents, outputs, &mut fallback_available)?;
+                let fallback_terminates = validate_stmt(
+                    fallback,
+                    agents,
+                    outputs,
+                    &mut fallback_available,
+                    declared_params,
+                )?;
                 *available = merge_on_fail_available(
                     success_available,
                     &fallback_available,
@@ -811,6 +847,15 @@ fn validate_stmt(
             }
             Ok(false)
         }
+        StmtKind::Fail { message } => {
+            if message.trim().is_empty() {
+                return Err(Error::validate(
+                    "fail: message must not be empty",
+                    Some(stmt.span),
+                ));
+            }
+            Ok(true)
+        }
         StmtKind::Return { value } => {
             if let Some(expr) = value {
                 if let Some(span) = expr_template_span(expr) {
@@ -819,7 +864,7 @@ fn validate_stmt(
                         Some(span),
                     ));
                 }
-                let ty = validate_expr(expr, agents, outputs, available)?;
+                let ty = validate_expr(expr, agents, outputs, available, declared_params)?;
                 if ty != ExprType::Str {
                     return Err(Error::validate(
                         format!(
@@ -843,9 +888,9 @@ fn validate_stmt(
             for child in body {
                 if terminated {
                     let mut ignored = available.clone();
-                    let _ = validate_stmt(child, agents, outputs, &mut ignored)?;
+                    let _ = validate_stmt(child, agents, outputs, &mut ignored, declared_params)?;
                 } else {
-                    terminated = validate_stmt(child, agents, outputs, available)?;
+                    terminated = validate_stmt(child, agents, outputs, available, declared_params)?;
                 }
             }
             Ok(terminated)
@@ -867,27 +912,42 @@ fn validate_stmt(
             }
             let base = available.clone();
             let mut combined = base.clone();
+            let mut any_terminates = false;
             for child in body {
                 let mut branch = base.clone();
-                let _ = validate_stmt(child, agents, outputs, &mut branch)?;
-                combined.extend(branch);
+                if validate_stmt(child, agents, outputs, &mut branch, declared_params)? {
+                    any_terminates = true;
+                } else {
+                    combined.extend(branch);
+                }
             }
-            *available = combined;
-            Ok(false)
+            *available = if any_terminates { base } else { combined };
+            Ok(any_terminates)
         }
         StmtKind::If {
             cond,
             then_branch,
             else_branch,
         } => {
-            expect_bool(cond, "if", agents, outputs, available)?;
+            expect_bool(cond, "if", agents, outputs, available, declared_params)?;
             let before = available.clone();
             let mut then_available = before.clone();
-            let then_terminates = validate_stmt(then_branch, agents, outputs, &mut then_available)?;
+            let then_terminates = validate_stmt(
+                then_branch,
+                agents,
+                outputs,
+                &mut then_available,
+                declared_params,
+            )?;
             if let Some(otherwise) = else_branch {
                 let mut else_available = before.clone();
-                let else_terminates =
-                    validate_stmt(otherwise, agents, outputs, &mut else_available)?;
+                let else_terminates = validate_stmt(
+                    otherwise,
+                    agents,
+                    outputs,
+                    &mut else_available,
+                    declared_params,
+                )?;
                 *available = match (then_terminates, else_terminates) {
                     (true, true) => then_available
                         .into_iter()
@@ -945,15 +1005,22 @@ fn validate_stmt(
             for child in body {
                 if body_terminates {
                     let mut ignored = working.clone();
-                    let _ = validate_stmt(child, agents, outputs, &mut ignored)?;
+                    let _ = validate_stmt(child, agents, outputs, &mut ignored, declared_params)?;
                 } else {
-                    body_terminates = validate_stmt(child, agents, outputs, &mut working)?;
+                    body_terminates =
+                        validate_stmt(child, agents, outputs, &mut working, declared_params)?;
                 }
             }
-            expect_bool(cond, "until", agents, outputs, &working)?;
+            expect_bool(cond, "until", agents, outputs, &working, declared_params)?;
             if let Some(limit_stmt) = on_limit {
                 let mut limit_available = working.clone();
-                let _ = validate_stmt(limit_stmt, agents, outputs, &mut limit_available)?;
+                let _ = validate_stmt(
+                    limit_stmt,
+                    agents,
+                    outputs,
+                    &mut limit_available,
+                    declared_params,
+                )?;
             }
             *available = working;
             Ok(body_terminates)
@@ -967,8 +1034,9 @@ fn expect_bool(
     agents: &HashMap<&str, &AgentSpec>,
     outputs: &HashSet<String>,
     available: &HashSet<String>,
+    declared_params: Option<&HashSet<&str>>,
 ) -> Result<()> {
-    let ty = validate_expr(expr, agents, outputs, available)?;
+    let ty = validate_expr(expr, agents, outputs, available, declared_params)?;
     if ty != ExprType::Bool {
         return Err(Error::validate(
             format!("{what}: condition must be a boolean expression"),
@@ -983,6 +1051,7 @@ fn validate_expr(
     agents: &HashMap<&str, &AgentSpec>,
     outputs: &HashSet<String>,
     available: &HashSet<String>,
+    declared_params: Option<&HashSet<&str>>,
 ) -> Result<ExprType> {
     match &expr.kind {
         ExprKind::Bool(_) => Ok(ExprType::Bool),
@@ -1018,10 +1087,43 @@ fn validate_expr(
             }
             Ok(ExprType::Str)
         }
+        ExprKind::Param(name) => {
+            if name.trim().is_empty() {
+                return Err(Error::validate(
+                    "param: parameter name must not be empty",
+                    Some(expr.span),
+                ));
+            }
+            if !is_valid_param_name(name) {
+                return Err(Error::validate(
+                    format!(
+                        "param: invalid parameter name '{name}' (use letters, digits, '_' or '-', not starting with a digit; 'on-fail' is reserved)"
+                    ),
+                    Some(expr.span),
+                ));
+            }
+            if let Some(declared) = declared_params {
+                if !declared.contains(name.as_str()) {
+                    return Err(Error::validate(
+                        format!("param: parameter '{name}' is not declared in (dfl :params)"),
+                        Some(expr.span),
+                    ));
+                }
+            }
+            Ok(ExprType::Str)
+        }
         ExprKind::Call { name, args } => match name.as_str() {
             "not" => {
                 expect_arity(name, args, 1, expr.span)?;
-                expect_arg_type(&args[0], ExprType::Bool, name, agents, outputs, available)?;
+                expect_arg_type(
+                    &args[0],
+                    ExprType::Bool,
+                    name,
+                    agents,
+                    outputs,
+                    available,
+                    declared_params,
+                )?;
                 Ok(ExprType::Bool)
             }
             "and" | "or" => {
@@ -1032,24 +1134,48 @@ fn validate_expr(
                     ));
                 }
                 for arg in args {
-                    expect_arg_type(arg, ExprType::Bool, name, agents, outputs, available)?;
+                    expect_arg_type(
+                        arg,
+                        ExprType::Bool,
+                        name,
+                        agents,
+                        outputs,
+                        available,
+                        declared_params,
+                    )?;
                 }
                 Ok(ExprType::Bool)
             }
             "exists?" => {
                 expect_arity(name, args, 1, expr.span)?;
-                expect_arg_type(&args[0], ExprType::Str, name, agents, outputs, available)?;
+                expect_arg_type(
+                    &args[0],
+                    ExprType::Str,
+                    name,
+                    agents,
+                    outputs,
+                    available,
+                    declared_params,
+                )?;
                 Ok(ExprType::Bool)
             }
             "read-file" => {
                 expect_arity(name, args, 1, expr.span)?;
-                expect_arg_type(&args[0], ExprType::Str, name, agents, outputs, available)?;
+                expect_arg_type(
+                    &args[0],
+                    ExprType::Str,
+                    name,
+                    agents,
+                    outputs,
+                    available,
+                    declared_params,
+                )?;
                 Ok(ExprType::Str)
             }
             "equal?" => {
                 expect_arity(name, args, 2, expr.span)?;
-                let left = validate_expr(&args[0], agents, outputs, available)?;
-                let right = validate_expr(&args[1], agents, outputs, available)?;
+                let left = validate_expr(&args[0], agents, outputs, available, declared_params)?;
+                let right = validate_expr(&args[1], agents, outputs, available, declared_params)?;
                 if left != right {
                     return Err(Error::validate(
                         format!(
@@ -1064,8 +1190,24 @@ fn validate_expr(
             }
             "starts-with?" | "contains?" => {
                 expect_arity(name, args, 2, expr.span)?;
-                expect_arg_type(&args[0], ExprType::Str, name, agents, outputs, available)?;
-                expect_arg_type(&args[1], ExprType::Str, name, agents, outputs, available)?;
+                expect_arg_type(
+                    &args[0],
+                    ExprType::Str,
+                    name,
+                    agents,
+                    outputs,
+                    available,
+                    declared_params,
+                )?;
+                expect_arg_type(
+                    &args[1],
+                    ExprType::Str,
+                    name,
+                    agents,
+                    outputs,
+                    available,
+                    declared_params,
+                )?;
                 Ok(ExprType::Bool)
             }
             "concat" => {
@@ -1076,7 +1218,15 @@ fn validate_expr(
                     ));
                 }
                 for arg in args {
-                    expect_arg_type(arg, ExprType::Str, name, agents, outputs, available)?;
+                    expect_arg_type(
+                        arg,
+                        ExprType::Str,
+                        name,
+                        agents,
+                        outputs,
+                        available,
+                        declared_params,
+                    )?;
                 }
                 Ok(ExprType::Str)
             }
@@ -1108,8 +1258,9 @@ fn expect_arg_type(
     agents: &HashMap<&str, &AgentSpec>,
     outputs: &HashSet<String>,
     available: &HashSet<String>,
+    declared_params: Option<&HashSet<&str>>,
 ) -> Result<()> {
-    let actual = validate_expr(arg, agents, outputs, available)?;
+    let actual = validate_expr(arg, agents, outputs, available, declared_params)?;
     if actual != expected {
         let actual_name = type_name(actual);
         let expected_name = type_name(expected);
@@ -1821,5 +1972,155 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn param_expression_validates_names_and_declarations() {
+        validate_source(
+            r#"
+                (dfl 1)
+                (if (equal? (param "mode") "x") (log "ok"))
+            "#,
+        )
+        .unwrap();
+        validate_source(
+            r#"
+                (dfl 1 :params ((mode)))
+                (if (equal? (param "mode") "x") (log "ok"))
+                (return (concat "mode=" (param "mode")))
+            "#,
+        )
+        .unwrap();
+
+        let cases = [
+            (
+                r#"(dfl 1 :params ((mode)))
+                   (if (equal? (param "other") "x") (log "ok"))"#,
+                "not declared in (dfl :params)",
+            ),
+            (
+                r#"(dfl 1 :params ())
+                   (if (equal? (param "mode") "x") (log "ok"))"#,
+                "not declared in (dfl :params)",
+            ),
+            (
+                r#"(dfl 1 :params ((mode)))
+                   (if (param "mode") (log "x"))"#,
+                "condition must be a boolean expression",
+            ),
+            (
+                r#"(dfl 1 :params ((mode)))
+                   (if (equal? (param "mode") #t) (log "x"))"#,
+                "same type",
+            ),
+            (
+                r#"(dfl 1)
+                   (if (equal? (param "") "x") (log "x"))"#,
+                "parameter name must not be empty",
+            ),
+            (
+                r#"(dfl 1)
+                   (if (equal? (param "1bad") "x") (log "x"))"#,
+                "invalid parameter name",
+            ),
+            (
+                r#"(dfl 1)
+                   (if (equal? (param "on-fail") "x") (log "x"))"#,
+                "invalid parameter name",
+            ),
+        ];
+        for (source, expected) in cases {
+            let err = validate_source(source).unwrap_err();
+            assert!(
+                err.message.contains(expected),
+                "source: {source}\nexpected: {expected}\ngot: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn fail_validates_nonempty_and_termination_flow() {
+        validate_source("(dfl 1)\n(fail \"stop\")\n").unwrap();
+        validate_source("(dfl 1)\n(parallel (fail \"stop\"))\n").unwrap();
+        validate_source("(dfl 1 :params ())\n(fail \"{{undeclared}}\")\n").unwrap();
+        validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (if (exists? "x") (fail "blocked") (run a))
+                (if (equal? (output "a") "ok") (log "ok"))
+            "#,
+        )
+        .unwrap();
+
+        let err = validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (if (exists? "x") (seq (run a) (fail "blocked")))
+                (if (equal? (output "a") "ok") (log "ok"))
+            "#,
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("has not produced output yet"),
+            "{}",
+            err.message
+        );
+
+        let err = validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (fail "stop")
+                (return (output "a"))
+            "#,
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("has not produced output yet"),
+            "{}",
+            err.message
+        );
+
+        for source in ["(dfl 1)\n(fail \"\")\n", "(dfl 1)\n(fail \"   \")\n"] {
+            let err = validate_source(source).unwrap_err();
+            assert!(
+                err.message.contains("fail: message must not be empty"),
+                "{}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_fail_prevents_continuation() {
+        let err = validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (parallel (fail "stop") (run a))
+                (return (output "a"))
+            "#,
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("has not produced output yet"),
+            "{}",
+            err.message
+        );
+
+        validate_source(
+            r#"
+                (dfl 1)
+                (agent a :prompt "a")
+                (if (exists? "x")
+                    (parallel (fail "stop") (run a))
+                    (run a))
+                (if (equal? (output "a") "ok") (log "ok"))
+            "#,
+        )
+        .unwrap();
     }
 }

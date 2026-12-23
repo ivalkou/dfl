@@ -114,7 +114,10 @@ by default; override it in `init.dfl` with `(set :agent-timeout "30m")`
 (positive integer plus `s`, `m`, or `h`). Inline `(bash ...)` steps have a
 separate shorter 5-minute default (`(set :bash-timeout "5m")`), and a step's
 `:timeout` overrides it; named bash stdout is reusable through `{{output:name}}`
-and `(output "name")` just like agent output. A child workflow can return a
+and `(output "name")` just like agent output. `(param "name")` reads an effective
+workflow parameter (with defaults applied) inside expressions, and
+`(fail "message")` intentionally aborts the current program with an explicit
+error. A child workflow can return a
 string expression with `return`; `(run-file name "child.dfl" ...)` captures
 that value into the parent's output namespace. Configuration (`init.dfl`) is itself
 a DFL file, loaded from `--config`, `$DFL_CONFIG`,
@@ -150,6 +153,7 @@ dry-run limitation, not a workflow error.
 | --- | --- |
 | [hello.dfl](examples/hello.dfl) | Minimal agent with `:instructions` and `:writes`. |
 | [params.dfl](examples/params.dfl) | Required/default parameters, `--param`, `dfl info`, and picker metadata. |
+| [param-fail.dfl](examples/param-fail.dfl) | `(param "name")` in conditions, `(fail "message")` explicit abort, and default parameters. |
 | [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `read-file`, `contains?`, `not`, `and`, `or`, `equal?`, `concat`, `log`. |
 | [bash.dfl](examples/bash.dfl) | Inline `(bash ...)` steps, `:env`, `:timeout`, captured stdout via `{{output:...}}` and `(output "...")`. |
 | [parallel.dfl](examples/parallel.dfl) | `parallel`, `:on-fail` on `run`, `read-file`, `starts-with?`, and artifacts. |

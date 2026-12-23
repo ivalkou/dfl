@@ -723,7 +723,8 @@ Commands:
          --output are accepted; the run must not be completed and its source
          files must be unchanged.
   run    execute a DFL file; --prompt and --param expand {{{{name}}}} in agent
-         :prompt, bash command/:env values, and run-file parameter values.
+         :prompt, bash command/:env values, and run-file parameter values,
+         and define values read by (param \"name\") in expressions.
          Without a file, list workflows from <cwd>/.dfl/workflows and
          ~/.dfl/workflows on stderr
          and prompt for a number (requires TTY stdin and stderr; empty line,

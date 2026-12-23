@@ -165,6 +165,9 @@ fn example_is_valid() {
     let params = include_str!("../examples/params.dfl");
     let program = dfl::check_source(params).expect("params example must validate");
     assert_described(&program, "params.dfl");
+    let param_fail = include_str!("../examples/param-fail.dfl");
+    let program = dfl::check_source(param_fail).expect("param-fail example must validate");
+    assert_described(&program, "param-fail.dfl");
     let parallel = include_str!("../examples/parallel.dfl");
     let program = dfl::check_source(parallel).expect("parallel example must validate");
     assert_described(&program, "parallel.dfl");
@@ -8700,4 +8703,193 @@ fn dry_run_returns_placeholder_and_stops_program() {
     let dry_runs = events_of(&events, "dry_run");
     assert_eq!(dry_runs.len(), 1);
     assert_eq!(dry_runs[0].str_field("agent"), "a");
+}
+
+#[test]
+fn param_expression_reads_defaults_and_provided_values() {
+    let temp = TempDir::new("param-expression");
+    let program = parse_program(
+        r#"
+        (dfl 1 :params ((mode :default "fast") (target)))
+        (if (equal? (param "mode") "fast")
+          (log "default mode")
+          (fail "expected default mode"))
+        (if (starts-with? (param "target") "api-")
+          (log "target ok")
+          (fail "bad target"))
+        "#,
+    )
+    .unwrap();
+    let mut params = dfl::ast::Params::new();
+    params.insert("target".to_string(), "api-v1".to_string());
+    let mut runner = EmptyRunner;
+    dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params).unwrap();
+
+    params.insert("mode".to_string(), "slow".to_string());
+    let err = dfl::interp::run_program_with_params(&program, &temp.path, &mut runner, &params)
+        .unwrap_err();
+    assert_eq!(err.message, "expected default mode");
+}
+
+#[test]
+fn param_expression_open_mode_and_missing_values() {
+    let temp = TempDir::new("param-open");
+    let missing =
+        parse_program("(dfl 1)\n(if (equal? (param \"missing\") \"x\") (log \"yes\"))\n").unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&missing, &temp.path, &mut runner).unwrap_err();
+    assert!(
+        err.message.contains("was not provided") && err.message.contains("missing"),
+        "{}",
+        err.message
+    );
+
+    let prompt =
+        parse_program("(dfl 1)\n(if (equal? (param \"prompt\") \"x\") (log \"yes\"))\n").unwrap();
+    let err = run_program(&prompt, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("--prompt"), "{}", err.message);
+
+    let ok = parse_program(
+        r#"
+        (dfl 1)
+        (if (equal? (param "mode") "fast")
+          (log "ok")
+          (fail "bad mode"))
+        "#,
+    )
+    .unwrap();
+    let mut params = dfl::ast::Params::new();
+    params.insert("mode".to_string(), "fast".to_string());
+    dfl::interp::run_program_with_params(&ok, &temp.path, &mut runner, &params).unwrap();
+}
+
+#[test]
+fn fail_aborts_and_propagates_from_child_run_file() {
+    let temp = TempDir::new("fail-runtime");
+    let program =
+        parse_program("(dfl 1)\n(log \"before\")\n(fail \"stop here\")\n(log \"after\")\n")
+            .unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert_eq!(err.message, "stop here");
+
+    fs::write(
+        temp.path.join("child.dfl"),
+        "(dfl 1)\n(fail \"child refused\")\n",
+    )
+    .unwrap();
+    let parent = temp.path.join("parent.dfl");
+    fs::write(
+        &parent,
+        "(dfl 1)\n(run-file \"child.dfl\" :on-fail (log \"caught child\"))\n(log \"continued\")\n",
+    )
+    .unwrap();
+    let parent_program = parse_program(&fs::read_to_string(&parent).unwrap()).unwrap();
+    run_program_from_file(&parent_program, &temp.path, &mut runner, None, &parent).unwrap();
+
+    fs::write(&parent, "(dfl 1)\n(run-file \"child.dfl\")\n").unwrap();
+    let parent_program = parse_program(&fs::read_to_string(&parent).unwrap()).unwrap();
+    let err =
+        run_program_from_file(&parent_program, &temp.path, &mut runner, None, &parent).unwrap_err();
+    assert!(err.message.contains("child refused"), "{}", err.message);
+}
+
+#[test]
+fn fail_message_is_literal_and_dry_run_fails_when_reached() {
+    let temp = TempDir::new("fail-literal");
+    let literal = dfl::check_source("(dfl 1 :params ())\n(fail \"literal {{name}}\")\n").unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&literal, &temp.path, &mut runner).unwrap_err();
+    assert_eq!(err.message, "literal {{name}}");
+
+    let dry =
+        dfl::check_source("(dfl 1)\n(if (exists? \"absent\") (log \"x\") (fail \"dry stop\"))\n")
+            .unwrap();
+    let mut dry_runner = DryRunRunner::default();
+    let err = run_program(&dry, &temp.path, &mut dry_runner).unwrap_err();
+    assert_eq!(err.message, "dry stop");
+}
+
+#[test]
+fn cli_fail_reports_explicit_message() {
+    let temp = TempDir::new("cli-fail");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(fail \"explicit stop\")\n").unwrap();
+    let output = cli_run(&program, &temp.path, None, &config)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("explicit stop"), "stderr: {stderr}");
+}
+
+#[test]
+fn param_expression_supports_empty_values_and_child_scopes() {
+    let temp = TempDir::new("param-empty-child");
+    let empty = dfl::check_source(
+        r#"
+        (dfl 1 :params ((empty)))
+        (if (equal? (param "empty") "")
+          (log "empty ok")
+          (fail "not empty"))
+        "#,
+    )
+    .unwrap();
+    let mut params = dfl::ast::Params::new();
+    params.insert("empty".to_string(), String::new());
+    let mut runner = EmptyRunner;
+    dfl::interp::run_program_with_params(&empty, &temp.path, &mut runner, &params).unwrap();
+
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+        (dfl 1 :params ((mode :default "child-default")))
+        (if (equal? (param "mode") "from-parent")
+          (return (concat "child:" (param "mode")))
+          (fail "wrong child param"))
+        "#,
+    )
+    .unwrap();
+    let parent = temp.path.join("parent.dfl");
+    fs::write(
+        &parent,
+        r#"
+        (dfl 1)
+        (run-file result "child.dfl" :mode "from-parent")
+        (if (equal? (output "result") "child:from-parent")
+          (log "child ok")
+          (fail "bad child output"))
+        "#,
+    )
+    .unwrap();
+    let parent_program = parse_program(&fs::read_to_string(&parent).unwrap()).unwrap();
+    run_program_from_file(&parent_program, &temp.path, &mut runner, None, &parent).unwrap();
+}
+
+#[test]
+fn fail_in_parallel_and_in_on_fail_fallback_is_fatal() {
+    let temp = TempDir::new("fail-parallel-fallback");
+    let parallel = dfl::check_source(
+        r#"
+        (dfl 1)
+        (parallel (fail "branch stop") (log "other branch"))
+        "#,
+    )
+    .unwrap();
+    let mut runner = EmptyRunner;
+    let err = run_program(&parallel, &temp.path, &mut runner).unwrap_err();
+    assert_eq!(err.message, "branch stop");
+
+    let fallback = dfl::check_source(
+        r#"
+        (dfl 1)
+        (agent a :prompt "x" :writes ("out.md"))
+        (run a :on-fail (fail "fallback stop"))
+        "#,
+    )
+    .unwrap();
+    let err = run_program(&fallback, &temp.path, &mut runner).unwrap_err();
+    assert_eq!(err.message, "fallback stop");
 }

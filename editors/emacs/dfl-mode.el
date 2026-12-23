@@ -10,9 +10,9 @@
 
 (defconst dfl-keywords
   '("dfl" "agent" "run" "run-file" "bash" "return" "until" "seq" "parallel" "if"
-    "log" "set" "optional"
+    "log" "fail" "set" "optional"
     "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
-    "and" "or" "concat" "artifact" "output"))
+    "and" "or" "concat" "artifact" "output" "param"))
 
 (defconst dfl-keyword-args
   '(":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"

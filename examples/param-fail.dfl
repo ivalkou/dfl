@@ -1,0 +1,26 @@
+(dfl 1
+  :name "param-fail-demo"
+  :description "Branches on an input parameter with (param ...) and aborts explicitly with (fail ...) outside the supported mode."
+  :params (
+    (mode :default "ok" :description "Run mode; only ok is accepted.")))
+
+;; (param "mode") reads the effective parameter value in expressions, so
+;; control flow can branch on input without a shell step. The default mode
+;; runs the writer; any other value aborts with an explicit fail message.
+;;
+;; Run from the repository root in an isolated workspace:
+;;   mkdir -p /tmp/dfl-param-fail
+;;   dfl run examples/param-fail.dfl --workspace /tmp/dfl-param-fail
+;; The second command exits with status 1 and the fail message:
+;;   dfl run examples/param-fail.dfl --workspace /tmp/dfl-param-fail \
+;;     --param mode=blocked
+
+(agent writer
+  :prompt "Mode {{mode}}: create status.txt with the text: mode ok."
+  :writes ("status.txt"))
+
+(if (equal? (param "mode") "ok")
+  (seq
+    (log "mode ok")
+    (run writer))
+  (fail "unsupported mode; pass --param mode=ok"))

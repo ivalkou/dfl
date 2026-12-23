@@ -248,12 +248,13 @@ validates parameters/workspaces/models/skills (including `skill:<name>` resoluti
 renders dry-run step output; does not execute adapters, does not check or
 create `:writes`, and does not write logs (no `run.jsonl`, no step logs, no
 `.stderr.log`). Required output placeholders and `(output "name")` evaluate to
-`<output:name>` in dry-run; bash steps are rendered as `dry_run_bash` / text
-blocks without execution. A `return` statement executes its expression in
-dry-run (using placeholders), emits its normal text/JSONL event, and ends the
-current program early. External `:agent-command` output is not captured at
-runtime, so workflows must use the built-in `pi` adapter to refer to agent
-outputs. For the built-in pi adapter dry-run also builds and validates each
+`<output:name>` in dry-run; `(param "name")` reads effective parameters; bash
+steps are rendered as `dry_run_bash` / text blocks without execution. A
+`return` statement executes its expression in dry-run (using placeholders),
+emits its normal text/JSONL event, and ends the current program early, and a
+reached `(fail "message")` aborts the dry run with that message. External
+`:agent-command` output is not captured at runtime, so workflows must use the
+built-in `pi` adapter to refer to agent outputs. For the built-in pi adapter dry-run also builds and validates each
 effective pi argv (including models, MCP conflicts, and `--provider`), and
 shows it in text/JSONL dry-run output. For an external `:agent-command` no
 argv is constructed or validated and JSONL `argv` is `null`.
@@ -303,6 +304,8 @@ Execution semantics:
   replayed as a failure into the fallback without retrying the failed primary
   step; an error caught by `:on-fail` is therefore not repeated on every
   resume.
+- An explicit `fail` is not journaled: resuming a run that stopped at a
+  reached `fail` reaches and fails at the same statement again.
 - Recovery is at-least-once at statement granularity: workspace files,
   `artifacts/`, and `tmp/` are kept as they were, partial files written by an
   interrupted agent are not rolled back, and the interrupted step is executed

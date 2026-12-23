@@ -152,13 +152,14 @@ template-expands either value.
 ## Statements and control flow
 
 ```ebnf
-stmt         = run | run-file | log | bash | return | seq | parallel | if | until ;
+stmt         = run | run-file | log | fail | bash | return | seq | parallel | if | until ;
 run          = "(" "run" symbol on-fail? ")" ;
 run-file     = "(" "run-file" symbol? string string? (param | on-fail)* ")" ;
 return       = "(" "return" expr? ")" ;
 param        = ":" symbol string ;
 on-fail      = ":on-fail" stmt ;
 log          = "(" "log" string ")" ;
+fail         = "(" "fail" string ")" ;
 bash         = "(" "bash" (symbol string | string) bash-opt* ")" ;
 bash-opt     = ":timeout" string
              | ":env" "(" env-decl* ")"
@@ -238,6 +239,14 @@ missing values, and malformed special forms are parse errors.
   parallel branches. An empty `parallel` body is rejected by the validator.
 - `log <string>` emits a message. The message must be non-empty after trimming
   and is not template-expanded.
+- `fail <string>` aborts the current program (or the current `parallel`
+  branch) with a runtime error. The message must be non-empty after trimming
+  and is not template-expanded. `fail` is allowed inside `parallel` (unlike
+  `return`) and fails the branch and therefore the parallel statement. A
+  parent `run-file` can catch the error with `:on-fail`; an error inside an
+  `:on-fail` fallback is fatal like any other fallback error. For output
+  availability and unreachable-statement checks the validator treats a path
+  ending in `fail` as not continuing.
 - `bash [name] "command" [options...]` is an inline shell step, not a
   declaration and not an expression; it may appear wherever a statement is
   allowed. The optional leading symbol `name` registers captured stdout as an
@@ -283,7 +292,7 @@ Expressions are string literals, boolean literals, or calls to the closed
 function set:
 
 ```ebnf
-expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" "output" string ")" | "(" symbol expr* ")" ;
+expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" "output" string ")" | "(" "param" string ")" | "(" symbol expr* ")" ;
 ```
 
 Strings in expressions are not template-expanded. The validator checks the
@@ -302,10 +311,13 @@ function name, arity, and argument types statically:
 | `(concat s...)` | at least 1 string | string | Concatenates all arguments. |
 | `(artifact "path")` | 1 string | string | Returns the absolute path of `path` inside the current run's artifacts directory without checking whether it exists. |
 | `(output "agent")` | 1 string | string | Returns the captured final text output of a previously run agent. The agent must be declared and its output must be available at this point; an empty/absent output is a runtime error. |
+| `(param "name")` | 1 parameter-name string literal | string | Effective value of workflow parameter `name` after defaults and the `:params` contract. With `:params`, the name must be declared (validation error otherwise); without `:params`, the name is accepted statically and a missing value is a runtime error. Empty values are valid. |
 
 An unknown function, wrong arity, or wrong argument type is a validation
 error. `equal?` is the only polymorphic function: its two arguments must have
-the same type. Path arguments of `exists?` and `read-file` are resolved
+the same type. `(param "name")` accepts only a valid parameter name (not
+`on-fail`); with `:params`, undeclared names are validation errors. Path
+arguments of `exists?` and `read-file` are resolved
 relative to the current program workspace and must remain confined there. A
 `..` component is always an error. An absolute path is accepted by `exists?`
 and `read-file` only when it lies inside the current run's artifacts directory
@@ -332,12 +344,16 @@ returns; a missing declared output is an error. In `--dry-run`, the interpreter
 still validates parameters, resolves models/workspaces/skills, checks
 non-optional reads, creates the run `artifacts/` and `tmp/` directories, and
 renders per-step dry-run output, but does not run agents or `bash` steps, does
-not check or create `:writes`, and does not write logs. The built-in pi dry run also
-validates the effective pi command/argv; an external command has no argv to
-validate or display.
+not check or create `:writes`, and does not write logs. Conditions,
+`(param "name")`, `return`, and `fail` are evaluated/executed normally, so a
+reached `fail` aborts the dry run; required output placeholders evaluate to
+`<output:name>`. The built-in pi dry run also validates the effective pi
+command/argv; an external command has no argv to validate or display.
 
-Errors abort execution unless caught by `:on-fail` on the enclosing `run`,
-`run-file`, or `bash`. `:on-fail` catches errors from the step itself
+Errors abort execution unless caught by `:on-fail` on the corresponding
+`run`, `run-file`, or `bash` step. An explicit `(fail ...)` statement is an
+ordinary runtime error: it can only be caught when it occurs inside a child
+program invoked by a `run-file` step with `:on-fail`. `:on-fail` catches errors from the step itself
 (including missing reads/writes, model/template/path errors, non-zero shell
 exit/timeout, and child `run-file` errors); an error in the fallback is fatal. Interruption by SIGINT/SIGTERM is not an
 `:on-fail` error: it stops the run with status `interrupted` and exit code
@@ -347,9 +363,11 @@ CLI runs are resumable through an internal run journal (operational details in
 `docs/runtime.md`). `dfl resume <run_id>` replays the program from the start,
 skips completed top-level and nested operations, reuses recorded `if`/`until`
 decisions, and re-runs the operation that was in progress when execution
-stopped. Recovery is at-least-once: filesystem changes are not rolled back,
-and an interrupted agent step runs again from the beginning. Completed agent
-outputs are restored from the journal for replay.
+stopped. `fail` is not a journaled step, so resuming a run that stopped at an
+explicit `fail` reaches the same `fail` again. Recovery is at-least-once:
+filesystem changes are not rolled back, and an interrupted agent step runs
+again from the beginning. Completed agent outputs are restored from the
+journal for replay.
 
 ## Paths and workspaces
 
@@ -412,15 +430,16 @@ When `:params` is present, the parameter contract is strict:
   template-processed strings (all agent `:prompt` strings, all `bash` command
   strings and `:env` values, and all `run-file` parameter values, including
   those inside nested statements and fallbacks) is declared by `:params`;
-  undeclared placeholders are validation errors.
+  undeclared placeholders are validation errors. It also validates
+  `(param "name")` expressions and rejects names not declared by `:params`.
 - Template strings located in `:system-prompt`, `:instructions`, `log`,
-  metadata, paths, defaults, descriptions, and parameter names are not
-  processed.
+  `fail` messages, metadata, paths, defaults, descriptions, and parameter
+  names are not processed.
 
 Without `:params`, the workflow is in open parameter mode: there is no static
 placeholder check, no default values, unknown provided parameters are accepted
-and available only through template lookup, and missing parameters referenced
-by a template are runtime errors.
+and available through template lookup and `(param "name")`, and missing
+parameters referenced by a template or `(param "name")` are runtime errors.
 
 Placeholders are recognized by scanning for `{{` followed by the next `}}`
 whose enclosed text is either:
@@ -448,8 +467,10 @@ Template expansion applies only to:
 For `run-file`, the expanded values become the passed values checked against
 the child's `:params` contract before the child body runs. If the child has no
 `:params`, those values are the child's open-mode parameters. Defaults and
-metadata are never template-expanded. `return` expressions are evaluated with
-the expression language (strings are not template-expanded).
+metadata are never template-expanded. `return` and other expressions are
+evaluated with the expression language (strings are not template-expanded);
+`(param "name")` reads the effective parameter value directly and is not a
+template.
 
 ## Step outputs
 
@@ -505,16 +526,18 @@ JSONL log and bash logs remain the trace of record).
 - Outputs are available only after the producing step completes. The
   validator checks this statically: sequential statements see outputs of
   earlier runs; `if` makes an output available afterwards only when both
-  branches guarantee it; branches that always `return` do not contribute to
-  availability after the construct; `parallel` branches do not see each
-  other's outputs, and outputs of all branches become available after the
-  parallel statement; an `until` condition and `on-limit` see outputs produced
-  by the loop body, and those outputs remain available after the loop, unless
-  the body always returns; a `run`, named `bash`, or named `run-file` with
-  `:on-fail` makes its output available afterwards only if the fallback also
-  guarantees it (a fallback that always returns ends the program and leaves
-  the success path's output available). Optional placeholders only require
-  the referenced output name to be declared somewhere in the file.
+  branches guarantee it; branches that always `return` or `fail` do not
+  contribute to availability after the construct; `parallel` branches do not
+  see each other's outputs, and outputs of branches that can complete normally
+  become available after the parallel statement (an always-failing branch
+  prevents the parallel statement from continuing); an `until` condition and
+  `on-limit` see outputs produced by the loop body, and those outputs remain
+  available after the loop, unless the body always returns or fails; a `run`,
+  named `bash`, or named `run-file` with `:on-fail` makes its output available
+  afterwards only if the fallback also guarantees it (a fallback that always
+  returns or fails ends execution and leaves the success path's output
+  available). Optional placeholders only require the referenced output name
+  to be declared somewhere in the file.
 - The external `:agent-command` adapter does not capture output in this
   release; referencing the output of such an agent is a runtime error.
 - In dry-run mode, required output placeholders and `(output "name")` evaluate

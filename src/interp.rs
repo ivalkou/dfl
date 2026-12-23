@@ -1024,6 +1024,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                         ctx.workspace,
                         &ctx.run_dirs.artifacts_dir,
                         &ctx.outputs,
+                        ctx.params,
                         ctx.runner.is_dry_run(),
                     )?;
                     if text.trim().is_empty() {
@@ -1062,6 +1063,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
             }
             Ok(Flow::Return(output))
         }
+        StmtKind::Fail { message } => Err(Error::runtime(message.clone(), Some(stmt.span))),
         StmtKind::Seq { body } => exec_body(body, addr, ctx),
         StmtKind::Parallel { body } => {
             let agents = ctx.agents;
@@ -1164,6 +1166,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                         ctx.workspace,
                         &ctx.run_dirs.artifacts_dir,
                         &ctx.outputs,
+                        ctx.params,
                         ctx.runner.is_dry_run(),
                     )?;
                     if let Some(journal) = ctx.journal {
@@ -1231,6 +1234,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                             ctx.workspace,
                             &ctx.run_dirs.artifacts_dir,
                             &ctx.outputs,
+                            ctx.params,
                             ctx.runner.is_dry_run(),
                         )?;
                         if let Some(journal) = ctx.journal {
@@ -1561,9 +1565,10 @@ fn eval_bool(
     workspace: &Path,
     artifacts_dir: &Path,
     outputs: &HashMap<String, String>,
+    params: &Params,
     dry_run: bool,
 ) -> Result<bool> {
-    match eval_expr(expr, workspace, artifacts_dir, outputs, dry_run)? {
+    match eval_expr(expr, workspace, artifacts_dir, outputs, params, dry_run)? {
         Value::Bool(b) => Ok(b),
         Value::Str(_) => Err(Error::runtime(
             "expected boolean expression, got string",
@@ -1577,9 +1582,10 @@ fn eval_str(
     workspace: &Path,
     artifacts_dir: &Path,
     outputs: &HashMap<String, String>,
+    params: &Params,
     dry_run: bool,
 ) -> Result<String> {
-    match eval_expr(expr, workspace, artifacts_dir, outputs, dry_run)? {
+    match eval_expr(expr, workspace, artifacts_dir, outputs, params, dry_run)? {
         Value::Str(s) => Ok(s),
         Value::Bool(_) => Err(Error::runtime(
             "expected string, got boolean expression",
@@ -1593,6 +1599,7 @@ fn eval_expr(
     workspace: &Path,
     artifacts_dir: &Path,
     outputs: &HashMap<String, String>,
+    params: &Params,
     dry_run: bool,
 ) -> Result<Value> {
     match &expr.kind {
@@ -1609,17 +1616,31 @@ fn eval_expr(
                 Some(expr.span),
             )),
         },
+        ExprKind::Param(name) => match params.get(name) {
+            Some(value) => Ok(Value::Str(value.clone())),
+            None if name == "prompt" => Err(Error::runtime(
+                "param: parameter 'prompt' was not provided (use --prompt, --param prompt=..., or run-file)",
+                Some(expr.span),
+            )),
+            None => Err(Error::runtime(
+                format!(
+                    "param: parameter '{name}' was not provided (use --param {name}=... or run-file)"
+                ),
+                Some(expr.span),
+            )),
+        },
         ExprKind::Call { name, args } => match name.as_str() {
             "not" => Ok(Value::Bool(!eval_bool(
                 &args[0],
                 workspace,
                 artifacts_dir,
                 outputs,
+                params,
                 dry_run,
             )?)),
             "and" => {
                 for arg in args {
-                    if !eval_bool(arg, workspace, artifacts_dir, outputs, dry_run)? {
+                    if !eval_bool(arg, workspace, artifacts_dir, outputs, params, dry_run)? {
                         return Ok(Value::Bool(false));
                     }
                 }
@@ -1627,7 +1648,7 @@ fn eval_expr(
             }
             "or" => {
                 for arg in args {
-                    if eval_bool(arg, workspace, artifacts_dir, outputs, dry_run)? {
+                    if eval_bool(arg, workspace, artifacts_dir, outputs, params, dry_run)? {
                         return Ok(Value::Bool(true));
                     }
                 }
@@ -1636,17 +1657,17 @@ fn eval_expr(
             "concat" => {
                 let mut out = String::new();
                 for arg in args {
-                    out.push_str(&eval_str(arg, workspace, artifacts_dir, outputs, dry_run)?);
+                    out.push_str(&eval_str(arg, workspace, artifacts_dir, outputs, params, dry_run)?);
                 }
                 Ok(Value::Str(out))
             }
             "exists?" => {
-                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
+                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, params, dry_run)?;
                 let full = resolve_predicate_path(workspace, artifacts_dir, &path, expr.span)?;
                 Ok(Value::Bool(full.exists()))
             }
             "read-file" => {
-                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
+                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, params, dry_run)?;
                 let full = resolve_predicate_path(workspace, artifacts_dir, &path, expr.span)?;
                 let content = fs::read_to_string(&full).map_err(|err| {
                     Error::runtime(
@@ -1657,8 +1678,8 @@ fn eval_expr(
                 Ok(Value::Str(content))
             }
             "equal?" => {
-                let left = eval_expr(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
-                let right = eval_expr(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
+                let left = eval_expr(&args[0], workspace, artifacts_dir, outputs, params, dry_run)?;
+                let right = eval_expr(&args[1], workspace, artifacts_dir, outputs, params, dry_run)?;
                 match (&left, &right) {
                     (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a == b)),
                     (Value::Str(a), Value::Str(b)) => Ok(Value::Bool(a == b)),
@@ -1669,13 +1690,13 @@ fn eval_expr(
                 }
             }
             "starts-with?" => {
-                let text = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
-                let prefix = eval_str(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
+                let text = eval_str(&args[0], workspace, artifacts_dir, outputs, params, dry_run)?;
+                let prefix = eval_str(&args[1], workspace, artifacts_dir, outputs, params, dry_run)?;
                 Ok(Value::Bool(text.starts_with(&prefix)))
             }
             "contains?" => {
-                let text = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
-                let needle = eval_str(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
+                let text = eval_str(&args[0], workspace, artifacts_dir, outputs, params, dry_run)?;
+                let needle = eval_str(&args[1], workspace, artifacts_dir, outputs, params, dry_run)?;
                 Ok(Value::Bool(text.contains(&needle)))
             }
             other => Err(Error::runtime(
