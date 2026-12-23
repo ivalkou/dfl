@@ -1,31 +1,30 @@
 (dfl 1
   :name "service-report"
-  :description "Готовит отчёт по сервису в выбранном окружении."
+  :description "Prepare a service report for the selected environment."
   :author "dfl-examples"
   :params (
-    (service :description "Имя сервиса")
-    (env :default "dev" :description "Окружение: dev или prod")))
+    (service :description "Service name")
+    (env :default "dev" :description "Environment: dev or prod")))
 
-;; Именованные параметры workflow.
+;; Named workflow parameters.
 ;;
-;; Запуск из корня репозитория:
+;; Run from the repository root:
 ;;   dfl info examples/params.dfl
 ;;   dfl run examples/params.dfl --workspace /tmp/dfl-params \
 ;;     --param service=api --param env=prod
 ;;   dfl run examples/params.dfl --workspace /tmp/dfl-params \
 ;;     --param service=api
 ;;
-;; :params объявляет контракт входных параметров: service обязателен,
-;; env необязателен и по умолчанию равен "dev". check проверяет, что все
-;; плейсхолдеры {{...}} объявлены, а run — что обязательные параметры
-;; переданы и неизвестные не переданы.
+;; The :params list requires service and defaults env to "dev".
+;; dfl check verifies that all {{...}} references are declared.
+;; dfl run rejects missing required parameters and unknown names.
 ;;
-;; Если положить файл в .dfl/workflows, то `dfl run` без файла покажет его
-;; в интерактивном списке и спросит service и env по одному; Enter для env
-;; возьмёт default "dev", а q/EOF отменит запуск.
+;; Save this file in .dfl/workflows/ to select it with dfl run.
+;; The picker asks for service and env. Press Enter to accept "dev" for env,
+;; or enter q or send EOF to cancel.
 
 (agent reporter
-  :prompt "Подготовь отчёт по сервису {{service}} в окружении {{env}}."
+  :prompt "Prepare a report on the {{service}} service in the {{env}} environment."
   :writes ("service-report.md"))
 
 (run reporter)

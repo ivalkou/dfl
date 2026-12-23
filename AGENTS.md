@@ -1,44 +1,42 @@
 # DFL Project Rules (AGENTS.md)
 
-DFL (Dark Factory Language) — минималистичный S-выражение DSL для описания
-процессов (workflow) из ИИ-агентов. Рантайм и CLI написаны на Rust без
-внешних зависимостей.
+DFL (Dark Factory Language) is a minimal S-expression DSL for describing
+workflows of AI agents. The runtime and CLI use Rust with no external
+dependencies.
 
-Актуальная спецификация языка — `docs/language.md`; эксплуатационные
-контракты (конфиг, CLI, окружение, логи, JSONL, адаптеры, picker) —
-`docs/runtime.md`. `docs/design-draft.md` — историческая заглушка, не
-источник истины.
+`docs/language.md` is the current language specification. `docs/runtime.md`
+defines the operational contracts for configuration, the CLI, the environment,
+logs, JSONL, adapters, and the picker.
 
-## Главные инварианты
+## Core invariants
 
-- **Один `.dfl` файл = одна программа (один workflow).**
-  Формы `(process ...)` нет и возвращать её без явного запроса не нужно.
-  Нет `--process` и ключа `:process` в конфиге.
-- **Минимализм.** Не добавлять новые формы, ключи, функции, зависимости или
-  уровни абстракции без явной необходимости и запроса пользователя. Сначала
-  проверить, можно ли обойтись существующими формами.
-- **Закрытый язык.** Нет `define`, `lambda`, `eval`, пользовательских функций
-  и макросов. Всё, что не входит в белый список форм и выражений, должно
-  отклоняться парсером или валидатором.
-- **Нет `ask-human`.** Форма удалена; процесс исполняется неинтерактивно.
-- **Английский в коде и пользовательской документации.** Все сообщения об
-  ошибках, логи, CLI usage, dry-run выводы, комментарии в исходниках,
-  сообщения парсера/валидатора/интерпретатора и промпты в скриптах — только
-  на английском. Пользовательская документация (`docs/`, `README.md`,
-  `AI_INSTALL.md`, `.agents/skills/dfl/`) — на английском. Комментарии и
-  промпты в `examples/*.dfl` могут оставаться на русском — это явное
-  исключение.
+- **One `.dfl` file = one program (one workflow).** There is no `(process ...)`
+  form. Do not restore it without an explicit request. There is no `--process`
+  option or `:process` configuration key.
+- **Minimalism.** Do not add forms, keys, functions, dependencies, or layers of
+  abstraction without both a clear need and a user request. First check whether
+  the existing forms are sufficient.
+- **Closed language.** There is no `define`, `lambda`, `eval`, or support for
+  user-defined functions or macros. The parser or validator must reject anything
+  outside the allowlist of forms and expressions.
+- **No `ask-human`.** This form was removed. Workflows run noninteractively.
+- **English only.** Use English for all error messages, logs, CLI usage text,
+  dry-run output, source comments, parser, validator, and interpreter messages,
+  and script prompts and instructions. Write all project instructions and user
+  documentation (`docs/`, `README.md`, `AI_INSTALL.md`, `.agents/skills/dfl/`)
+  in English. All prompts, comments, and instructions in `examples/*.dfl` must
+  also be in English.
 
-## Синтаксис и семантика
+## Syntax and semantics
 
-Файл начинается с `(dfl 1)` и может содержать опции:
+Each file starts with `(dfl 1)`. The header can include options:
 
 ```scheme
 (dfl 1 :workspace "sub" :log-dir "logs")
 
 (agent writer
-  :system-prompt "Базовые правила."
-  :instructions "Ты аккуратный исполнитель."
+  :system-prompt "Basic rules."
+  :instructions "Carry out the task carefully."
   :model ("review" "high")
   :prompt "..."
   :workspace "agent-sub"
@@ -54,219 +52,233 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
 (run writer)
 ```
 
-- Строки: escape-последовательности `\n`, `\t`, `\r`, `\\`, `\"`, `\0`;
-  буквальный перевод строки внутри кавычек входит в значение; `\` перед
-  переводом строки — line continuation (перевод строки и пробелы/табы вокруг
-  него игнорируются, пробел перед `\` сохраняется). Примеры используют его
-  для визуального переноса длинных строк.
-- Агенты и шаги (`run`, `run-file`, `log`, `bash`, `return`, `seq`,
-  `parallel`, `if`, `until`) объявляются на верхнем уровне файла.
-- `agent` обязателен `:prompt`; остальные опции опциональны:
-  - `:system-prompt` заменяет системный промпт pi (`--system-prompt`), не
-    раскрывает `{{prompt}}`; `:instructions` добавляется через
-    `--append-system-prompt` (`DFL_AGENT_INSTRUCTIONS`);
-  - `:model` ссылается на профиль из `:models` в `init.dfl`, а не на конкретную
-    модель: `:model smart` или `:model ("smart" "max")` (второй элемент —
-    thinking из `off|minimal|low|medium|high|xhigh|max`). Разрешённые значения
-    передаются как `DFL_AGENT_MODEL`/`DFL_AGENT_THINKING`. Глобальные defaults —
-    `(set :agent-vars (model "default" thinking "level"))`. Сырые имена
-    моделей в `.dfl` не подставляются: без `:models` — предупреждение и модель
-    адаптера по умолчанию; с `:models` неизвестный профиль — ошибка. Defaults наследуются и агентами из `run-file`;
-  - `:tools` — allowlist инструментов; не указан — дефолт pi; `:tools ()` —
-    `--no-tools`; `:exclude-tools` — `--exclude-tools`;
-  - `:mcp` — allowlist MCP-серверов по именам: `mcp__<server>__*` с заменой
-    `-` → `_` плюс `codemode` и `tool_search` в `--tools`; `:mcp ()` или
-    отсутствие `:mcp` без `mcp__`-паттернов в `:tools` даёт `--no-mcp`.
-    `:tools ()` с непустым `:mcp` и `:mcp ()` с `mcp__`-паттернами — ошибка
-    валидации. Без `:tools` при непустом `:mcp` используются стандартные
-    `read,bash,edit,write` + discovery + MCP. MCP-серверы/креды остаются в
-    `mcp.json` pi;
-  - `:skills` — список путей или имён `"skill:<name>"` для обоих адаптеров.
-    Без него действует штатный поиск. В Pi явный список → `--no-skills`
-    плюс `--skill <abs>` на каждый элемент. В Codex даже `()` отключает
-    автоматический каталог (`-c skills.include_instructions=false` и
-    `-c skills.bundled.enabled=false`). Для непустого списка DFL добавляет
-    в промпт абсолютные пути к `SKILL.md` с просьбой читать их по необходимости.
-    Это не ограничивает доступ к файлам и инструментам. Dry-run и логи
-    показывают разрешённые пути. Пути относительные, без `..`/`~`, существуют,
-    считаются от директории агента, канонически ограничены. Имена
-    (`[a-z0-9-]`, до 64 символов) ищутся в `<agent_workspace>/.agents/skills`
-    (frontmatter `name:`), затем в `~/.agents/skills`; workspace перекрывает
-    глобальный корень, дубликат в одном корне и отсутствие имени — ошибка до
-    старта агента; путь, буквально начинающийся с `skill:`, пишется как
-    `./skill:...`;
-  - `:pi-flags` — узкий allowlist редких флагов pi: `--no-context-files`/`-nc`,
+- Strings support the escape sequences `\n`, `\t`, `\r`, `\\`, `\"`, and `\0`.
+  A literal newline inside quotes is part of the value. A `\` before a newline
+  continues the line. DFL ignores the newline and surrounding spaces and tabs
+  but preserves the space before `\`. The examples use line continuation to
+  wrap long strings for readability.
+- Declare agents and steps (`run`, `run-file`, `log`, `bash`, `return`, `seq`,
+  `parallel`, `if`, `until`) at the top level of the file.
+- `agent` requires `:prompt`. All other options are optional:
+  - `:system-prompt` replaces the Pi system prompt (`--system-prompt`) and
+    does not expand `{{prompt}}`. DFL appends `:instructions` through
+    `--append-system-prompt` (`DFL_AGENT_INSTRUCTIONS`).
+  - `:model` refers to a profile in `:models` in `init.dfl`, not a specific
+    model. Use `:model smart` or `:model ("smart" "max")`. The second item is
+    the thinking level: `off|minimal|low|medium|high|xhigh|max`. DFL passes the
+    resolved values as `DFL_AGENT_MODEL` and `DFL_AGENT_THINKING`. Set global
+    defaults with `(set :agent-vars (model "default" thinking "level"))`.
+    DFL does not use raw model names from workflow files. Without `:models`,
+    DFL issues a warning and uses the adapter's default model. With `:models`,
+    an unknown profile is an error. Agents in files called by `run-file` also
+    inherit the defaults.
+  - `:tools` lists the allowed tools. Omit it to use the Pi defaults.
+    `:tools ()` sets `--no-tools`. `:exclude-tools` sets `--exclude-tools`.
+  - `:mcp` lists allowed MCP servers by name. DFL adds `mcp__<server>__*`
+    (replacing `-` with `_`), `codemode`, and `tool_search` to `--tools`.
+    `:mcp ()` sets `--no-mcp`. Omitting `:mcp` also sets `--no-mcp` if
+    `:tools` contains no `mcp__` patterns. Validation rejects `:tools ()` with
+    a nonempty `:mcp` and `:mcp ()` with `mcp__` patterns. If `:mcp` is
+    nonempty and `:tools` is omitted, DFL uses the standard `read,bash,edit,write`
+    tools plus discovery and MCP tools. MCP server settings and credentials
+    stay in Pi's `mcp.json`.
+  - `:skills` lists paths or names of the form `"skill:<name>"` for both
+    adapters. Omit it to use normal discovery. For Pi, an explicit list sets
+    `--no-skills` plus `--skill <abs>` for each item. For Codex, even `()`
+    disables the automatic catalog (`-c skills.include_instructions=false` and
+    `-c skills.bundled.enabled=false`). For a nonempty list, DFL adds absolute
+    paths to the `SKILL.md` files to the Codex prompt and asks the agent to read
+    them as needed. This does not restrict access to files or tools. Dry-run
+    output and logs show the resolved paths. Paths must exist, be relative to
+    the agent's directory, contain neither `..` nor `~`, and stay within that
+    directory after canonicalization. For names (`[a-z0-9-]`, up to 64
+    characters), DFL looks up `name:` in the frontmatter, first under
+    `<agent_workspace>/.agents/skills`, then under `~/.agents/skills`.
+    Workspace skills override global skills. A duplicate name within one root
+    or a name not found in either root causes an error before the agent starts.
+    Write a path that literally starts with `skill:` as `./skill:...`.
+  - `:pi-flags` allows only these less common Pi flags: `--no-context-files`/`-nc`,
     `--no-extensions`/`-ne`, `--no-prompt-templates`/`-np`,
     `--no-approve`/`-na`, `--approve`/`-a`, `--offline`, `--provider <name>`.
-    Остальные флаги, позиционные аргументы и adapter-owned флаги
+    All other flags, positional arguments, and adapter-controlled flags
     (`--tools`, `--model`, `--skill`, `--no-mcp`, `--mode`, `--help`,
-    `--list-models` и т.п.) запрещены; хвост `:pi-command` проверяется тем же
-    allowlist; `--provider` требует эффективной модели; для внешнего
-    `:agent-command` `:pi-flags` не применяются.
-  - `:codex-flags` — только у агента: `--subagents`, `--no-subagents` и
-    `--strict-config`. Pi игнорирует эту опцию. Те же флаги доступны в
-    `:flags` секции Codex; повторы и противоположные переключатели запрещены
-    как внутри каждого списка, так и между ними.
-- Внешний промпт: CLI `dfl run file.dfl --prompt <text>` и форма
-  `(run-file "other.dfl" ["prompt"])` в DFL. В строках промптов
-  (`agent :prompt`, `run-file`) `{{prompt}}` заменяется на
-  внешний промпт; без переданного промпта плейсхолдер — ошибка исполнения.
-  Вывод агента: успешный запуск сохраняет финальный текст агента в памяти
-  под его именем; в промптах и параметрах `run-file` доступны
-  `{{output:agent}}` (обязательно) и `{{output?:agent}}` (пусто, если вывода
-  ещё нет), а в выражениях — `(output "agent")`. Выводы не пишутся в отдельные
-  выходные файлы, но сохраняются в `journal.jsonl` для возобновления (журнал
-  может содержать чувствительный текст модели), не раскрываются рекурсивно и видны только после run агента в текущем файле
-  (у `run-file` своё пространство; родитель может передать свой вывод как
-  параметр); повторный успешный run перезаписывает вывод, неуспешный — нет.
-  Пустой вывод допустим, если на него не ссылаются; внешний
-  `:agent-command` вывод не захватывает. В dry-run вместо недоступного вывода
-  подставляется `<output:agent>`.
-  `run-file` запускает другой `.dfl` в том же `run_id`/`artifacts`/`tmp`/
-  логах, путь относительный от директории текущей программы, без `..`;
-  рекурсия и глубина > 16 запрещены. `(return [string-expr])` завершает
-  ближайшую программу и возвращает строку родителю; в `parallel` запрещён,
-  шаблоны `{{...}}` в `return` не раскрываются.
-- `run` проверяет наличие всех объявленных `:reads` перед запуском агента
-  (отсутствие — ошибка; пути `(optional ...)` могут отсутствовать) и всех
-  `:writes` после его завершения.
-- `(artifact "name")` в `:reads`/`:writes` и выражениях указывает на
-  `<workspace>/.dfl/runs/<run_id>/artifacts/name` текущего запуска.
-  `artifacts/` создаётся заново на каждый `run_id`; `tmp/` — scratch без
-  проверок. Обычные строковые пути — относительно директории агента;
-  финальные результаты пишутся в обычные пути, а не только в artifacts.
-- `until` обязан иметь положительный `:max` и хотя бы один шаг в теле.
-- В валидаторе: версия 1, минимум один шаг, уникальные имена агентов,
-  каждый `run` ссылается на объявленного агента, статическая проверка типов
-  и арности встроенных функций.
-- Пути артефактов, `:workspace` и `:log-dir` в `.dfl` файле — только
-  относительные, без `..` и `~`. В `:log-dir` конфига, `--workspace`,
-  `--log-dir` и переменных окружения допустимы абсолютные пути и `~`.
-- Все пути, разрешаемые DFL (workspace, агенты, артефакты, предикаты,
-  `run-file`, run-директории), проверяются канонически:
-  симлинк, ведущий за пределы разрешённой базы, — ошибка. `(artifact "...")`
-  в выражениях возвращает абсолютный путь внутри `artifacts/` запуска.
-- Встроенные чистые функции: `exists?`, `read-file`, `equal?`
-  (`string`/`bool` одного типа), `starts-with?`, `contains?`, `not`, `and`,
-  `or`, `concat`, `(artifact ...)`, `(output "agent")`.
+    `--list-models`, etc.) are prohibited. The same allowlist applies to the
+    arguments after the executable in `:pi-command`. `--provider` requires an
+    effective model. `:pi-flags` does not apply to an external `:agent-command`.
+  - `:codex-flags` is an agent-only option that accepts `--subagents`,
+    `--no-subagents`, and `--strict-config`. Pi ignores this option. The Codex
+    section also accepts these flags in `:flags`. Duplicate or conflicting
+    switches are prohibited both within and across the two lists.
+- Supply an external prompt with `dfl run file.dfl --prompt <text>` on the CLI
+  or `(run-file "other.dfl" ["prompt"])` in DFL. In prompt strings (`agent
+  :prompt` and `run-file`), DFL replaces `{{prompt}}` with the external prompt.
+  Using the placeholder without supplying a prompt is a runtime error.
+- After a successful run, DFL stores the agent's final text in memory under
+  the agent's name. In prompts and `run-file` arguments, use `{{output:agent}}`
+  for required output or `{{output?:agent}}` for optional output (empty if no
+  output is available yet). In expressions, use `(output "agent")`.
+  DFL does not write outputs to separate files but saves them in `journal.jsonl`
+  for resumption. The journal can contain sensitive model text. DFL does not
+  expand outputs recursively. An agent's output is visible only after the agent
+  runs in the current file. Each `run-file` has its own namespace. The parent
+  can pass its output as an argument. A later successful run replaces the
+  previous output; a failed run does not. Empty output is valid if nothing
+  references it. DFL does not capture output from an external `:agent-command`.
+  A dry run substitutes `<output:agent>` for unavailable output.
+- `run-file` runs another `.dfl` file with the same `run_id`, `artifacts`, `tmp`,
+  and logs. The path must be relative to the current program's directory and
+  must not contain `..`. Recursion and nesting deeper than 16 are prohibited.
+  `(return [string-expr])` ends the innermost program and returns a string to
+  its parent. `return` is prohibited in `parallel`. DFL does not expand
+  `{{...}}` templates in `return`.
+- `run` checks that all declared `:reads` exist before starting the agent.
+  Missing paths are errors unless marked `(optional ...)`. After the agent
+  finishes, `run` checks that all declared `:writes` exist.
+- In `:reads`, `:writes`, and expressions, `(artifact "name")` refers to
+  `<workspace>/.dfl/runs/<run_id>/artifacts/name` for the current run.
+  DFL creates a fresh `artifacts/` directory for each `run_id`. `tmp/` is
+  unchecked scratch space. Plain string paths are relative to the agent's
+  directory. Write final results to ordinary paths, not just to artifacts.
+- `until` requires a positive `:max` and at least one step in its body.
+- The validator requires version 1, at least one step, unique agent names, and
+  a declared agent for every `run`. It statically checks the types and arity
+  of built-in functions.
+- In workflow `.dfl` files, artifact paths, `:workspace`, and `:log-dir` must
+  be relative and contain neither `..` nor `~`. The configuration `:log-dir`,
+  `--workspace`, `--log-dir`, and environment variables accept absolute paths
+  and `~`.
+- DFL checks the canonical form of every path it resolves (workspace, agents,
+  artifacts, predicates, `run-file`, and run directories). A symlink that
+  points outside the allowed base is an error. In expressions, `(artifact "...")`
+  returns an absolute path inside the run's `artifacts/` directory.
+- Pure built-in functions: `exists?`, `read-file`, `equal?` (two values of the
+  same type, either `string` or `bool`), `starts-with?`, `contains?`, `not`,
+  `and`, `or`, `concat`, `(artifact ...)`, `(output "agent")`.
 
-## Рабочие директории и логи
+## Working directories and logs
 
-- База по умолчанию — cwd, из которой запущен `dfl`.
-- Приоритет workspace: `--workspace` → `(dfl 1 :workspace ...)` →
-  `agent :workspace` (по умолчанию cwd).
-- Приоритет логов: `--log-dir` → `$DFL_LOG_DIR` →
-  `(dfl 1 :log-dir ...)` → `:log-dir` в `init.dfl` → по умолчанию
-  `<workspace>/.dfl/runs/<run_id>/logs` (при явном override — `<log_dir>/<run_id>`).
-- Логи запуска: по умолчанию `<workspace>/.dfl/runs/<run_id>/logs/`;
-  внутри `run.jsonl` (события DFL) и `NNN-agent.jsonl`
-  (JSONL-поток `pi --mode json`), `*.stderr.log`.
-- Run-директории: `<workspace>/.dfl/runs/<run_id>/{artifacts,tmp,logs}`
-  плюс `journal.jsonl` (append-only журнал возобновления) и `.lock`
-  (advisory flock-файл с PID для диагностики; ОС снимает блокировку при
-  завершении процесса); агент получает `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`,
-  `DFL_TMP_DIR`.
-- Возобновление: `dfl resume <run_id> [--workspace <dir>] [--output ...]`
-  восстанавливает сохранённые в `journal.jsonl` параметры, workspace, log-dir,
-  модели и настройки адаптера (конфиг и env не перечитываются), проверяет
-  отпечатки workflow и `run-file` файлов, пропускает завершённые шаги и
-  повторяет прерванный. Поддержка при прерывании по SIGINT/SIGTERM: флаг
-  отмены, SIGTERM/SIGKILL группе дочерних процессов, статус `interrupted`,
-  код выхода 130. Для `:workspace` в шапке пишется locator
-  `<base>/.dfl/runs/<run_id>.locator`. Гарантия at-least-once: файлы не
-  откатываются, прерванный шаг выполняется заново.
+- The default base is the current working directory (cwd) from which `dfl`
+  was started.
+- Workspace precedence: `--workspace` → `(dfl 1 :workspace ...)` →
+  `agent :workspace` (default: cwd).
+- Log directory precedence: `--log-dir` → `$DFL_LOG_DIR` →
+  `(dfl 1 :log-dir ...)` → `:log-dir` in `init.dfl` → the default,
+  `<workspace>/.dfl/runs/<run_id>/logs`. An explicit override uses
+  `<log_dir>/<run_id>`.
+- Run logs default to `<workspace>/.dfl/runs/<run_id>/logs/`. This directory
+  contains `run.jsonl` (DFL events), `NNN-agent.jsonl` (the JSONL stream from
+  `pi --mode json`), and `*.stderr.log`.
+- Each run has `<workspace>/.dfl/runs/<run_id>/{artifacts,tmp,logs}` plus
+  `journal.jsonl` (an append-only journal for resumption) and `.lock` (an
+  advisory `flock` file with the PID for diagnostics). The OS releases the
+  lock when the process exits. The agent receives `DFL_RUN_DIR`,
+  `DFL_ARTIFACTS_DIR`, and `DFL_TMP_DIR`.
+- `dfl resume <run_id> [--workspace <dir>] [--output ...]` restores the
+  parameters, workspace, log directory, models, and adapter settings saved in
+  `journal.jsonl`. It does not reread the configuration or environment. It
+  checks the fingerprints of the workflow and files called by `run-file`,
+  skips completed steps, and retries the interrupted step. On SIGINT or
+  SIGTERM, DFL sets a cancellation flag, sends SIGTERM/SIGKILL to the child
+  process group, records status `interrupted`, and exits with code 130.
+  If the header specifies `:workspace`, DFL writes a locator at
+  `<base>/.dfl/runs/<run_id>.locator`. Execution is guaranteed at least once:
+  DFL does not roll back file changes and runs the interrupted step again.
 
-## Конфигурация и адаптеры
+## Configuration and adapters
 
-- Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` и `adapter`. Ключи
-  `set`: `:log-dir`, `:models`, `:agent-vars`, `:adapter`, `:pi-command`,
-  `:pi-flags`, `:agent-command`. `:workspace` и `:dry-run` в конфиге не
-  поддерживаются (workspace — `--workspace`/шапка/агент, dry-run — только CLI).
-  `:pi-flags` — глобальные редкие флаги pi из allowlist для агентов.
-  `:models` — список профилей `(имя "конкретная-модель" ["thinking"])` в
-  одном списке на адаптер; если `:models` задан, профили `fast`, `default`,
-  `smart` обязательны, дополнительные профили разрешены в том же списке
-  (повторный `set :models` и дубликаты имён — ошибка). Конкретные модели и
-  thinking по умолчанию держатся в `init.dfl`, а workflow ссылается на имена
-  профилей. Приоритет thinking: у агента явный `:model ("имя" "уровень")` →
-  thinking профиля → thinking из `:agent-vars`.
-- Встроенные адаптеры пишутся на Rust (`src/adapters/<name>.rs`), без
-  bash/jq и внешних crates; есть `pi` (по умолчанию) и `codex`.
-  `:agent-command` — внешний адаптер через `sh -c`, используется, только если
-  адаптер не выбран явно.
-- Только в конфиге: `(adapter pi ...)` и `(adapter codex ...)` с необязательными
-  `:command`, `:flags` и `:models`. Не дублировать поля pi через плоские
-  `:pi-command`, `:pi-flags` и `:models`. `:agent-vars` глобальны.
-  Секции не выбирают адаптер; для Codex — `(set :adapter "codex")`.
-- Codex: `--codex-command` → `$DFL_CODEX_CMD` → `:command` секции → `codex`;
-  только исполняемый файл без пробелов. Только в `:flags` секции Codex
-  разрешён `--yolo`: отключает подтверждения и песочницу, не включать без
-  явного согласия. Codex игнорирует `:tools`, `:exclude-tools` и `:pi-flags`;
-  серверы вне `:mcp` отключаются по результатам `mcp list --json`.
-- Временная конфигурация Codex общая для `mcp list` и `exec` одного вызова
-  агента. При обычной файловой авторизации с `auth.json` DFL копирует
-  `config.toml` в уникальный профиль (0600) в исходном `CODEX_HOME` и передаёт
-  `--profile`; базовые и проектные настройки по-прежнему действуют. Иначе
-  DFL создаёт `CODEX_HOME` (0700) во временном каталоге ОС, копирует
-  `config.toml` или создаёт пустой и при наличии пользовательских скиллов
-  добавляет ссылку на их каталог. Файлы авторизации не копируются. Очистка
-  при выходе, ошибке и обработанном прерывании, но не при SIGKILL.
-- Выбор адаптера: CLI `--adapter` → `$DFL_ADAPTER` → `:adapter` (явный выбор;
-  без него при наличии `:agent-command` работает внешняя команда, иначе `pi`).
-  Команда pi: CLI `--pi-command` → `$DFL_PI_CMD` → `:pi-command` → `$PI_BIN` →
-  `"pi"`; строка разбирается на аргументы без shell; хвост после бинарника
-  проверяется allowlist `:pi-flags`.
-- Конфиг исполняется при старте `dfl`; путь: `--config` → `$DFL_CONFIG` →
-  `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
-- Приоритет настроек: CLI → переменные окружения (`DFL_ADAPTER`,
-  `DFL_PI_CMD`, `DFL_AGENT_CMD`, `DFL_LOG_DIR`) → конфиг.
-- Встроенный адаптер `pi` сам запускает `pi` напрямую с `--mode json
-  --no-session`, добавляет системные промпты/инструкции/инструменты,
-  пишет JSONL и stderr в логи и печатает сводку без jq. Агент получает
-  `DFL_AGENT_NAME`, `DFL_AGENT_PROMPT`,
-  `DFL_AGENT_SYSTEM_PROMPT`, `DFL_AGENT_INSTRUCTIONS`, `DFL_AGENT_MODEL`,
-  `DFL_AGENT_THINKING`, `DFL_AGENT_READS`, `DFL_AGENT_WRITES` (разрешённые
-  абсолютные пути), `DFL_AGENT_TOOLS`, `DFL_AGENT_EXCLUDE_TOOLS`,
-  `DFL_AGENT_MCP`, `DFL_AGENT_SKILLS` (абсолютные пути),
-  `DFL_AGENT_TOOLS_SET`, `DFL_AGENT_MCP_SET`, `DFL_AGENT_SKILLS_SET`,
-  `DFL_WORKSPACE`,
-  `DFL_RUN_DIR`, `DFL_RUN_LOGS_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR`, а
-  также лог-переменные `DFL_RUN_ID`, `DFL_STEP`, `DFL_STEP_LOG`,
-  `DFL_RUN_LOG`. `DFL_LOG_DIR` агенту не пробрасывается, чтобы вложенные
-  запуски `dfl` не писали логи внутрь логов родительского запуска.
+- The configuration is also a DFL file: `(dfl 1)` followed by `set` and
+  `adapter` forms. The `set` keys are `:log-dir`, `:models`, `:agent-vars`,
+  `:adapter`, `:pi-command`, `:pi-flags`, and `:agent-command`. The configuration
+  does not support `:workspace` or `:dry-run`. Set the workspace with
+  `--workspace`, the header, or the agent. Dry runs are CLI-only.
+  `:pi-flags` sets global flags for agents from the allowlist of less common
+  Pi flags.
+- `:models` defines one list of profiles per adapter. Each profile has the form
+  `(name "specific-model" ["thinking"])`. If `:models` is present, the list
+  must include `fast`, `default`, and `smart`. Additional profiles are allowed
+  in the same list. Repeated `set :models` forms and duplicate names are errors.
+  Keep specific models and default thinking levels in `init.dfl`. Workflows
+  refer to profile names. Thinking level precedence: the agent's explicit
+  `:model ("name" "level")` → the profile's level → the level in `:agent-vars`.
+- Write built-in adapters in Rust (`src/adapters/<name>.rs`) without Bash, jq,
+  or external crates. The built-in adapters are `pi` (default) and `codex`.
+  `:agent-command` runs an external adapter through `sh -c` only when no
+  adapter is explicitly selected.
+- Only configuration files support `(adapter pi ...)` and `(adapter codex ...)`.
+  Both accept optional `:command`, `:flags`, and `:models` fields. Do not
+  duplicate Pi fields with the top-level `:pi-command`, `:pi-flags`, or
+  `:models` keys. `:agent-vars` is global. Adapter sections do not select an
+  adapter. To select Codex, use `(set :adapter "codex")`.
+- Codex command precedence: `--codex-command` → `$DFL_CODEX_CMD` → `:command`
+  in the Codex section → `codex`. Specify only an executable with no spaces.
+  Only `:flags` in the Codex section accepts `--yolo`. It disables confirmations
+  and sandboxing. Do not enable it without explicit consent. Codex ignores
+  `:tools`, `:exclude-tools`, and `:pi-flags`. DFL uses the results of
+  `mcp list --json` to disable servers not listed in `:mcp`.
+- For each agent invocation, `mcp list` and `exec` share a temporary Codex
+  configuration. With standard file-based authentication using `auth.json`,
+  DFL copies `config.toml` to a unique profile (0600) in the original
+  `CODEX_HOME` and passes `--profile`. Base and project settings still apply.
+  Otherwise, DFL creates a `CODEX_HOME` (0700) in the OS temporary directory,
+  copies `config.toml` or creates an empty one, and links to the user's skills
+  directory if user skills exist. DFL does not copy authentication files.
+  It cleans up on exit, error, or a handled interruption, but not on SIGKILL.
+- Explicit adapter selection: CLI `--adapter` → `$DFL_ADAPTER` → `:adapter`.
+  Without an explicit selection, DFL uses `:agent-command` if set, otherwise
+  `pi`. Pi command precedence: CLI `--pi-command` → `$DFL_PI_CMD` →
+  `:pi-command` → `$PI_BIN` → `"pi"`. DFL parses the command string into
+  arguments without a shell and checks all arguments after the executable
+  against the `:pi-flags` allowlist.
+- `dfl` executes the configuration at startup. Path precedence: `--config` →
+  `$DFL_CONFIG` → `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
+- Settings precedence: CLI → environment variables (`DFL_ADAPTER`,
+  `DFL_PI_CMD`, `DFL_AGENT_CMD`, `DFL_LOG_DIR`) → configuration file.
+- The built-in `pi` adapter starts `pi` directly with `--mode json --no-session`,
+  adds system prompts, instructions, and tools, writes JSONL and stderr to
+  logs, and prints a summary without jq. The agent receives `DFL_AGENT_NAME`,
+  `DFL_AGENT_PROMPT`, `DFL_AGENT_SYSTEM_PROMPT`, `DFL_AGENT_INSTRUCTIONS`,
+  `DFL_AGENT_MODEL`, `DFL_AGENT_THINKING`, `DFL_AGENT_READS` and
+  `DFL_AGENT_WRITES` (resolved absolute paths), `DFL_AGENT_TOOLS`,
+  `DFL_AGENT_EXCLUDE_TOOLS`, `DFL_AGENT_MCP`, `DFL_AGENT_SKILLS` (absolute
+  paths), `DFL_AGENT_TOOLS_SET`, `DFL_AGENT_MCP_SET`, `DFL_AGENT_SKILLS_SET`,
+  `DFL_WORKSPACE`, `DFL_RUN_DIR`, `DFL_RUN_LOGS_DIR`, `DFL_ARTIFACTS_DIR`,
+  `DFL_TMP_DIR`, and the logging variables `DFL_RUN_ID`, `DFL_STEP`,
+  `DFL_STEP_LOG`, and `DFL_RUN_LOG`. DFL does not pass `DFL_LOG_DIR` to the
+  agent so that nested `dfl` runs do not write logs inside the parent run's
+  log directory.
 
-## Правила разработки
+## Development rules
 
-- **Rust только std.** Не подключать crates без явного запроса; проект
-  должен собираться без внешних зависимостей. Новые адаптеры — модули в
-  `src/adapters/`, без bash-скриптов.
-- Все ошибки идут через `src/error.rs` (`Error` с фазой и `Span`), новые
-  сообщения — на английском, с понятным контекстом.
-- После изменений обязательно:
+- **Rust standard library only.** Do not add crates without an explicit
+  request. The project must build without external dependencies. Implement
+  new adapters as modules in `src/adapters/`, not as Bash scripts.
+- Route all errors through `src/error.rs` (`Error` with a phase and `Span`).
+  Write new messages in English and give clear context.
+- After making changes, always run:
   ```sh
   cargo fmt
   cargo clippy --all-targets -- -D warnings
   cargo test
   ```
-- Тесты: юнит-тесты в модулях, интеграционные — `tests/program.rs`.
-  Меняешь поведение — обновляй/добавляй тесты, включая негативные случаи.
-- Авторинг workflow выполняется внешним ИИ-агентом по skill
-  `.agents/skills/dfl/SKILL.md` (стандарт Agent Skills); встроенного
-  мета-агента и формы `generate` нет.
-- Меняешь язык/CLI/конфиг — синхронно обновляй:
-  `docs/language.md`, `docs/runtime.md`, `README.md`, `AI_INSTALL.md`,
-  `examples/*.dfl`, `.agents/skills/dfl/SKILL.md`,
-  `.agents/skills/dfl/references/authoring.md` и
-  `.agents/skills/dfl/references/language.md` (копия `docs/language.md`,
-  сверяется тестом), `editors/emacs/dfl-mode.el`, `editors/nvim/` и
-  `editors/vscode/`, а также тесты.
-- Локальная установка бинарника после изменений:
+- Put unit tests in the modules and integration tests in `tests/program.rs`.
+  When changing behavior, add or update tests, including negative cases.
+- An external AI agent writes workflows using `.agents/skills/dfl/SKILL.md`
+  (the Agent Skills standard). There is no built-in meta-agent or `generate`
+  form.
+- When changing the language, CLI, or configuration, update all of the
+  following in the same change: `docs/language.md`, `docs/runtime.md`,
+  `README.md`, `AI_INSTALL.md`, `examples/*.dfl`, `.agents/skills/dfl/SKILL.md`,
+  `.agents/skills/dfl/references/authoring.md`, the standalone copies of
+  `language.md` and `runtime.md` from `docs/` in `.agents/skills/dfl/references/`
+  (tests compare both copies with their originals), `editors/emacs/dfl-mode.el`,
+  `editors/nvim/`, `editors/vscode/`, and the tests.
+- After making changes, install the binary locally with
   `cargo install --path . --root "$HOME/.local" --force`.
-- Пользовательская подсветка Neovim лежит в `~/.config/nvim` (ftdetect/
-  ftplugin/queries/dfl + `lua/plugins/dfl.lua`); репозиторные копии — в
-  `editors/nvim/`. При изменении ключевых слов языка обновлять оба места.
-- VS Code-расширение — декларативное (TextMate-грамматика), лежит в
-  `editors/vscode/`; локальная установка — `make install-vscode`. При
-  изменении ключевых слов языка обновлять его грамматику.
-- Осознанно отложено (не реализовывать без запроса): бюджеты, `include` и
-  шаблоны, LSP, собственная Tree-sitter-грамматика.
+- The user's Neovim highlighting files are in `~/.config/nvim` (`ftdetect/`,
+  `ftplugin/`, `queries/dfl`, and `lua/plugins/dfl.lua`). The repository copies
+  are in `editors/nvim/`. Update both locations when changing language keywords.
+- The declarative VS Code extension (TextMate grammar) is in `editors/vscode/`.
+  Install it locally with `make install-vscode`. Update the grammar when
+  changing language keywords.
+- Intentionally deferred: budgets, `include` and templates, LSP, and a custom
+  Tree-sitter grammar. Do not implement these without a request.

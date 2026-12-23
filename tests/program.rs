@@ -135,6 +135,16 @@ fn run_with_config(
 }
 
 #[test]
+fn starter_workflows_are_valid_and_described() {
+    for name in ["research", "implement-feature", "fix-bug", "review-changes"] {
+        let file = format!("examples/workflows/{name}.dfl");
+        let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(&file)).unwrap();
+        let program = dfl::check_source(&source).unwrap_or_else(|err| panic!("{file}: {err}"));
+        assert_described(&program, &file);
+    }
+}
+
+#[test]
 fn example_is_valid() {
     let source = include_str!("../examples/feature-with-review.dfl");
     let program = dfl::check_source(source).expect("example must validate");
@@ -179,7 +189,37 @@ fn example_is_valid() {
     assert_described(&program, "agent-context.dfl");
     let init = include_str!("../examples/init.dfl");
     let actions = dfl::config::parse_config(init).expect("init example must parse");
-    dfl::config::evaluate(&actions).expect("init example must evaluate");
+    let defaults = dfl::config::evaluate(&actions).expect("init example must evaluate");
+    for name in ["pi", "codex"] {
+        assert!(defaults.for_adapter(name).models.is_empty());
+    }
+    let mut enabled = String::from("(dfl 1)\n");
+    for block in init
+        .split("\n\n")
+        .filter(|block| block.contains(";; (adapter "))
+    {
+        let lines = block
+            .lines()
+            .skip_while(|line| !line.starts_with(";; (adapter "));
+        for line in lines {
+            enabled.push_str(line.strip_prefix(";; ").unwrap());
+            enabled.push('\n');
+        }
+    }
+    let actions = dfl::config::parse_config(&enabled).unwrap();
+    let config = dfl::config::evaluate(&actions).unwrap();
+    for name in ["pi", "codex"] {
+        let selected = config.for_adapter(name);
+        selected.validate_agent_vars().unwrap();
+        for profile in ["fast", "default", "smart"] {
+            assert!(
+                selected.models.contains_key(profile),
+                "missing {name} profile {profile}"
+            );
+        }
+    }
+    assert!(defaults.codex_flags().is_empty());
+    assert!(config.codex_flags().iter().any(|flag| flag == "--yolo"));
 }
 
 #[test]
@@ -3087,6 +3127,15 @@ fn skill_language_reference_matches_spec() {
 }
 
 #[test]
+fn skill_runtime_reference_matches_spec() {
+    assert_eq!(
+        include_str!("../.agents/skills/dfl/references/runtime.md"),
+        include_str!("../docs/runtime.md"),
+        "update .agents/skills/dfl/references/runtime.md from docs/runtime.md"
+    );
+}
+
+#[test]
 fn ask_human_is_rejected() {
     let source = r#"
         (dfl 1)
@@ -4260,17 +4309,17 @@ fn cli_info_prints_metadata_and_declared_params() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("name: service-report"), "stdout: {stdout}");
     assert!(
-        stdout.contains("description: Готовит отчёт по сервису в выбранном окружении."),
+        stdout.contains("description: Prepare a service report for the selected environment."),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("author: dfl-examples"), "stdout: {stdout}");
     assert!(stdout.contains("params:"), "stdout: {stdout}");
     assert!(
-        stdout.contains("service  required  Имя сервиса"),
+        stdout.contains("service  required  Service name"),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("env  default=\"dev\"  Окружение: dev или prod"),
+        stdout.contains("env  default=\"dev\"  Environment: dev or prod"),
         "stdout: {stdout}"
     );
 
@@ -6327,7 +6376,7 @@ fn cli_output_jsonl_escapes_agent_text() {
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
 printf '%s\n' '{"type":"session","version":3}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"quote:\" slash:\\ newline:\n tab:\t ctrl:\u0001 unicode:привет"}]}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"quote:\" slash:\\ newline:\n tab:\t ctrl:\u0001 unicode:résumé"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 "#;
     write_executable(&stub, script);
@@ -6349,7 +6398,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     assert_eq!(events.len(), stdout.lines().count());
     let finals = events_of(&events, "agent_final");
     assert_eq!(finals.len(), 1, "stdout: {stdout}");
-    let expected = "quote:\" slash:\\ newline:\n tab:\t ctrl:\u{0001} unicode:привет";
+    let expected = "quote:\" slash:\\ newline:\n tab:\t ctrl:\u{0001} unicode:résumé";
     assert_eq!(finals[0].str_field("text"), expected);
     assert!(stdout.contains("\\n"), "{stdout}");
     assert!(stdout.contains("\\u0001"), "{stdout}");

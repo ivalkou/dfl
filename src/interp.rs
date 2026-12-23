@@ -1965,9 +1965,9 @@ mod tests {
             160 + console::ellipsis().chars().count()
         );
 
-        let unicode = "я".repeat(161);
+        let unicode = "é".repeat(161);
         let preview = return_preview_text(&unicode);
-        assert!(preview.starts_with(&"я".repeat(160)), "{preview}");
+        assert!(preview.starts_with(&"é".repeat(160)), "{preview}");
         assert!(preview.ends_with(console::ellipsis()), "{preview}");
     }
 }

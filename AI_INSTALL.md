@@ -1,184 +1,197 @@
-# AI install and configure DFL (`init.dfl`)
+# Install and configure DFL
 
-Use this checklist when the user asks an AI agent to install DFL and/or
-create, update, or explain a DFL configuration file
-(`~/.config/dfl/init.dfl` or another `--config` path). It is separate from
-the workflow authoring documentation; see `README.md`, `docs/language.md`,
-and `docs/runtime.md`.
+Use only the steps the user requested. DFL needs no config file to start.
+For a real agent run, the selected CLI must be installed and authenticated.
+See [workflow examples](examples/), the [language](docs/language.md), and
+[CLI and adapter contracts](docs/runtime.md).
 
-## Install DFL
+## Install the binary
 
-1. Verify the Rust toolchain is available:
-
-   ```sh
-   cargo --version
-   ```
-
-   DFL uses only Rust std and has no external crates. If `cargo` is missing,
-   ask the user how to install Rust before changing their environment.
-
-2. From the DFL repository root, install the binary into the user's home:
+1. Run `cargo --version`. DFL uses only Rust std. If Cargo is missing, ask
+   how to install Rust before you change the user's environment.
+2. From the repository root, install and verify DFL:
 
    ```sh
    cargo install --path . --root "$HOME/.local" --force
+   "$HOME/.local/bin/dfl" --help
+   "$HOME/.local/bin/dfl" check examples/hello.dfl --config examples/init.dfl --adapter pi
+   "$HOME/.local/bin/dfl" check examples/hello.dfl --config examples/init.dfl --adapter codex
    ```
 
-3. Make sure `$HOME/.local/bin` is on `PATH`. If it is missing, tell the
-   user which shell startup line to add (for example
-   `export PATH="$HOME/.local/bin:$PATH"`); do not silently rewrite their
-   shell configuration. In the current session use the full path
-   `~/.local/bin/dfl` or the updated `PATH`.
+   These checks do not start Pi or Codex. Stop and report any failure.
+3. If `dfl` is not on `PATH`, use the full path or run
+   `export PATH="$HOME/.local/bin:$PATH"` in this shell. Suggest that line
+   to the user; do not silently change shell startup files.
 
-4. Verify the installation. The example paths below assume the current
-   directory is the DFL repository root; use an explicit `--config` when the
-   result must not depend on the user's ambient config:
+## Install the starter workflows
 
-   ```sh
-   dfl --help
-   dfl check examples/hello.dfl --config examples/init.dfl
-   ```
+For a standard installation, copy the [four developer workflows](examples/workflows/)
+from the checkout into the user's global picker directory. Check the destination
+first. Do not follow destination symlinks or overwrite existing files. Report
+any skipped names and ask before replacing a user's customized workflow.
 
-   Both commands must succeed. If `dfl` is still not found, check `PATH`
-   and the installed path `~/.local/bin/dfl`.
+```sh
+mkdir -p "$HOME/.dfl/workflows"
+for file in examples/workflows/*.dfl; do
+  dest="$HOME/.dfl/workflows/${file##*/}"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    printf 'Skipped existing path: %s\n' "$dest"
+    continue
+  fi
+  cp -n "$file" "$dest" && dfl check "$dest" && dfl info "$dest" || break
+done
+```
 
-## Rules
+Report any failure. Tell the user to run `dfl run` in their project's root and
+select a workflow by number. Suggest **Research a codebase** first. The feature
+and bug workflows modify files. The feature workflow requires a trusted Bash
+check command. The bug workflow needs only a report; an extra check is optional.
+Do not run them as part of installation.
 
-- A config is a DFL file whose first form is exactly `(dfl 1)` followed only
-  by `set` and `adapter` forms. Header options are not allowed in a config file.
-- `set` keys are `:models`, `:agent-vars`, `:log-dir`, `:adapter`,
-  `:pi-command`, `:pi-flags`, `:agent-command`, `:agent-timeout`, and
-  `:bash-timeout`. Other keys, unknown forms, and wrong value types are
-  errors.
-- `:workspace`, `:dry-run`, and `(log ...)` are not config keys/forms.
-  Workspace belongs in `--workspace` or the workflow header/agent; dry-run is
-  a CLI flag only.
-- Pi is the default. Select Codex with `(set :adapter "codex")` or `--adapter codex`.
-  Config-only sections such as `(adapter pi :command "subpi" :flags ("--offline"))`
-  and `(adapter codex :command "subcodex")` do not select an adapter. Use only
-  installed executables. All fields are optional, including each section's
-  `:models`. Keep `:agent-vars` global. Do not duplicate Pi section fields with
-  flat `:pi-command`, `:pi-flags` or `:models`.
-- Codex command precedence: `--codex-command` > `DFL_CODEX_CMD` > Codex `:command`
-  > `codex`. Supply one executable without whitespace. It must support
+## Install the authoring skill (optional)
+
+Copy the entire [dfl skill directory](.agents/skills/dfl/) to
+`~/.agents/skills/dfl/` or to `.agents/skills/dfl/` in the target project.
+Keep `SKILL.md` and the `references/` directory together. The skill includes the
+authoring checklist, language reference and runtime reference. It needs no
+checkout after installation. Do not overwrite an existing installation or
+follow an existing destination symlink without checking with the user.
+
+## Select an adapter
+
+For one launch, use `--adapter pi` or `--adapter codex`. For a persistent
+choice, first find the active config: `--config` takes precedence over
+`$DFL_CONFIG`, then `$XDG_CONFIG_HOME/dfl/init.dfl` (default:
+`~/.config/dfl/init.dfl`). Read it before editing. Preserve unrelated settings
+and comments. Never store credentials in `init.dfl`.
+
+A minimal config for Codex is:
+
+```scheme
+(dfl 1)
+(set :adapter "codex")
+```
+
+Use `"pi"` instead for Pi. Selection order is `--adapter`, `$DFL_ADAPTER`,
+then `:adapter`. Without an explicit selection, DFL uses an external
+`:agent-command` if configured, otherwise Pi. An `adapter` section configures
+an adapter but does not select it.
+
+## Configure commands only if needed
+
+Append sections to the config, not to a workflow. Each section and each
+field is optional. Define each adapter at most once.
+
+```scheme
+(adapter pi :command "pi" :flags ("--offline"))
+(adapter codex :command "codex" :flags ("--strict-config"))
+```
+
+- **Pi:** `--pi-command` > `$DFL_PI_CMD` > Pi `:command` > `$PI_BIN` > `pi`.
+  DFL splits the command without a shell. Arguments after the executable and
+  `:flags` must use the [Pi allowlist](docs/language.md). `--provider`
+  requires an effective model. Legacy `set` keys `:pi-command`, `:pi-flags`
+  and `:models` configure Pi only. Do not define the same field both ways.
+- **Codex:** `--codex-command` > `$DFL_CODEX_CMD` > Codex `:command` > `codex`.
+  Use one executable without arguments or whitespace. It must support
   `mcp list --json`, `exec` and `--profile`. See [temporary Codex configuration](docs/runtime.md#temporary-codex-configuration).
-- Codex adapter `:flags` and agent-only `:codex-flags` accept `--subagents`,
-  `--no-subagents` and `--strict-config`. Reject duplicates and opposing switches
-  within or across lists. Only the adapter config accepts `--yolo`. Never enable
-  it without explicit consent: it bypasses approvals and sandboxing.
-- Pi ignores `:codex-flags`. Codex ignores `:tools`, `:exclude-tools` and
-  `:pi-flags`. Both support `:skills`. Omit it for default discovery, use `()` to
-  suppress the automatic catalog, or list skills. Codex receives absolute
-  `SKILL.md` paths in the prompt, not a filesystem or tool restriction.
-- `:agent-timeout` is an optional string duration: a positive integer with a
-  mandatory lowercase suffix `s`, `m`, or `h` (for example `"45s"`, `"30m"`,
-  `"2h"`). Default is `30m`; repeated `set` keeps the last value. There is no
-  CLI, environment, or per-agent override.
-- `:bash-timeout` uses the same duration syntax for each `(bash ...)`
-  statement. Default is `5m` (shorter than agents); repeated `set` keeps the
-  last value. A statement's `:timeout "..."` overrides it; there is no CLI or
-  environment override.
-- `:models` is optional. Use one list per adapter. The flat Pi equivalent is:
-  `(set :models ((fast "provider/fast" "low") (default "provider/default" "medium") (smart "provider/smart" "high")))`.
-- When `:models` is present, the profiles `fast`, `default`, and `smart` are
-  mandatory. Additional profiles (for example `review`) are allowed only in
-  the same list. A second `set :models` or duplicate profile names are
-  errors.
-- Without `:models`, a config is valid. Workflow `:model` references and an
-  `:agent-vars (model "profile" ...)` setting emit warnings and fall back to
-  the selected adapter's default model (no `--model`; explicit thinking still applies). When
-  `:models` is present, a reference to an unknown profile is an error.
-- The model string inside a profile is the concrete pi model identifier.
-  DFL validates only that it is a non-empty string; the `provider/model`
-  form is a convention, not a DFL validation rule. Time/token thinking is
-  optional and must be one of `off`, `minimal`, `low`, `medium`, `high`,
-  `xhigh`, `max`.
-- Workflows may reference `:model` only by profile name. Raw concrete model
-  IDs inside `.dfl` workflows are not supported. Portable workflows should
-  use only `fast`, `default`, and `smart`; custom profiles are portable only
-  to machines whose config defines the same profile name. Without configured
-  profiles the reference warns and uses pi's default model.
-- Never invent provider/model IDs. If the mapping is not obvious, ask the
-  user or inspect pi's available models first.
-- Do not put secrets, API keys, or tokens in `init.dfl`.
-- `dfl resume <run_id>` resumes an interrupted or failed run using the launch
-  settings stored in its journal; it does not read `init.dfl` or environment
-  adapter/log overrides and accepts only `--workspace`, `--verbose`, and
-  `--output`.
-- `dfl exec <file.dfl> ...` runs a workflow as a script: stdout contains only
-  the root `return` value (or nothing when no value is returned), ordinary
-  console output is suppressed, and no resumable journal is created; it
-  rejects `--output`, `--verbose`, and `--dry-run`.
+  Config `:flags` and agent `:codex-flags` accept `--subagents`,
+  `--no-subagents` and `--strict-config`. Do not repeat the agent key, repeat
+  a flag or combine opposing switches, even across lists. Only Codex config
+  `:flags` accepts `--yolo`. **Never enable it without explicit consent:** it
+  bypasses approvals and sandboxing.
+- Pi ignores `:codex-flags`. Codex ignores `:pi-flags`, `:tools` and
+  `:exclude-tools`, even `:tools ()`. Both support `:mcp` and `:skills`.
+  Omit `:skills` for default discovery. An explicit list suppresses the
+  automatic catalog. Pi gets `--skill` for each entry; Codex gets skill file
+  paths in its prompt. Neither selection nor `:skills ()` restricts file or
+  tool access.
 
-## Setup procedure
+## Add model profiles only if requested
 
-1. Inspect the machine's available pi models, if `pi` is available:
-
-   ```sh
-   pi --list-models
-   ```
-
-   `~/.pi/agent/settings.json` may help with the user's default model
-   (`defaultProvider`, `defaultModel`, `enabledModels`,
-   `defaultThinkingLevel`). `~/.pi/agent/aliases.json` is provided by a
-   local pi extension, not by standard pi; you may use it as a hint, but do
-   not assume every pi installation has it.
-
-2. Optional: if the user wants named model profiles (or the setup checklist
-   requires concrete model selection), choose concrete models for the three
-   required profiles. Otherwise a config without `:models` is valid and
-   workflows run on pi's default model; skip to step 3 and omit `:models` from
-   the config template:
-   - `fast` — cheapest/fastest suitable model, usually `low` or `medium`
-     thinking;
-   - `default` — balanced everyday model, usually `medium` thinking;
-   - `smart` — strongest model for complex work, usually `high` thinking.
-
-   If the choice is ambiguous, propose a mapping to the user instead of
-   writing guessed IDs.
-
-3. Read the existing config file first (if it exists) and preserve unrelated
-   settings and user comments. If it uses an obsolete form (repeated
-   `set :models` or a flat `(set :models (name "model"))`), convert it to one
-   nested list.
-
-4. Write the config with comments that explain the model choices, for
-   example:
+1. Confirm available model IDs with the user or the selected CLI. For Pi,
+   use `pi --list-models` and consult `~/.pi/agent/settings.json` for defaults.
+   `aliases.json` is extension-specific. For Codex, check its model picker or
+   the user's configured model. Do not guess IDs or assume the two CLIs use
+   the same names. DFL checks for non-empty IDs, not model availability.
+2. Propose `fast` for quick tasks, `default` for everyday work and `smart` for
+   complex work. Confirm ambiguous choices. Replace the placeholders below
+   before use. Merge `:models` into existing sections; omit unused sections.
 
    ```scheme
    (dfl 1)
-
-   ;; Profiles are defined by one set :models list.
-   ;; fast, default and smart are required; custom profiles belong here too.
-   (set :models
-     ((fast    "provider/fast-model"    "low")
-      (default "provider/default-model" "medium")
-      (smart   "provider/smart-model"   "high")))
-
-   ;; Defaults for agents that do not specify :model.
+   (adapter pi
+     :models ((fast "PI_FAST_ID" "low")
+              (default "PI_DEFAULT_ID" "medium")
+              (smart "PI_SMART_ID" "high")))
+   (adapter codex
+     :models ((fast "CODEX_FAST_ID" "low")
+              (default "CODEX_DEFAULT_ID" "medium")
+              (smart "CODEX_SMART_ID" "high")))
    (set :agent-vars (model "default" thinking "medium"))
    ```
 
-   Add only the optional keys the user actually needs (`:log-dir`,
-   `:pi-flags`, `:pi-command`, `:agent-command`, `:adapter`,
-   `:agent-timeout`, `:bash-timeout`).
+3. Use one nested list per configured adapter, including all three required
+   names. Put extra profiles such as `review` in that list. Merge obsolete
+   flat or repeated profile definitions; duplicate names are errors.
 
-5. Validate the config. Use an explicit `--config` when the startup config
-   should not depend on the ambient environment:
+Workflow `:model` names a profile, never a concrete ID. DFL uses the selected
+adapter's list only. An agent's profile overrides the global `:agent-vars`
+model, including in child workflows. Without either reference, the adapter
+chooses its model. A profile named `default` does **not** select itself.
 
-   ```sh
-   dfl check ~/.config/dfl/init.dfl --config ~/.config/dfl/init.dfl
-   ```
+If a reference has no profile list to look up, DFL warns and omits `--model`;
+the adapter chooses its model. With a list, an unknown name is an error.
+Thinking still applies in this order: agent override (for example
+`:model ("smart" "high")`), profile, then global `thinking`. Allowed levels:
+`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
 
-   `dfl check <path>` also loads the startup config (`--config`,
-   `$DFL_CONFIG`, or the default `init.dfl`) before checking the target,
-   so ambient configuration can affect the command. On success the output
-   reports `ok <file>  config  forms <N>` (or `✓ <file>  config  forms <N>` on
-   a decorated terminal). Static checking validates config structure,
-   keys/types, `:agent-timeout` and `:bash-timeout` duration syntax/value, one `:models` per adapter with
-   required profiles when present, thinking values, and `:agent-vars` profile
-   references when `:models` is present (without `:models` such references are
-   warnings). It does not parse or validate the config's `:pi-command`, verify
-   the `:adapter` value against supported adapters in the target file, or
-   enforce the `--provider` requires-model rule; those are checked by
-   `dfl run`/dry-run. Report the path changed, the profile mapping (or default
-   warning fallback), and the validation result.
+## Set timeouts or a log root
+
+A config starts with exactly `(dfl 1)` and accepts only `set` and `adapter`
+forms after it. Use `--workspace` or a workflow workspace, not a config key.
+Use `--dry-run` on `run` only. These optional settings show the default
+timeouts and an example log override:
+
+```scheme
+(set :agent-timeout "30m")
+(set :bash-timeout "5m")
+(set :log-dir "~/.local/state/dfl/logs")
+```
+
+Use a positive integer followed by `s`, `m` or `h`. The last timeout setting
+wins. Neither timeout has a CLI or environment override. Only a `bash` step
+can override its timeout with `:timeout`.
+
+## Verify the active config
+
+From the repository root, substitute the actual path and run the checks for
+each intended adapter. First check the configured selection without a CLI or
+environment adapter override.
+
+```sh
+cfg="${DFL_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/dfl/init.dfl}"
+env -u DFL_ADAPTER dfl check "$cfg" --config "$cfg"
+work=$(mktemp -d)
+dfl run examples/hello.dfl --config "$cfg" --adapter pi --dry-run --workspace "$work"
+dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --workspace "$work"
+```
+
+- `check` loads the startup config before the target. It recognizes configs
+  by `set` or `adapter`; a header alone works at startup but fails as a
+  workflow check. Expect `ok <file>  config  forms <N>` or a terminal `✓`.
+  It validates the selected adapter, section commands and flags, durations,
+  profile lists and global model reference for that selection. An override
+  can mask a bad configured selection. It does not validate the legacy
+  `:pi-command` tail or build agent arguments.
+- Dry-run creates run directories and previews `pi argv` or `codex argv`.
+  It checks Pi's effective command and `--provider` rule or the combined
+  Codex flags. It does not launch either CLI, discover Codex MCP servers or
+  verify credentials. JSONL `dry_run.argv` excludes the prompt and is `null`
+  for external commands.
+- Report the path, adapter, profile mapping or fallback, checks and warnings.
+  Use a **new** run to test changes. `dfl resume <run_id>` uses journaled
+  settings, not the current config or adapter/log overrides. It accepts only
+  `--workspace`, `--verbose` and `--output`. `dfl exec <file.dfl>` prints only
+  the root return value, creates no resumable journal and rejects `--output`,
+  `--verbose` and `--dry-run`.

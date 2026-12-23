@@ -1,61 +1,56 @@
 (dfl 1
   :name "dynamic-workflow-demo"
-  :description "Агент со скиллом dfl генерирует workflow в artifacts, после чего родитель вызывает его через run-file и сохраняет результат."
+  :description "Generate a workflow artifact with the dfl skill, run it with run-file and save the result."
   :params (
-    (topic :default "Как проектировать надёжные CLI на Rust"
-      :description "Тема, под которую генерируется и выполняется дочерний workflow.")))
+    (topic :default "Designing reliable CLIs in Rust"
+      :description "Topic for the generated child workflow.")))
 
-;; Динамический workflow: один агент проектирует новый .dfl, второй запуск
-;; выполняет сгенерированную программу.
+;; One agent writes a new .dfl file. The parent then runs it.
 ;;
-;; Запуск из корня репозитория в изолированном workspace:
+;; Run from the repository root in a separate workspace:
 ;;   mkdir -p /tmp/dfl-dynamic
 ;;   cp -r .agents /tmp/dfl-dynamic/
 ;;   dfl run examples/dynamic-workflow.dfl --workspace /tmp/dfl-dynamic
 ;;   cat /tmp/dfl-dynamic/dynamic-result.md
 ;;
-;; :skills ("skill:dfl") выбирает скилл dfl из .agents/skills внутри workspace
-;; агента или, если его там нет, из ~/.agents/skills. Pi загружает только его.
-;; Codex получает путь к SKILL.md в промпте вместо автоматического каталога.
-;; В изолированном /tmp копируем .agents, чтобы скилл был доступен
-;; генератору; можно также использовать глобально установленный
+;; The skill:dfl name resolves first in the agent workspace under .agents/skills,
+;; then in ~/.agents/skills. Pi loads only the selected skill. Codex receives
+;; the SKILL.md path in its prompt instead of an automatic catalog.
+;; Copy .agents into the temporary workspace as shown above, or install
+;; the skill globally at:
 ;; ~/.agents/skills/dfl.
 ;;
-;; Генератор пишет новый workflow в artifacts/generated.dfl (через :writes
-;; (artifact "generated.dfl")). run-file принимает путь относительно
-;; program workspace, поэтому шаг bash копирует сгенерированный файл из
-;; DFL_ARTIFACTS_DIR в generated.dfl, и уже его запускает run-file.
-;; Сгенерированный workflow возвращает итоговый текст через (return ...),
-;; родитель получает его как output result и записывает в dynamic-result.md.
+;; The generator writes the generated.dfl artifact. The bash step copies it
+;; from DFL_ARTIFACTS_DIR into the program workspace, where run-file looks
+;; for the child. The child returns its final text with (return ...).
+;; The parent captures it as result and writes it to dynamic-result.md.
 ;;
-;; В --dry-run агент-генератор не выполняется, поэтому generated.dfl не
-;; появляется; условие exists? пропускает run-file и dry-run завершается
-;; успешно, показывая только dry-run генератора и bash-шага копирования.
+;; In a fresh workspace, --dry-run previews the generator and copy command
+;; without creating generated.dfl. The exists? guard skips run-file.
 
 (agent generator
   :skills ("skill:dfl")
   :tools ("read" "write" "edit" "bash")
   :writes ((artifact "generated.dfl"))
-  :prompt "Тема для сгенерированного workflow: {{topic}}.\n\n\
-           Ты автор DFL workflow. Следуй skill dfl.\n\n\
-           Создай новый .dfl файл в пути из DFL_AGENT_WRITES \
-           (artifact generated.dfl). Другие файлы не создавай.\n\n\
-           Требования к сгенерированному workflow:\n\
-           - заголовок (dfl 1 :name \"generated-briefing\" :description \"...\");\n\
-           - :params с обязательным строковым параметром topic;\n\
-           - два агента researcher и writer с :tools ();\n\
-           - researcher формирует краткий конспект по теме, writer превращает \
-           конспект в короткий структурированный итоговый ответ;\n\
-           - промпты агентов должны использовать плейсхолдер параметра topic \
-           в двойных фигурных скобках (синтаксис шаблонов смотри в skill dfl);\n\
-           - (run researcher), затем (run writer), затем (return (output \"writer\"));\n\
-           - перед завершением проверь файл командой dfl check и исправь ошибки.\n\n\
-           Верни только короткое подтверждение, что файл готов.")
+  :prompt "Topic for the generated workflow: {{topic}}.\n\n\
+           Follow the dfl skill to write a DFL workflow.\n\n\
+           Create only the generated.dfl artifact at the path in DFL_AGENT_WRITES.\n\n\
+           Requirements for the generated workflow:\n\
+           - Start with (dfl 1 :name \"generated-briefing\" :description \"...\").\n\
+           - Declare topic as a required string parameter in :params.\n\
+           - Define two agents, researcher and writer, each with :tools ().\n\
+           - Have researcher outline the topic and writer turn the outline \
+           into a short, structured answer.\n\
+           - Use the topic placeholder in double braces in both agent prompts \
+           (see the dfl skill for template syntax).\n\
+           - Use (run researcher), then (run writer), then (return (output \"writer\")).\n\
+           - Run dfl check on the file and fix any errors before finishing.\n\n\
+           Reply only with a short confirmation that the file is ready.")
 
 (run generator)
 
-;; Копируем сгенерированный workflow из artifacts в стабильный путь workspace,
-;; потому что run-file разрешает цели только относительно program workspace.
+;; Copy the artifact to a stable path relative to the program workspace
+;; so run-file can find it.
 (bash "cp \"$DFL_ARTIFACTS_DIR/generated.dfl\" generated.dfl")
 
 (if (exists? "generated.dfl")

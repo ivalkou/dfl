@@ -1,36 +1,34 @@
 (dfl 1
   :name "agent-context-demo"
-  :description "Показывает управление контекстом агента: :system-prompt, :instructions, :tools, :exclude-tools, :mcp, :skills, :pi-flags и :codex-flags.")
+  :description "Configure agent prompts, tools, MCP servers, skills and adapter flags.")
 
-;; Управление контекстом и инструментами агента.
+;; Control the context and tools available to an agent.
 ;;
-;; Запуск из корня репозитория в изолированном workspace:
+;; Run from the repository root in a separate workspace:
 ;;   mkdir -p /tmp/dfl-agent-context
 ;;   dfl run examples/agent-context.dfl --workspace /tmp/dfl-agent-context
 ;;
-;; :system-prompt заменяет системный промпт pi (--system-prompt), а
-;; :instructions добавляется отдельно (--append-system-prompt).
-;; :tools задаёт явный allowlist инструментов; :exclude-tools исключает
-;; из него перечисленные инструменты (здесь bash исключён из allowlist).
-;; :mcp () отключает MCP-серверы, :skills () — автоматический каталог скиллов.
-;; Codex игнорирует :tools, :exclude-tools и :pi-flags, а Pi — :codex-flags.
-;; Для Codex не дублируйте флаги из конфига и не сочетайте противоположные флаги.
-;; Для реального использования замените их, например:
-;;   :mcp ("docs")              — сервер docs должен быть настроен в mcp.json;
-;;   :skills ("skills/reviewer") — путь относительно workspace агента,
-;;                                директория должна существовать.
-;; :pi-flags принимает только узкий allowlist; здесь отключены context files.
+;; Pi replaces its system prompt with :system-prompt (--system-prompt)
+;; and appends :instructions separately (--append-system-prompt).
+;; Pi allows the tools in :tools except those listed in :exclude-tools (bash here).
+;; :mcp () disables MCP servers. :skills () suppresses the automatic skill catalog.
+;; Codex ignores :tools, :exclude-tools and :pi-flags. Pi ignores :codex-flags.
+;; Do not repeat or contradict Codex flags from the configuration.
+;; To use a server or skill, replace the empty lists. For example:
+;;   :mcp ("docs") requires a configured docs server (mcp.json for Pi).
+;;   :skills ("skills/reviewer") requires that directory in the agent workspace.
+;; Pi accepts only specific :pi-flags. This example disables context files.
 
 (agent writer
-  :system-prompt "Ты редактор кратких инструкций. Следуй только запросу пользователя."
-  :instructions "Пиши файлы только в текущую рабочую директорию."
+  :system-prompt "You edit short instructions. Follow only the user's request."
+  :instructions "Write files only in the current working directory."
   :tools ("read" "write" "edit" "bash")
   :exclude-tools ("bash")
   :mcp ()
   :skills ()
   :pi-flags ("--no-context-files")
   :codex-flags ("--no-subagents")
-  :prompt "Создай файл context.txt с одной строкой: Context controls work."
+  :prompt "Create context.txt with one line: Context controls work."
   :writes ("context.txt"))
 
 (run writer)

@@ -1,60 +1,55 @@
 (dfl 1)
 
-;; Пример ~/.config/dfl/init.dfl
-;; Файл исполняется при старте dfl. Все настройки опциональны.
+;; Sample ~/.config/dfl/init.dfl
+;; DFL reads this file at startup. All settings are optional.
 ;;
-;; Рабочая директория здесь не задаётся: по умолчанию это cwd, из которой
-;; запущен dfl; для конкретного файла используется (dfl 1 :workspace "sub").
-;; Dry-run включается только флагом --dry-run при запуске.
+;; The workspace defaults to the launch directory. To change it for one
+;; workflow, use (dfl 1 :workspace "sub") in its header, not in this file.
+;; Enable dry runs only with the --dry-run CLI flag.
 
-;; Adapter sections configure but do not select an adapter. All fields are optional.
-;; Replace wrapper names and model IDs with ones available on your machine.
-;; Each model list must include fast, default and smart. Without a list,
-;; profile references warn and use the adapter default; explicit thinking remains.
-;; (adapter pi
-;;   :command "subpi"
-;;   :flags ("--offline")
-;;   :models ((fast "provider/fast" "low")
-;;            (default "provider/default" "medium")
-;;            (smart "provider/smart" "high")))
-;; Legacy Pi set keys :pi-command, :pi-flags and :models still work.
-;; Do not set the same Pi field in both forms.
-;;
-;; (adapter codex
-;;   :command "subcodex"
-;;   :models ((fast "fast-id") (default "default-id") (smart "smart-id")))
-;; Codex :flags accepts --subagents, --no-subagents and --strict-config.
-;; Do not repeat flags or use opposing switches across config and agent :codex-flags.
-;; Only this config section accepts --yolo. It bypasses approvals and sandboxing.
-;; Never enable it without explicit consent.
-;; Select Codex with --adapter codex or replace the selection below with:
-;; (set :adapter "codex")
-
-;; Значения по умолчанию для всех агентов (имя профиля и thinking).
-;; Агентский :model переопределяет их:
-;; (set :agent-vars (model "default" thinking "medium"))
-
-;; Явный выбор встроенного адаптера pi (он же используется по умолчанию).
+;; Default adapter. Override it for one run with --adapter:
+;; dfl run examples/hello.dfl --config examples/init.dfl --adapter pi --dry-run
+;; dfl run examples/hello.dfl --config examples/init.dfl --adapter codex --dry-run
 (set :adapter "pi")
 
-;; Директория логов по умолчанию — <workspace>/.dfl/runs/<run_id>/logs.
+;; Uncomment the sections you need and select models available to you.
+;; The fast, default and smart profiles use different reasoning levels.
+
+;; (adapter pi
+;;   :command "pi"
+;;   :flags ("--offline")
+;;   :models
+;;   ((fast    "provider/gpt-6.3-astra" "low")
+;;    (default "provider/gpt-6.3-astra" "medium")
+;;    (smart   "provider/gpt-6.3-astra" "high")))
+
+;; Do not repeat these flags in an agent’s :codex-flags.
+;; WARNING: --yolo disables approvals and sandboxing. Use only in an isolated environment.
+;; (adapter codex
+;;   :command "codex"
+;;   :flags ("--yolo" "--no-subagents")
+;;   :models
+;;   ((fast    "gpt-6.3-astra" "low")
+;;    (default "gpt-6.3-astra" "medium")
+;;    (smart   "gpt-6.3-astra" "high")))
+
+;; Use the selected adapter’s default profile for agents without :model.
+;; (set :agent-vars (model "default"))
+
+;; Default log directory: <workspace>/.dfl/runs/<run_id>/logs.
 ;; (set :log-dir "~/.local/state/dfl/logs")
 
-;; Редкие дополнительные флаги pi (глобально для агентов):
-;; (set :pi-flags ("--no-approve" "--offline"))
-
-;; Таймаут выполнения одного запуска агента (по умолчанию 30 минут).
-;; Формат: положительное целое с суффиксом s, m или h.
+;; Timeout per agent invocation (default: 30 minutes).
+;; Use a positive integer followed by s, m or h.
 ;; (set :agent-timeout "30m")
 
-;; Таймаут выполнения одного шага (bash ...) (по умолчанию 5 минут).
-;; Формат тот же; у шага можно указать собственный :timeout.
+;; Timeout per bash step (default: 5 minutes).
+;; Use the same format. Override it on a step with :timeout.
 ;; (set :bash-timeout "5m")
 
-;; Команда вызова pi для адаптера pi (по умолчанию "pi").
-;; Строка разбирается на аргументы без запуска shell.
-;; (set :pi-command "pi --offline")
+;; Legacy Pi keys in set: :pi-command, :pi-flags and :models.
+;; Do not define the same field in both set and (adapter pi ...).
 
-;; Внешняя команда-адаптер (используется, только если адаптер не выбран
-;; явно). Получает DFL_AGENT_* и лог-переменные.
+;; DFL uses the external command only when no adapter is explicitly selected.
+;; The command receives DFL_AGENT_* and logging variables.
 ;; (set :agent-command "my-agent")

@@ -2187,8 +2187,8 @@ mod tests {
     #[test]
     fn wraps_visible_words_by_unicode_width() {
         assert_eq!(
-            wrap_visible_words("    привет мир", 10),
-            vec!["    привет", "    мир"]
+            wrap_visible_words("    résumé day", 10),
+            vec!["    résumé", "    day"]
         );
         let wide = wrap_visible_words("    界界 界", 7);
         assert_eq!(wide.len(), 3, "{wide:?}");
@@ -2591,10 +2591,10 @@ mod tests {
     #[test]
     fn final_block_without_width_keeps_long_and_unicode_lines_unwrapped() {
         let long = "x".repeat(500);
-        let text = format!("{long}\nпривет 界 e\u{0301}");
+        let text = format!("{long}\nrésumé 界 e\u{0301}");
         let block = final_response_block_with(&text, "", 1, "a", true, false, None);
         assert_eq!(block.matches(&long).count(), 1, "{block:?}");
-        assert!(block.contains("привет 界 e\u{0301}"), "{block:?}");
+        assert!(block.contains("résumé 界 e\u{0301}"), "{block:?}");
         let body_lines: Vec<&str> = block.lines().collect();
         assert!(body_lines.iter().any(|line| line == &format!("    {long}")));
     }
@@ -2700,19 +2700,19 @@ mod tests {
 
     #[test]
     fn final_block_renders_large_markdown_linear() {
-        let unit = "привет **жирный** `код` ";
+        let unit = "A résumé with **bold** text and `code` ";
         let text = unit.repeat(15_000);
         assert!(text.len() >= 512 * 1024);
         let block = final_response_block_with(&text, "", 1, "a", true, true, None);
         assert!(block.len() > text.len());
-        assert_eq!(block.matches("жирный").count(), 15_000);
+        assert_eq!(block.matches("bold").count(), 15_000);
         assert!(!block.contains("**"));
         assert!(!block.contains('`'));
         assert!(block.starts_with("\n  \x1b[1;36m◆ final  step 1  a\x1b[0m\n"));
 
         let wrapped = final_response_block_with(&text, "", 1, "a", true, true, Some(70));
         assert!(wrapped.len() > text.len());
-        assert_eq!(wrapped.matches("жирный").count(), 15_000);
+        assert_eq!(wrapped.matches("bold").count(), 15_000);
         assert!(!wrapped.contains("**"));
         assert!(!wrapped.contains('`'));
         assert!(wrapped.len() > block.len());

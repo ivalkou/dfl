@@ -1,44 +1,38 @@
 (dfl 1
   :name "external-prompt-demo"
-  :description "Планирует и реализует задачу из внешнего промпта: handoff-файлы в artifacts/, исходники в переданном workspace."
+  :description "Plan and implement a task from a prompt. Keep handoff files in artifacts/ and source files in the workspace."
   :params (
-    (prompt :description "Задача, которую должен выполнить процесс.")))
+    (prompt :description "Task for the workflow.")))
 
-;; Универсальный процесс с внешним промптом.
+;; Reusable workflow with an external prompt.
 ;;
-;; Запуск из корня репозитория в изолированном workspace:
+;; Run from the repository root in a separate workspace:
 ;;   mkdir -p /tmp/dfl-external-prompt
 ;;   dfl info examples/external-prompt.dfl
 ;;   dfl run examples/external-prompt.dfl \
-;;     --workspace /tmp/dfl-external-prompt --prompt "Добавь поддержку X"
+;;     --workspace /tmp/dfl-external-prompt --prompt "Add support for X"
 ;;
-;; {{prompt}} в промптах агентов заменяется на внешний промпт.
-;; Параметр prompt объявлен в :params, поэтому check проверяет
-;; плейсхолдер, а run требует передать --prompt или --param prompt=...
+;; DFL replaces {{prompt}} in agent prompts with the external input.
+;; dfl check validates the placeholder against :params. Supply the required
+;; value with --prompt or --param prompt=... when running the workflow.
 ;;
-;; Агент пишет исходники в src/ внутри выбранного --workspace
-;; (/tmp/dfl-external-prompt/src), а не в исходники репозитория DFL.
-;; Handoff-файлы plan.md и task.md живут в artifacts/ текущего запуска.
+;; The agent writes source files to /tmp/dfl-external-prompt/src, not the
+;; DFL source tree. The run’s artifacts/ directory holds plan.md and task.md.
 ;;
-;; В --dry-run агенты не выполняются, поэтому planner не создаёт plan.md
-;; и dry-run ожидаемо останавливается перед coder на отсутствующем входе
-;; (artifact "plan.md"); это ограничение dry-run, а не ошибка workflow.
+;; A dry run skips the planner and cannot create plan.md, so the required
+;; input check stops the dry run before the coder starts.
 
 (agent planner
-  :instructions "Ты планировщик. Составляй конкретный \
-                 пошаговый план реализации задачи."
-  :prompt "Задача: {{prompt}}\n\n\
-           Составь план и запиши его в plan.md."
+  :instructions "You are the planner. Write a concrete, step-by-step implementation plan."
+  :prompt "Task: {{prompt}}\n\nWrite the plan to plan.md."
   :writes ((artifact "plan.md")))
 
 (agent coder
-  :instructions "Ты разработчик. Реализуй план в src/ \
-                 и фиксируй шаги в task.md."
-  :prompt "Задача: {{prompt}}\n\n\
-           Прочитай входной artifact plan.md: его абсолютный путь \
-           передан в DFL_AGENT_READS (файл лежит в artifacts/ запуска, \
-           каталог также доступен в DFL_ARTIFACTS_DIR). \
-           Реализуй план в src/ и запиши task.md."
+  :instructions "Implement the plan in src/ and record your steps in task.md."
+  :prompt "Task: {{prompt}}\n\n\
+           Read the plan.md artifact at the absolute path in DFL_AGENT_READS. \
+           Its directory is also available as DFL_ARTIFACTS_DIR. \
+           Implement the plan in src/ and write task.md."
   :reads ((artifact "plan.md"))
   :writes ((artifact "task.md") "src/"))
 

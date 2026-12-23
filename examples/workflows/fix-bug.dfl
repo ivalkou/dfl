@@ -1,0 +1,72 @@
+(dfl 1 :name "Investigate and fix a bug"
+  :description "Start from symptoms, identify the cause, then fix and independently verify the behavior."
+  :params ((bug :description "What went wrong? Include expected behavior and any steps, logs or file paths.")
+           (check :default "" :description "Optional extra Bash check after each fix (Enter to skip)")))
+
+;; Establish the cause before editing. A failing command is not a prerequisite.
+(agent investigator
+  :writes ((artifact "diagnosis.md"))
+  :prompt "Bug report: {{bug}}
+Investigate without changing project files. Follow the relevant data or state
+through the code. Use available evidence: logs, a stack trace, UI steps, fixtures,
+existing tests or a safe local reproduction. Do not invent missing observations.
+Write only $DFL_ARTIFACTS_DIR/diagnosis.md. Start with CONFIRMED on its own line
+if you can explain the reported behavior with concrete evidence, otherwise BLOCKED.
+Distinguish observed behavior from source-level reasoning. Cite the cause, affected
+paths, expected behavior and a way to verify a fix. If blocked, identify the
+smallest missing piece of evidence. Summarize your findings in your response.")
+
+(run investigator)
+(if (not (starts-with? (read-file (artifact "diagnosis.md")) "CONFIRMED\n"))
+    (fail "Cause not established. See diagnosis.md for missing evidence. No fix attempted."))
+
+(agent developer
+  :reads ((artifact "diagnosis.md") (optional (artifact "review.md"))
+          (optional (artifact "check.log")))
+  :writes ((artifact "changes.md"))
+  :instructions "Preserve unrelated changes. Do not commit, push or weaken checks."
+  :prompt "Bug report: {{bug}}
+Read diagnosis.md in $DFL_ARTIFACTS_DIR. On retries, address the previous review.md
+and any check.log there. Make the smallest change that fixes the cause. Add a
+regression test where practical. Otherwise document exact manual verification steps.
+Replace $DFL_ARTIFACTS_DIR/changes.md with the cumulative changes, affected paths,
+checks actually performed, results and remaining uncertainty.")
+
+(agent reviewer
+  :reads ((artifact "diagnosis.md") (artifact "changes.md") (optional (artifact "check.log")))
+  :writes ((artifact "review.md"))
+  :prompt "Bug report: {{bug}}\nExtra check: {{output:check}}
+Read diagnosis.md, changes.md and any check.log in $DFL_ARTIFACTS_DIR. Inspect the
+actual patch. Independently verify the original scenario with an appropriate test,
+local interaction or other concrete evidence. Check nearby cases for regressions.
+SKIPPED means no extra command was supplied, not that verification passed.
+Write only $DFL_ARTIFACTS_DIR/review.md. Begin with one of these lines:
+APPROVED if the fix is verified, no blocking issues remain and no check failed.
+REVISE for a failed check or an actionable defect. Give specific fixes.
+BLOCKED if verification requires unavailable access, data or manual intervention.
+Explain the evidence, what you could not verify and the next steps. Summarize
+this verdict in your response. Do not change project files.")
+
+(until (and (or (equal? (output "check") "PASS")
+                (equal? (output "check") "SKIPPED"))
+            (starts-with? (read-file (artifact "review.md")) "APPROVED\n"))
+  :max 3
+  :on-limit (fail "Three attempts exhausted. See review.md for outstanding issues.")
+  (run developer)
+
+  ;; Iterations share artifacts. Require a fresh review after each fix.
+  (bash check "rm -f -- \"$DFL_ARTIFACTS_DIR/review.md\" || exit 1
+               if [ -z \"$CHECK\" ]; then
+                 echo SKIPPED
+               elif bash -o pipefail -c \"$CHECK\" > \"$DFL_ARTIFACTS_DIR/check.log\" 2>&1; then
+                 echo PASS
+               else
+                 echo FAIL
+               fi"
+    :env (("CHECK" "{{check}}")) :timeout "10m")
+  (run reviewer)
+  (if (starts-with? (read-file (artifact "review.md")) "BLOCKED\n")
+      (fail "Verification blocked. See review.md for the required next steps.")))
+
+(log "Fix verified and approved. Inspect the working tree before committing.")
+(return (read-file (artifact "review.md")))

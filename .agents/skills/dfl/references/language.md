@@ -1,86 +1,80 @@
-# DFL Language Specification (v1)
+# DFL v1 language reference
 
-DFL (Dark Factory Language) is a closed S-expression DSL for describing AI-agent
-workflows. One `.dfl` file is one program (one workflow). This document is the
-normative specification of the language. Configuration, CLI, environment,
-logging, output schemas, the interactive picker, and adapter contracts are
-specified in `docs/runtime.md` from the repository root.
+One UTF-8 `.dfl` file defines one workflow. Start with `(dfl 1)`. Declare agents
+with `agent` and invoke them with `run`. Statements execute in file order unless
+a control-flow form specifies otherwise. Execution is non-interactive.
 
-The language is intentionally small and closed: only the forms, options,
-functions, and literals described here are accepted. There are no
-user-defined variables, functions, macros, `define`, `lambda`, `eval`,
-`ask-human`, or `(process ...)` wrapper. Unknown forms, keys, functions, and
-literals are rejected by the parser or validator. Execution is
-non-interactive.
+This is the language specification. For `init.dfl`, CLI flags, logs and adapter
+commands, see the [runtime reference](runtime.md).
 
-## Lexical syntax
+## Find a form
 
-Input is UTF-8 text. Whitespace separates tokens. A `;` outside a string starts
-a comment through the end of the line.
+| Task | Reference |
+| --- | --- |
+| Write a file | [First workflow](#first-workflow) · [Header](#program-and-header) · [Strings and comments](#lexical-syntax) |
+| Pass data | [Parameters and templates](#parameters-and-templates) · [Step outputs](#step-outputs) · [Files and artifacts](#paths-and-workspaces) |
+| Define an agent | [Agent options](#agent-declarations) · [Models](#model-profiles) · [Tools and MCP](#tools-and-mcp) · [Skills](#skills) · [Flags](#adapter-flags) |
+| Run a step | [run](#run) · [bash](#bash) · [run-file](#run-file) · [return](#return) |
+| Control execution | [seq](#seq) · [parallel](#parallel) · [if](#if) · [until and :on-limit](#until) |
+| Report or handle a failure | [log](#log) · [fail](#fail) · [:on-fail](#on-fail) |
+| Compute a value | [Functions and types](#expressions) · [Output availability](#output-availability) |
+| Check behavior | [Execution and recovery](#execution-model) · [Review loop](#example-review-loop) · [Grammar](#grammar) |
 
-Atoms are:
+## First workflow
 
-- Lists: `(` forms `)`; an unclosed list or unmatched `)` is a parse error.
-- Symbols: any atom token that is not classified as another literal.
-- Keywords: `:` followed by a non-empty name, for example `:prompt`. An empty
-  keyword `:` is a parse error.
-- Strings: double-quoted strings with escapes `\n`, `\t`, `\r`, `\\`, `\"`,
-  and `\0`. A literal newline inside a string is part of the string value.
-  Unknown escapes and unterminated strings are parse errors.
-- Booleans: exactly `#t` and `#f`. Any other `#...` atom is a parse error.
-- Integers: optional `-` followed by one or more decimal digits, within the
-  signed 64-bit `i64` range. A leading `+` is not accepted as an integer
-  prefix; such tokens are symbols. Out-of-range integers are parse errors.
-- Quote `'` and quasiquote `` ` `` are not supported and are parse errors.
-
-Strings support R7RS-style line continuation. A backslash `\` followed by
-zero or more spaces/tabs, then LF (`\n`) or CRLF (`\r\n`), then zero or more
-spaces/tabs at the start of the next line removes all of those whitespace
-characters and the line ending from the value. A lone CR after `\` is a parse
-error. Spaces before the backslash are ordinary characters and are preserved:
+Save this as `brief.dfl`. It takes one parameter, passes the first answer to a
+second agent and returns the edited text.
 
 ```scheme
-(agent writer
-  :prompt "First line \
-           continues here")
-;; value: "First line continues here"
+(dfl 1 :params ((topic :default "Rust")))
+
+(agent writer :prompt "Explain {{topic}} in two sentences.")
+(agent editor :prompt "Shorten this draft: {{output:writer}}")
+
+(run writer)
+(run editor)
+(return (output "editor"))
 ```
+
+```sh
+dfl check brief.dfl
+dfl run brief.dfl --param topic=SQLite --dry-run
+dfl exec brief.dfl --param topic=SQLite
+```
+
+`check` validates the file. The preview does not call either agent. The last
+command runs both agents and prints the final value. Use Pi or Codex for
+agent output capture. See [CLI](runtime.md#cli) for adapter selection.
+
+The language is closed: DFL rejects unknown forms, keys, functions and
+literals. There are no variables, user functions, macros, `define`, `lambda`,
+`eval`, `ask-human` or `process` wrappers. Configuration forms `set` and
+`adapter` belong in [init.dfl](runtime.md#configuration-initdfl), not workflows.
 
 ## Program and header
 
-```ebnf
-program      = "(dfl" "1" header-opt* ")" top* ;
-header-opt   = ":workspace" string
-             | ":log-dir" string
-             | ":name" string
-             | ":description" string
-             | ":author" string
-             | ":params" "(" param-decl* ")" ;
-param-decl   = "(" symbol param-opt* ")" ;
-param-opt    = ":default" string | ":description" string ;
-top          = agent | stmt ;
+```scheme
+(dfl 1
+  :name "Release notes"
+  :description "Write release notes for a component."
+  :author "Documentation team"
+  :params ((component :description "Component name")
+           (format :default "Markdown")))
+
+(agent writer :prompt "Write {{format}} notes for {{component}}.")
+(run writer)
 ```
 
-The first form must be `(dfl 1 ...)`. The version must be the integer `1`.
-Header options are keyword/value pairs after the version:
+The first form must be `(dfl 1 ...)`. The version is the integer `1`. All header
+options are optional. Supply each keyword once, followed by its value.
+Unknown keys, duplicate keys and missing values are parse errors.
 
-- `:workspace`: relative path to the program working directory (see Paths and
-  workspaces). It must be a non-empty relative path with no `..` component.
-- `:log-dir`: relative path overriding the log root for this file. It has the
-  same path restrictions as `:workspace`; precedence and resolution are in
-  `docs/runtime.md`.
-- `:name`, `:description`, `:author`: optional workflow metadata. Non-empty
-  strings (after trimming). They are not template-expanded, do not affect
-  execution, and are printed by `dfl info` and the interactive picker.
-- `:params`: declares the input parameter contract (see Parameters and
-  templates). Each declaration is `(name [:default "value"] [:description
-  "text"])`. The name is a symbol matching the parameter-name grammar below.
-  Duplicate names, unknown keys, duplicate keys, and empty `:description`
-  values are validation errors; `:default` is an arbitrary string. Without
-  `:params`, the workflow runs in open parameter mode.
-
-Unknown header keys, duplicate header keys, and missing header values are
-parse errors. Header options are not repeated; each may appear at most once.
+| Header key | Value and effect |
+| --- | --- |
+| `:name`, `:description`, `:author` | Nonblank strings shown by `dfl info` and the picker. No expansion or effect on execution. |
+| `:params` | A list of `(name [:default "value"] [:description "text"])` declarations. Omit for open mode. |
+| `:workspace` | Existing directory relative to the base workspace. See [Paths](#paths-and-workspaces). |
+| `:log-dir` | Log root relative to the base workspace. See [precedence](runtime.md#path-and-log-resolution). |
 
 After the header, every top-level form is either an agent declaration or a
 statement. Agents may appear before or after statements; all declared agents
@@ -88,362 +82,61 @@ are visible to every statement in the file. The validator requires at least
 one statement (a file with only agent declarations is invalid). Agent names
 must be non-empty, unique, and declared only at top level.
 
-## Agent declarations
-
-```ebnf
-agent        = "(" "agent" symbol agent-opt* ")" ;
-agent-opt    = ":prompt" string
-             | ":system-prompt" string
-             | ":instructions" string
-             | ":model" model-ref
-             | ":workspace" string
-             | ":reads" "(" read-path* ")"
-             | ":writes" "(" path* ")"
-             | ":tools" "(" tool* ")"
-             | ":exclude-tools" "(" tool* ")"
-             | ":mcp" "(" server* ")"
-             | ":skills" "(" string* ")"
-             | ":pi-flags" "(" string* ")"
-             | ":codex-flags" "(" string* ")" ;
-path         = string | "(" "artifact" string ")" ;
-read-path    = path | "(" "optional" path ")" ;
-model-ref    = symbol | string | "(" (symbol | string) string ")" ;
-tool         = symbol | string ;
-server       = symbol | string ;
-```
-
-The agent name is a symbol and must be non-empty (after trimming) and unique.
-`:prompt` is required; every other option is optional. Duplicate agent options
-are currently accepted by the parser with the last occurrence winning,
-including `:reads`/`:writes` lists (they are replaced, not appended). Unknown
-keys, missing values, and values of the wrong type are parse errors.
-
-| Option | Value | Rules and semantics |
-| --- | --- | --- |
-| `:prompt` | string | Required. Must not be empty after trimming. Template-expanded for each run (parameters and captured outputs). |
-| `:system-prompt` | string | Must not be empty after trimming if present. Replaces pi's base system prompt. Not template-expanded. |
-| `:instructions` | string | Must not be empty after trimming if present. Appended persistent role/system instructions. Not template-expanded. |
-| `:model` | model-ref | Model-profile reference with optional thinking override (see Models and agent context controls). |
-| `:workspace` | string | Relative path of the agent working directory, resolved inside the program workspace and required to exist at run time. |
-| `:reads` | list of read-path | Declared inputs, resolved relative to the agent workspace or the current run's artifacts directory. Checked before the agent runs. |
-| `:writes` | list of path | Declared outputs, resolved the same way. Checked after the agent completes, except in dry-run. `(optional ...)` is not allowed here. |
-| `:tools` | list of tool names/patterns | Allowlisted pi tools. Absent: pi defaults; empty list: no tools (`--no-tools`). Entries must be non-empty and must not start with `+` or `-`. |
-| `:exclude-tools` | list of tool names/patterns | Passed as pi tool exclusions after the allowlist. Same non-empty/no-modifier rules. |
-| `:mcp` | list of server names | Allowlist of MCP servers (see MCP rules below). Each name must be non-empty and contain only `[A-Za-z0-9_-]`. |
-| `:skills` | list of paths or `skill:<name>` references | Both adapters: omit for default discovery, use `()` to suppress the automatic catalog, or list skills to select them explicitly. See below for adapter differences. |
-| `:pi-flags` | list of flag strings | Extra Pi flags from the allowlist below. Only Pi applies them. |
-| `:codex-flags` | list of flag strings | Agent-only option. Only Codex applies these flags: `--subagents`, `--no-subagents`, `--strict-config`. |
-
-Path strings in `:reads`, `:writes`, `:skills`, artifacts, and the header
-`(dfl 1 :workspace ...)`/`:log-dir` are validated as non-empty relative paths:
-no leading `/`, `\`, or `~`, and no `..` component using either `/` or `\`.
-In `:skills`, an entry beginning with `skill:` is a skill name reference, not
-a path; a path whose literal name starts with `skill:` can be written with a
-leading `./` (for example `"./skill:foo"`).
-`(artifact "name")` refers to a path inside the current run's artifacts
-directory; its inner string follows the same relative-path rules. A plain
-string path is relative to the agent working directory. `(optional path)` is
-allowed only in `:reads`, may contain a string path or `(artifact ...)`, and
-may not be nested.
-
-`:system-prompt` and `:instructions` are passed through as strings. DFL checks
-only that they are non-empty; the built-in pi adapter forwards them as flag
-values, and pi itself interprets a value as text or as a file path. DFL never
-template-expands either value.
-
-## Statements and control flow
-
-```ebnf
-stmt         = run | run-file | log | fail | bash | return | seq | parallel | if | until ;
-run          = "(" "run" symbol on-fail? ")" ;
-run-file     = "(" "run-file" symbol? string string? (param | on-fail)* ")" ;
-return       = "(" "return" expr? ")" ;
-param        = ":" symbol string ;
-on-fail      = ":on-fail" stmt ;
-log          = "(" "log" string ")" ;
-fail         = "(" "fail" string ")" ;
-bash         = "(" "bash" (symbol string | string) bash-opt* ")" ;
-bash-opt     = ":timeout" string
-             | ":env" "(" env-decl* ")"
-             | on-fail ;
-env-decl     = "(" string string ")" ;
-seq          = "(" "seq" stmt+ ")" ;
-parallel     = "(" "parallel" stmt+ ")" ;
-if           = "(" "if" expr stmt stmt? ")" ;
-until        = "(" "until" expr until-opt* stmt+ ")" ;
-until-opt    = ":max" integer | ":on-limit" stmt ;
-```
-
-All statement forms are valid only at top level or nested inside another
-statement; an agent declaration is not a statement. Unknown statement forms,
-missing values, and malformed special forms are parse errors.
-
-- `run <agent>` runs a declared agent. The validator requires the named agent
-  to exist in the file. The interpreter resolves the agent's model, workspace,
-  skills, and prompt, checks all declared `:reads` before invoking the adapter,
-  and verifies all declared `:writes` after the adapter returns. An optional
-  read whose path is absent is allowed and is omitted from the agent's
-  resolved inputs; its confinement check still runs. A missing non-optional
-  read or missing output is an error.
-- `run-file` reads, parses, validates, and executes another `.dfl` file in the
-  same run (same `run_id`, `artifacts/`, `tmp/`, logs, model profiles, and
-  agent defaults). The target must be a non-empty relative path ending in
-  `.dfl`, with no `..` component, resolved relative to the current program
-  workspace and confined there. The child's own header `:workspace` is resolved
-  relative to the parent's program workspace; the child's header `:log-dir` is
-  ignored. The child receives only the parameters passed on the `run-file`
-  form (after template expansion of those values using the parent's effective
-  parameters), plus defaults from the child's `:params` if declared. The child
-  contract is applied before the child body executes; unknown or missing
-  required parameters are errors. Without `:params` the child is in open
-  parameter mode. A positional string immediately after the target is the
-  legacy form equivalent to `:prompt "value"`; passing both is a duplicate
-  parameter error. Parameter names in `run-file` must satisfy the parameter
-  grammar; duplicates and `:on-fail` used as a parameter are parse errors. A
-  direct or indirect recursive inclusion of a file already on the active
-  inclusion stack is an error. Nesting depth is limited to 16 `run-file`
-  levels beneath the root file; exceeding it is a runtime error.
-  An optional leading symbol `name` binds the child's returned output in the
-  parent (see Step outputs): `(run-file name "child.dfl" ...)`. The name uses
-  the same output-name rules and shared namespace as named `bash`. Without the
-  leading name the child's `return` value is ignored. A child that finishes
-  without executing `return` (or returns an empty/whitespace-only value)
-  succeeds with no output.
-- `return` optionally takes a string-typed expression (`(return (output
-  "review"))`, `(return (concat ...))`, `(return (read-file "result.txt"))`,
-  `(return "literal")`); `(return)` returns no output. It immediately finishes
-  the current program (the nearest `.dfl`): a child program returns the value
-  to its parent `run-file`, while the root program stops successfully and its
-  value is not published to any parent (`dfl exec` prints that root value to
-  stdout). Template placeholders (`{{...}}`) are not expanded
-  in `return`; recognized placeholders in any string literal inside the
-  `return` expression are validation errors, use expressions such as
-  `(output "name")` instead. The
-  optional expression must be statically type `string`. An empty or
-  whitespace-only result means no output. `return` is allowed in `seq`, `if`,
-  `until`, and `:on-fail` fallbacks, and propagates out of nested statements;
-  statements after it are not executed (they are still validated). `return`
-  inside a `parallel` body is a validation error. A runtime error while
-  evaluating the `return` expression fails the step/program normally and is
-  catchable by an enclosing `run-file`'s `:on-fail`.
-- `:on-fail <statement>` is accepted on `run`, `run-file`, and `bash`;
-  duplicates are parse errors for each. If the statement fails for any reason
-  (adapter, model profile, prompt template, workspace/skill/path resolution,
-  read/write checks, child parse/validation, child parameters, or child body),
-  the fallback statement runs in the same context and execution continues
-  unless the fallback returns or fails. An error inside the fallback is fatal.
-- `seq` executes its body statements in order and stops at the first error.
-  The validator requires at least one nested statement.
-- `parallel` starts every branch concurrently in a separate thread, waits for
-  all branches to finish, and returns the first error in source-branch order.
-  Branches share the program workspace, artifacts directory, `tmp/`, and logs;
-  DFL provides no synchronization for files written by multiple branches.
-  Step numbers are assigned when agents start and may be nondeterministic in
-  parallel branches. An empty `parallel` body is rejected by the validator.
-- `log <string>` emits a message. The message must be non-empty after trimming
-  and is not template-expanded.
-- `fail <string>` aborts the current program (or the current `parallel`
-  branch) with a runtime error. The message must be non-empty after trimming
-  and is not template-expanded. `fail` is allowed inside `parallel` (unlike
-  `return`) and fails the branch and therefore the parallel statement. A
-  parent `run-file` can catch the error with `:on-fail`; an error inside an
-  `:on-fail` fallback is fatal like any other fallback error. For output
-  availability and unreachable-statement checks the validator treats a path
-  ending in `fail` as not continuing.
-- `bash [name] "command" [options...]` is an inline shell step, not a
-  declaration and not an expression; it may appear wherever a statement is
-  allowed. The optional leading symbol `name` registers captured stdout as an
-  output (see Step outputs); the command string must be non-empty after
-  trimming. The command and `:env` values are template-expanded (parameters
-  and outputs) immediately before execution. Non-interactive execution uses
-  `bash -c <command>` with stdin `/dev/null` and the current program workspace
-  as working directory; it inherits the process environment, adds the DFL
-  variables listed in `docs/runtime.md`, and applies `:env` overrides
-  afterwards. Environment variable names must match `[A-Za-z_][A-Za-z0-9_]*`,
-  be unique, and not start with the reserved `DFL_` prefix; values may be
-  empty. `:timeout` uses the same duration grammar as the configuration keys
-  (positive integer with `s`/`m`/`h` suffix) and overrides the config
-  `:bash-timeout` (default 5 minutes) for this step. Exit code 0 succeeds;
-  non-zero exit, spawn failure, timeout, or interruption is a step error.
-  Timeout and cancellation terminate the whole process group. `:on-fail`
-  behaves like `run`/`run-file`: an error from the `bash` step runs the
-  fallback statement and execution continues; an error inside the fallback is
-  fatal and interruption is never caught. Duplicate options are parse errors;
-  unknown options, missing values, and malformed `:env` entries are parse
-  errors. `bash` executes arbitrary host commands with the caller's
-  privileges: path confinement does not sandbox shell commands, and workflow
-  authors are responsible for quoting interpolated values (prefer `:env` when
-  passing untrusted data).
-- `if <bool-expr> <then> [<else>]` requires a statically boolean condition and
-  executes one branch. A false condition without an `else` branch is a no-op.
-- `until <bool-expr> [:max N] [:on-limit stmt] <body>...` is a bounded
-  do-while loop. The condition must be statically boolean. `:max` is required,
-  must be a positive integer no greater than `u32::MAX`, and options must
-  precede the body. The body must contain at least one statement. Duplicate
-  `:max` or `:on-limit` options currently follow last-value-wins parsing.
-  Each iteration emits an iteration event, executes the body in order, and
-  then evaluates the condition. The loop stops when the condition is true.
-  An error in the body aborts the loop (no further iterations). After `:max`
-  iterations without a true condition, the optional `:on-limit` statement is
-  executed; if it is absent, or if `:on-limit` itself fails, the error is
-  fatal. The loop body always runs at least once before the condition is
-  evaluated.
-
-## Expressions
-
-Expressions are string literals, boolean literals, or calls to the closed
-function set:
-
-```ebnf
-expr = string | "#t" | "#f" | "(" "artifact" string ")" | "(" "output" string ")" | "(" "param" string ")" | "(" symbol expr* ")" ;
-```
-
-Strings in expressions are not template-expanded. The validator checks the
-function name, arity, and argument types statically:
-
-| Expression | Arity / argument types | Result | Semantics |
-| --- | --- | --- | --- |
-| `(exists? path)` | 1 string | bool | True if the path exists as a file or directory; `false` if absent. Confinement and symlink errors are runtime errors. |
-| `(read-file path)` | 1 string | string | Full UTF-8 file contents; a missing file or read error is a runtime error. |
-| `(equal? a b)` | 2 values of the same type (`string` or `bool`) | bool | Exact equality. Arguments of different types are a validation error. |
-| `(starts-with? s prefix)` | 2 strings | bool | True if `s` starts with `prefix`. |
-| `(contains? s needle)` | 2 strings | bool | True if `s` contains `needle`. |
-| `(not e)` | 1 bool | bool | Logical negation. |
-| `(and e...)` | at least 1 bool | bool | Left-to-right conjunction with short-circuiting. |
-| `(or e...)` | at least 1 bool | bool | Left-to-right disjunction with short-circuiting. |
-| `(concat s...)` | at least 1 string | string | Concatenates all arguments. |
-| `(artifact "path")` | 1 string | string | Returns the absolute path of `path` inside the current run's artifacts directory without checking whether it exists. |
-| `(output "agent")` | 1 string | string | Returns the captured final text output of a previously run agent. The agent must be declared and its output must be available at this point; an empty/absent output is a runtime error. |
-| `(param "name")` | 1 parameter-name string literal | string | Effective value of workflow parameter `name` after defaults and the `:params` contract. With `:params`, the name must be declared (validation error otherwise); without `:params`, the name is accepted statically and a missing value is a runtime error. Empty values are valid. |
-
-An unknown function, wrong arity, or wrong argument type is a validation
-error. `equal?` is the only polymorphic function: its two arguments must have
-the same type. `(param "name")` accepts only a valid parameter name (not
-`on-fail`); with `:params`, undeclared names are validation errors. Path
-arguments of `exists?` and `read-file` are resolved
-relative to the current program workspace and must remain confined there. A
-`..` component is always an error. An absolute path is accepted by `exists?`
-and `read-file` only when it lies inside the current run's artifacts directory
-and passes the same confinement check; other absolute paths are runtime
-errors. `(artifact "...")` itself is validated as a non-empty relative path.
-Its result may be combined with `concat`; any path eventually passed to
-`exists?` or `read-file` is checked at that point.
-
-## Execution model
-
-A run first validates the program and applies the parameter contract (see
-below), then resolves the base and program workspaces, creates the per-run
-directories, and executes top-level statements in order. Each run gets a unique
-`run_id`. The run directory is
-`<program_workspace>/.dfl/runs/<run_id>/` with `artifacts/` and `tmp/`
-subdirectories (and the default `logs/` subdirectory). `artifacts/` is
-per-run and initially empty; `tmp/` is scratch with no validation. Final
-results needed after the run should be written to ordinary workspace paths.
-
-An agent's `:reads` are checked before its adapter runs. A missing
-non-optional read is an error; a missing optional read is allowed and removed
-from the agent's resolved input list. `:writes` are checked after the adapter
-returns; a missing declared output is an error. In `--dry-run`, the interpreter
-still validates parameters, resolves models/workspaces/skills, checks
-non-optional reads, creates the run `artifacts/` and `tmp/` directories, and
-renders per-step dry-run output, but does not run agents or `bash` steps, does
-not check or create `:writes`, and does not write logs. Conditions,
-`(param "name")`, `return`, and `fail` are evaluated/executed normally, so a
-reached `fail` aborts the dry run; required output placeholders evaluate to
-`<output:name>`. The built-in pi dry run also validates the effective pi
-command/argv; an external command has no argv to validate or display.
-
-Errors abort execution unless caught by `:on-fail` on the corresponding
-`run`, `run-file`, or `bash` step. An explicit `(fail ...)` statement is an
-ordinary runtime error: it can only be caught when it occurs inside a child
-program invoked by a `run-file` step with `:on-fail`. `:on-fail` catches errors from the step itself
-(including missing reads/writes, model/template/path errors, non-zero shell
-exit/timeout, and child `run-file` errors); an error in the fallback is fatal. Interruption by SIGINT/SIGTERM is not an
-`:on-fail` error: it stops the run with status `interrupted` and exit code
-`130`. There is no `ask-human` form and no interactive confirmation step.
-
-CLI runs are resumable through an internal run journal (operational details in
-`docs/runtime.md`); `dfl exec` runs do not create a journal and are not
-resumable. `dfl resume <run_id>` replays the program from the start,
-skips completed top-level and nested operations, reuses recorded `if`/`until`
-decisions, and re-runs the operation that was in progress when execution
-stopped. `fail` is not a journaled step, so resuming a run that stopped at an
-explicit `fail` reaches the same `fail` again. Recovery is at-least-once:
-filesystem changes are not rolled back, and an interrupted agent step runs
-again from the beginning. Completed agent outputs are restored from the
-journal for replay.
-
-## Paths and workspaces
-
-Three workspace levels are distinguished:
-
-- **Base workspace**: the launch working directory by default, or the
-  `--workspace` directory (see `docs/runtime.md`). It must exist and be a
-  directory.
-- **Program workspace**: the base workspace, or `(dfl 1 :workspace "rel")`
-  resolved relative to the base workspace and confined inside it. It must
-  exist and be a directory.
-- **Agent workspace**: the program workspace, or `agent :workspace "rel"`
-  resolved relative to the program workspace and confined inside it. It must
-  exist and be a directory.
-
-| Path | Resolved relative to | Confinement / restrictions |
-| --- | --- | --- |
-| Header `(dfl 1 :workspace ...)` | Base workspace | Relative, no `..`/`~`/absolute; confined to base; must exist as a directory. |
-| Header `(dfl 1 :log-dir ...)` | Base workspace | Relative, no `..`/`~`/absolute; confined to base. Full log root precedence is in `docs/runtime.md`. |
-| Agent `:workspace` | Program workspace | Relative, no `..`/`~`/absolute; confined to program workspace; must exist as a directory. |
-| Agent `:reads` / `:writes` ordinary strings | Agent workspace | Relative, no `..`/`~`/absolute; confined to agent workspace. |
-| Agent `:reads` / `:writes` `(artifact "p")` | Current run's `artifacts/` directory | Relative, no `..`/`~`/absolute; confined to artifacts directory. |
-| Predicate / `read-file` path | Current program workspace | Relative, no `..`; confined to program workspace. Absolute only inside current run's `artifacts/` directory. |
-| `run-file` target | Current program workspace | Relative, no `..`/`~`/absolute, must end in `.dfl`; confined to program workspace. |
-| Agent `:skills` paths | Agent workspace | Relative, no `..`/`~`/absolute; must exist; confined to agent workspace. |
-| Agent `:skills` `"skill:<name>"` | Standard Agent Skills roots | Lowercase ASCII name (`[a-z0-9-]`, up to 64 chars, no leading/trailing or consecutive `-`); resolved from `<agent_workspace>/.agents/skills/**/SKILL.md` first, then `~/.agents/skills/**/SKILL.md`. |
-| `(artifact "p")` in an expression | Current run's `artifacts/` directory | Returns an absolute path; no existence check. |
-
-Every path DFL resolves is checked canonically: existing path components and
-the final target, including symlinks, must stay inside the allowed base
-directory. A symlink that escapes the base or a dangling symlink is an error.
-Checks happen before DFL opens a file; they are not a sandbox and do not protect
-against a concurrent filesystem race. Explicit log roots from the CLI,
-environment, or configuration are the documented exception: they may be
-absolute or outside the workspace and are not confined (`docs/runtime.md`).
-
-The current run's artifacts directory is
-`<program_workspace>/.dfl/runs/<run_id>/artifacts/`. `(artifact "p")` in agent
-paths or expressions refers to `<artifacts>/p`. `tmp/` is available through
-`DFL_TMP_DIR` for scratch files and is not validated.
-
 ## Parameters and templates
+
+```scheme
+(dfl 1 :params ((topic) (tone :default "neutral")))
+(agent writer :prompt "Explain {{topic}} in a {{tone}} tone.")
+(if (equal? (param "topic") "")
+    (fail "Provide a non-empty topic.")
+    (run writer))
+```
+
+Pass `--param topic=Rust` on the command line. `--prompt TEXT` is shorthand
+for `--param prompt=TEXT`. Supplying the same name twice is an error.
+
+| Header | Accepted inputs |
+| --- | --- |
+| No `:params` | Any valid names. Missing values fail only when evaluated. |
+| `:params ()` | No parameters, including `prompt`. Output placeholders still work. |
+| `:params ((topic) (tone :default "neutral"))` | Only the declared names. `topic` is required. An explicit empty string counts as supplied. |
 
 Parameter names, placeholder names, `--param` names, and `run-file` parameter
 keys use the grammar `[A-Za-z_][A-Za-z0-9_-]*`; the name `on-fail` is reserved
 and invalid as a parameter name. `:params` declaration names must be symbols;
 CLI and `run-file` names are validated separately.
 
-When `:params` is present, the parameter contract is strict:
+A declaration accepts only `:default` and `:description`, each at most once.
+Malformed declarations and unknown or repeated keys fail parsing. Duplicate
+names, invalid names and blank descriptions fail validation. Defaults are
+literal strings, including the empty string.
 
-- `:params ()` means no parameters are accepted: any provided parameter
-  (including `prompt`) is a runtime error, and no valid parameter placeholder
-  may appear in a template-checked string. Output placeholders are separate
-  and remain valid.
-- Before the first statement executes and before run directories are created,
-  the interpreter rejects unknown provided parameters, fills defaults for
-  missing optional parameters, and reports all missing required parameters as
-  an error.
-- `dfl check` statically verifies that every valid `{{name}}` placeholder in
-  template-processed strings (all agent `:prompt` strings, all `bash` command
-  strings and `:env` values, and all `run-file` parameter values, including
-  those inside nested statements and fallbacks) is declared by `:params`;
-  undeclared placeholders are validation errors. It also validates
-  `(param "name")` expressions and rejects names not declared by `:params`.
-- Template strings located in `:system-prompt`, `:instructions`, `log`,
-  `fail` messages, metadata, paths, defaults, descriptions, and parameter
-  names are not processed.
+With `:params`, `dfl check` rejects undeclared references in templates and
+`(param "name")`, including nested branches and fallbacks. Before creating run
+directories, DFL rejects unknown inputs, applies defaults and reports any
+missing required values. A child workflow checks its own inputs.
 
-Without `:params`, the workflow is in open parameter mode: there is no static
-placeholder check, no default values, unknown provided parameters are accepted
-and available through template lookup and `(param "name")`, and missing
-parameters referenced by a template or `(param "name")` are runtime errors.
+### Where templates expand
+
+| Syntax | Meaning |
+| --- | --- |
+| `{{topic}}` | Required input parameter. `{{prompt}}` is an ordinary parameter reference. |
+| `{{output:writer}}` | Required result of a named step. |
+| `{{output?:writer}}` | Previous result if available, otherwise an empty string. |
+| `(param "topic")`, `(output "writer")` | String expressions for conditions and `return`, not templates. |
+
+Template expansion applies only to:
+
+- agent `:prompt` strings, using the current scope's effective parameters and
+  captured outputs;
+- `bash` command strings and `:env` values, using the current scope's
+  effective parameters and captured outputs; and
+- `run-file` parameter values, using the parent scope's effective parameters
+  and captured outputs.
+
+`:system-prompt`, `:instructions`, paths, metadata, defaults, descriptions,
+`log`, `fail` and expression strings are literal. A recognized placeholder
+inside a `return` expression is an error. Use `(param ...)` or `(output ...)`.
 
 Placeholders are recognized by scanning for `{{` followed by the next `}}`
 whose enclosed text is either:
@@ -457,101 +150,51 @@ delimiters, remains literal text. Parameter placeholders must resolve to a
 parameter at runtime or execution fails (with a hint about `--prompt` for the
 special `prompt` parameter). An explicitly passed empty parameter value is
 valid. Replacement is not recursive: inserted values are not scanned again.
-Output placeholders are described in the next section.
 
-Template expansion applies only to:
+## Agent declarations
 
-- agent `:prompt` strings, using the current scope's effective parameters and
-  captured outputs;
-- `bash` command strings and `:env` values, using the current scope's
-  effective parameters and captured outputs; and
-- `run-file` parameter values, using the parent scope's effective parameters
-  and captured outputs.
+```scheme
+(agent reviewer
+  :model (smart "high")
+  :instructions "Check facts. Do not edit the draft."
+  :prompt "Review draft.md. Write your findings to the declared artifact."
+  :reads ("draft.md" (optional "style.md"))
+  :writes ((artifact "review.md")))
+```
 
-For `run-file`, the expanded values become the passed values checked against
-the child's `:params` contract before the child body runs. If the child has no
-`:params`, those values are the child's open-mode parameters. Defaults and
-metadata are never template-expanded. `return` and other expressions are
-evaluated with the expression language (strings are not template-expanded);
-`(param "name")` reads the effective parameter value directly and is not a
-template.
+An agent declaration does not start a process. Use [run](#run) to invoke it.
+The name must be a unique, nonblank symbol. Only `:prompt` is required.
+Unknown keys, missing values and wrong types are parse errors. Do not repeat
+options: duplicate `:codex-flags` is a parse error; for other options, the last
+value replaces the previous one, even for lists.
 
-## Step outputs
+| Option | Value | Rules and semantics |
+| --- | --- | --- |
+| `:prompt` | string | Required. Must not be empty after trimming. Template-expanded for each run (parameters and captured outputs). |
+| `:system-prompt` | string | Must not be empty after trimming if present. Supplies the base instructions for Pi or Codex. Not template-expanded. |
+| `:instructions` | string | Must not be empty after trimming if present. Appended persistent role/system instructions. Not template-expanded. |
+| `:model` | model-ref | Model-profile reference with optional thinking override (see [Model profiles](#model-profiles)). |
+| `:workspace` | string | Relative path of the agent working directory, resolved inside the program workspace and required to exist at run time. |
+| `:reads` | list of read-path | Declared inputs, resolved relative to the agent workspace or the current run's artifacts directory. Checked before the agent runs. |
+| `:writes` | list of path | Declared outputs, resolved the same way. Checked after the agent completes, except in dry-run. `(optional ...)` is not allowed here. |
+| `:tools` | list of tool names/patterns | Allowed Pi tools. Absent: Pi defaults; empty list: no tools (`--no-tools`). Entries must be non-empty and must not start with `+` or `-`. |
+| `:exclude-tools` | list of tool names/patterns | Passed as Pi tool exclusions after the allowlist. Same non-empty/no-modifier rules. |
+| `:mcp` | list of server names | Allowlist of MCP servers (see MCP rules below). Each name must be non-empty and contain only `[A-Za-z0-9_-]`. |
+| `:skills` | list of paths or `skill:<name>` references | Both adapters: omit for default discovery, use `()` to suppress the automatic catalog, or list skills to select them explicitly. See below for adapter differences. |
+| `:pi-flags` | list of flag strings | Extra Pi flags from the allowlist below. Only Pi applies them. |
+| `:codex-flags` | list of flag strings | Agent-only option. Only Codex applies these flags: `--subagents`, `--no-subagents`, `--strict-config`. |
 
-Every successful agent run, successful named `bash` step, and successful named
-`run-file` step may produce an in-memory text output. Agent outputs are keyed
-by the agent name; a `bash` output is keyed by its optional leading name; a
-`run-file` output is keyed by its optional leading name and is the value
-returned by the child program's `return`. Agent output is the final text of
-the agent's last assistant message (for the built-in `pi` adapter, `text`
-content blocks joined with `\n`; for Codex, the text captured with
-`--output-last-message`). A named `bash` output is the command's
-stdout: it must be valid UTF-8 (otherwise the step fails with a runtime error),
-trailing `\r`/`\n` characters are removed, and stdout that is empty or
-whitespace-only after that is treated as no output. Raw stdout is still
-written in full to the step's `NNN-bash.stdout.log` log. Agent names, named
-`bash` outputs, and named `run-file` outputs share one output namespace and
-must be unique across the file; `bash` and `run-file` output names must match
-`[A-Za-z_][A-Za-z0-9_-]*` (not `on-fail`), whereas agent names only need to be
-non-empty. Agents do not need `:writes` or file tools to produce output;
-`:tools ()` or a read-only allowlist works.
-Outputs are not written to separate output files by this mechanism; the
-interpreter keeps them for the current run and records completed step outputs
-in the internal resume journal (`journal.jsonl`) so a resumed run sees the
-same values. The journal may therefore contain sensitive model and command
-output text. Outputs are not available after the run finishes (the full pi
-JSONL log and bash logs remain the trace of record).
+Pi passes `:system-prompt` and `:instructions` verbatim as `--system-prompt` and
+`--append-system-prompt`. Pi may interpret the value as text or a file path.
+Codex uses `model_instructions_file` and `developer_instructions`, respectively.
+See the [adapter comparison](runtime.md#agent-options-by-adapter).
 
-- `{{output:name}}` inserts the output of agent or named `bash`/`run-file`
-  step `name` into an agent `:prompt`, a `bash` command or `:env` value, or a
-  `run-file` parameter value. If no output is available, it is a runtime
-  error.
-- `{{output?:name}}` is optional: a missing output expands to an empty string.
-  It is useful in loops where an agent has not run yet on the first iteration.
-- `(output "name")` returns the output in expressions, so it can be used with
-  `starts-with?`, `contains?`, `equal?`, `concat`, and `return` in conditions
-  and statements. A missing output is a runtime error.
-- Outputs are inserted verbatim and are not template-expanded recursively. If
-  an agent's final text is empty or whitespace-only, or a named `bash` has no
-  stdout after trimming line endings, the step is considered to have no
-  output: leaving it unused is allowed, while referencing it via
-  `{{output:name}}` or `(output "name")` is an error; `{{output?:name}}`
-  expands to an empty string.
-- A repeated successful run of the same agent, named `bash`, or named
-  `run-file` (for example in an `until` body), overwrites the previous output
-  with the latest value. A successful `run-file` whose child did not `return`
-  a non-empty value removes any previous value under its name (treated as no
-  output). A failed step does not update the stored output; a failed `bash`
-  step or `run-file` step that is caught does not produce/overwrite its named
-  output.
-- Outputs are scoped to the current program execution; `run-file` starts with
-  its own empty output map. The parent can pass outputs to a child through
-  `run-file` parameter values; child outputs are not visible to the parent
-  except the single value returned by `return` through a named `run-file`.
-- Outputs are available only after the producing step completes. The
-  validator checks this statically: sequential statements see outputs of
-  earlier runs; `if` makes an output available afterwards only when both
-  branches guarantee it; branches that always `return` or `fail` do not
-  contribute to availability after the construct; `parallel` branches do not
-  see each other's outputs, and outputs of branches that can complete normally
-  become available after the parallel statement (an always-failing branch
-  prevents the parallel statement from continuing); an `until` condition and
-  `on-limit` see outputs produced by the loop body, and those outputs remain
-  available after the loop, unless the body always returns or fails; a `run`,
-  named `bash`, or named `run-file` with `:on-fail` makes its output available
-  afterwards only if the fallback also guarantees it (a fallback that always
-  returns or fails ends execution and leaves the success path's output
-  available). Optional placeholders only require the referenced output name
-  to be declared somewhere in the file.
-- The external `:agent-command` adapter does not capture output in this
-  release; referencing the output of such an agent is a runtime error.
-- In dry-run mode, required output placeholders and `(output "name")` evaluate
-  to the literal placeholder text `<output:name>` so workflows can be rendered
-  without executing agents or commands; `bash` steps still appear in dry-run
-  output but are not executed. Executing `return` in dry-run emits the usual
-  return line/event with that placeholder value and stops the program early.
+### Model profiles
 
-## Models and agent context controls
+```scheme
+(agent draft :model fast :prompt "Draft a summary.")
+(agent review :model ("smart" "high") :prompt "Check {{output:draft}}.")
+```
 
 `:model` refers to a named profile from the startup configuration (`:models`
 in `init.dfl`), never to a raw provider/model ID in a workflow file. Accepted
@@ -584,41 +227,30 @@ the adapter's default applies. Without `:models`, an `:agent-vars` model referen
 accepted with a warning and the same fallback (thinking still
 applies); config load, `dfl check`, and `dfl resume` print that warning. An
 agent `:model` overrides the default model/profile.
-See `docs/runtime.md` for profile configuration and CLI/env precedence.
+See [the runtime reference](runtime.md) for profile configuration and CLI/env precedence.
 
-Codex ignores `:tools`, `:exclude-tools` and `:pi-flags`. Even `:tools ()`
-leaves Codex tools available. Pi ignores `:codex-flags`. DFL checks the syntax
-of all options regardless of adapter.
+### Tools and MCP
 
-Use `:codex-flags ("--no-subagents" "--strict-config")` on an agent, not in
-`set`. The same flags and `--subagents` are available in the Codex adapter's
-`:flags` in `init.dfl`. DFL rejects repeated flags and the combination of
-`--subagents` and `--no-subagents` within or across the two lists. Only the
-config list accepts `--yolo`, which bypasses approvals and sandboxing.
+```scheme
+(agent researcher
+  :tools ("read")
+  :exclude-tools ("bash")
+  :mcp ("docs")
+  :prompt "Check the local guide against the documentation server.")
+```
 
-Both adapters resolve skill paths and names as described below. Omit `:skills`
-to keep default discovery. For Codex, any explicit list (including `()`)
-suppresses the automatic skill catalog. For a non-empty list, DFL also adds
-absolute `SKILL.md` paths to the prompt and asks Codex to read the selected
-skills when relevant. This does not restrict filesystem or tool access.
+**Codex ignores `:tools` and `:exclude-tools`.** Even `:tools ()` leaves tools
+available. Both adapters accept `:mcp`. Names match `[A-Za-z0-9_-]+` and must
+be unique after replacing `-` with `_`. Codex filters enabled servers by their
+original names; an omitted or empty list disables all listed servers.
 
-Both adapters support `:mcp`. DFL disables listed Codex MCP
-servers outside `:mcp` (all if omitted or empty). Requested servers must be enabled.
-Codex uses `developer_instructions` for `:instructions` and
-`model_instructions_file` for `:system-prompt`.
+For **Pi**:
 
-Agent context controls map to the built-in pi adapter as follows:
-
-- `:system-prompt` replaces pi's system prompt (`--system-prompt`).
-  `:instructions` is appended (`--append-system-prompt`). Both are forwarded
-  verbatim and are not template-expanded; DFL validates only that they are
-  non-empty.
-- `:tools` is the tool allowlist (`--tools`); absent means pi defaults and
+- `:tools` is the tool allowlist (`--tools`); absent means Pi defaults and
   `:tools ()` means `--no-tools`. `:exclude-tools` becomes `--exclude-tools`.
-  Entries must be non-empty and may not start with `+` or `-` (pi's modifier
+  Entries must be non-empty and may not start with `+` or `-` (Pi's modifier
   syntax is not supported).
-- `:mcp` lists MCP server names. Each name must match `[A-Za-z0-9_-]+` and
-  names are unique after normalizing `-` to `_`. For each server the adapter
+- `:mcp` lists MCP server names. For each server the adapter
   adds `mcp__<normalized>__*` to the tool allowlist, plus `codemode` and
   `tool_search` when not already listed. If `:mcp` is non-empty and `:tools`
   is absent, the standard built-in tools `read,bash,edit,write` are included
@@ -628,77 +260,616 @@ Agent context controls map to the built-in pi adapter as follows:
   conflicts with any `mcp__` pattern in `:tools`; both are validation errors.
   Explicit `mcp__...` entries in `:tools` enable MCP filtering without
   declaring `:mcp` (discovery tools are then not added automatically). MCP
-  servers and credentials remain in pi's `mcp.json`; DFL only filters tools.
+  servers and credentials remain in Pi's `mcp.json`; DFL only filters tools.
 - MCP usage (non-empty `:mcp` or an `mcp__` tool pattern) cannot be combined
   with `--no-extensions`/`-ne`: the combination is rejected when present in
   agent `:pi-flags` at validation time, and again at run time if it appears
-  in effective config/command pi flags.
-- `:skills` absent uses pi skill discovery; `:skills ()` passes
-  `--no-skills`; a non-empty list passes `--no-skills` plus one `--skill
-  <absolute-path>` per entry. Entries that are not `skill:<name>` references
-  are resolved as paths relative to the agent workspace, must exist, and are
-  confined to that workspace. An entry `"skill:<name>"` resolves a skill by
-  its Agent Skills `name:` frontmatter field: DFL scans
-  `<agent_workspace>/.agents/skills/**/SKILL.md` first and falls back to
-  `~/.agents/skills/**/SKILL.md`; the matching skill directory is passed as
-  the absolute `--skill` path. If the name is not found, or multiple skills
-  in the same root declare that name, the step fails before the agent starts
-  (dry-run reports the same error). A workspace skill shadows a global skill
-  with the same name. The resolved absolute path is also used in
-  `DFL_AGENT_SKILLS`, JSONL, dry-run output, and external `:agent-command`
-  environments.
-- `:pi-flags` accepts only this allowlist: `--no-context-files`/`-nc`,
-  `--no-extensions`/`-ne`, `--no-prompt-templates`/`-np`,
-  `--no-approve`/`-na`, `--approve`/`-a`, `--offline`, and
-  `--provider <name>`. Entries must be non-empty without surrounding
-  whitespace; `--provider` requires a non-empty value not starting with `-`
-  and requires an effective model at run/dry-run time. Other flags, positional
-  arguments, and adapter-owned flags (`--tools`, `--model`, `--skill`,
-  `--no-mcp`, `--mode`, `--help`, `--list-models`, etc.) are rejected. The
-  tail of the pi command (`:pi-command`/CLI/env) is validated by the same
-  allowlist. `:pi-flags` are not applied when an external `:agent-command` is
-  used.
+  in the effective Pi configuration or command.
 
-For an external `:agent-command`, DFL does not use pi flags or the pi-context
-options above; the command receives the resolved values through the
-`DFL_AGENT_*` environment variables documented in `docs/runtime.md`.
-
-## Example
+### Skills
 
 ```scheme
-(dfl 1
-  :name "feature"
-  :description "Plan, implement, and review until approved."
-  :params ((task :default "add CSV export" :description "Task to implement")))
-
-(agent planner
-  :prompt "Task: {{task}}\nWrite the plan to plan.md."
-  :writes ((artifact "plan.md")))
-
-(agent coder
-  :prompt "Implement plan.md and write task.md."
-  :reads ((artifact "plan.md") (optional (artifact "review.md")))
-  :writes ((artifact "task.md") "src/"))
-
 (agent reviewer
-  :model "smart"
-  :prompt "Review task.md and write review.md with STATUS: approved or changes-requested."
-  :reads ((artifact "plan.md") (artifact "task.md") "src/")
-  :writes ((artifact "review.md")))
-
-(run planner)
-(until (and (exists? (artifact "review.md"))
-            (starts-with? (read-file (artifact "review.md")) "STATUS: approved"))
-  :max 5
-  :on-limit (log "review did not approve after 5 iterations")
-  (run coder)
-  (run reviewer))
+  :skills ("skill:editor" "skills/fact-check")
+  :prompt "Review the draft for factual errors.")
 ```
 
-More examples are in `examples/`. Intentional exclusions from DFL include
-`define`, `lambda`, `eval`, macros, user-defined functions/variables, maps,
-`ask-human`, the old `(process ...)` wrapper, direct filesystem/network/process
-access beyond confined file predicates, configured agent adapters, and inline
-`bash` statements, and any unbounded loop (only `:max`-bounded `until` is
-available). `run-file` is the only composition mechanism, with cycle detection
-and a depth limit.
+- Omit `:skills` for default discovery. Use `:skills ()` to suppress the automatic catalog.
+- DFL resolves paths relative to the agent workspace. They must exist and
+  remain inside it. Write `"./skill:foo"` for a literal path starting with `skill:`.
+- A `skill:<name>` reference matches the `name:` field in `SKILL.md` frontmatter.
+  DFL searches `<agent_workspace>/.agents/skills` before `~/.agents/skills`.
+  A local match wins. No match or multiple matches within the selected root
+  fail before launch, including in dry-run. See [path rules](#paths-and-workspaces).
+- For explicit lists, Pi receives `--no-skills` and one `--skill` per entry.
+  Codex suppresses the catalog and receives absolute skill file paths in
+  the prompt. A directory must contain `SKILL.md`. Codex is asked to read
+  relevant files. This is not a filesystem sandbox or a tool restriction.
+- DFL reports resolved paths in dry-run, JSONL and `DFL_AGENT_SKILLS`.
+
+### Adapter flags
+
+```scheme
+(agent reviewer
+  :pi-flags ("--offline")
+  :codex-flags ("--no-subagents")
+  :prompt "Review the changes.")
+```
+
+DFL checks both lists even if the selected adapter ignores one. Pi ignores
+`:codex-flags`. Codex ignores `:pi-flags`.
+
+**Codex.** Use `:codex-flags ("--no-subagents" "--strict-config")` on an agent, not in
+`set`. The same flags and `--subagents` are available in the Codex adapter's
+`:flags` in `init.dfl`. DFL rejects repeated flags and the combination of
+`--subagents` and `--no-subagents` within or across the two lists. Only the
+config list accepts `--yolo`, which bypasses approvals and sandboxing.
+
+**Pi.** `:pi-flags` and the command arguments after the Pi executable accept
+only the following flags:
+
+| Flag | Short form | Effect |
+| --- | --- | --- |
+| `--no-context-files` | `-nc` | Skip context files. |
+| `--no-extensions` | `-ne` | Disable extensions. Incompatible with Pi MCP tools. |
+| `--no-prompt-templates` | `-np` | Disable Pi prompt templates. |
+| `--no-approve` | `-na` | Disable approval prompts. |
+| `--approve` | `-a` | Enable approval prompts. |
+| `--offline` | — | Request Pi offline mode. |
+| `--provider <name>` | — | Select a provider. Requires a model at launch or dry-run. |
+
+Do not put whitespace around flag names. The provider value must be nonblank
+and must not start with `-`. DFL rejects positional arguments and flags it
+manages itself, such as `--model`, `--tools`, `--skill` and `--mode`.
+
+An external `:agent-command` receives the [agent environment](runtime.md#agent-environment),
+not the built-in adapters' command-line flags.
+
+## Statements and control flow
+
+A statement performs an action. Statements can appear at the top level or
+inside another statement. An agent declaration is not a statement. In syntax
+lines, brackets mark optional parts and `...` means repetition. Examples
+without a `(dfl 1 ...)` header are fragments.
+
+### run
+
+`(run agent [:on-fail statement])`
+
+```scheme
+(agent writer :prompt "Write a one-line greeting.")
+(run writer)
+(return (output "writer"))
+```
+
+Runs an agent declared in this file. DFL resolves the model, workspace, skills
+and prompt. It checks `:reads` before launch and `:writes` after success.
+Missing required files fail the step. An absent [optional input](#paths-and-workspaces)
+is checked for confinement but omitted from the resolved inputs. The dry-run
+preview shows all declared paths, including missing optional inputs.
+
+### bash
+
+`(bash [name] "command" [:env (("KEY" "value") ...)] [:timeout "30s"] [:on-fail statement])`
+
+```scheme
+(dfl 1 :params ((topic :default "Rust")))
+(bash title "printf 'Guide to %s' \"$TOPIC\""
+  :env (("TOPIC" "{{topic}}"))
+  :timeout "10s")
+(return (output "title"))
+```
+
+With the default input, `dfl exec` prints `Guide to Rust`. The optional name
+captures [stdout](#step-outputs). The command must be a nonblank string.
+
+**Pass untrusted data through `:env` and quote shell variables.** DFL expands
+templates in the command and environment values before execution. It does
+not shell-escape inserted text. Commands run with the caller's privileges;
+DFL path checks do not sandbox Bash.
+
+- DFL invokes `bash -c` in the program workspace with stdin from `/dev/null`.
+  It inherits the process environment, adds [DFL variables](runtime.md#bash-environment),
+  then applies `:env`. Keys must be unique, match `[A-Za-z_][A-Za-z0-9_]*`
+  and not start with `DFL_`. Values may be empty.
+- `:timeout` overrides `:bash-timeout` (default five minutes). Use a positive
+  integer followed by `s`, `m` or `h`. Duplicate or malformed options fail parsing.
+- Exit code zero means success. A nonzero exit, spawn error or timeout fails
+  the step. Timeout and interruption terminate the process group. Only
+  ordinary failures can trigger [`:on-fail`](#on-fail).
+
+### run-file
+
+`(run-file [name] "child.dfl" ["prompt"] [:key "value" ...] [:on-fail statement])`
+
+Save both files in the same directory and run `dfl exec parent.dfl` from there.
+The parent receives `Hello, Ada`. No agent is needed.
+
+**parent.dfl**
+
+```scheme
+(dfl 1 :params ((person :default "Ada")))
+(run-file greeting "child.dfl" :name "{{person}}")
+(return (output "greeting"))
+```
+
+**child.dfl**
+
+```scheme
+(dfl 1 :params ((name)))
+(return (concat "Hello, " (param "name")))
+```
+
+- **Path.** Resolve the relative `.dfl` path inside the current program
+  workspace, not relative to the source file. Do not use `..`. The child's
+  header workspace is relative to the parent workspace. Its `:log-dir` is ignored.
+- **Inputs.** The parent expands the argument strings. The child receives only
+  these arguments and its own defaults. A positional string after the path
+  means `:prompt "value"`. Do not pass the same key twice. `:on-fail` is reserved.
+- **Result.** An optional leading symbol names the child's [return value](#return).
+  Without a name, DFL discards the value. No return or a blank string means
+  success without output. The child starts with a separate output namespace.
+- **Shared state.** Both files use the same run ID, artifacts, scratch space,
+  logs, model profiles and agent defaults. DFL rejects direct and indirect
+  recursion and more than 16 nested `run-file` levels below the root.
+
+### return
+
+`(return [string-expression])`
+
+```scheme
+(dfl 1 :params ((name :default "Ada")))
+(if (equal? (param "name") "") (return))
+(return (concat "Hello, " (param "name")))
+```
+
+Ends the nearest workflow successfully. A named [run-file](#run-file) receives
+the child's string. For the root file, [dfl exec](runtime.md#dfl-exec) prints
+that string on stdout. `(return)` and blank strings produce no output.
+
+Use expressions rather than placeholders: `(return (output "writer"))` is
+valid; `(return "{{output:writer}}")` is not. Recognized placeholders in any
+string literal inside the expression fail validation.
+
+A return propagates out of `seq`, `if`, `until` and fallbacks. Later statements
+are still validated but do not run. A return inside `parallel` is invalid.
+If evaluating a child's return fails, the parent can catch the failure.
+
+### seq
+
+`(seq statement ...)`
+
+```scheme
+(if (exists? "draft.md")
+    (seq (log "Reviewing draft") (run reviewer))
+    (log "No draft"))
+```
+
+Groups one or more statements where a single statement is expected. They run
+in order until a statement fails or returns. Top-level statements already run
+in sequence.
+
+### parallel
+
+`(parallel statement ...)`
+
+```scheme
+(dfl 1)
+(agent facts :prompt "List the main facts about SQLite.")
+(agent risks :prompt "List the risks of using SQLite.")
+(agent editor :prompt "Combine these notes: {{output:facts}} / {{output:risks}}")
+(parallel (run facts) (run risks))
+(run editor)
+(return (output "editor"))
+```
+
+Starts one thread per branch and waits for every branch. Supply at least one
+branch. If several fail, DFL reports the first error in source order, not the
+first to finish. Step numbers can vary between runs.
+
+Branches cannot see each other's outputs until they join. They share the
+workspace, artifacts, scratch space and logs. Use separate file paths:
+DFL does not synchronize writes. A branch may [fail](#fail) but not [return](#return).
+
+### if
+
+`(if boolean-expression then-statement [else-statement])`
+
+```scheme
+(if (and (exists? "review.md")
+         (starts-with? (read-file "review.md") "Approved"))
+    (log "Approved")
+    (log "Review needed"))
+```
+
+Evaluates the condition and executes only the selected branch. A false
+condition without an else branch does nothing. Here `and` skips the file read
+if the file does not exist. Use [seq](#seq) to group statements.
+
+### until
+
+`(until boolean-expression :max N [:on-limit statement] statement ...)`
+
+```scheme
+(dfl 1)
+(agent check :prompt "Reply OK if ready. Previous answer: {{output?:check}}")
+(until (equal? (output "check") "OK")
+  :max 3
+  :on-limit (fail "Not ready after three attempts")
+  (run check))
+```
+
+Runs the body **before** testing the condition, even if it is already true.
+Each iteration emits an event. Statements run in order. A true condition
+ends the loop. A body error aborts it; it does not count as a retry.
+
+- Supply at least one statement. Options precede the body. `:max` is required
+  and must be an integer from 1 to 4,294,967,295. For repeated options the
+  last value wins.
+- If the condition is still false after the last iteration, DFL executes
+  `:on-limit` once. A successful handler allows execution to continue. An
+  absent or failing handler fails the loop. Use `(log "...")` to continue
+  after reporting the limit, or `(fail "...")` to stop with a specific error.
+
+### log
+
+`(log "message")`
+
+```scheme
+(log "Starting review")
+```
+
+Emits a nonblank literal message. It does not expand templates or produce
+a named output.
+
+### fail
+
+`(fail "message")`
+
+```scheme
+(if (not (exists? "draft.md")) (fail "Missing draft.md"))
+```
+
+Raises a runtime error with a nonblank literal message. It does not expand
+templates. In a parallel branch this fails the branch and thus the group.
+A parent can catch a child workflow failure with `run-file :on-fail`.
+
+### :on-fail
+
+`:on-fail statement`
+
+```scheme
+(dfl 1)
+(bash "test -f draft.md"
+  :on-fail (seq (log "Skipping review") (return "No draft")))
+(return "Ready for review")
+```
+
+Available once on `run`, `run-file` and `bash`. A failure runs the handler in
+the current context. Execution continues if the handler succeeds. A handler
+can also return or fail. A handler error propagates to the caller.
+
+This covers preparation errors (model, template, workspace, skill or path),
+missing inputs or outputs, adapter failures, shell errors, timeouts, and
+child loading, validation, parameter or execution errors. It cannot catch
+validation errors in the containing file or an interruption by SIGINT/SIGTERM.
+
+## Expressions
+
+Expressions produce a string or a boolean. They do not execute statements or
+expand templates. DFL checks function names, argument counts and types before
+execution. There is no implicit conversion between strings and booleans.
+
+```scheme
+(dfl 1 :params ((format :default "text")))
+(if (or (equal? (param "format") "text")
+        (equal? (param "format") "markdown"))
+    (return (concat "Selected: " (param "format")))
+    (fail "Unsupported format"))
+```
+
+| Expression | Arity / argument types | Result | Semantics |
+| --- | --- | --- | --- |
+| `(exists? path)` | 1 string | bool | True if the path exists as a file or directory; `false` if absent. Confinement and symlink errors are runtime errors. |
+| `(read-file path)` | 1 string | string | Full UTF-8 file contents; a missing file or read error is a runtime error. |
+| `(equal? a b)` | 2 values of the same type (`string` or `bool`) | bool | Exact equality. Arguments of different types are a validation error. |
+| `(starts-with? s prefix)` | 2 strings | bool | True if `s` starts with `prefix`. |
+| `(contains? s needle)` | 2 strings | bool | True if `s` contains `needle`. |
+| `(not e)` | 1 bool | bool | Logical negation. |
+| `(and e...)` | at least 1 bool | bool | Left-to-right conjunction with short-circuiting. |
+| `(or e...)` | at least 1 bool | bool | Left-to-right disjunction with short-circuiting. |
+| `(concat s...)` | at least 1 string | string | Concatenates all arguments. |
+| `(artifact "path")` | 1 literal relative path | string | Absolute path inside this run's artifacts directory. The file need not exist. |
+| `(output "name")` | 1 literal output name | string | Required value from an agent, named `bash` or named `run-file`. See [availability](#output-availability). |
+| `(param "name")` | 1 literal parameter name | string | Effective [parameter](#parameters-and-templates), including defaults. An empty string is valid. |
+
+Only `exists?` and `read-file` accept computed paths. For example,
+`(read-file (concat (artifact "reports") "/final.md"))` reads a file in this
+run. DFL checks confinement when the function uses the resulting path.
+
+## Step outputs
+
+| Producer | Output name | Value |
+| --- | --- | --- |
+| `(run writer)` | `writer` | Final assistant text. Pi joins text blocks with newlines. Codex uses the last-message file. An external `:agent-command` does not capture an answer. |
+| `(bash version "git --version")` | `version` | UTF-8 stdout without trailing CR or LF. Invalid UTF-8 fails capture. The Bash stdout log retains the raw bytes. |
+| `(run-file summary "child.dfl")` | `summary` | The string returned by the child. No other child outputs are visible to the parent. |
+
+```scheme
+(dfl 1)
+(bash version "git --version")
+(agent writer :prompt "Explain this version string: {{output:version}}")
+(run writer)
+(return (concat (output "version") ": " (output "writer")))
+```
+
+Names share a single namespace in each file. Agent names must be nonblank
+symbols. Named `bash` and `run-file` steps must use unique names matching
+`[A-Za-z_][A-Za-z0-9_-]*` other than `on-fail`. Use this same pattern for
+agent names you want to reference in templates.
+
+- `{{output:name}}` in a template and `(output "name")` in an expression require
+  a value. A successful step may still produce no value, for example when
+  its answer is blank. A required read then fails at runtime.
+- `{{output?:name}}` expands to an empty string when no value exists. The
+  producer must still be declared. This is useful on the first loop iteration.
+- A successful repeat replaces the previous output, including clearing it
+  when the new result is blank. A failed step does not overwrite the previous
+  value. Each child starts with an empty output map. To send a parent's value
+  to a child, pass it as a [run-file](#run-file) argument.
+- DFL keeps results in memory. It also saves completed outputs in the
+  [resume journal](runtime.md#journaljsonl-schema) for resumable runs. Treat
+  the journal and logs as sensitive. Use ordinary files for lasting results.
+
+### Output availability
+
+The validator checks whether a producer has run on every path that reaches a
+required reference. It cannot guarantee that the producer returned nonblank text.
+
+| Construct | When a required reference is valid |
+| --- | --- |
+| Sequential steps | After the producer completes. |
+| `if` | After the branch if every continuing path produces the value. A missing else counts as a path. |
+| `parallel` | After the join, not in a sibling branch. A branch that always fails prevents continuation. |
+| `until` | Body results are visible in the condition, in `:on-limit` and after the loop because the body runs at least once. |
+| `:on-fail` | After the step only if a continuing fallback also guarantees the output. A fallback that always returns or fails leaves only the success path. |
+
+Paths ending in `return` or `fail` do not reach later statements. The validator
+still checks those statements. Use an optional placeholder if a producer may
+not have run.
+
+## Paths and workspaces
+
+```scheme
+(dfl 1 :workspace "project")
+(agent writer
+  :workspace "docs"
+  :reads ("notes.md" (optional (artifact "review.md")))
+  :writes ("guide.md")
+  :prompt "Turn notes.md into guide.md. Use review notes if available.")
+(run writer)
+```
+
+With `--workspace /work`, the agent reads `/work/project/docs/notes.md` and
+writes `/work/project/docs/guide.md`. The optional review belongs to this run,
+not to the agent's directory. The workspaces and required input must exist.
+
+Path strings in `:reads`, `:writes`, `:skills`, artifacts, and the header
+`(dfl 1 :workspace ...)`/`:log-dir` are validated as non-empty relative paths:
+no leading `/`, `\`, or `~`, and no `..` component using either `/` or `\`.
+In `:skills`, an entry beginning with `skill:` is a skill name reference, not
+a path. See [Skills](#skills).
+`(artifact "name")` refers to a path inside the current run's artifacts
+directory; its inner string follows the same relative-path rules. A plain
+string path is relative to the agent working directory. `(optional path)` is
+allowed only in `:reads`, may contain a string path or `(artifact ...)`, and
+may not be nested.
+
+Three workspace levels are distinguished:
+
+- **Base workspace**: the launch working directory by default, or the
+  `--workspace` directory (see [the runtime reference](runtime.md)). It must exist and be a
+  directory.
+- **Program workspace**: the base workspace, or `(dfl 1 :workspace "rel")`
+  resolved relative to the base workspace and confined inside it. It must
+  exist and be a directory.
+- **Agent workspace**: the program workspace, or `agent :workspace "rel"`
+  resolved relative to the program workspace and confined inside it. It must
+  exist and be a directory.
+
+| Path | Resolved relative to | Confinement / restrictions |
+| --- | --- | --- |
+| Header `(dfl 1 :workspace ...)` | Base workspace | Relative, no `..`/`~`/absolute; confined to base; must exist as a directory. |
+| Header `(dfl 1 :log-dir ...)` | Base workspace | Relative, no `..`/`~`/absolute; confined to base. Full log root precedence is in [the runtime reference](runtime.md). |
+| Agent `:workspace` | Program workspace | Relative, no `..`/`~`/absolute; confined to program workspace; must exist as a directory. |
+| Agent `:reads` / `:writes` ordinary strings | Agent workspace | Relative, no `..`/`~`/absolute; confined to agent workspace. |
+| Agent `:reads` / `:writes` `(artifact "p")` | Current run's `artifacts/` directory | Relative, no `..`/`~`/absolute; confined to artifacts directory. |
+| Predicate / `read-file` path | Current program workspace | Relative, no `..`; confined to program workspace. Absolute only inside current run's `artifacts/` directory. |
+| `run-file` target | Current program workspace | Relative, no `..`/`~`/absolute, must end in `.dfl`; confined to program workspace. |
+| Agent `:skills` paths | Agent workspace | Relative, no `..`/`~`/absolute; must exist; confined to agent workspace. |
+| Agent `:skills` `"skill:<name>"` | Standard Agent Skills roots | Lowercase ASCII name (`[a-z0-9-]`, up to 64 chars, no leading/trailing or consecutive `-`); resolved from `<agent_workspace>/.agents/skills/**/SKILL.md` first, then `~/.agents/skills/**/SKILL.md`. |
+| `(artifact "p")` in an expression | Current run's `artifacts/` directory | Returns an absolute path; no existence check. |
+
+Every path DFL resolves is checked canonically: existing path components and
+the final target, including symlinks, must stay inside the allowed base
+directory. A symlink that escapes the base or a dangling symlink is an error.
+Checks happen before DFL opens a file; they are not a sandbox and do not protect
+against a concurrent filesystem race. Explicit log roots from the CLI,
+environment, or configuration are the documented exception: they may be
+absolute or outside the workspace and are not confined ([the runtime reference](runtime.md)).
+
+The current run's artifacts directory is
+`<program_workspace>/.dfl/runs/<run_id>/artifacts/`. `(artifact "p")` in agent
+paths or expressions refers to `<artifacts>/p`. `tmp/` is available through
+`DFL_TMP_DIR` for scratch files and is not validated.
+
+## Execution model
+
+DFL validates the program, applies the [parameter contract](#parameters-and-templates),
+resolves workspaces and creates the run directories. It then executes top-level
+statements in order. Each run gets a unique
+`run_id`. The run directory is
+`<program_workspace>/.dfl/runs/<run_id>/` with `artifacts/` and `tmp/`
+subdirectories (and the default `logs/` subdirectory). `artifacts/` is
+per-run and initially empty; `tmp/` is scratch with no validation. Final
+results needed after the run should be written to ordinary workspace paths.
+
+### Preview and errors
+
+[Dry-run](runtime.md#dry-run) resolves parameters, models, workspaces, skills
+and required reads. It creates `artifacts/` and `tmp/` but does not execute
+agents or Bash, check or create declared writes, or write logs. Both built-in
+adapters build a preview of the command arguments. No external command runs.
+
+Required outputs become `<output:name>`. Conditions, `param`, `return` and `fail`
+still execute. A branch can therefore differ from a real run. A consumer can
+fail on an input that an earlier step would have created.
+
+Uncaught errors stop execution. [`:on-fail`](#on-fail) handles step failures,
+not interruptions. SIGINT or SIGTERM stops the run with status `interrupted`
+and exit code 130.
+
+### Recovery
+
+Real `dfl run` launches are resumable through an internal run journal (operational details in
+[dfl resume](runtime.md#dfl-resume)); `dfl exec` runs do not create a journal and are not
+resumable. `dfl resume <run_id>` replays the program from the start,
+skips completed top-level and nested operations, reuses recorded `if`/`until`
+decisions, and re-runs the operation that was in progress when execution
+stopped. `fail` is not a journaled step, so resuming a run that stopped at an
+explicit `fail` reaches the same `fail` again. Recovery is at-least-once:
+filesystem changes are not rolled back, and an interrupted agent step runs
+again from the beginning. Completed agent outputs are restored from the
+journal for replay.
+
+## Example: review loop
+
+The writer revises a draft using the previous review. The reviewer returns a
+short verdict. A successful run returns the draft. The third rejection fails
+the workflow instead of publishing an unapproved draft.
+
+```scheme
+(dfl 1 :params ((topic :default "SQLite indexes")))
+
+(agent writer
+  :prompt "Write a short guide to {{topic}}. Previous review: {{output?:reviewer}}")
+(agent reviewer
+  :prompt "Reply APPROVED if the draft is clear. Otherwise explain what to fix. Draft: {{output:writer}}")
+
+(until (equal? (output "reviewer") "APPROVED")
+  :max 3
+  :on-limit (fail "Draft not approved")
+  (run writer)
+  (run reviewer))
+
+(return (output "writer"))
+```
+
+In a dry-run, the placeholder verdict is not `APPROVED`, so this example reaches
+`:on-limit`. Use `dfl check` for a static check.
+
+## Lexical syntax
+
+Input is UTF-8 text. Whitespace separates tokens. A `;` outside a string starts
+a comment through the end of the line.
+
+Lists, atoms and delimiters:
+
+- Lists: `(` forms `)`; an unclosed list or unmatched `)` is a parse error.
+- Symbols: any atom token that is not classified as another literal.
+- Keywords: `:` followed by a non-empty name, for example `:prompt`. An empty
+  keyword `:` is a parse error.
+- Strings: double-quoted strings with escapes `\n`, `\t`, `\r`, `\\`, `\"`,
+  and `\0`. A literal newline inside a string is part of the string value.
+  Unknown escapes and unterminated strings are parse errors.
+- Booleans: exactly `#t` and `#f`. Any other `#...` atom is a parse error.
+- Integers: optional `-` followed by one or more decimal digits, within the
+  signed 64-bit `i64` range. A leading `+` is not accepted as an integer
+  prefix; such tokens are symbols. Out-of-range integers are parse errors.
+- Quote `'` and quasiquote `` ` `` are not supported and are parse errors.
+
+Strings support R7RS-style line continuation. A backslash `\` followed by
+zero or more spaces/tabs, then LF (`\n`) or CRLF (`\r\n`), then zero or more
+spaces/tabs at the start of the next line removes all of those whitespace
+characters and the line ending from the value. A lone CR after `\` is a parse
+error. Spaces before the backslash are ordinary characters and are preserved:
+
+```scheme
+(agent writer
+  :prompt "First line \
+           continues here")
+;; value: "First line continues here"
+```
+
+## Grammar
+
+This appendix summarizes the forms above. In this notation, `?` means optional,
+`*` means zero or more, and `+` means one or more. The semantic rules above
+also apply. In particular a program needs a statement, an agent needs a
+prompt and an `until` loop needs a positive limit.
+
+```ebnf
+program      = "(dfl" "1" header-opt* ")" top* ;
+header-opt   = ":workspace" string
+             | ":log-dir" string
+             | ":name" string
+             | ":description" string
+             | ":author" string
+             | ":params" "(" param-decl* ")" ;
+param-decl   = "(" symbol param-opt* ")" ;
+param-opt    = ":default" string | ":description" string ;
+top          = agent | stmt ;
+```
+
+```ebnf
+agent        = "(" "agent" symbol agent-opt* ")" ;
+agent-opt    = ":prompt" string
+             | ":system-prompt" string
+             | ":instructions" string
+             | ":model" model-ref
+             | ":workspace" string
+             | ":reads" "(" read-path* ")"
+             | ":writes" "(" path* ")"
+             | ":tools" "(" tool* ")"
+             | ":exclude-tools" "(" tool* ")"
+             | ":mcp" "(" server* ")"
+             | ":skills" "(" string* ")"
+             | ":pi-flags" "(" string* ")"
+             | ":codex-flags" "(" string* ")" ;
+path         = string | "(" "artifact" string ")" ;
+read-path    = path | "(" "optional" path ")" ;
+model-ref    = symbol | string | "(" (symbol | string) string ")" ;
+tool         = symbol | string ;
+server       = symbol | string ;
+```
+
+```ebnf
+stmt         = run | run-file | log | fail | bash | return | seq | parallel | if | until ;
+run          = "(" "run" symbol on-fail? ")" ;
+run-file     = "(" "run-file" symbol? string string? (param | on-fail)* ")" ;
+return       = "(" "return" expr? ")" ;
+param        = keyword string ;
+on-fail      = ":on-fail" stmt ;
+log          = "(" "log" string ")" ;
+fail         = "(" "fail" string ")" ;
+bash         = "(" "bash" (symbol string | string) bash-opt* ")" ;
+bash-opt     = ":timeout" string
+             | ":env" "(" env-decl* ")"
+             | on-fail ;
+env-decl     = "(" string string ")" ;
+seq          = "(" "seq" stmt+ ")" ;
+parallel     = "(" "parallel" stmt+ ")" ;
+if           = "(" "if" expr stmt stmt? ")" ;
+until        = "(" "until" expr until-opt* stmt+ ")" ;
+until-opt    = ":max" integer | ":on-limit" stmt ;
+```
+
+```ebnf
+expr         = string | "#t" | "#f"
+             | "(" ("artifact" | "output" | "param") string ")"
+             | "(" function expr+ ")" ;
+function     = "exists?" | "read-file" | "equal?" | "starts-with?"
+             | "contains?" | "not" | "and" | "or" | "concat" ;
+```
+
+See [Expressions](#expressions) for the argument count and types of each function.

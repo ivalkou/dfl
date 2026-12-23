@@ -1,22 +1,20 @@
 (dfl 1
   :name "hello-demo"
-  :description "Минимальный workflow: один агент создаёт hello.txt в рабочей директории.")
+  :description "Create hello.txt in the working directory with a single agent.")
 
-;; Минимальный рабочий процесс: один агент создаёт файл в workspace.
+;; One agent writes one file in the workspace.
 ;;
-;; Запуск из корня репозитория:
+;; Run from the repository root:
 ;;   mkdir -p /tmp/dfl-hello
 ;;   dfl run examples/hello.dfl --workspace /tmp/dfl-hello
 ;;   cat /tmp/dfl-hello/hello.txt
 ;;
-;; Проверка без реального агента:
+;; Preview without starting an agent:
 ;;   dfl run examples/hello.dfl --dry-run
 
 (agent writer
-  :instructions "Ты аккуратный исполнитель: создавай только \
-                  запрошенные файлы и не меняй лишнее."
-  :prompt "Создай в текущей директории файл hello.txt \
-           с текстом: Привет из DFL!"
+  :instructions "Create only the requested files. Leave everything else unchanged."
+  :prompt "Create hello.txt in the current directory with the text: Hello from DFL!"
   :writes ("hello.txt"))
 
 (run writer)

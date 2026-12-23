@@ -1,26 +1,24 @@
 (dfl 1
   :name "control-flow-demo"
-  :description "Демонстрирует seq, if, exists?, read-file, contains?, not, and, or, equal?, concat и log: writer создаёт note.md, reviser добавляет STATUS: approved.")
+  :description "Create note.md, check its status and add STATUS: approved if needed.")
 
-;; Условная логика: seq, if, exists?, read-file, contains?, not, and, or,
-;; equal?, concat и log.
+;; Control flow and expressions: seq, if, exists?, read-file, contains?,
+;; not, and, or, equal?, concat and log.
 ;;
-;; Запуск из корня репозитория:
+;; Run from the repository root:
 ;;   mkdir -p /tmp/dfl-control
 ;;   dfl run examples/control-flow.dfl --workspace /tmp/dfl-control
 ;;
-;; writer создаёт черновик note.md; reviser добавляет STATUS: approved,
-;; если статуса нет. Второй if логирует итог. Отдельный if проверяет
-;; строковые выражения на литералах и не зависит от вывода модели.
+;; The writer drafts note.md. The reviser adds STATUS: approved if missing.
+;; The second if logs the result. A separate if tests string expressions
+;; with literals, independently of model output.
 
 (agent writer
-  :prompt "Создай в текущей директории файл note.md \
-           с текстом: Черновик заметки."
+  :prompt "Create note.md in the current directory with the text: Draft note."
   :writes ("note.md"))
 
 (agent reviser
-  :prompt "Файл note.md не содержит STATUS: approved. \
-           Добавь в него строку STATUS: approved."
+  :prompt "The approval status is missing from note.md. Add the line STATUS: approved."
   :reads ("note.md")
   :writes ("note.md"))
 

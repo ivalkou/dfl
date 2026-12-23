@@ -1,0 +1,31 @@
+(dfl 1 :name "Research a codebase"
+  :description "Trace a behavior, cross-check it against tests and report evidence without editing code."
+  :params ((question :description "What do you want to understand about this project?")))
+
+;; Follow the implementation and the documented contract independently.
+(agent trace
+  :writes ((artifact "trace.md"))
+  :prompt "Question: {{question}}
+Write only $DFL_ARTIFACTS_DIR/trace.md. Do not edit the project. Trace the relevant entry points,
+branches and side effects. Cite file paths, symbols and lines for each claim.
+Identify any part of the execution path you cannot establish.")
+
+(agent contract
+  :writes ((artifact "contract.md"))
+  :prompt "Question: {{question}}
+Write only $DFL_ARTIFACTS_DIR/contract.md. Do not edit the project.
+Read tests, fixtures and documentation. Find concrete
+examples, edge cases and gaps in coverage. Cite paths and test names. Distinguish
+what a test asserts from what the documentation promises. Do not run code.")
+
+(agent analyst
+  :reads ((artifact "trace.md") (artifact "contract.md"))
+  :prompt "Answer this question: {{question}}
+Read trace.md and contract.md in $DFL_ARTIFACTS_DIR.
+Check conflicting claims against the source. Lead with the answer, then give
+a short evidence trail, remaining uncertainties and one way to verify each.
+Do not edit files or claim that you ran tests.")
+
+(parallel (run trace) (run contract))
+(run analyst)
+(return (output "analyst"))

@@ -2360,9 +2360,9 @@ mod tests {
 
     #[test]
     fn parses_large_json_strings_in_linear_time() {
-        let expected = format!("{}привет\"мир", "x".repeat(512 * 1024));
+        let expected = format!("{}résumé\"day", "x".repeat(512 * 1024));
         let line = format!(
-            "{{\"type\":\"session\",\"text\":\"{}привет\\\"мир\"}}",
+            "{{\"type\":\"session\",\"text\":\"{}résumé\\\"day\"}}",
             "x".repeat(512 * 1024)
         );
         let value = parse_json_line(&line).unwrap();

@@ -1,243 +1,222 @@
 # DFL — Dark Factory Language
 
-DFL is a small, closed S-expression DSL for describing workflows made of AI
-agents. One `.dfl` file is one workflow (one program); files can be parsed,
-validated, and executed by a Rust runtime and CLI with no external
-dependencies. The language deliberately omits user-defined variables,
-functions, macros, `eval`, and `ask-human`.
+DFL lets you put a development workflow in a file and run it from the terminal.
+Agents edit and review code. Shell commands run your checks. You decide which
+results count as success, what to retry and when to stop.
 
-## Status
+## Example: implement a CLI flag, test it and review the diff
 
-Early bootstrap (`0.1.0`): S-expression parser, typed AST, static validator,
-interpreter with pluggable agent adapters and inline `(bash ...)` steps, CLI,
-built-in `pi` and `codex` adapters, resumable runs with an append-only journal, and
-configuration written in DFL itself. Workflow authoring is done by an external
-agent using the repository skill at `.agents/skills/dfl/SKILL.md`; there is no
-built-in meta-agent or `generate` form.
+Suppose you want to add `dfl --version` to this Rust project. A coding agent
+changes the CLI and adds a regression test. DFL runs `cargo test` and gives a
+second agent the test log and the diff. **A reviewer cannot approve a failing
+build.** Both checks must pass within three attempts.
+
+Save this as `feature.dfl` in the root of a clean DFL checkout:
+
+```scheme
+;; Set a default task so the workflow also runs without command-line parameters.
+(dfl 1 :params ((task :default "Add dfl --version. Print the Cargo package version and exit 0.")))
+
+;; The developer edits the CLI and integration tests in the working tree.
+;; The test log and review are absent on the first attempt.
+(agent developer
+  :model (default "medium")
+  :tools ("read" "edit" "write")
+  :reads ("Cargo.toml" "src/main.rs" "tests/program.rs" (optional (artifact "tests.log")))
+  :writes ("src/main.rs" "tests/program.rs")
+  :instructions "Keep the patch focused. Do not commit. DFL runs the tests."
+  :prompt "{{task}} Add an integration test. On retries, fix the failures in
+           tests.log and address this review: {{output?:reviewer}}")
+
+;; The reviewer gets the actual patch and test log, not the developer's summary.
+(agent reviewer
+  :model (smart "high")
+  :tools ("read")
+  :reads ((artifact "changes.diff") (artifact "tests.log"))
+  :instructions "Review only. Do not edit files."
+  :prompt "Task: {{task}}. Check changes.diff and tests.log. Verify the behavior
+           and regression test. Reply with exactly APPROVED or list specific fixes.")
+
+;; Check both results after each attempt. Stop after three unsuccessful passes.
+(until (and (equal? (output "tests") "PASS")
+            (equal? (output "reviewer") "APPROVED"))
+  :max 3
+  :on-limit (fail "Tests or review still failing. Inspect the working tree and test log.")
+
+  ;; 1. Implement the feature or address the previous review.
+  (run developer)
+
+  ;; 2. Capture the patch against HEAD, including changes from earlier attempts.
+  (bash "git diff HEAD -- src/main.rs tests/program.rs > \"$DFL_ARTIFACTS_DIR/changes.diff\"")
+
+  ;; 3. Keep the full log as a file. Return PASS or FAIL so a failed test
+  ;;    triggers another iteration instead of aborting the workflow.
+  (bash tests "if cargo test > \"$DFL_ARTIFACTS_DIR/tests.log\" 2>&1; then
+                 echo PASS
+               else
+                 echo FAIL
+               fi"
+    :timeout "5m")
+
+  ;; 4. Review this attempt. Feedback goes back to the developer on the next pass.
+  (run reviewer))
+
+;; 5. Leave the patch uncommitted for a human to inspect.
+(log "Tests passed and review approved. Inspect the patch with git diff HEAD.")
+```
+
+After [installation](#installation), validate the workflow, then run it in a
+disposable branch or worktree. It **modifies source files** and runs tests.
+DFL does not roll back changes if an attempt fails.
+
+```sh
+dfl check feature.dfl
+dfl run feature.dfl --adapter pi
+git diff HEAD
+```
+
+Use `--adapter codex` instead for Codex. **Only Pi enforces the tool lists.**
+The `default` and `smart` profiles come from [your configuration](examples/init.dfl).
+Without a model list, DFL warns and uses the CLI's default model.
+
+## You don't have to write DFL yourself
+
+With the [DFL skill](.agents/skills/dfl/) installed, ask your coding agent to
+create a workflow for your repository. For example, in Pi:
+
+```text
+/skill:dfl Write a workflow for this Rust repository that takes a bug report
+as a parameter. Have one agent reproduce the bug with a regression test and
+another fix it. Run cargo test after each fix. Give the developer the test
+log and a separate reviewer's feedback. Stop after three attempts. Do not
+commit changes. Save it as fix-bug.dfl and run dfl check, not the workflow.
+```
+
+## Ready-to-run developer workflows
+
+[Install the starter files](#installation), then run `dfl run` in your project
+root. Select a workflow by number and answer the prompts. Use `dfl run --adapter
+codex` if you want Codex instead of Pi.
+
+| Workflow | What to provide | What it does |
+| --- | --- | --- |
+| [Research a codebase](examples/workflows/research.dfl) | A question, e.g. “Where does the CLI resolve model profiles?” | Trace the implementation and check tests and docs in parallel, then reconcile the evidence. |
+| [Implement a feature](examples/workflows/implement-feature.dfl) | Acceptance criteria and a check command | Repeat the entire cycle up to three times: research → plan → implement → test → review. |
+| [Investigate and fix a bug](examples/workflows/fix-bug.dfl) | Describe the symptoms and expected behavior. An extra check command is optional. | Establish the cause before editing, then fix and independently verify the behavior. |
+| [Review local changes](examples/workflows/review-changes.dfl) | A review focus, or press Enter for the default | Compare tracked files with Git HEAD and inspect relevant new files. No changes are requested. |
+
+For a first run, try **Research a codebase**. The feature and bug workflows
+edit your working tree. Start on a clean branch. Enter only **trusted Bash
+commands** at the check prompt (for example, `cargo test`). DFL runs the command
+with your permissions on every attempt.
+
+For a bug, you can start with a report like “The cart loses its discount when
+I go back from checkout. It should keep the discount until I remove the code.”
+Press Enter at the check prompt if you have no command. The investigator can
+use code, logs, tests or UI steps. If the cause is unclear, the workflow stops
+before editing and records what is missing in `diagnosis.md`.
+
+Agents share notes, plans, check logs and reviews through files in
+`.dfl/runs/<run_id>/artifacts/`. If a check fails or the reviewer requests changes, the
+feature workflow starts a new round of research and planning using the previous
+patch summary, check log and review. The bug workflow retries the fix up to
+three attempts total. If verification needs unavailable data or manual action,
+it stops and records the next steps in `review.md`. Inspect the patch before
+committing, even on success.
+
+## Save workflows for reuse
+
+Keep workflows you run often in one of two places:
+
+| Location | Use it for |
+| --- | --- |
+| `.dfl/workflows/` in your project | Tasks specific to this repository, such as adding a CLI flag or running its release checks. |
+| `~/.dfl/workflows/` in your home directory | Personal workflows you want to use across projects, such as reviewing a Git diff. |
+
+For example, save the workflow above in your project and open the picker:
+
+```sh
+mkdir -p .dfl/workflows
+mv feature.dfl .dfl/workflows/
+dfl run
+```
+
+Run `dfl run` **without a filename** from the project root. Choose a workflow
+by number and enter its parameters. DFL lists local workflows first, then
+personal ones. Add `:name` and `:description` to the workflow header to make
+it easy to recognize in the list.
+
+The [picker](docs/runtime.md#interactive-workflow-picker) looks directly in
+those two directories, not in subdirectories. The local search starts where
+you launch `dfl`, not at `--workspace`. For scripts or CI, skip the picker
+and pass the path directly: `dfl run .dfl/workflows/feature.dfl`.
+
+## Requirements
+
+- Install and sign in to at least one supported agent CLI:
+  [Pi](https://pi.dev/) or [Codex](https://developers.openai.com/codex/).
+  You only need the one you plan to use.
+- Install Rust and Cargo to build DFL from source.
+- The example above also needs Git and Bash.
 
 ## Installation
 
-Requires only `rustc` and `cargo`. From the repository root:
+### Ask your agent to install and configure DFL
 
-```sh
-cargo install --path . --root "$HOME/.local" --force
-```
-
-The binary is installed at `~/.local/bin/dfl`; make sure `~/.local/bin` is on
-your `PATH`, then verify:
-
-```sh
-dfl --help
-dfl check examples/hello.dfl
-```
-
-To have an AI agent install DFL and create or configure `init.dfl`, point it at
-[AI_INSTALL.md](AI_INSTALL.md).
-
-### Editor support
-
-Repository copies of editor integrations live under `editors/`:
-
-- **VS Code**: run `make install-vscode` to symlink `editors/vscode` into
-  `~/.vscode/extensions/dfl.dfl-0.1.0` (or `~/.vscode-oss/extensions/...` when
-  `~/.vscode-oss` exists, e.g. Code - OSS/VSCodium; override
-  `VSCODE_EXTENSIONS` for custom paths), then reload VS Code. See
-  [editors/vscode/README.md](editors/vscode/README.md) for manual install and
-  uninstall commands.
-- **Neovim**: copy the contents of `editors/nvim/` (or symlink its
-  directories) into `~/.config/nvim`; highlighting requires the `scheme`
-  Tree-sitter parser.
-- **Emacs**: add `editors/emacs/dfl-mode.el` to `load-path` and `(require
-  'dfl-mode)` (Emacs 28+ for `lisp-data-mode`).
-
-## Quick start
-
-From the repository root:
-
-```sh
-cargo test
-cargo run -- check examples/hello.dfl --config examples/init.dfl
-cargo run -- info examples/params.dfl
-mkdir -p /tmp/dfl-hello
-cargo run -- run examples/hello.dfl --config examples/init.dfl \
-  --workspace /tmp/dfl-hello --dry-run
-```
-
-`--dry-run` validates parameters, workspaces, models, skills, inputs, and pi
-argv without running agents or writing logs. A minimal workflow looks like:
-
-```scheme
-(dfl 1)
-
-(agent writer
-  :prompt "Create hello.txt with the text: Hello from DFL!"
-  :writes ("hello.txt"))
-
-(run writer)
-```
-
-Runs are resumable: an interrupted or failed run (including `Ctrl-C`/SIGTERM)
-can be continued with `dfl resume <run_id>`. The command restores the stored
-workflow, parameters, workspaces, log directory, models, and adapter settings
-from `<run_dir>/journal.jsonl`, skips completed steps, and re-runs only the
-interrupted or failed step. It accepts only `--workspace` (to locate the run),
-`--verbose`, and `--output`; configuration and parameters are not re-read from
-the environment or CLI. Text-mode console output uses terminal colors, Unicode
-markers, and a spinner with a live status footer (shortened workspace and Git
-branch, total workflow time, cumulative pi token/cost usage) when stdout is a
-TTY; `NO_COLOR` disables colors, `TERM=dumb` disables decorations, and piped
-output stays plain ASCII.
-During real text-mode runs on an interactive terminal, DFL temporarily sets
-the terminal title to `dfl run <run_id>` (or `dfl resume <run_id>`, with the
-active step or parallel count) and clears it on exit; piped output,
-`--output jsonl`, and `TERM=dumb` leave the title untouched.
-Tool events are printed as one line per tool: marker, bold tool name, a dim
-one-line argument summary, and a short stat (`✓` green for completed tools,
-`✗` red for failures with the full error text on the following indented
-line(s); on an interactive text terminal the `▸` active line is printed to
-stdout as soon as the tool starts and is replaced by `✓`/`✗` when it
-finishes). Inputs, result bodies, and diffs are not printed. On a TTY, long tool lines wrap onto continuation lines with
-their indentation preserved instead of being cut with an ellipsis. Piped text
-output and JSONL emit the tool once at completion. `--verbose` switches to the
-expanded view (full results and inputs), echoes all pi stderr, expands dry-run
-prompt fields, and disables terminal-width truncation/wrapping. On a decorated TTY terminal, the final agent response is shown as a prominent Markdown-rendered block with a `◆ final  step <n>  <agent>` header (structure and markers remain under `NO_COLOR`, without ANSI); plain/non-TTY, `TERM=dumb`, and JSONL output keep the raw response and existing contracts. Agent final responses and the `resume` command hint are never width-truncated. On a TTY without `--verbose`, long lines of the final response body are word-wrapped to the terminal width with their indentation preserved (long words split by characters), while the response header lines, piped/non-TTY output, `--verbose`, and JSONL keep the original unwrapped lines (see [docs/runtime.md](docs/runtime.md)). Failed or interrupted
-runs print a copy-paste `dfl resume` hint at the bottom when a journal exists.
-The interactive `dfl run` picker lists workflows compactly on stderr with the
-same standard colors and clear prompts for selection and declared parameters.
-Recovery is at-least-once at statement granularity: workspace files are not
-rolled back, so re-run steps should be idempotent.
-
-`dfl exec <file.dfl> [launch flags]` runs a workflow for scripts: ordinary
-console output is suppressed and stdout contains only the root `return` value
-(or nothing when no value is returned). Logs and `artifacts/` are still
-written, but no resumable journal is created; `--output`, `--verbose`, and
-`--dry-run` are rejected. External `:agent-command` stdout is routed to
-stderr.
-
-Pi is the default. Use `--adapter pi` or `--adapter codex` for one launch, or
-set `(set :adapter "codex")` in `init.dfl`. Config-only `(adapter pi ...)` and
-`(adapter codex ...)` sections can each set `:command`, `:flags` and `:models`.
-See [examples/init.dfl](examples/init.dfl) for both sections and legacy Pi settings.
-
-Both adapters support `:mcp` and `:skills`. Omit `:skills` for default discovery,
-use `:skills ()` to suppress the automatic catalog, or list paths and names.
-Codex receives the selected `SKILL.md` paths in its prompt. This does not
-restrict file or tool access.
-
-Only Pi applies `:tools`, `:exclude-tools` and `:pi-flags`. Only Codex applies
-agent `:codex-flags`, for example `:codex-flags ("--no-subagents" "--strict-config")`.
-Do not repeat flags or combine `--subagents` with `--no-subagents`, even across
-config and workflow. Only the Codex adapter's config `:flags` accepts `--yolo`;
-it bypasses approvals and sandboxing. See [Codex flags](docs/runtime.md#codex-flags).
-
-An external command can be used through
-`:agent-command`, `$DFL_AGENT_CMD`, or `--agent-command` when no adapter is
-selected explicitly. Each agent invocation has a 30-minute wall-clock timeout
-by default; override it in `init.dfl` with `(set :agent-timeout "30m")`
-(positive integer plus `s`, `m`, or `h`). Inline `(bash ...)` steps have a
-separate shorter 5-minute default (`(set :bash-timeout "5m")`), and a step's
-`:timeout` overrides it; named bash stdout is reusable through `{{output:name}}`
-and `(output "name")` just like agent output. `(param "name")` reads an effective
-workflow parameter (with defaults applied) inside expressions, and
-`(fail "message")` intentionally aborts the current program with an explicit
-error. A child workflow can return a
-string expression with `return`; `(run-file name "child.dfl" ...)` captures
-that value into the parent's output namespace, and `dfl exec` prints the root
-program's `return` value to stdout. Configuration (`init.dfl`) is itself
-a DFL file, loaded from `--config`, `$DFL_CONFIG`,
-`$XDG_CONFIG_HOME/dfl/init.dfl`, or `~/.config/dfl/init.dfl`.
-
-## Documentation
-
-- [docs/language.md](docs/language.md) — normative DFL language specification
-  (lexical syntax, forms, validation, execution semantics, paths, parameters,
-  templates, models, context controls).
-- [docs/runtime.md](docs/runtime.md) — configuration, CLI, environment
-  variables, log/output schemas, adapters, and the interactive workflow picker.
-- [AI_INSTALL.md](AI_INSTALL.md) — installation and `init.dfl` setup checklist
-  for an AI agent.
-- [.agents/skills/dfl/SKILL.md](.agents/skills/dfl/SKILL.md) — Agent Skills
-  entry point for authoring and validating workflows.
-
-## Examples
-
-All workflow examples are safe to run in an isolated workspace such as
-`--workspace /tmp/dfl-example`; files are then written only under `/tmp`.
-They also run without configured `:models`: a `:model` profile reference then
-emits a warning and falls back to the adapter's default model with the explicit
-thinking kept. To select concrete models, configure `:models` in `init.dfl`
-(`examples/init.dfl` shows a commented template and contains no placeholder
-model IDs). In dry-run, producer/consumer examples that read an artifact
-created by an earlier agent can stop on the missing producer file; that is a
-dry-run limitation, not a workflow error.
-
-### Basics
-
-| File | Demonstrates |
-| --- | --- |
-| [hello.dfl](examples/hello.dfl) | Minimal agent with `:instructions` and `:writes`. |
-| [params.dfl](examples/params.dfl) | Required/default parameters, `--param`, `dfl info`, and picker metadata. |
-| [param-fail.dfl](examples/param-fail.dfl) | `(param "name")` in conditions, `(fail "message")` explicit abort, and default parameters. |
-| [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `read-file`, `contains?`, `not`, `and`, `or`, `equal?`, `concat`, `log`. |
-| [bash.dfl](examples/bash.dfl) | Inline `(bash ...)` steps, `:env`, `:timeout`, captured stdout via `{{output:...}}` and `(output "...")`. |
-| [parallel.dfl](examples/parallel.dfl) | `parallel`, `:on-fail` on `run`, `read-file`, `starts-with?`, and artifacts. |
-
-### Composition and workspaces
-
-| File | Demonstrates |
-| --- | --- |
-| [file-options.dfl](examples/file-options.dfl) | Base/program/agent `:workspace` levels and header `:log-dir` resolution. |
-| [external-prompt.dfl](examples/external-prompt.dfl) | `{{prompt}}`, `--prompt`, declared `prompt` parameter, artifacts and normal `:writes`. |
-| [run-file.dfl](examples/run-file.dfl) | `run-file` with parent/child parameters, named child output, and `return` in a shared run. |
-| [dynamic-workflow.dfl](examples/dynamic-workflow.dfl) | Agent with the `dfl` skill generates a new workflow in artifacts; parent invokes it via `run-file` and consumes its `return` output. |
-
-### Advanced
-
-| File | Demonstrates |
-| --- | --- |
-| [feature-with-review.dfl](examples/feature-with-review.dfl) | Metadata, `:params` default, artifacts, `optional` reads, `until`, `exists?`, `read-file`, `starts-with?`, `:on-limit`, `:model` profile reference. |
-| [agent-output.dfl](examples/agent-output.dfl) | `:model` with thinking override, `{{output:...}}`, `{{output?:...}}`, `(output "...")`, `:tools ()`; built-in pi adapter. |
-| [agent-context.dfl](examples/agent-context.dfl) | `:system-prompt`, `:instructions`, `:tools` allowlist, `:exclude-tools`, `:mcp`, `:skills`, `:pi-flags`, `:codex-flags`. |
-
-### Configuration
-
-| File | Demonstrates |
-| --- | --- |
-| [init.dfl](examples/init.dfl) | Config template (not a workflow): optional `:models` example and commented options. |
-
-## Repository layout
+Copy this prompt into your agent's chat. It links to the
+[installation guide](AI_INSTALL.md) and asks for the authoring skill too.
 
 ```text
-src/sexp.rs       S-expression parser with source positions
-src/parser.rs     conversion of S-expressions to the typed AST
-src/ast.rs        Program / AgentSpec / Stmt / Expr types and validators
-src/validate.rs   static validation (agents, limits, conditions, paths, arity)
-src/interp.rs     AST interpreter, parameters, templates, predicates, run dirs
-src/config.rs     init.dfl parser/evaluator and config lookup
-src/console.rs    thread-safe console output and formatting
-src/report.rs     text/JSONL output selection and JSON serialization
-src/runner.rs     runners: dry-run, external shell commands, adapter selection
-src/journal.rs    run journal, run locator, lock, and source fingerprints
-src/cancel.rs     SIGINT/SIGTERM cancellation and child process groups
-src/json.rs       minimal JSON parser shared by the pi adapter and journal
-src/adapters/     built-in adapters (pi and codex)
-examples/         example workflows and configs
-docs/             language and runtime specifications
-.agents/skills/   DFL authoring skill
-editors/          Emacs, Neovim, and VS Code editing support
-tests/            unit and integration tests
+Install and configure DFL for me. Follow the instructions at:
+https://github.com/ivalkou/dfl/blob/master/AI_INSTALL.md
+Check which agent CLIs I have installed. Ask which one to use if both are
+available. Preserve my existing settings. Install the DFL skill with all its
+references. Copy examples/workflows/*.dfl into ~/.dfl/workflows/ without
+overwriting existing files. Check each copy and preview the setup with a dry
+run. Do not start a paid model run.
 ```
 
-## Roadmap
+### Install manually
 
-- [x] Concurrent `parallel` branches.
-- [x] Checkpoints, interruption handling, and `dfl resume <run_id>` with an
-  append-only `.dfl/runs/<run_id>/journal.jsonl` journal.
-- [ ] Token/time budgets and human approval before launch.
-- [ ] Strict artifact-flow checks (which steps produce/consume files).
-- [ ] Conditional config forms, `include` in `init.dfl`, workflow templates.
-- [ ] LSP/editor diagnostics and a native Tree-sitter grammar.
+```sh
+git clone https://github.com/ivalkou/dfl.git
+cd dfl
+cargo install --path . --root "$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
+dfl run examples/hello.dfl --dry-run
+mkdir -p "$HOME/.dfl/workflows"
+cp -n examples/workflows/*.dfl "$HOME/.dfl/workflows/"
+```
 
-## License
+The copy skips existing files. From the root of any project, run `dfl run` to
+choose a [starter workflow](#ready-to-run-developer-workflows).
 
-MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Ivan Valkou.
+The preview makes no model requests. No config file is required. Pi is the
+default. To choose another default, see [adapter configuration](docs/runtime.md#configuration-initdfl).
+
+To install the skill manually, copy the entire `.agents/skills/dfl/` directory
+to `~/.agents/skills/dfl/`. Keep `SKILL.md` and `references/` together.
+
+## What to try next
+
+| If you want to… | Start here |
+| --- | --- |
+| Have an agent create a file | [Hello world](examples/hello.dfl) |
+| Pass inputs and reuse answers | [Parameters](examples/params.dfl) · [Agent outputs](examples/agent-output.dfl) |
+| Run a command and use its output | [Shell steps](examples/bash.dfl) |
+| Run independent tasks together | [Parallel branches](examples/parallel.dfl) |
+| Repeat work until a reviewer approves it | [Feature with review](examples/feature-with-review.dfl) |
+| Call another workflow | [Parent and child workflows](examples/run-file.dfl) |
+
+Browse [all examples](examples/). Read a workflow before running it: shell
+commands and agents can change files. A separate workspace is not a sandbox.
+
+## Guides and references
+
+- [Language reference](docs/language.md) — syntax and examples for each form.
+- [Runtime reference](docs/runtime.md) — CLI, configuration, [adapter differences](docs/runtime.md#agent-options-by-adapter), logs and [resuming a run](docs/runtime.md#dfl-resume).
+- [Installation guide for AI agents](AI_INSTALL.md) — install DFL and configure the selected CLI.
+- [DFL authoring skill](.agents/skills/dfl/SKILL.md) — instructions for generating and checking workflows.
+- [Editor support](editors/) — [VS Code](editors/vscode/README.md), [Neovim](editors/nvim/) and [Emacs](editors/emacs/).
+
+[MIT license](LICENSE)

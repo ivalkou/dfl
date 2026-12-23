@@ -152,7 +152,7 @@ mod tests {
             json_string("a\"b\\c\nd\re\tf\u{08}g\u{0c}h\u{01}i"),
             "\"a\\\"b\\\\c\\nd\\re\\tf\\bg\\fh\\u0001i\""
         );
-        assert_eq!(json_string("привет 🌙"), "\"привет 🌙\"");
+        assert_eq!(json_string("résumé 🌙"), "\"résumé 🌙\"");
         let serialized = json_string("line1\nline2\r\n\ttab");
         assert!(
             !serialized.contains('\n') && !serialized.contains('\r') && !serialized.contains('\t'),

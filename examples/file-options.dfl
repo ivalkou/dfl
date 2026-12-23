@@ -2,31 +2,30 @@
   :workspace "app"
   :log-dir ".dfl/file-logs"
   :name "file-options-demo"
-  :description "Показывает три уровня workspace и :log-dir: агент пишет hello.txt в app/sub, логи — в .dfl/file-logs от base workspace.")
+  :description "Write hello.txt in app/sub and store logs under .dfl/file-logs in the base workspace.")
 
-;; Файловые опции и три уровня workspace:
+;; File options and the three workspace levels:
 ;;   base workspace    — --workspace /tmp/dfl-file-options;
-;;   program workspace — :workspace "app" в шапке (относительно base);
-;;   agent workspace   — :workspace "sub" у агента (относительно program).
+;;   program workspace — header :workspace "app", relative to the base;
+;;   agent workspace   — agent :workspace "sub", relative to the program.
 ;;
-;; :workspace агента должен существовать до запуска, поэтому создайте
-;; /tmp/dfl-file-options/app/sub. Агент создаёт hello.txt в agent workspace:
+;; The agent workspace must exist before launch. Create /tmp/dfl-file-options/app/sub.
+;; The agent writes hello.txt in that directory:
 ;;   /tmp/dfl-file-options/app/sub/hello.txt
 ;;
-;; :log-dir ".dfl/file-logs" в шапке разрешается относительно base workspace
-;; (а не относительно app или app/sub), поэтому при явном :log-dir логи
-;; попадут в /tmp/dfl-file-options/.dfl/file-logs/<run_id>/, а run-директория
-;; с artifacts/ и tmp/ — в /tmp/dfl-file-options/app/.dfl/runs/<run_id>/.
+;; The header resolves :log-dir relative to the base, not app or app/sub.
+;; Logs go to /tmp/dfl-file-options/.dfl/file-logs/<run_id>/.
+;; The run directory with artifacts/ and tmp/ remains at
+;; /tmp/dfl-file-options/app/.dfl/runs/<run_id>/.
 ;;
-;; Запуск из корня репозитория:
+;; Run from the repository root:
 ;;   mkdir -p /tmp/dfl-file-options/app/sub
 ;;   dfl run examples/file-options.dfl --workspace /tmp/dfl-file-options
 ;;   cat /tmp/dfl-file-options/app/sub/hello.txt
 
 (agent writer
   :workspace "sub"
-  :prompt "Создай в текущей директории файл hello.txt \
-           с текстом: Hello from DFL!"
+  :prompt "Create hello.txt in the current directory with the text: Hello from DFL!"
   :writes ("hello.txt"))
 
 (run writer)

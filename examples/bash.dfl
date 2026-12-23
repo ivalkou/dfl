@@ -1,12 +1,12 @@
 (dfl 1
   :name "bash-demo"
-  :description "Демонстрирует inline-шаги (bash ...): :env, :timeout, захват stdout через {{output:...}} и (output \"...\")."
-  :params ((target :default "world" :description "Кого приветствовать.")))
+  :description "Run inline shell commands with :env and :timeout. Read stdout via {{output:...}} or (output \"...\")."
+  :params ((target :default "world" :description "Who to greet.")))
 
-;; Inline shell-шаги выполняются в program workspace, без интерактива.
-;; stdout именованного шага доступен в шаблонах и выражениях как output.
+;; Shell steps run non-interactively in the program workspace.
+;; Use the stdout of a named step in templates and expressions.
 ;;
-;; Запуск из корня репозитория:
+;; Run from the repository root:
 ;;   mkdir -p /tmp/dfl-bash
 ;;   dfl run examples/bash.dfl --workspace /tmp/dfl-bash
 ;;   cat /tmp/dfl-bash/bash-result.txt

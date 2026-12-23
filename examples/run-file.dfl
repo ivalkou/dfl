@@ -1,37 +1,33 @@
 (dfl 1
   :name "run-file-demo"
-  :description "Запускает другой workflow с внешним промптом и получает его return-вывод."
+  :description "Pass a prompt to a child workflow and capture its return value."
   :params (
-    (prompt :description "Задача для дочернего workflow.")))
+    (prompt :description "Task for the child workflow.")))
 
-;; Запуск другого DFL-файла с внешним промптом.
+;; Run another DFL file with an external prompt.
 ;;
-;; Путь к дочернему workflow разрешается от program workspace, поэтому
-;; скопируйте его в изолированный workspace и запускайте оттуда:
+;; DFL resolves the child path from the program workspace. Copy the child
+;; into a separate workspace before running the parent:
 ;;   mkdir -p /tmp/dfl-run-file/examples
 ;;   cp examples/external-prompt.dfl /tmp/dfl-run-file/examples/
 ;;   dfl info examples/run-file.dfl
 ;;   dfl run examples/run-file.dfl \
-;;     --workspace /tmp/dfl-run-file --prompt "Добавь поддержку X"
+;;     --workspace /tmp/dfl-run-file --prompt "Add support for X"
 ;;
-;; Копия нужна именно потому, что run-file ищет examples/external-prompt.dfl
-;; внутри program workspace (/tmp/dfl-run-file), а не рядом с этим файлом.
-;; Оба workflow пишут только внутрь /tmp/dfl-run-file.
+;; run-file looks for examples/external-prompt.dfl inside /tmp/dfl-run-file,
+;; not next to this file. Both workflows write inside /tmp/dfl-run-file.
 ;;
-;; Дочерний файл выполняется в том же run_id и разделяет artifacts/, tmp/
-;; и логи; {{prompt}} здесь передаёт внешний промпт родителя.
-;; В --dry-run дочерний planner не выполняется, поэтому запуск ожидаемо
-;; остановится на отсутствующем (artifact "plan.md") — это то же
-;; ограничение dry-run для цепочки producer/consumer, а не ошибка примера.
+;; The child shares the run ID, artifacts/, tmp/ and logs with the parent.
+;; {{prompt}} forwards the external prompt. During a dry run the child planner
+;; does not create plan.md, so the required input check stops the dry run.
 ;;
-;; Дочерний workflow возвращает текст последнего агента через (return ...).
-;; Именованный run-file сохраняет это значение как output result; далее его
-;; можно вставить в промпт агента или команду bash через {{output:result}}
-;; либо прочитать выражением (output "result"). Без ведущего имени return
-;; ребёнка просто игнорируется.
+;; The child returns the last agent’s text with (return ...). The named
+;; run-file step saves it as result. Use {{output:result}} in an agent prompt
+;; or shell command, or (output "result") in an expression. An unnamed
+;; run-file step discards the return value.
 ;;
-;; Параметр :prompt — именованная форма; устаревшая позиционная строка
-;; (run-file "examples/external-prompt.dfl" "{{prompt}}") тоже работает.
+;; This example uses the named :prompt parameter. The legacy positional form
+;; (run-file "examples/external-prompt.dfl" "{{prompt}}") also works.
 
 (run-file result "examples/external-prompt.dfl" :prompt "{{prompt}}")
 (log "child completed; its return value is stored as output result")

@@ -1,28 +1,28 @@
 (dfl 1
   :name "parallel-audit-demo"
-  :description "Запускает security и performance параллельно с :on-fail и запускает reporter по STATUS из security.md.")
+  :description "Run security and performance checks in parallel with :on-fail, then check security.md before starting the reporter.")
 
-;; Параллельные проверки, fallback через :on-fail и ветвление по содержимому.
+;; Parallel checks, :on-fail handlers and content-based branching.
 ;;
-;; Запуск из корня репозитория:
+;; Run from the repository root:
 ;;   mkdir -p /tmp/dfl-parallel
 ;;   dfl run examples/parallel.dfl --workspace /tmp/dfl-parallel
 ;;
-;; security и performance запускаются одновременно; каждая ветка при ошибке
-;; не роняет процесс благодаря :on-fail. reporter запускается только если
-;; оба отчёта существуют, а отчёт security начинается с STATUS: approved.
+;; The security and performance agents run concurrently. Each branch handles
+;; errors with :on-fail. The reporter runs only if both reports exist and
+;; security.md starts with STATUS: approved.
 
 (agent security
-  :prompt "Проверь проект на уязвимости и запиши отчёт в security.md. \
-           Первой строкой укажи STATUS: approved или STATUS: rejected."
+  :prompt "Review project security and write the report to security.md. \
+           Start with STATUS: approved or STATUS: rejected."
   :writes ((artifact "security.md")))
 
 (agent performance
-  :prompt "Оцени производительность и запиши отчёт в performance.md."
+  :prompt "Assess performance and write the report to performance.md."
   :writes ((artifact "performance.md")))
 
 (agent reporter
-  :prompt "Собери итоговый отчёт по security.md и performance.md в summary.md."
+  :prompt "Summarize security.md and performance.md in summary.md."
   :reads ((artifact "security.md") (artifact "performance.md"))
   :writes ((artifact "summary.md")))
 

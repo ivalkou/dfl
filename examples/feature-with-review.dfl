@@ -1,56 +1,48 @@
 (dfl 1
   :name "feature-with-review"
-  :description "Планирует, реализует и ревьюит задачу из :task до STATUS: approved (до 5 итераций)."
+  :description "Plan, implement and review a task until STATUS: approved or five attempts."
   :params (
-    (task :default "добавить в приложение экспорт отчёта в CSV" :description "Задача, которую реализует процесс")))
+    (task :default "add CSV report export to the application" :description "Task to implement")))
 
-;; Процесс с ревью и циклом до STATUS: approved.
+;; Repeat implementation and review until STATUS: approved.
 ;;
-;; Handoff-файлы plan.md, task.md и review.md живут в artifacts/ текущего
-;; запуска (см. (artifact ...)); исходники пишутся в обычную директорию src/.
-;; review.md объявлен в :reads как (optional ...): на первой итерации файла
-;; ещё нет, а начиная со второй reviewer создаёт его в artifacts/, и coder
-;; получает его как обычный вход.
+;; Keep plan.md, task.md and review.md in the run’s artifacts/ directory,
+;; and source files in src/. The coder reads review.md as an optional input:
+;; it does not exist on the first pass. On later passes it contains feedback
+;; from the previous review.
 ;;
 ;; :model "smart" works without configured models: when :models is absent,
-;; the unknown profile emits a warning and falls back to pi's default model.
+;; the unknown profile emits a warning and uses the adapter's default model.
 ;; To select concrete models, configure :models in init.dfl (see the
 ;; commented template in examples/init.dfl).
-;; Задача по умолчанию — экспорт отчёта в CSV; её можно переопределить
-;; через --param task=...
+;; The default task is CSV report export. Override it with --param task=...
 ;;
-;; Запуск из корня репозитория:
+;; Run from the repository root:
 ;;   dfl info examples/feature-with-review.dfl
 ;;   dfl run examples/feature-with-review.dfl \
 ;;     --workspace /tmp/dfl-feature --config examples/init.dfl
 ;;
-;; В --dry-run planner не выполняется и не создаёт plan.md, поэтому dry-run
-;; ожидаемо останавливается перед обязательным чтением (artifact "plan.md");
-;; это ограничение dry-run, а не ошибка workflow.
+;; A dry run skips the planner and cannot create plan.md, so the required
+;; input check stops the dry run before the coder starts.
 
 (agent planner
-  :instructions "Ты планировщик. Составляй конкретный \
-                 пошаговый план реализации задачи."
-  :prompt "Задача: {{task}}.\n\n\
-           Составь пошаговый план реализации и запиши его в plan.md."
+  :instructions "You are the planner. Write a concrete, step-by-step implementation plan."
+  :prompt "Task: {{task}}.\n\nWrite the implementation plan to plan.md."
   :writes ((artifact "plan.md")))
 
 (agent coder
-  :instructions "Ты разработчик. Реализуй план в src/, \
-                 фиксируй шаги в task.md и учитывай \
-                 замечания review.md, если он есть."
-  :prompt "Задача: {{task}}.\n\n\
-           Реализуй план из plan.md в src/ и запиши task.md."
+  :instructions "Implement the plan in src/ and record your steps in task.md. \
+                 Address the feedback in review.md if it exists."
+  :prompt "Task: {{task}}.\n\nImplement plan.md in src/ and write task.md."
   :reads ((artifact "plan.md") (optional (artifact "review.md")))
   :writes ((artifact "task.md") "src/"))
 
 (agent reviewer
-  :instructions "Ты код-ревьюер. Проверяй код по plan.md и task.md. \
-                 В review.md первой строкой строго пиши STATUS: approved \
-                 или STATUS: changes-requested, затем замечания."
+  :instructions "Review the code against plan.md and task.md. Start review.md with \
+                 exactly STATUS: approved or STATUS: changes-requested on the first line. \
+                 Put your findings on the following lines."
   :model "smart"
-  :prompt "Задача: {{task}}.\n\n\
-           Проверь текущую итерацию по plan.md и task.md и запиши review.md."
+  :prompt "Task: {{task}}.\n\nReview this iteration against plan.md and task.md and write review.md."
   :reads ((artifact "plan.md") (artifact "task.md") "src/")
   :writes ((artifact "review.md")))
 
@@ -58,6 +50,6 @@
 (until (and (exists? (artifact "review.md"))
             (starts-with? (read-file (artifact "review.md")) "STATUS: approved"))
   :max 5
-  :on-limit (log "Ревью не прошло за 5 итераций")
+  :on-limit (log "Review did not pass after five attempts")
   (run coder)
   (run reviewer))

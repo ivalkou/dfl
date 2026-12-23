@@ -1,0 +1,1317 @@
+# DFL Runtime, Configuration, and CLI Reference
+
+Use this reference to configure DFL, launch a workflow, inspect output or
+resume a run. See the [language specification](language.md) for workflow
+syntax and semantics.
+
+- **Configure:** [init.dfl](#configuration-initdfl) · [Precedence](#config-lookup-and-precedence) · [Models](#model-profiles-and-defaults) · [Timeouts](#timeouts)
+- **Launch:** [CLI flags](#cli) · [Check](#dfl-check) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Resume](#dfl-resume) · [Picker](#interactive-workflow-picker)
+- **Inspect:** [Paths](#path-and-log-resolution) · [Logs](#logs-and-run-directories) · [Run events](#runjsonl-schema) · [Journal](#journaljsonl-schema) · [Agent environment](#agent-environment) · [Bash environment](#bash-environment)
+- **Read output:** [Console](#console-and-machine-readable-output) · [Tools](#tool-calls) · [Final response](#final-response-and-diagnostics) · [Dry-run preview](#dry-run-preview) · [JSONL events](#jsonl-events)
+- **Choose an adapter:** [Option comparison](#agent-options-by-adapter) · [Pi](#built-in-pi-adapter) · [Codex](#built-in-codex-adapter) · [External command](#external-command-adapter-agent-command)
+
+## Exit status
+
+DFL writes diagnostics in English to stderr. Errors start with `error:` and
+include the phase, line and column when available.
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success, including interactive cancellation. |
+| `1` | Error, including an unhandled step timeout. |
+| `130` | Execution interrupted by SIGINT or SIGTERM. |
+
+## Configuration (`init.dfl`)
+
+A configuration file uses the DFL S-expression syntax and has exactly this
+shape:
+
+- Its first form must be exactly `(dfl 1)` with no header options.
+- Every later form must be a `set` or `adapter` form. There are no other forms in a config
+  file; unknown forms are parse errors.
+- `:workspace`, `:dry-run`, and `log` are not supported in configs. Workspace is
+  set by `--workspace`, the workflow header, or an agent; dry-run is a CLI flag
+  only.
+
+Use at most one section per adapter. A section configures an adapter but does
+not select it. This example selects Codex. Replace the sample model IDs with
+IDs available to each adapter:
+
+```scheme
+(dfl 1)
+(set :adapter "codex" :agent-vars (model "default"))
+(adapter pi
+  :command "pi"
+  :flags ("--offline")
+  :models ((fast "pi-fast") (default "pi-default") (smart "pi-smart")))
+(adapter codex
+  :command "codex"
+  :models ((fast "codex-fast") (default "codex-default") (smart "codex-smart")))
+```
+
+All three fields are optional. Each adapter has its own model list; global
+`:agent-vars` defaults refer to the selected adapter's profiles. The flat Pi keys
+`:pi-command`, `:pi-flags` and `:models` correspond to Pi's `:command`,
+`:flags` and `:models`, respectively. Do not define the same Pi field both ways.
+See the [Codex adapter](#built-in-codex-adapter) before enabling any flags.
+
+### Configuration keys
+
+A `set` form contains one or more keyword/value pairs:
+
+```scheme
+(set :key value :another-key value)
+```
+
+Forms are executed top to bottom. Repeating a `set` key overrides its earlier
+value, except that each adapter can have only one `:models` list. Unknown keys,
+wrong value types, and empty strings for string-valued keys are errors.
+
+| Key | Value type | Rules |
+| --- | --- | --- |
+| `:models` | list of profiles | Pi profiles. Both adapters use the [same profile format](#model-profiles-and-defaults). |
+| `:agent-vars` | list of pairs | Default model profile and thinking level for all agents, including `run-file` children. |
+| `:adapter` | string | `pi` or `codex`. See [selection and overrides](#config-lookup-and-precedence). |
+| `:pi-command` | string | Pi command line. DFL parses it without a shell at launch or during a dry run. |
+| `:pi-flags` | list of strings | Global Pi flags. DFL checks the [agent flag allowlist](language.md) when it parses the config. |
+| `:agent-command` | string | External command run through `sh -c` when no adapter is selected explicitly. Not parsed by DFL; non-empty string required. |
+| `:agent-timeout` | duration string | Wall-clock limit per Pi, Codex or external invocation. Default: `30m` (1800 seconds). |
+| `:bash-timeout` | duration string | Wall-clock limit per `bash` step. Default: `5m` (300 seconds). |
+| `:log-dir` | string | Default [log root](#path-and-log-resolution), relative to the base workspace unless absolute. |
+
+### Timeouts
+
+```scheme
+(set :agent-timeout "1h" :bash-timeout "45s")
+```
+
+Use a positive integer followed by lowercase `s`, `m` or `h`. Empty strings,
+zero, signs, decimals, whitespace, missing or invalid suffixes, and overflow
+are config errors. DFL reports the key and source span.
+
+Each invocation has its own deadline, including in `parallel` and `run-file`.
+Codex setup, MCP discovery and `exec` share one deadline. Neither timeout has
+a CLI or environment override. Agents have no per-agent override. A bash
+statement can override `:bash-timeout` with `:timeout`.
+
+When an agent times out, DFL stops its process group with
+SIGTERM, sends SIGKILL after a two-second grace period, waits until the
+process group is gone, and fails the step with the runtime error
+`agent '<name>' timed out after <duration>` (for example `after 1s` or
+`after 30m`). A timed-out bash step fails with
+`bash '<name>' timed out after <duration>` when named and
+`bash timed out after <duration>` when unnamed. An unhandled timeout fails the
+run (exit `1`). A journaled run remains resumable. DFL keeps partial step
+logs and stderr logs. SIGINT/SIGTERM cancellation takes precedence and
+yields `interrupted` with exit code `130`. Dry-run does
+not execute agents or bash steps; it renders the effective bash timeout.
+
+### Model profiles and defaults
+
+Each `:models` entry is `(name "model" ["thinking"])`. Use a unique symbol
+or string for `name`, non-empty after trimming. The concrete model ID must
+be a non-empty string. DFL does not require the `provider/model` convention.
+If you define profiles, include `fast`, `default` and `smart` in one list.
+You can add other profiles to that list.
+
+```scheme
+(set :agent-vars (model "default" thinking "medium"))
+```
+
+`:agent-vars` accepts `()`, either pair, or both. Unknown or duplicate keys
+and odd-length lists are parse errors. Valid thinking levels are `off`,
+`minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
+
+- **Model:** An agent's `:model` overrides the global `model` default. Both
+  refer to profile names, not model IDs. DFL uses the selected adapter's
+  profiles, or Pi's profiles for an external command.
+- **Thinking:** An explicit agent level takes precedence over the profile's
+  level, then the global `thinking` default.
+- **Unknown profile:** With a profile list, an unknown reference is an error.
+  Without a list, DFL warns on stderr and uses the adapter default. It passes
+  no `--model` and sets `DFL_AGENT_MODEL` to an empty string. Explicit thinking
+  still applies. `check` reports references statically; `run`, `exec` and
+  `resume` report default references and resolve agent references at execution.
+
+### Config lookup and precedence
+
+Configuration path:
+
+1. `--config <path>`;
+2. non-empty `$DFL_CONFIG`;
+3. `$XDG_CONFIG_HOME/dfl/init.dfl` when `XDG_CONFIG_HOME` is non-empty;
+4. `$HOME/.config/dfl/init.dfl` when `HOME` is set;
+5. no config file (built-in defaults).
+
+`check`, `run`, and `exec` load and execute the startup config before doing their
+command work. If an explicit `--config` or `$DFL_CONFIG` path is missing,
+loading fails with an error. If the default path is missing, built-in defaults
+are used. A config parse/evaluation error aborts the command. `info` and
+`resume` never load configuration: `resume` restores the effective adapter,
+model profiles, agent defaults, agent and bash timeouts, log directory, and
+parameters recorded in the run journal when the run started.
+
+Runtime setting precedence is CLI flag over environment variable over config
+file over built-in default:
+
+| Setting | Precedence (first present wins) |
+| --- | --- |
+| Adapter | `--adapter` > `$DFL_ADAPTER` > `:adapter` > `pi` (unless an external command is selected as described below) |
+| Pi command | `--pi-command` > `$DFL_PI_CMD` > Pi `:command` or `:pi-command` > `$PI_BIN` > `pi` |
+| Codex command | `--codex-command` > `$DFL_CODEX_CMD` > Codex `:command` > `codex` |
+| External command | `--agent-command` > `$DFL_AGENT_CMD` > `:agent-command` |
+| Log root | `--log-dir` > `$DFL_LOG_DIR` > workflow header `:log-dir` > config `:log-dir` > default run logs |
+
+DFL ignores empty or whitespace-only `DFL_ADAPTER`, `DFL_PI_CMD`,
+`DFL_AGENT_CMD` and `DFL_LOG_DIR`. It ignores `DFL_CODEX_CMD` and `PI_BIN`
+only when empty. A whitespace-only Codex command is invalid.
+
+Pi command lines support whitespace-separated arguments, balanced single or
+double quotes, and backslash escapes. `PI_BIN` is a single executable path,
+not a command line. DFL appends global Pi flags to the command arguments and
+checks the combined flag allowlist. The adapter adds agent flags later.
+
+Adapter selection: if `--adapter`, `$DFL_ADAPTER`, or config `:adapter` selects
+an adapter, it is used (`pi` or `codex`). Otherwise, if an
+external command is configured via CLI/env/config, the external command is
+used; otherwise built-in `pi` is used. An explicit adapter (for example
+`--adapter pi` or `(set :adapter "pi")`) overrides `:agent-command`.
+
+## CLI
+
+Save the [first workflow](language.md#first-workflow) as `brief.dfl`. Check it
+with both adapters, then preview the Codex launch without invoking it:
+
+```sh
+dfl check brief.dfl --adapter pi
+dfl check brief.dfl --adapter codex
+dfl run brief.dfl --adapter codex --dry-run --output jsonl
+```
+
+Commands:
+
+- `dfl check <file.dfl> ...` — parse and validate a workflow or config file.
+- `dfl info <file.dfl>` — print workflow metadata and declared parameters.
+- `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the
+  interactive workflow picker.
+- `dfl exec <file.dfl> ...` — execute a workflow and print only its root
+  `return` value on stdout.
+- `dfl resume <run_id> ...` — resume an interrupted or failed run from its
+  journal without repeating completed steps.
+
+`dfl` with no arguments or with `-h`/`--help` prints usage and exits `0`.
+`-h`/`--help` encountered as a flag also prints usage and exits `0`. Unknown
+commands and unknown flags are errors. A flag requiring a value errors when
+the value is missing. More than one positional file argument is an error.
+For single-value flags, a repeated flag keeps the last value; duplicate
+`--param` names are errors. `--param` accepts `name=value` (split on the first
+`=`), requires a valid parameter name, reserves `on-fail`, and allows an empty
+value. `--prompt <text>` sets the special `prompt` parameter; using it
+together with `--param prompt=...` is a duplicate-parameter error. `--workspace` and `--log-dir` expand a leading `~`/`~/` using `HOME`.
+
+Flag applicability:
+
+| Flag / value | `check` | `run` | `exec` | `info` | `resume` |
+| --- | --- | --- | --- | --- | --- |
+| `--workspace <dir>` | Accepted, ignored | Base workspace | Base workspace | Rejected | Base directory used to locate the run |
+| `--config <path>` | Startup config path | Startup config path | Startup config path | Rejected | Rejected |
+| `--adapter pi` or `--adapter codex` | Adapter, profile and option validation | Adapter selection | Adapter selection | Rejected | Rejected |
+| `--codex-command <exe>` | Accepted, ignored | Codex executable override | Codex executable override | Rejected | Rejected |
+| `--pi-command <cmd>` | Accepted, ignored | Pi command override | Pi command override | Rejected | Rejected |
+| `--agent-command <cmd>` | Accepted, ignored | External command override | External command override | Rejected | Rejected |
+| `--log-dir <dir>` | Accepted, ignored | Log root override | Log root override | Rejected | Rejected |
+| `--prompt <text>` | Accepted/validated, ignored | Sets `prompt` param | Sets `prompt` param | Rejected | Rejected |
+| `--param <name=value>` | Accepted/validated, ignored | Repeatable param | Repeatable param | Rejected | Rejected |
+| `--dry-run` | Accepted, ignored | Dry-run mode | Rejected | Rejected | Rejected |
+| `--verbose` | Rejected | Full text-mode console output | Rejected | Rejected | Full text-mode console output |
+| `--output <text\|jsonl>` | Rejected | Output format | Rejected | Rejected | Output format |
+
+`info` accepts only the workflow file (plus help); any other flag is an error.
+`check`, `exec`, and `info` require a file argument; `run` requires one unless
+it starts the interactive picker; `resume` requires one positional `<run_id>`
+and accepts only `--workspace`, `--verbose`, and `--output` in addition to
+help. `exec` accepts the same launch flags as `run` except `--dry-run`,
+`--verbose`, and `--output`, which are rejected. `--output`
+is supported by `run` and `resume`; its default is `text`, and `jsonl` selects
+NDJSON stdout output. `--verbose` is supported by `run` (including `--dry-run`)
+and `resume`. It expands text output and stderr excerpts, but does not
+change JSONL events. `check`, `exec` and `info` reject it.
+
+### `dfl check`
+
+DFL validates the startup configuration first. It treats the target as a
+config if any top-level list after the first form starts with `set` or
+`adapter`. Otherwise it checks a workflow. A decorated terminal replaces
+`ok` with `✓` in these success lines:
+
+| Target | Output |
+| --- | --- |
+| Workflow | `ok <file>  agents <A>  statements <S>` |
+| Config | `ok <file>  config  forms <N>` |
+
+**Workflow.** DFL checks syntax, static semantics and all agent profile
+references against the selected startup profiles. Both adapters check the
+syntax of both flag lists. With Codex selected, DFL skips three Pi conflicts:
+empty `:tools` with non-empty `:mcp`, empty `:mcp` with `mcp__` tool patterns,
+and MCP with agent `--no-extensions`/`-ne`. Pi and external commands retain
+those checks. See [model warnings and errors](#model-profiles-and-defaults).
+
+**Config.** DFL parses and evaluates the target independently. It checks
+keys, types, adapter sections, section commands, flag lists, required profiles
+and the selected adapter's global defaults. CLI and environment adapter
+overrides apply to the target, not just to startup. `<N>` counts each `set`
+key/value pair and each adapter section. A bare `(dfl 1)` is valid at startup
+but has no config forms, so `check` rejects it as a workflow with no statements.
+
+**Limits.** `check` does not load `run-file` children, resolve skills, invoke
+adapters or build launch arguments. Use a [dry run](#dry-run) to check the
+flat `:pi-command` tail, Pi's `--provider` model requirement or conflicts
+between global and agent Codex flags for reached steps.
+
+### `dfl info`
+
+`info` validates a workflow with Pi compatibility rules. It does not load a
+config or execute the workflow. It accepts only a workflow path. Output:
+
+```text
+file: <path>
+name: <escaped name>              # only if :name is present
+description: <escaped text>       # only if :description is present
+author: <escaped text>            # only if :author is present
+params: (not declared)            # if :params is absent
+params: (none)                    # if :params ()
+params:
+  <name>  required                # entries in declaration order
+  <name>  default="<escaped>"  <escaped description>
+```
+
+Escaping for `info` and the picker turns `\` into `\\`, `"` into `\"`, LF into
+`\n`, CR into `\r`, and tab into `\t`. `:description` appears on the parameter
+line only when present. A workflow with `:params` entries prints the header
+line `params:` followed by one line per parameter in declaration order.
+
+### `dfl run`
+
+With a file, `run` loads the startup config, validates the workflow, requires
+the effective workspace to be an existing directory, applies the parameter
+contract, and executes statements. Errors before a resumable journal/run setup
+exists (CLI/config/read/parse/validation/parameter errors) produce empty
+stdout, `error: ...` on stderr, and exit code `1`; a startup failure after the
+journal is created (for example log-file setup failure) prints the failed done
+summary and resume hint before exiting. Parameters follow the
+language contract: with `:params`, missing required or unknown parameters fail
+before run directories are created; `:params ()` rejects any parameter;
+without `:params`, open mode applies. `run-file` applies the child's contract
+before the child body and reports child errors through `:on-fail` if present.
+
+With no file, `run` enters the interactive picker described below before any
+interpreter execution. All other `run` flags (workspace, config, adapter,
+commands, log-dir, prompt, params, dry-run, verbose, output) remain available; the
+selected workflow uses the same base workspace (`cwd`/`--workspace`), not the
+workflow file's directory, unless the header/agent changes it.
+
+#### Dry run
+
+`dfl run <file.dfl> --dry-run` follows control flow and checks effective
+parameters, workspaces, model references, required reads, prompt templates
+and skills. It creates the run directory with `artifacts/` and `tmp/` but no
+logs or journal. It does not launch agents or bash commands, create declared
+outputs or verify `:writes`. A later required read can therefore fail if it
+depends on a file that a skipped step would create.
+
+Unavailable required outputs in templates and `(output "name")` become
+`<output:name>`. `(param "name")` reads the effective parameter. A reached
+`return` evaluates its expression, emits its event and ends the current
+program. A reached `fail` stops the dry run with its message.
+
+| Adapter | Argument checks and preview |
+| --- | --- |
+| Pi | Builds the argument list and checks model, provider and MCP compatibility. |
+| Codex | Checks the executable, combined flags and selected skill files. Builds static `exec` arguments without running MCP discovery. |
+| External | Does not parse the shell command. No argument preview; JSONL `argv` is `null`. |
+
+See the [text preview](#dry-run-preview) and [dry-run JSONL schema](#dry-run-jsonl).
+
+### `dfl exec`
+
+`exec` loads the startup config, validates the workflow, requires the
+effective workspace to be an existing directory, applies the parameter
+contract, and executes the workflow from an explicit file argument (no
+interactive picker). Its stdout is reserved for the root program's `return`
+value: it prints the returned text as-is and appends one trailing newline when
+the text does not already end with one. `(return)`, an empty or
+whitespace-only return value, or a run that finishes without executing
+`return` prints nothing and exits `0`.
+
+All ordinary console output is suppressed in `exec` mode: no run header, step
+lines, tool previews, spinner, terminal title, `return` event, or final `done`
+summary is written to stdout. Errors and warnings still go to stderr as usual,
+with the same exit codes (`0`, `1`, and `130` for interrupted runs). External
+`:agent-command` stdout is routed to stderr so it cannot leak into the returned
+value. Logs, `artifacts/`, and `tmp/` are still created under the run directory
+as in `run`, but `exec` does not create a resumable journal, lock, or locator,
+so its runs cannot be resumed with `dfl resume`. `--dry-run`, `--verbose`, and
+`--output` are rejected by `exec`.
+
+### `dfl resume`
+
+`dfl resume <run_id>` resumes a run that was interrupted, failed, or was
+terminated by a crash. The command does not take a workflow file or any
+launch flags: the canonical root workflow path, effective parameters, base and
+program workspaces, log root/base, adapter configuration, model profiles,
+agent defaults, and the effective agent and bash timeouts are restored from
+the run journal. `--config`, `--adapter`,
+`--pi-command`, `--codex-command`, `--agent-command`, `--log-dir`, `--prompt`, `--param`, and
+`--dry-run` are rejected; only `--workspace` (for locating the run directory),
+`--verbose`, and `--output` are accepted.
+
+Run lookup uses the current directory or `--workspace <dir>` as the base
+workspace. `dfl resume` first checks
+`<base_workspace>/.dfl/runs/<run_id>/journal.jsonl`. If the workflow header
+set `:workspace` to a subdirectory, the run directory lives under that program
+workspace, and DFL writes a locator file
+`<base_workspace>/.dfl/runs/<run_id>.locator` pointing to it; `resume` follows
+that locator. A missing journal, invalid run id, journal version mismatch, or
+run whose stored status is `done` is an error.
+
+Before executing, `resume` verifies that every source file recorded in the
+journal (the root workflow and any loaded `run-file` children) still exists
+and matches its recorded fingerprint. A changed source file, including a
+`run-file` symlink retargeted to different content, is an error. An exclusive
+advisory lock on `<run_dir>/.lock` rejects concurrent resume while another
+process is active; the OS releases the lock automatically when that process
+exits (the file itself remains, with its last PID for diagnostics). A run with
+status `interrupted`, `failed`, or `running`/no final status is resumable; a
+stale `running` status after `SIGKILL` is treated as interrupted.
+
+Execution semantics:
+
+- DFL replays the program from its first statement using the journal. Completed
+  leaf statements (`run`, `run-file`, `log`, `bash`, `return`) are skipped
+  without invoking the adapter or shell, and recorded `if`/`until` decisions
+  are reused instead of re-evaluating conditions.
+- Completed `parallel` branches and `run-file` children are skipped; unfinished
+  branches/iterations and interrupted agent steps are re-run from the start.
+- Captured agent, named-bash, and named `run-file` outputs from completed steps are restored from the journal so
+  later prompts and conditions use the same values.
+- A failed `run`/`run-file`/`bash` whose `:on-fail` fallback was recorded is
+  replayed as a failure into the fallback without retrying the failed primary
+  step; an error caught by `:on-fail` is therefore not repeated on every
+  resume.
+- An explicit `fail` is not journaled: resuming a run that stopped at a
+  reached `fail` reaches and fails at the same statement again.
+- Recovery is at-least-once at statement granularity: workspace files,
+  `artifacts/`, and `tmp/` are kept as they were, partial files written by an
+  interrupted agent are not rolled back, and the interrupted step is executed
+  again. The workflow and agents should be idempotent for re-run steps.
+- Dry-run is not resumable and resumes never create a dry-run.
+
+Logs continue in the same per-run log directory:
+
+- `run.jsonl` is appended with a `run_resume` event; an interrupted step has
+  its `step_end` with `ok:false` and an error naming the interruption, and its
+  partial `NNN-agent.jsonl` log is preserved for inspection.
+- A retried step keeps its logical step number: step numbering counts
+  completed steps and ignores failed or interrupted attempts that are retried,
+  so the console, terminal title, and `step_start`/`step_end` events show the
+  same number as the original attempt.
+- Log-file sequence numbers continue after the highest existing numbered log
+  in the log directory, so a retried step gets a new `NNN-agent.jsonl` and its
+  earlier attempt logs are preserved. The `NNN` prefix is therefore an attempt
+  sequence and can differ from the logical step number after a resume.
+- Text mode prints `resume <id>` and an indented `logs  <dir>` line at start
+  and a `done` summary whose status may be `ok`, `failed`, or `interrupted`.
+  `steps`, `ok` and `failed` count agent and bash attempts in this invocation.
+  `stats` covers only built-in agent attempts in this invocation. See earlier
+  logs for previous attempts.
+
+#### Interruption and recovery
+
+On SIGINT or SIGTERM, DFL requests cooperative cancellation: no new statement
+starts, active agent and bash process groups receive SIGTERM, remaining members
+receive SIGKILL after a two-second grace period, and the command exits with
+code `130`. For resumable `run` invocations the journal status becomes
+`interrupted` and the advisory lock is released; `exec` runs have no journal
+or lock to update. On `SIGKILL` the last complete `run` journal record remains
+consistent, the OS releases the advisory lock, and a later `resume` treats
+the run as interrupted.
+
+## Path and log resolution
+
+The language specification defines the base, program, and agent workspaces
+and the path rules for `:reads`/`:writes`, `exists?`/`read-file`, `run-file`,
+skills, and artifacts. The runtime binds workspace and log roots as follows:
+
+| Item | Resolution | Confinement / absolute paths |
+| --- | --- | --- |
+| Launch cwd | Process working directory | Becomes the base workspace unless `--workspace` is given. |
+| `--workspace <dir>` | Tilde-expanded; relative to launch cwd; default launch cwd | Must exist as a directory; canonicalized; becomes the base workspace. |
+| Header `(dfl 1 :workspace "rel")` | Relative to base workspace | Confined to base; must exist as a directory; becomes program workspace (default base). |
+| Agent `:workspace "rel"` | Relative to program workspace | Confined to program workspace; must exist as a directory; becomes agent workspace (default program workspace). |
+| Header `(dfl 1 :log-dir "rel")` | Relative to base workspace | Relative, no `..`/`~`/absolute; confined to base. |
+| CLI `--log-dir` / `$DFL_LOG_DIR` | Tilde-expanded; relative to launch cwd | May be absolute, contain `..`, or lie outside the workspace; not confinement-checked. |
+| Config `(set :log-dir "...")` | Tilde-expanded; relative to base workspace | May be absolute, contain `..`, or lie outside the workspace; not confinement-checked. |
+| Default log directory | `<program_workspace>/.dfl/runs/<run_id>/logs` | Inside the run directory under the program workspace. |
+
+Confinement is checked canonically: an existing component or target symlink
+that resolves outside the allowed base is an error, as is a dangling symlink.
+DFL checks paths before opening files but is not a sandbox and does not prevent
+filesystem races.
+
+### Logs and run directories
+
+Each run creates a unique run directory under the program workspace:
+
+```text
+<program_workspace>/.dfl/runs/<run_id>/
+  artifacts/     # per-run handoff directory, initially empty
+  tmp/           # scratch files, not validated
+  logs/          # default log directory for this run
+  journal.jsonl  # append-only resume journal (resumable `run` only)
+  .lock          # advisory lock file (flock; PID for diagnostics; `run` only)
+```
+
+`exec` creates the run directory with `artifacts/`, `tmp/`, and `logs/`, but
+writes no `journal.jsonl`, `.lock`, or locator file.
+
+When a resumable `run` workflow header sets a different program workspace, a
+locator file `<base_workspace>/.dfl/runs/<run_id>.locator` stores the absolute
+path to the run directory so `dfl resume <run_id>` can find it from the base
+workspace.
+
+Log root precedence:
+
+1. `--log-dir <dir>` (tilde-expanded; relative paths resolve against the
+   launch working directory);
+2. non-empty `$DFL_LOG_DIR` (same resolution);
+3. workflow header `(dfl 1 :log-dir "rel")` (relative to base workspace,
+   confined to base);
+4. config `(set :log-dir "...")` (tilde-expanded; relative paths resolve
+   against base workspace);
+5. default: the run directory's `logs/` subdirectory.
+
+For an explicit root from 1, 2, 3, or 4, logs are written to
+`<root>/<run_id>/` instead of the default `<program_workspace>/.dfl/runs/<run_id>/logs/`.
+CLI, environment, and config log roots may be absolute, use `~`, contain
+`..`, or point outside the workspace, and are not confinement-checked; the
+workflow header `:log-dir` is confined to the base workspace. `artifacts/`,
+`tmp/`, and (for resumable `run`) `journal.jsonl` and `.lock` remain under
+`<program_workspace>/.dfl/runs/<run_id>/` even when the log root is overridden.
+
+| Command | Run directory contents with default logging | Resumable? |
+| --- | --- | --- |
+| `run` | `artifacts/`, `tmp/`, `logs/`, `journal.jsonl`, `.lock` | Yes, unless complete |
+| `exec` | `artifacts/`, `tmp/`, `logs/` | No |
+| `run --dry-run` | `artifacts/`, `tmp/` only | No |
+
+#### Attempt logs
+
+The effective log directory contains `run.jsonl` for DFL events and a pair
+of files for each agent or bash attempt. `NNN` is the attempt sequence,
+not necessarily the logical step number after a retry.
+
+| Agent | `NNN-agent.jsonl` | `NNN-agent.stderr.log` |
+| --- | --- | --- |
+| Pi | Raw `pi --mode json` stdout | Pi stderr |
+| Codex | Raw `codex exec --json` stdout | Codex `exec` stderr |
+| External | Empty file | Empty file |
+
+Codex MCP discovery does not write its inventory or stderr to the attempt
+logs. DFL reads the Codex response from a separate temporary file. The raw
+stream is not the [public JSONL event stream](#jsonl-events).
+
+`NNN-bash.stdout.log` and `NNN-bash.stderr.log` — raw stdout and stderr of a
+bash step attempt. Bash attempts share the same sequential attempt number as
+agent attempts (for example after `001-agent.jsonl` a bash step uses
+`002-bash.stdout.log`), and the sequence continues across resumes. Both
+files are created even if the process fails to start.
+
+### `run.jsonl` schema
+
+`run.jsonl` contains DFL events, not adapter stdout. It can contain sensitive
+prompts, instructions, commands and environment values.
+
+| `type` | Fields |
+| --- | --- |
+| `run_start` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
+| `run_resume` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
+| `step_start` | Agent step: `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` (`""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if absent, `[]` if explicitly empty, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path). Bash step: `ts`, `run_id`, `step`, `kind` (`"bash"`), `name` (output name string or `null`), `command` (template-expanded command), `workspace`, `timeout_secs` (effective positive integer seconds), `env` (JSON object of the effective environment additions/overrides, including `DFL_*` and `:env` values), `step_log` (absolute stdout log path). |
+| `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"` or `"bash"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`). Bash steps also include `exit_code` (integer exit code, or `null` when no exit status was obtained, for example on spawn failure, timeout, or interruption). |
+
+`run_start` is written once when a fresh run starts (real runs only); each
+successful `dfl resume` appends a `run_resume` event. Each executed agent or
+bash attempt writes `step_start` then `step_end`; a retried step keeps its
+logical step number across resumes, while its attempt logs receive a new `NNN`
+sequence number. `step_end` records the agent or bash process itself; for
+agents, declared `:writes` verification happens after the runner returns. For
+named bash, the runner captures stdout and rejects invalid UTF-8 before
+logging `step_end`, while trailing line-ending trimming and empty-output
+handling happen in the interpreter. `log`, `until`, `run-file`, and `return`
+events are not written to `run.jsonl`.
+
+### `journal.jsonl` schema
+
+`journal.jsonl` is DFL's internal append-only resume journal in the run
+directory (never in an overridden log directory). It is a versioned JSONL
+file, not part of the public `--output` event stream. Each line is one JSON
+object with a string `type`; records are appended under a lock and synced, and
+a trailing incomplete line after a hard crash is ignored on load.
+
+| `type` | Fields / meaning |
+| --- | --- |
+| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data for Pi, Codex or the external command, `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`). Written once at run creation. |
+| `source` | A loaded included source file: `path`, `fingerprint` (FNV-1a). Added for each `run-file` target using the lexical workspace-relative target path, so retargeting a symlink is detected; duplicated paths must keep the same fingerprint. |
+| `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
+| `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output, normalized named-bash stdout, normalized named-`run-file`/`return` output, or `null`), `error` (string or `null` for caught failures). |
+| `status` | `ts`, `pid`, `status`: `running`, `interrupted`, `failed`, or `done`. |
+
+Because `leaf` records include captured agent, bash, `run-file`, and `return` output, `journal.jsonl`
+may contain sensitive model or command text just like the step logs. Journal
+format version mismatch or corruption is an error, and a run directory without
+`journal.jsonl` (older runs) is not resumable. A version-1 journal whose `meta`
+omits `agent_timeout_secs` (or stores `null`) resumes with the default
+30-minute agent timeout, and one that omits `bash_timeout_secs` (or stores
+`null`) resumes with the default 5-minute bash timeout; malformed values
+(zero, negative, fractional, non-numeric, or overflow) are journal load
+errors. `resume` uses the stored timeouts instead of the current `init.dfl`;
+a bash statement's `:timeout` from the replayed workflow still overrides the
+stored global bash timeout. The journal is created
+for every fresh resumable `run` invocation produced by the CLI; `exec`,
+library-embedded interpreter calls without journal setup, and dry-runs do not
+create one.
+
+## Agent environment
+
+Both built-in adapters and an external `:agent-command` receive the
+following variables in addition to the inherited process environment. Empty
+optional values are set as empty strings, not omitted.
+
+| Variable | Value |
+| --- | --- |
+| `DFL_AGENT_NAME` | Agent name. |
+| `DFL_AGENT_PROMPT` | Template-expanded agent prompt. |
+| `DFL_AGENT_SYSTEM_PROMPT` | `:system-prompt` value, or empty. |
+| `DFL_AGENT_INSTRUCTIONS` | `:instructions` value, or empty. |
+| `DFL_AGENT_MODEL` | Resolved concrete model from the selected profile, or empty. |
+| `DFL_AGENT_THINKING` | Resolved thinking level, or empty. |
+| `DFL_AGENT_READS` | Resolved absolute input paths, one per line; missing optional reads are omitted. |
+| `DFL_AGENT_WRITES` | Resolved absolute output paths, one per line. |
+| `DFL_AGENT_TOOLS` | Raw `:tools` values joined by `,`, or empty when absent/empty. |
+| `DFL_AGENT_EXCLUDE_TOOLS` | Raw `:exclude-tools` values joined by `,`, or empty. |
+| `DFL_AGENT_MCP` | Raw `:mcp` server names joined by `,`, or empty when absent/empty. |
+| `DFL_AGENT_SKILLS` | Resolved absolute skill paths joined by newline. Empty when absent or explicitly empty. |
+| `DFL_AGENT_TOOLS_SET` | `1` if `:tools` was present (including `()`), else `0`. |
+| `DFL_AGENT_MCP_SET` | `1` if `:mcp` was present (including `()`), else `0`. |
+| `DFL_AGENT_SKILLS_SET` | `1` if `:skills` was present (including `()`), else `0`. |
+| `DFL_WORKSPACE` | Absolute agent workspace path. |
+| `DFL_RUN_DIR` | Absolute `<program_workspace>/.dfl/runs/<run_id>` path. |
+| `DFL_RUN_LOGS_DIR` | Absolute effective per-run log directory. |
+| `DFL_ARTIFACTS_DIR` | Absolute `<run_dir>/artifacts` path. |
+| `DFL_TMP_DIR` | Absolute `<run_dir>/tmp` path. |
+| `DFL_RUN_ID` | Current run identifier (opaque unique string). |
+| `DFL_STEP` | Current logical agent step number (decimal string). |
+| `DFL_STEP_LOG` | Absolute path to the attempt's `NNN-agent.jsonl` log file. |
+| `DFL_RUN_LOG` | Absolute path to `run.jsonl`. |
+
+DFL does not add `DFL_LOG_DIR` to the agent environment. An existing value
+in the parent environment remains inherited and can affect nested DFL runs.
+`DFL_STEP_LOG` and `DFL_RUN_LOG` are log destinations, not an output protocol.
+DFL captures agent output only with Pi and Codex.
+
+## Bash environment
+
+Each `(bash ...)` step runs `bash -c <expanded command>` with stdin
+`/dev/null`, the current program workspace as working directory, and the
+inherited environment plus the following DFL variables. DFL applies `:env`
+last, overriding inherited values. Validation reserves the `DFL_` prefix.
+DFL does not add `DFL_LOG_DIR` but an inherited value remains available.
+
+| Variable | Value |
+| --- | --- |
+| `DFL_WORKSPACE` | Absolute program workspace path. |
+| `DFL_RUN_DIR` | Absolute `<program_workspace>/.dfl/runs/<run_id>` path. |
+| `DFL_RUN_LOGS_DIR` | Absolute effective per-run log directory. |
+| `DFL_ARTIFACTS_DIR` | Absolute `<run_dir>/artifacts` path. |
+| `DFL_TMP_DIR` | Absolute `<run_dir>/tmp` path. |
+| `DFL_RUN_ID` | Current run identifier. |
+| `DFL_STEP` | Current logical step number (shared with agent steps). |
+| `DFL_STEP_LOG` | Absolute path to this attempt's `NNN-bash.stdout.log` file. |
+| `DFL_RUN_LOG` | Absolute path to `run.jsonl`. |
+
+Raw command stdout and stderr are written to `NNN-bash.stdout.log` and
+`NNN-bash.stderr.log`; they are not streamed to the console. Named stdout is
+captured as described in [Step outputs](language.md#step-outputs) (UTF-8, trailing `\r`/`\n`
+removed, whitespace-only treated as no output). A failing step echoes the last
+five stderr-log lines to stderr (`stderr  step <n>  bash [<name>]  <line>`),
+or all lines with `--verbose`. Bash steps run with the same process-group
+cancellation and timeout supervision as agents; timeout errors use the
+effective per-step or global bash timeout and remain resumable.
+
+## Console and machine-readable output
+
+`dfl exec` uses an internal output mode that suppresses every ordinary console
+event and writes only the root `return` value to stdout; the modes below apply
+to `run`, `resume`, and dry-run.
+
+### Text mode (`--output text`, default)
+
+Human-readable progress goes to stdout. On an interactive terminal (`stdout`
+is a TTY) with `TERM` not `dumb`, text mode uses standard terminal colors
+(SGR 30-37/90-97 plus bold and dim; no RGB or 256-color codes), Unicode
+markers, and an activity spinner. Colors are disabled when `NO_COLOR` is set
+to a non-empty value or `TERM=dumb`; `TERM=dumb` also disables Unicode markers
+and the spinner. When stdout is not a terminal (pipes, files, CI) or
+`TERM=dumb`, text mode uses the legacy plain layout with ASCII markers and no
+escape sequences; on a decorated terminal the final agent response gets a
+Markdown-rendered block described below, and `NO_COLOR` keeps that structure
+while dropping all SGR styling. Diagnostics on stderr use the same
+TTY/`NO_COLOR`/`TERM` gating. Without
+`--verbose`, each stdout console line on a TTY is truncated to the current
+terminal width with an ellipsis (`COLUMNS` is used as a fallback when the
+terminal size cannot be queried), except the `final:` agent response block and
+the final `resume` command line, which are never width-truncated; stderr
+diagnostics keep their full text. Without `--verbose`, long body lines of the
+agent final response on a TTY are word-wrapped to the terminal width instead
+of being truncated (continuation lines keep the block indentation, and words
+longer than the available width are split by characters); the `final:` and
+`◆ final  step <n>  <agent>` header lines are not wrapped. Piped output,
+`--output jsonl`, and `--verbose` keep the original unwrapped lines.
+
+#### Terminal title
+
+Real `run` and `resume` invocations in text mode on an interactive terminal
+(announced through OSC 2 with an ST terminator) set the terminal title to
+`dfl run <run_id>` or `dfl resume <run_id>`. While one step is active
+the title becomes `<base> - step <n> <label>` (agent or bash); when several parallel steps are
+active it becomes `<base> - <K> agents`. Control characters in the title are
+replaced with spaces and the result is capped at 120 characters; prompts,
+parameters, paths, and models are never included. On completion, including
+cooperative failure and SIGINT/SIGTERM interruption, DFL sends an empty OSC 2
+to clear the title. The previous title is not read or restored, tmux/screen
+passthrough is not added, and cleanup cannot run on SIGKILL or abort. Title
+updates share the stdout lock but do not clear the spinner status area, move
+the cursor, or emit newlines. Title control uses the same gating as
+decorations (`--output text`, TTY stdout, `TERM` not `dumb`); `NO_COLOR` does
+not affect it, and piped output, `--output jsonl`, `check`, `info`, picker,
+and `--dry-run` do not touch the title.
+`--output jsonl` never emits colors, markers, the spinner, or width
+truncation.
+
+Plain-mode markers are listed first, with the decorated-TTY marker in
+parentheses when it differs: step start `>` (`▶`), active tool `>` (`▸`),
+completed tool `ok` (`✓`), failed tool `x` (`✗`), success `ok` (`✓`),
+failure `failed` (`✗`), interruption
+`interrupted` (`!`), until `~` (`↻`), run-file `->` (`↪`), log `*` (`◆`),
+return `<-` (`↩`), ellipsis `...` (`…`). Bodies of `until` and `run-file` are
+indented two spaces per nesting level.
+
+#### Run and step markers
+
+- Start of a fresh run: `run <run_id>` followed by an indented
+  `logs  <log_dir>` line. On resume the first line is `resume <run_id>`.
+- Step start:
+  `> step <n>  <agent>  model <model>  thinking <thinking>  workspace <path>`,
+  where `model ...` and `thinking ...` appear only when resolved. The
+  workspace is always shown.
+
+#### Tool calls
+
+Pi and Codex share the same tool display. Each line starts two spaces under
+the step, with a marker, optional parallel tag, bold tool name and dim
+argument summary. Pi uses `tool_execution_start` and `tool_execution_end`;
+Codex uses `item.started` and `item.completed` for [recognized tools](#codex-events-and-usage).
+
+On a decorated terminal, the active line (`▸`) appears above the spinner.
+On completion, DFL replaces it with a green `✓` or red `✗` block and redraws
+other active lines below it. Plain text keeps both the start and completion
+lines. Updates add no output. JSONL emits one `tool` event per completion.
+
+- Argument summaries:
+  - `bash`/`shell`: command collapsed to one line and truncated at 160
+    characters with `...`; `$` is not used and the tool name stays `bash`.
+  - `read`/`read_file`: `<path>[:start-end]` computed from `offset`/`limit`.
+  - `edit`/`edit_file`: `<path>`.
+  - `write`/`write_file`: `<path>`.
+  - `grep`/`search`: `/<pattern>/ in <path>` with optional `(glob)` and
+    `limit N`.
+  - `find`/`glob`: `<pattern> in <path>` with optional `(limit N)`.
+  - `ls`/`list`: `<path>` with optional `(limit N)`.
+  - `subagent`/`task`: `<summary>`.
+  - other/MCP tools: `key=value ...` with a compact JSON-like argument
+    summary capped at 160 characters.
+- Successful completion stats on the same line: `N line|lines` for
+  `read`, `N match|matches` for `grep` (`0 matches` for a "No matches"
+  result), and `+A -R` diffstat for `edit` (only non-zero parts are shown).
+  `write`, `bash`, and other tools add no stat.
+- Failed calls print available error text on the following line(s), indented
+  four spaces and red, without truncation. Input contents, result bodies,
+  and diffs are not printed in the collapsed view.
+- The expanded `--verbose` view prints the call header followed by input
+  and result lines indented four spaces (inputs dimmed, results in normal
+  color, diff lines `-` red/`+` green/context dim), without preview limits.
+
+Tool paths are relative to the workspace (a leading `.dfl/runs/<run_id>/` is
+stripped so artifacts/tmp appear as such). On a TTY, long tool lines are
+wrapped to the terminal width with the original leading indentation kept
+on continuation lines instead of being truncated with an ellipsis; piped
+output stays unwrapped. Pi supplies `result`; Codex supplies
+`aggregated_output` or, if absent, `result`. DFL displays a string, text items
+from a `content` array, or a `text` field if there is no such array. In parallel
+execution, when more than one step is active, tool lines carry a dim
+`[step <n> <agent>]` tag before the tool name.
+
+JSONL `tool.detail` keeps the compact legacy summary independent of
+`--verbose` and TTY detection: path/edit count/quoted command/subagent/
+pattern/generic recognized field, truncated to 72/80 characters with `…`
+(unknown tools fall back to the first recognized non-empty string argument).
+
+#### Final response and diagnostics
+
+When a built-in adapter reports a result, DFL prints the final response if
+non-empty, then `trace  <step_log>` even for an empty response. DFL echoes
+the last five lines of readable UTF-8 stderr as
+`stderr  step <n>  <agent>  <line>`, or all lines with `--verbose`.
+
+| Adapter | Source of final text | When DFL prints the response, trace and stderr excerpt |
+| --- | --- | --- |
+| Pi | Text blocks from the last assistant message, joined with `\n` | After a valid stream, even on non-zero exit. The exit still fails the step. |
+| Codex | The `--output-last-message` file | Only after a zero exit, a valid completed stream and a successful file read. |
+
+If reporting fails, inspect the [attempt logs](#attempt-logs). A tool failure
+can appear in the display and statistics without failing the agent step.
+
+In plain/non-TTY mode (and `TERM=dumb`) the block keeps the legacy raw
+layout: an indented `final:` line followed by the original text, indented
+four spaces. On a decorated terminal it is separated by blank lines, starts
+with a bold cyan `◆ final  step <n>  <agent>` header, and renders a small
+Markdown subset: ATX headings, bold/italic, inline code, fenced code blocks
+(```/~~~, content indented two extra spaces, no inline parsing inside),
+bullet lists (markers become `•`), ordered lists (numbering preserved),
+block quotes (`>` becomes `›`), and inline links `[label](url)` as
+`label (url)`. Unsupported forms (tables, HTML, horizontal rules, unclosed
+markers) and unknown lines fall back to literal text. Original ESC and
+control characters from model text are neutralized in the decorated block
+(`ESC` as `^[`, other controls as U+FFFD) while tabs are preserved. With
+`NO_COLOR` the same decorated structure and Unicode markers are emitted
+without any SGR sequences. The final response body is word-wrapped to the
+terminal width on a TTY without `--verbose` (plain and decorated output),
+with the original indentation kept on continuation lines and a hard
+character split fallback for words wider than the line; the header lines
+are not wrapped. Piped/non-TTY output, `--verbose`, and missing terminal
+width keep the unwrapped lines. The full response is never truncated, and
+the block is written atomically relative to the spinner status area and
+active tool lines. JSONL `agent_final.text` always carries the original
+unwrapped final text.
+
+#### Step results and run summary
+
+- Step end: `ok step <n>  <agent>  <duration>` or
+  `failed step <n>  <agent>  <duration>` (decorated terminal shows a green
+  `✓` or red `✗` marker instead of the status word).
+- Bash steps print `> step <n>  bash [<name>]  timeout <duration>  workspace
+  <path>` at start (the name is omitted when unnamed) and `ok step <n>  bash
+  [<name>]  <duration>` or `failed step <n>  bash [<name>]  <duration>` at
+  end, with the same markers/colors as agent step lines. On failure the last
+  five stderr-log lines are echoed to stderr as
+  `stderr  step <n>  bash [<name>]  <line>` (all lines with `--verbose`).
+- Control flow and statements: `~ until <i>/<max>`,
+  `-> run-file [<name> ]<target>  depth <n>`, `<- return <preview>` for
+  `return` statements (`<- return (no output)` when the value is empty or
+  absent), `* <message>` for `log` statements, and nested step/statement lines
+  indented by two spaces per `until`/`run-file` level. The return preview is
+  single-line: control characters and newlines are escaped, and the escaped
+  preview is capped at 160 characters with an ellipsis (also under
+  `--verbose`). `return` is not a step and does not consume a step number.
+- Done summary:
+  `done ok  run <run_id>  steps <n>  ok <n>  failed <n>  <duration>` (status
+  may be `ok`, `failed`, or `interrupted`; a decorated terminal prefixes the
+  line with `✓`, `✗`, or `!`), followed by indented columns:
+  `logs       <log_dir>`, `artifacts  <artifacts_dir>`, and, if any Pi or Codex steps
+  ran, `stats      tools <n>  errors <n>  turns <n>  tokens <n> (in <n>,
+  out <n>, cache <n>)` with `  cost <formatted>` only when the provider
+  reported a cost. External adapters do not produce a stats line. On a resume,
+  `steps`/`ok`/`failed` count agent and bash attempts performed by this
+  invocation, while `stats` counts only built-in agent attempts. Token counts and
+  cost use compact human formatting; durations
+  print seconds below one minute and `XmYYs`/`XhYYmZZs` for longer runs.
+  When the run status is `failed` or `interrupted` and a resumable journal
+  exists, a final `resume     dfl resume <run_id>` column is printed; it adds
+  ` --workspace <dir>` (shell-quoted when needed) only when the current working
+  directory is not the run's base workspace. Successful runs, dry-runs, and
+  failures before journal creation do not print a resume line. The resume
+  command line is never width-truncated so it remains copy-pasteable.
+
+#### Live status
+
+While a Pi or Codex step runs in text mode on a decorated terminal, the
+status area has a spinner line `⠋ step <n>  <agent>  <model>  <elapsed>`
+(`<model>` is omitted when unresolved; for several parallel steps:
+`⠋ <n> <agent> <model> <elapsed> · ...`) and a separate footer line
+`Ctrl+C interrupt  ·  <workspace>  <branch>  ·  <elapsed>  ·  <tokens> tok  ·  <cost>`
+with a subdued `Ctrl+C interrupt` hint. `<workspace>` is the workflow
+workspace shortened with `~` for the home directory and, when still longer
+than 24 characters, keeping the last path components with a leading `…/`.
+`<branch>` is the current Git branch of the workspace (walking up to the
+repository root and following a `.git` gitdir file for worktrees; a detached
+HEAD shows the short commit hash), shortened in the middle with `…` above 20
+characters. The branch, tokens, and cost segments are omitted when
+unavailable (non-Git workspace, external adapter, or no usage yet). The
+footer elapsed time is the total workflow time since the start of the
+current invocation, updated live; token and cost usage is accumulated across
+built-in steps. Pi reports usage on `turn_end`; Codex reports tokens on
+`turn.completed`, without cost. On resume the footer
+covers the current invocation. The terminal cursor is hidden while
+the status area is drawn and restored when it is cleared. The status area is
+cleared before any other console output and when the step ends; it is never
+drawn in plain output or in `jsonl` mode.
+
+`--verbose` expands tool calls and removes terminal-width truncation,
+wrapping, result preview limits, stderr tail limits and dry-run field
+truncation. It also works in pipes. It does not change Markdown rendering,
+the return preview limit or the JSONL event schema.
+
+### Dry-run preview
+
+Dry-run text output emits one block per executed agent statement:
+
+```text
+> dry-run  step <n>  <agent>  workspace <abs-path>
+  pi argv: <executable> <flags...> -- <prompt>   # Pi only
+  codex argv: <executable> exec <flags...> -     # Codex only
+  reads:  <original declarations>                # only if non-empty
+  system prompt: <first line>                    # only if present
+  instructions: <first line>                     # only if present
+  model: <resolved model>                        # only if present
+  thinking: <resolved thinking>                  # only if present
+  writes: <original declarations>                # only if non-empty
+  tools:  <names | (none)>                       # only if :tools present
+  exclude tools: <names>                         # only if non-empty
+  mcp:    <names | (none)>                       # only if :mcp present
+  skills: <absolute paths | (none)>              # only if :skills present
+  pi flags: <flags>                              # only if non-empty
+  codex flags: <flags>                           # only if non-empty
+  prompt: <first line>
+```
+
+and one block per bash statement:
+
+```text
+> dry-run  step <n>  bash [<name>]  workspace <abs-path>
+  timeout: <effective duration>
+  env: <NAME=value, ...>                         # only if :env non-empty
+  command: <first line>
+```
+
+- **Pi:** The text preview hides `--system-prompt` and `--append-system-prompt`
+  values as `<elided>` unless you use `--verbose`. The positional prompt always
+  appears as `<prompt>`.
+- **Codex:** The final `-` means stdin. The preview uses `<last-message>` and,
+  when applicable, `<system>` instead of temporary file paths. It shows
+  `developer_instructions=<elided>` even with `--verbose`. It omits temporary
+  profile selection and dynamic MCP overrides. The tools, excluded tools and
+  Pi flags carry `(ignored by Codex)`. Other adapters mark Codex flags `(ignored)`.
+- **External:** No `argv` line appears.
+
+These substitutions only affect the argument preview. With `--verbose`, multiline
+`system prompt`, `instructions`, `prompt`, and `bash` `command`/`env` values
+print the label line followed by each value line indented four spaces. Dry-run
+`log`/`until`/`run-file`/`return` text lines use the same markers as real runs. Dry-run
+shares the logical step counter between agents and bash statements and writes
+no logs.
+
+<a id="machine-readable-mode---output-jsonl"></a>
+
+### JSONL events
+
+`--output jsonl` is accepted by `run` and `resume`. It writes NDJSON to
+stdout: one JSON object per line, UTF-8, LF-terminated, flushed after each
+line. Stdout contains only NDJSON event objects: no colors, no decorative
+markers, no console prefixes, and no agent stdout; stderr is used for
+diagnostics and errors. `--verbose` does not change JSONL events. The usual
+[exit codes](#exit-status) apply. DFL does not set the terminal title in
+JSONL mode or when piping text output. Each event has a
+string `type`; durations (`duration_ms`) are milliseconds and counts/tokens/
+cost are raw JSON numbers, not human-formatted strings. Missing
+`model`/`thinking`/`cost`/`error` values are `null`; multiline strings are
+escaped inside JSON strings. No schema version field is emitted; field names
+and types in the tables below are the stable public schema. Internal
+implementation details (such as stdout capture files) are not part of the
+contract.
+
+#### Real-run JSONL
+
+| `type` | Fields |
+| --- | --- |
+| `run_start` | `run_id`, `logs`, `artifacts`, `workspace` |
+| `run_resume` | `run_id`, `logs`, `artifacts`, `workspace` |
+| `step_start` | `run_id`, `step`, `agent`, `workspace`, `model`, `thinking` |
+| `bash_start` | `run_id`, `step`, `name` (string or `null`), `command`, `workspace`, `timeout_secs` |
+| `bash_end` | `run_id`, `step`, `name` (string or `null`), `ok`, `duration_ms`, `exit_code` (number or `null`), `error` (string or `null`) |
+| `tool` | `run_id`, `step`, `agent`, `tool`, `ok`, `detail` (`null` when no detail) |
+| `agent_final` | `run_id`, `step`, `agent`, `text` (only emitted when non-empty; raw final text from Pi or Codex, never Markdown-rendered or control-sanitized) |
+| `trace` | `run_id`, `step`, `agent`, `step_log` |
+| `step_end` | `run_id`, `step`, `agent`, `ok`, `duration_ms`, `error` |
+| `log` | `run_id`, `message` (raw message text, without a console marker prefix) |
+| `until` | `run_id`, `iteration`, `max` |
+| `run_file` | `run_id`, `name` (string or `null`), `target`, `depth` |
+| `return` | `run_id`, `text` (full returned string, or `null` for no output) |
+| `stats` | `run_id`, `tools`, `tool_errors`, `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `cost` (number or `null`), `cost_reported` (bool) |
+| `done` | `run_id`, `status` (`ok`/`failed`/`interrupted`), `steps`, `ok`, `failed`, `duration_ms`, `logs`, `artifacts`, `error` |
+
+A fresh run starts with `run_start`; a resume starts with `run_resume`.
+`done` ends the stream, including on failure or interruption. An error before
+run setup (CLI, config, read, parse, validation or parameter failure) produces
+no events: stdout is empty, stderr shows `error: ...` and the exit code is `1`.
+There is no standalone `error` event. A failed attempt has `ok: false` and an
+`error` on its end event. A handled failure need not fail the run.
+
+- `steps`, `ok` and `failed` count agent and bash attempts in this invocation.
+  If at least one built-in agent attempt ran, `stats` precedes `done` (in
+  text mode, the stats line follows the summary). Counts include available
+  statistics from failed attempts. See [Pi events](#pi-events-and-usage) and
+  [Codex events](#codex-events-and-usage). Only Pi can report cost. Without
+  reported cost, `cost` is `null` and `cost_reported` is `false`.
+- `tool` records completed calls. The raw attempt log retains adapter events,
+  including starts. `agent_final.text` never receives Markdown formatting,
+  control-character replacement or line wrapping.
+- In `parallel`, branches can interleave. DFL writes each line atomically.
+  Correlate events by `run_id`, `step` and `agent`.
+
+#### Dry-run JSONL
+
+DFL emits one `dry_run` event per agent invocation whose dry-run
+preparation succeeds, one `dry_run_bash` event per bash statement, and `log`,
+`until`, `run_file`, and `return` events when those execute; dry-run emits no
+`run_start`, `bash_start`, `bash_end`, `step_start`, `step_end`, `stats`, or
+`done`. Preparation failures, such as a missing Pi model for `--provider`
+or conflicting Codex flags, produce no
+`dry_run` event and do not consume a dry-run step number. Agents and bash
+share the dry-run `step` counter. End of stream is EOF and exit status is the
+result. A `dry_run` event has fields:
+
+`type`, `step`, `agent`, `workspace`, `argv` (`null` for an external command;
+Pi executable and flags without `-- <prompt>`; Codex executable and static
+`exec` arguments including the final `-`, with the [preview placeholders](#dry-run-preview)),
+`reads`, `writes`, `system_prompt`, `instructions`, `model`, `thinking`,
+`tools`, `exclude_tools`, `mcp`, `skills`, `pi_flags`, `codex_flags`, `prompt`.
+
+A `dry_run_bash` event has fields: `type`, `step`, `name` (string or `null`),
+`workspace`, `timeout_secs` (effective integer seconds), `env` (array of
+`[name, value]` string pairs after template expansion), and `command`
+(template-expanded command, with unavailable required outputs shown as
+`<output:name>`).
+
+For `dry_run`, `reads` and `writes` are arrays of the original declared path
+strings (for example `"in.md"`, `"(artifact \"plan.md\")"`, or
+`"(optional \"x\")"`), not resolved absolute paths. Optional lists use `null`
+when the option was absent and `[]` when present but empty. The fields
+`exclude_tools`, `pi_flags` and `codex_flags` are always arrays (empty if none).
+For both adapters, non-empty `skills` arrays contain resolved absolute paths.
+String fields contain full values, not first lines. Pi `argv` includes real
+system prompt and instruction values. Both adapters expose full prompt fields
+even when the argument preview hides them. Treat this output as sensitive.
+
+## Built-in `pi` adapter
+
+DFL launches Pi directly in the agent workspace without a shell. Stdin is
+null. See [agent environment](#agent-environment), [attempt logs](#attempt-logs),
+[timeouts](#timeouts) and [interruption](#interruption-and-recovery) for the
+shared process rules.
+
+Pi argv is built in this order: global command tail (from the configured Pi
+command plus config `:pi-flags`, validated by the allowlist), agent
+`:pi-flags`, `--mode json`, `--no-session`, then `--system-prompt <value>` if
+`:system-prompt` is set, `--append-system-prompt <instructions>` if
+`:instructions` is set, tool/MCP flags (see below), skills flags if `:skills`
+is set (`--no-skills` and repeated `--skill <absolute>`; paths and
+`skill:<name>` references are resolved before the step starts, with workspace
+`.agents/skills` taking precedence over `~/.agents/skills`), `--model <resolved
+model>` and `--thinking <resolved thinking>` when resolved, then `--` and the
+prompt argument.
+
+Tool/MCP argv construction:
+
+- Start with the agent's `:tools` allowlist if present. If non-empty `:mcp` is
+  present and `:tools` is absent, start instead from `read,bash,edit,write`.
+- For non-empty `:mcp`, add `codemode` and `tool_search` if not already
+  present, then add `mcp__<server-with-dashes-replaced-by-underscores>__*` for
+  each server.
+- If the resulting allowlist is present and empty, emit `--no-tools`; if
+  present and non-empty, emit `--tools <comma-joined>`.
+- Emit `--exclude-tools <comma-joined>` when `:exclude-tools` is non-empty.
+- Emit `--no-mcp` when `:mcp` is explicitly empty, or when no non-empty `:mcp`
+  was used and the allowlist contains no `mcp__` pattern.
+
+Before execution the adapter rejects (as runtime errors) a provider flag
+(`--provider` in the command tail/config flags or agent `:pi-flags`) when no
+model is resolved, and rejects MCP usage combined with `--no-extensions`/`-ne`
+in agent or command/config Pi flags. These Pi options do not apply to Codex
+or an external command.
+
+### Agent prompt
+
+Pi receives this prompt after `--`. Codex receives the same prompt on stdin,
+with a skill list prepended when applicable:
+
+```text
+You are DFL agent '<name>'.
+Input files:
+<resolved read paths, one per line>        # only when non-empty
+Output files (you must create them):
+<resolved write paths, one per line>       # only when non-empty
+Artifacts directory: <absolute artifacts_dir>
+Scratch directory (intermediate files, not validated): <absolute tmp_dir>
+
+<expanded agent prompt>
+```
+
+### Pi events and usage
+
+DFL accepts a Pi JSONL stream only under these rules:
+
+- Each line must be valid UTF-8 and a valid JSON object with a string `type`.
+  A trailing CR on a line is tolerated; empty stdout fails; the stream must
+  end with LF.
+- The first record's `type` must be `session`.
+- There must be a terminal `agent_settled` record with boolean `"aborted":
+  false`. `aborted: true` or a missing/non-boolean `aborted` is an error. No
+  records may appear after `agent_settled`.
+- Any invalid record, missing terminal record, or invalid stream is a runtime
+  error. A non-zero Pi exit status also fails the step.
+
+While consuming the stream the adapter emits `tool` events, and after a valid
+stream finishes it emits `agent_final`/`trace` events (and text equivalents)
+and aggregates stats:
+
+- `tool_execution_end`: increments `tools`; increments `tool_errors` if
+  `isError` is true; emits a `tool` event with `toolName` (default `unknown`)
+  and `ok = !isError`. If a prior `tool_execution_start` with a matching
+  `toolCallId` produced a recognized detail from `args`, that detail is
+  attached; otherwise `detail` is `null`. The detail heuristics are described
+  in Text mode above.
+- `turn_end`: increments `turns`; from `message.usage` aggregates `input`,
+  `output`, `cacheRead`, and `totalTokens` (falling back to input+output+
+  cacheRead+cacheWrite when `totalTokens` is absent), and accumulates
+  `usage.cost.total` when present (marking `cost_reported`).
+- `message_end` with `message.role == "assistant"`: DFL joins all text
+  items in `message.content` with `\n`. The last such message supplies the
+  final response.
+
+A valid stream can produce a [final response and diagnostics](#final-response-and-diagnostics)
+even if Pi exits with a non-zero status. An invalid stream cannot.
+
+## Built-in `codex` adapter
+
+Select Codex with `--adapter codex`, `DFL_ADAPTER=codex` or `(set :adapter "codex")`.
+The command must be a single executable name or path with no arguments,
+whitespace, leading `-` or NUL. DFL runs Codex in the agent workspace.
+After MCP discovery, the basic invocation is:
+
+```text
+codex exec --json --ephemeral --skip-git-repo-check --output-last-message <file> -
+```
+
+DFL passes the [agent prompt](#agent-prompt) on stdin. The final message file
+supplies the agent output, not the JSONL stream.
+
+### Codex flags
+
+Set defaults in `init.dfl` with `(adapter codex :flags ("--strict-config"))`.
+Use `:codex-flags ("--no-subagents")` on an agent, not in `set`. Both lists
+accept `--subagents`, `--no-subagents` and `--strict-config`. DFL rejects duplicate
+flags and opposing subagent switches within or across the lists. An agent
+cannot override a switch from the config.
+
+**Danger:** Only `(adapter codex :flags ...)` in the config accepts `--yolo`.
+It bypasses approvals and sandboxing. DFL never adds it by default. Enable it
+only with explicit consent in an independently isolated environment.
+
+### Agent options by adapter
+
+DFL checks the syntax of all options. Both adapters support `:mcp` and `:skills`.
+
+| Agent option | Pi | Codex |
+| --- | --- | --- |
+| `:tools` | Allows only the listed tools. | Ignores the list. Even `:tools ()` leaves tools available. |
+| `:exclude-tools` | Excludes the listed tools. | Does not exclude any tools. |
+| `:pi-flags` | Passes validated flags to Pi. | Ignores them. |
+| `:codex-flags` | Ignores them. | Passes validated flags to Codex. |
+| `:skills` omitted | Uses default discovery. | Uses default discovery. |
+| `:skills ()` | Passes `--no-skills`. | Suppresses the automatic skill catalog. |
+| Non-empty `:skills` | Passes `--no-skills` and one `--skill` per entry. | Suppresses the catalog and lists selected skills in the prompt. |
+
+For either adapter, DFL resolves paths and `skill:<name>` references before
+launch. Dry-run output and `step_start` logs show resolved absolute paths.
+
+For Codex, any explicit list adds `-c skills.include_instructions=false` and
+`-c skills.bundled.enabled=false`. For each directory, DFL requires
+a regular `SKILL.md` file that resolves inside it. A direct file path must
+resolve to a regular file. For a non-empty list, DFL prepends the absolute
+file paths and asks Codex to read the relevant skills before use. This does
+not isolate files or restrict tools.
+
+### Temporary Codex configuration
+
+DFL uses the same temporary configuration for `mcp list --json` and `exec`
+within each agent invocation. It never copies authentication files.
+
+- For ordinary file-based authentication with `auth.json` present, DFL keeps
+  the original `CODEX_HOME`. It copies `config.toml` to a unique temporary
+  profile there (mode `0600`) and selects it with `--profile` for both commands.
+  The base and project configuration layers still apply.
+- Otherwise, DFL creates a private `CODEX_HOME` (mode `0700`) in the system
+  temporary directory. It copies `config.toml` or creates an empty one if
+  absent. For default discovery on Unix, DFL links individual user skills into
+  the temporary home. It skips broken links and the managed `.system` directory.
+
+DFL removes the temporary profile or home on normal exit, errors and handled
+interrupts. `SIGKILL` prevents cleanup.
+
+### Codex settings
+
+DFL passes the resolved model with `--model` and uses Codex `-c` overrides:
+
+- `:instructions` sets `developer_instructions`.
+- `:system-prompt` supplies a file via `model_instructions_file`.
+- Thinking sets `model_reasoning_effort`, with `off` mapped to `none`.
+
+### MCP discovery
+
+Before each real invocation, DFL runs the selected executable with
+`mcp list --json` in the agent workspace. It disables each enabled server
+outside `:mcp` by name. Omitted or empty lists disable all listed servers.
+Unknown or disabled requested servers, invalid inventory and discovery failures
+stop the step. Dry-run does not run discovery or show dynamic overrides.
+This filters configured servers; it is not a sandbox.
+
+### Codex events and usage
+
+DFL requires a non-empty, LF-terminated UTF-8 JSONL stream. Each record must
+have a string `type`. A successful invocation requires these events in order:
+
+1. `thread.started`
+2. `turn.started`
+3. `turn.completed`
+
+Within the turn, DFL accepts `item.started`, `item.updated` and `item.completed`.
+Each needs an item with a string type. A completed `agent_message` needs
+string `text` but does not supply the final output. DFL ignores warning-level
+error items, including between thread and turn start. It also tolerates
+`error` events whose message starts with `Reconnecting...` during the turn.
+Other errors, failed, aborted or cancelled turns, failed threads, unexpected
+events and malformed streams fail the step.
+
+**Tools.** DFL maps `command_execution` to `bash`. For `mcp_tool_call` and
+`dynamic_tool_call` it uses the tool name, falling back to the item type.
+It also recognizes `file_change`, `web_search`, `collab_tool_call` and
+`image_view`. Tool starts require an ID. Each completed tool increments
+`tools`. A status of `failed`, `declined` or `cancelled`, or a non-zero
+numeric `exit_code`, also increments `tool_errors` and sets `tool.ok` to
+`false`. This alone does not fail the turn.
+
+**Usage.** A completed turn counts even without `usage`. When present,
+`usage` must contain unsigned integer `input_tokens` and `output_tokens`.
+`cached_input_tokens` defaults to zero and cannot exceed the input count.
+DFL rejects overflow. It reports uncached input and cache reads separately:
+
+| Codex usage | DFL `stats` example |
+| --- | --- |
+| `input_tokens: 10`, `cached_input_tokens: 8`, `output_tokens: 3` | `input_tokens: 2`, `cache_read_tokens: 8`, `output_tokens: 3`, `total_tokens: 13` |
+
+Codex contributes no cost. The total includes cached input exactly once.
+
+**Completion.** A non-zero exit fails the step even with a completed turn.
+On success, DFL reads the last-message file as UTF-8. A missing file,
+symlink, non-regular file or read failure fails the step. See
+[final response and diagnostics](#final-response-and-diagnostics).
+
+## External command adapter (`:agent-command`)
+
+When no adapter is explicitly selected and an external command is configured,
+DFL runs the command string with `sh -c <command>` in the agent workspace.
+The command inherits stdin and receives the [agent environment](#agent-environment).
+DFL does not parse the shell command or apply Pi or Codex command settings
+and flags. Failure to start or a non-zero exit is a runtime error. The same
+[timeout](#timeouts) applies to the command's process group. DFL creates empty
+attempt logs and does not capture external stdout as an agent output.
+
+In text mode the external command's stdout and stderr are inherited (DFL adds
+only its step start/end lines). In `jsonl` mode the command's stdout is
+redirected to stderr so stdout remains a clean NDJSON event stream. `exec`
+also routes command stdout to stderr. Stderr stays on stderr in both modes.
+Dry-run does not execute the command and sets JSONL `dry_run.argv` to `null`.
+
+## Interactive workflow picker
+
+`dfl run` without a file argument uses the picker. It requires stdin and
+stderr to be terminals; if either is not a TTY it fails immediately with a
+message asking for an explicit file and does not read stdin. The entire dialog
+(list, warnings, prompts, invalid input, cancellation) is written to stderr,
+leaving stdout clean for normal or `--output jsonl` run output.
+
+Search locations and ordering:
+
+1. `<launch_cwd>/.dfl/workflows` (the cwd from which `dfl` was launched, not
+   `--workspace`);
+2. global `$HOME/.dfl/workflows` if `HOME` is set.
+
+Missing directories, unavailable `HOME`, and paths that are not directories
+are ignored; missing directories are not created. The scan is non-recursive,
+does not follow symlinks (symlinked directories/files are skipped), and
+accepts regular files whose extension is exactly `.dfl`. Files inside each
+directory are sorted by full path; local files come before global files;
+duplicate paths are removed. Each file is parsed and validated: invalid files
+are skipped with a `warning: ...` line on stderr; valid files are listed with
+display name `:name` (falling back to the file stem without `.dfl`, or
+`workflow` if empty) and description `:description` (or `(no description)`).
+Metadata/escaping matches `dfl info` (single-line). The dialog uses the
+standard terminal palette on an interactive stderr unless `NO_COLOR` is set or
+`TERM=dumb`; prompt text is plain ASCII. The numbered list is printed in this
+form, with one blank line between entries:
+
+```text
+Available workflows (2):
+
+   1  <name>  <description>
+      <full path>
+
+   2  <name>  <description>
+      <full path>
+```
+
+The selection prompt is `? Select workflow number [1-<N>] (empty line or q to
+cancel): ` (for one candidate, `[1]`). The `?` marker, numbers, names,
+descriptions, paths, and prompts are styled with standard colors when
+available; descriptions and paths are dim, names/indexes are emphasized.
+
+Selection reads lines from stdin (trailing LF and optional preceding CR are
+removed before processing):
+
+- Empty line, `q`, `quit` (case-insensitive after trimming), or EOF cancels.
+- The trimmed input must be a number from 1 to the candidate count; invalid
+  input prints `Invalid selection '<escaped text>'.` and repeats the prompt.
+- Cancellation returns to main, prints `Cancelled.` to stderr, and exits `0`
+  without starting the interpreter or creating run directories/logs. `Ctrl-C`
+  is left as normal SIGINT.
+
+After selecting a workflow, missing declared `:params` are asked in
+declaration order. Already supplied `--param`/`--prompt` values are skipped.
+Each parameter block is preceded by a blank line and starts with
+`Parameter <i>/<n>: <name> (required)` or
+`Parameter <i>/<n>: <name> (optional, default: "...")`; an optional
+description follows indented two spaces on its own line. The value prompt says
+`Value (q to cancel):` or `Value (empty line uses default "...", q to cancel):`.
+Input handling:
+
+- EOF, exact `q`/`quit` (case-insensitive), or cancellation at any parameter
+  prompt cancels the entire selection with the same `Cancelled.` behavior.
+- An empty line uses `:default` if present; otherwise it prints
+  `Parameter '<name>' is required.` and repeats that parameter.
+- Any other value is stored with all characters preserved except the trailing
+  line ending (`\n` or `\r\n`); spaces are not trimmed.
+- Workflows without `:params` ask no questions.
+
+If no candidate workflows exist, `dfl run` exits `1` and prints the checked
+directories plus a hint to add `.dfl` files or pass a file explicitly. After
+selection, execution proceeds exactly as `dfl run <selected-file>` with the
+same base workspace (`cwd`/`--workspace`) and flags.
