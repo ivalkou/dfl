@@ -159,6 +159,9 @@ fn example_is_valid() {
     let run_file = include_str!("../examples/run-file.dfl");
     let program = dfl::check_source(run_file).expect("run-file example must validate");
     assert_described(&program, "run-file.dfl");
+    let dynamic = include_str!("../examples/dynamic-workflow.dfl");
+    let program = dfl::check_source(dynamic).expect("dynamic workflow example must validate");
+    assert_described(&program, "dynamic-workflow.dfl");
     let params = include_str!("../examples/params.dfl");
     let program = dfl::check_source(params).expect("params example must validate");
     assert_described(&program, "params.dfl");
@@ -1874,6 +1877,226 @@ fn missing_skill_path_is_reported() {
             .contains("skill path 'missing-skill' does not exist"),
         "error: {}",
         err.message
+    );
+}
+
+#[test]
+fn skill_name_validation_accepts_reference_and_escaped_path() {
+    for good in [
+        r#":skills ("skill:dfl")"#,
+        r#":skills ("skill:my-skill-1")"#,
+        r#":skills ("./skill:foo")"#,
+        r#":skills ("skills/writer")"#,
+    ] {
+        let source = format!("(dfl 1)\n(agent a :prompt \"x\" {good})\n(run a)\n");
+        dfl::check_source(&source).unwrap_or_else(|err| panic!("{good}: {}", err.message));
+    }
+    for bad in [
+        "skill:".to_string(),
+        "skill:Bad".to_string(),
+        "skill:-x".to_string(),
+        "skill:x-".to_string(),
+        "skill:a--b".to_string(),
+        format!("skill:{}", "a".repeat(65)),
+    ] {
+        let source = format!("(dfl 1)\n(agent a :prompt \"x\" :skills (\"{bad}\"))\n(run a)\n");
+        let err = dfl::check_source(&source).unwrap_err();
+        assert!(
+            err.message.contains("invalid skill name"),
+            "{bad}: {}",
+            err.message
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn skill_names_and_escaped_paths_resolve_for_pi_adapter() {
+    let temp = TempDir::new("skill-name-resolve");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::create_dir_all(temp.path.join(".agents/skills/not-the-dir")).unwrap();
+    fs::write(
+        temp.path.join(".agents/skills/not-the-dir/SKILL.md"),
+        "---\nname: \"reviewer\"\ndescription: test skill\n---\n",
+    )
+    .unwrap();
+    fs::create_dir_all(temp.path.join("skill:foo")).unwrap();
+    let log = temp.path.join("args.log");
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf 'ARGS|%s\n' "$*" >> "__LOG__"
+printf 'SKILLS|%s\n' "$(printf '%s' "$DFL_AGENT_SKILLS" | tr '\n' ',')" >> "__LOG__"
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#
+    .replace("__LOG__", &log.display().to_string());
+    write_executable(&stub, &script);
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent a :prompt "x" :skills ("skill:reviewer" "./skill:foo"))
+(run a)
+"#,
+    )
+    .unwrap();
+    let output = cli_run(&program, &temp.path, None, &config)
+        .arg("--pi-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected_skill = fs::canonicalize(temp.path.join(".agents/skills/not-the-dir")).unwrap();
+    let expected_path = fs::canonicalize(temp.path.join("skill:foo")).unwrap();
+    let log_text = fs::read_to_string(&log).unwrap();
+    let args_line = log_text
+        .lines()
+        .find(|line| line.starts_with("ARGS|"))
+        .expect("args line");
+    assert!(
+        args_line.contains(&format!(
+            "--no-skills --skill {} --skill {}",
+            expected_skill.display(),
+            expected_path.display()
+        )),
+        "args: {args_line}"
+    );
+    let skills_line = log_text
+        .lines()
+        .find(|line| line.starts_with("SKILLS|"))
+        .expect("skills line");
+    assert!(
+        skills_line.contains(&format!("{},", expected_skill.display())),
+        "skills: {skills_line}"
+    );
+    assert!(
+        skills_line.contains(&expected_path.display().to_string()),
+        "skills: {skills_line}"
+    );
+    assert!(
+        !skills_line.contains("skill:foo,"),
+        "path must not leak as a name: {skills_line}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn skill_name_resolves_from_home_root() {
+    let temp = TempDir::new("skill-name-home");
+    let workspace = temp.path.join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let home = temp.path.join("home");
+    fs::create_dir_all(home.join(".agents/skills/global-dir")).unwrap();
+    fs::write(
+        home.join(".agents/skills/global-dir/SKILL.md"),
+        "---\nname: global-skill\ndescription: global test skill\n---\n",
+    )
+    .unwrap();
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent a :prompt \"x\" :skills (\"skill:global-skill\"))\n(run a)\n",
+    )
+    .unwrap();
+    let output = cli_run(&program, &workspace, None, &config)
+        .env("HOME", &home)
+        .arg("--dry-run")
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events = parse_jsonl_stdout(&String::from_utf8_lossy(&output.stdout));
+    let dry_runs = events_of(&events, "dry_run");
+    assert_eq!(dry_runs.len(), 1);
+    let expected = fs::canonicalize(home.join(".agents/skills/global-dir")).unwrap();
+    let skills: Vec<&str> = dry_runs[0]
+        .get("skills")
+        .and_then(TestJson::as_array)
+        .expect("skills array")
+        .iter()
+        .map(|value| value.as_str().expect("skill path"))
+        .collect();
+    assert_eq!(skills, vec![expected.display().to_string().as_str()]);
+    let argv: Vec<&str> = dry_runs[0]
+        .get("argv")
+        .and_then(TestJson::as_array)
+        .expect("argv array")
+        .iter()
+        .map(|value| value.as_str().expect("argv token"))
+        .collect();
+    assert!(
+        argv.windows(2)
+            .any(|pair| pair == ["--skill", expected.display().to_string().as_str()]),
+        "argv: {argv:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn skill_name_errors_are_reported_before_agent_run() {
+    let temp = TempDir::new("skill-name-errors");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let empty_home = temp.path.join("empty-home");
+    fs::create_dir_all(&empty_home).unwrap();
+    let workspace = temp.path.join("workspace");
+    fs::create_dir_all(workspace.join("skill:foo")).unwrap();
+
+    let missing = temp.path.join("missing.dfl");
+    fs::write(
+        &missing,
+        "(dfl 1)\n(agent a :prompt \"x\" :skills (\"skill:foo\"))\n(run a)\n",
+    )
+    .unwrap();
+    let output = cli_run(&missing, &workspace, None, &config)
+        .env("HOME", &empty_home)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("skill 'foo' was not found"),
+        "stderr: {stderr}"
+    );
+
+    fs::create_dir_all(workspace.join(".agents/skills/one")).unwrap();
+    fs::create_dir_all(workspace.join(".agents/skills/two")).unwrap();
+    for dir in ["one", "two"] {
+        fs::write(
+            workspace.join(format!(".agents/skills/{dir}/SKILL.md")),
+            "---\nname: duplicate\ndescription: test\n---\n",
+        )
+        .unwrap();
+    }
+    let duplicate = temp.path.join("duplicate.dfl");
+    fs::write(
+        &duplicate,
+        "(dfl 1)\n(agent a :prompt \"x\" :skills (\"skill:duplicate\"))\n(run a)\n",
+    )
+    .unwrap();
+    let output = cli_run(&duplicate, &workspace, None, &config)
+        .env("HOME", &empty_home)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("skill 'duplicate' is ambiguous"),
+        "stderr: {stderr}"
     );
 }
 

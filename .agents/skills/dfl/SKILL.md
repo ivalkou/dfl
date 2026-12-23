@@ -57,6 +57,10 @@ has no runtime meta-agent or `generate` form.
    `run`; they are workflow statements and are dry-run rendered without
    execution. Bash timeout defaults to 5 minutes via
    `(set :bash-timeout "5m")`, overridable per step with `:timeout`.
+   `:skills` accepts paths relative to the agent workspace or
+   `"skill:<name>"` references resolved from `.agents/skills` in the workspace
+   and then `~/.agents/skills` (use `./skill:...` for a literal path with that
+   prefix); `:skills ()` disables discovery.
    Child workflows can return a value with `(return <string-expr>)` or
    `(return)`; the parent captures it by naming the step:
    `(run-file result "child.dfl" ...)`, then uses `{{output:result}}` or

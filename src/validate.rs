@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    is_valid_param_name, parse_template, AgentSpec, Expr, ExprKind, ParamSpec, Program, Stmt,
-    StmtKind, TemplatePart,
+    is_valid_param_name, is_valid_skill_name, parse_template, skill_name_reference, AgentSpec,
+    Expr, ExprKind, ParamSpec, Program, Stmt, StmtKind, TemplatePart,
 };
 use crate::error::{Error, Result};
 use crate::sexp::Span;
@@ -468,11 +468,23 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
     }
     if let Some(skills) = &agent.skills {
         for skill in skills {
-            validate_workspace_path(
-                skill,
-                &format!("agent '{}': :skills", agent.name),
-                agent.span,
-            )?;
+            if let Some(name) = skill_name_reference(skill) {
+                if !is_valid_skill_name(name) {
+                    return Err(Error::validate(
+                        format!(
+                            "agent '{}': :skills: invalid skill name '{name}' (use lowercase letters, digits, and hyphens, up to 64 characters, no leading/trailing or consecutive hyphens)",
+                            agent.name
+                        ),
+                        Some(agent.span),
+                    ));
+                }
+            } else {
+                validate_workspace_path(
+                    skill,
+                    &format!("agent '{}': :skills", agent.name),
+                    agent.span,
+                )?;
+            }
         }
     }
     crate::ast::validate_pi_flags(&agent.pi_flags).map_err(|message| {

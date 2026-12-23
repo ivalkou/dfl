@@ -161,6 +161,7 @@ dry-run limitation, not a workflow error.
 | [file-options.dfl](examples/file-options.dfl) | Base/program/agent `:workspace` levels and header `:log-dir` resolution. |
 | [external-prompt.dfl](examples/external-prompt.dfl) | `{{prompt}}`, `--prompt`, declared `prompt` parameter, artifacts and normal `:writes`. |
 | [run-file.dfl](examples/run-file.dfl) | `run-file` with parent/child parameters, named child output, and `return` in a shared run. |
+| [dynamic-workflow.dfl](examples/dynamic-workflow.dfl) | Agent with the `dfl` skill generates a new workflow in artifacts; parent invokes it via `run-file` and consumes its `return` output. |
 
 ### Advanced
 

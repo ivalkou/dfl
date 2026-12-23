@@ -112,8 +112,14 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   `-` to `_`. Do not combine MCP (`:mcp` or `mcp__...` tool patterns) with
   `--no-extensions`/`-ne`. Non-empty `:mcp` conflicts with `:tools ()`, and
   `:mcp ()` conflicts with `mcp__` patterns in `:tools`.
-- `:skills` paths are relative to the agent workspace and must exist; an empty
-  list disables skill discovery.
+- `:skills` accepts paths relative to the agent workspace (must exist and be
+  confined) or `"skill:<name>"` references. Names use Agent Skills syntax
+  (lowercase letters, digits, hyphens, up to 64 chars); DFL resolves them from
+  `<agent_workspace>/.agents/skills/**/SKILL.md` first, then
+  `~/.agents/skills/**/SKILL.md`, and errors if missing or duplicated in one
+  root. Prefer `:skills ("skill:dfl")` when only the named skill should be
+  loaded; an empty list disables skill discovery. A path literally starting
+  with `skill:` must be written with a leading `./`.
 - `:pi-flags` accepts only the narrow allowlist in `language.md`; `--provider`
   requires an effective model. For an external `:agent-command`, pi flags and
   pi context controls are not applied.

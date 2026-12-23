@@ -265,6 +265,27 @@ fn parse_output_reference(text: &str) -> Option<(&str, bool)> {
     }
 }
 
+/// Prefix for skill name references in `:skills` entries (`"skill:<name>"`).
+pub const SKILL_NAME_PREFIX: &str = "skill:";
+
+/// Returns the skill name when a `:skills` entry uses the `skill:<name>` form.
+pub fn skill_name_reference(raw: &str) -> Option<&str> {
+    raw.strip_prefix(SKILL_NAME_PREFIX)
+}
+
+/// Agent Skills names: lowercase ASCII letters, digits, and hyphens, up to 64
+/// characters, with no leading/trailing hyphen and no consecutive hyphens.
+pub fn is_valid_skill_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+}
+
 /// Parameter and placeholder names use a small identifier-like alphabet so
 /// that `{{name}}` placeholders can be parsed unambiguously.
 pub fn is_valid_param_name(name: &str) -> bool {
@@ -324,7 +345,8 @@ pub struct AgentSpec {
     pub exclude_tools: Vec<String>,
     /// MCP server allowlist; `Some([])` disables MCP.
     pub mcp: Option<Vec<String>>,
-    /// Skill paths; `None` means pi discovery, `Some([])` means no skills.
+    /// Skill paths or `skill:<name>` references; `None` means pi discovery,
+    /// `Some([])` means no skills.
     pub skills: Option<Vec<String>>,
     /// Absolute resolved skill paths, filled by the interpreter.
     pub resolved_skills: Vec<String>,

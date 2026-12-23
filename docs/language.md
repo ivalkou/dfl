@@ -129,12 +129,15 @@ keys, missing values, and values of the wrong type are parse errors.
 | `:tools` | list of tool names/patterns | Allowlisted pi tools. Absent: pi defaults; empty list: no tools (`--no-tools`). Entries must be non-empty and must not start with `+` or `-`. |
 | `:exclude-tools` | list of tool names/patterns | Passed as pi tool exclusions after the allowlist. Same non-empty/no-modifier rules. |
 | `:mcp` | list of server names | Allowlist of MCP servers (see MCP rules below). Each name must be non-empty and contain only `[A-Za-z0-9_-]`. |
-| `:skills` | list of path strings | Exact skill roots: absent = pi discovery; empty = no skills; non-empty = only those paths. Paths are relative to the agent workspace, must exist, and are confined there. |
+| `:skills` | list of path strings or `skill:<name>` references | Exact skill roots: absent = pi discovery; empty = no skills; non-empty = only those entries. Paths are relative to the agent workspace, must exist, and are confined there. `"skill:<name>"` resolves a discovered Agent Skill by name (see Skill names below). |
 | `:pi-flags` | list of flag strings | Narrow allowlist of extra pi flags (see below). Not applied to an external `:agent-command`. |
 
 Path strings in `:reads`, `:writes`, `:skills`, artifacts, and the header
 `(dfl 1 :workspace ...)`/`:log-dir` are validated as non-empty relative paths:
 no leading `/`, `\`, or `~`, and no `..` component using either `/` or `\`.
+In `:skills`, an entry beginning with `skill:` is a skill name reference, not
+a path; a path whose literal name starts with `skill:` can be written with a
+leading `./` (for example `"./skill:foo"`).
 `(artifact "name")` refers to a path inside the current run's artifacts
 directory; its inner string follows the same relative-path rules. A plain
 string path is relative to the agent working directory. `(optional path)` is
@@ -371,7 +374,8 @@ Three workspace levels are distinguished:
 | Agent `:reads` / `:writes` `(artifact "p")` | Current run's `artifacts/` directory | Relative, no `..`/`~`/absolute; confined to artifacts directory. |
 | Predicate / `read-file` path | Current program workspace | Relative, no `..`; confined to program workspace. Absolute only inside current run's `artifacts/` directory. |
 | `run-file` target | Current program workspace | Relative, no `..`/`~`/absolute, must end in `.dfl`; confined to program workspace. |
-| Agent `:skills` entries | Agent workspace | Relative, no `..`/`~`/absolute; must exist; confined to agent workspace. |
+| Agent `:skills` paths | Agent workspace | Relative, no `..`/`~`/absolute; must exist; confined to agent workspace. |
+| Agent `:skills` `"skill:<name>"` | Standard Agent Skills roots | Lowercase ASCII name (`[a-z0-9-]`, up to 64 chars, no leading/trailing or consecutive `-`); resolved from `<agent_workspace>/.agents/skills/**/SKILL.md` first, then `~/.agents/skills/**/SKILL.md`. |
 | `(artifact "p")` in an expression | Current run's `artifacts/` directory | Returns an absolute path; no existence check. |
 
 Every path DFL resolves is checked canonically: existing path components and
@@ -580,8 +584,18 @@ Agent context controls map to the built-in pi adapter as follows:
   in effective config/command pi flags.
 - `:skills` absent uses pi skill discovery; `:skills ()` passes
   `--no-skills`; a non-empty list passes `--no-skills` plus one `--skill
-  <absolute-path>` per entry. Each path is resolved relative to the agent
-  workspace, must exist, and is confined to that workspace.
+  <absolute-path>` per entry. Entries that are not `skill:<name>` references
+  are resolved as paths relative to the agent workspace, must exist, and are
+  confined to that workspace. An entry `"skill:<name>"` resolves a skill by
+  its Agent Skills `name:` frontmatter field: DFL scans
+  `<agent_workspace>/.agents/skills/**/SKILL.md` first and falls back to
+  `~/.agents/skills/**/SKILL.md`; the matching skill directory is passed as
+  the absolute `--skill` path. If the name is not found, or multiple skills
+  in the same root declare that name, the step fails before the agent starts
+  (dry-run reports the same error). A workspace skill shadows a global skill
+  with the same name. The resolved absolute path is also used in
+  `DFL_AGENT_SKILLS`, JSONL, dry-run output, and external `:agent-command`
+  environments.
 - `:pi-flags` accepts only this allowlist: `--no-context-files`/`-nc`,
   `--no-extensions`/`-ne`, `--no-prompt-templates`/`-np`,
   `--no-approve`/`-na`, `--approve`/`-a`, `--offline`, and

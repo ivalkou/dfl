@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ast::{
-    is_valid_param_name, parse_template, AgentPath, AgentSpec, AgentVars, Expr, ExprKind,
-    ModelProfiles, Params, Program, Stmt, StmtKind, TemplatePart,
+    is_valid_param_name, parse_template, skill_name_reference, AgentPath, AgentSpec, AgentVars,
+    Expr, ExprKind, ModelProfiles, Params, Program, Stmt, StmtKind, TemplatePart,
 };
 use crate::cancel;
 use crate::console;
@@ -1330,6 +1330,14 @@ fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<Option<Str
         Some(skills) => {
             let mut resolved = Vec::with_capacity(skills.len());
             for skill in skills {
+                if let Some(name) = skill_name_reference(skill) {
+                    let full = crate::adapters::pi::resolve_skill_name(name, &agent_workspace)
+                        .map_err(|message| {
+                            Error::runtime(format!("agent '{}': {message}", spec.name), Some(span))
+                        })?;
+                    resolved.push(full.display().to_string());
+                    continue;
+                }
                 let full = resolve_in_workspace(&agent_workspace, skill, Some(span))?;
                 if !full.exists() {
                     return Err(Error::runtime(

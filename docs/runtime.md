@@ -188,8 +188,9 @@ it treats the target as a workflow.
   references against the startup config, and target config structure
   (keys/types, one `:models`, required profiles, profile model/thinking
   validity, `:agent-vars` profile reference when `:models` is present,
-  `:pi-flags` allowlist). It does not check workflow `:skills` existence or
-  `run-file` children, or exercise runtime adapters. Checking a target config
+  `:pi-flags` allowlist). It does not check workflow `:skills` path existence
+  or `skill:<name>` resolution, or `run-file` children, or exercise runtime
+  adapters. Checking a target config
   does not validate that its `:adapter` names a supported adapter, does not
   parse or validate its `:pi-command` (including command-tail allowlist), and
   does not enforce the `--provider` requires-model rule; those run-time checks
@@ -243,7 +244,7 @@ selected workflow uses the same base workspace (`cwd`/`--workspace`), not the
 workflow file's directory, unless the header/agent changes it.
 
 Dry-run differences: creates the run directory and `artifacts/`/`tmp/`,
-validates parameters/workspaces/models/skills/reads/prompt templates, and
+validates parameters/workspaces/models/skills (including `skill:<name>` resolution)/reads/prompt templates, and
 renders dry-run step output; does not execute adapters, does not check or
 create `:writes`, and does not write logs (no `run.jsonl`, no step logs, no
 `.stderr.log`). Required output placeholders and `(output "name")` evaluate to
@@ -884,7 +885,9 @@ command plus config `:pi-flags`, validated by the allowlist), agent
 `:pi-flags`, `--mode json`, `--no-session`, then `--system-prompt <value>` if
 `:system-prompt` is set, `--append-system-prompt <instructions>` if
 `:instructions` is set, tool/MCP flags (see below), skills flags if `:skills`
-is set (`--no-skills` and repeated `--skill <absolute>`), `--model <resolved
+is set (`--no-skills` and repeated `--skill <absolute>`; paths and
+`skill:<name>` references are resolved before the step starts, with workspace
+`.agents/skills` taking precedence over `~/.agents/skills`), `--model <resolved
 model>` and `--thinking <resolved thinking>` when resolved, then `--` and the
 prompt argument.
 

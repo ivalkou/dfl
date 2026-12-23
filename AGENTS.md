@@ -80,10 +80,15 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
     валидации. Без `:tools` при непустом `:mcp` используются стандартные
     `read,bash,edit,write` + discovery + MCP. MCP-серверы/креды остаются в
     `mcp.json` pi;
-  - `:skills` — точный список путей: `()` → `--no-skills`; непустой список →
-    `--no-skills` + `--skill <abs>`; не указан — discovery pi. Пути
-    относительные, без `..`/`~`, существуют, считаются от директории агента,
-    канонически ограничены;
+  - `:skills` — точный список путей или имён `"skill:<name>"`: `()` →
+    `--no-skills`; непустой список → `--no-skills` + `--skill <abs>`; не
+    указан — discovery pi. Пути относительные, без `..`/`~`, существуют,
+    считаются от директории агента, канонически ограничены. Имена
+    (`[a-z0-9-]`, до 64 символов) ищутся в `<agent_workspace>/.agents/skills`
+    (frontmatter `name:`), затем в `~/.agents/skills`; workspace перекрывает
+    глобальный корень, дубликат в одном корне и отсутствие имени — ошибка до
+    старта агента; путь, буквально начинающийся с `skill:`, пишется как
+    `./skill:...`;
   - `:pi-flags` — узкий allowlist редких флагов pi: `--no-context-files`/`-nc`,
     `--no-extensions`/`-ne`, `--no-prompt-templates`/`-np`,
     `--no-approve`/`-na`, `--approve`/`-a`, `--offline`, `--provider <name>`.

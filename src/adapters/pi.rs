@@ -1,7 +1,7 @@
 //! Native pi adapter: builds pi invocations, writes JSONL logs, and prints
 //! a concise summary without shell scripts or jq.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
@@ -378,6 +378,130 @@ impl Drop for CaptureFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
+}
+
+/// Resolves a `skill:<name>` reference to an absolute skill directory under
+/// the standard Agent Skills locations: `<workspace>/.agents/skills` and
+/// `~/.agents/skills`.
+pub(crate) fn resolve_skill_name(
+    name: &str,
+    workspace: &Path,
+) -> std::result::Result<PathBuf, String> {
+    let mut roots = vec![workspace.join(".agents").join("skills")];
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join(".agents").join("skills"));
+    }
+    for root in &roots {
+        let mut matches = Vec::new();
+        let mut visited = HashSet::new();
+        collect_skill_matches(root, name, &mut matches, &mut visited);
+        matches.sort();
+        matches.dedup();
+        if matches.is_empty() {
+            continue;
+        }
+        if matches.len() > 1 {
+            let paths = matches
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "skill '{name}' is ambiguous in '{}': {paths}",
+                root.display()
+            ));
+        }
+        return Ok(matches.into_iter().next().expect("one match"));
+    }
+    Err(format!(
+        "skill '{name}' was not found under .agents/skills in workspace '{}' or ~/.agents/skills",
+        workspace.display()
+    ))
+}
+
+fn collect_skill_matches(
+    root: &Path,
+    wanted: &str,
+    matches: &mut Vec<PathBuf>,
+    visited: &mut HashSet<PathBuf>,
+) {
+    let Ok(canonical_root) = fs::canonicalize(root) else {
+        return;
+    };
+    if !canonical_root.is_dir() {
+        return;
+    }
+    let mut stack = vec![canonical_root];
+    while let Some(dir) = stack.pop() {
+        let Ok(dir) = fs::canonicalize(&dir) else {
+            continue;
+        };
+        if !visited.insert(dir.clone()) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths = entries
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .collect::<Vec<_>>();
+        paths.sort();
+        for path in paths {
+            let Ok(metadata) = fs::metadata(&path) else {
+                continue;
+            };
+            if metadata.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !metadata.is_file()
+                || path.file_name().and_then(|name| name.to_str()) != Some("SKILL.md")
+            {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if skill_frontmatter_name(&content).as_deref() != Some(wanted) {
+                continue;
+            }
+            if let Some(skill_dir) = path.parent() {
+                if let Ok(canonical_dir) = fs::canonicalize(skill_dir) {
+                    matches.push(canonical_dir);
+                }
+            }
+        }
+    }
+}
+
+fn skill_frontmatter_name(content: &str) -> Option<String> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let mut lines = content.lines();
+    if lines.next()?.trim_end_matches('\r') != "---" {
+        return None;
+    }
+    for line in lines {
+        let line = line.trim_end_matches('\r');
+        if line == "---" || line == "..." {
+            break;
+        }
+        let Some(rest) = line.strip_prefix("name:") else {
+            continue;
+        };
+        let raw = rest.trim();
+        let value = if raw.len() >= 2
+            && ((raw.starts_with('"') && raw.ends_with('"'))
+                || (raw.starts_with('\'') && raw.ends_with('\'')))
+        {
+            &raw[1..raw.len() - 1]
+        } else {
+            raw
+        };
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 pub(crate) fn agent_flags(tokens: &[String], agent: &AgentSpec) -> Result<Vec<String>> {
