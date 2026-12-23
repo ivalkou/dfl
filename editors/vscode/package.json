@@ -1,0 +1,36 @@
+{
+  "name": "dfl",
+  "displayName": "DFL Language Support",
+  "description": "Syntax highlighting for DFL (Dark Factory Language) workflow files.",
+  "version": "0.1.0",
+  "publisher": "dfl",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "dfl",
+        "aliases": [
+          "DFL",
+          "dfl"
+        ],
+        "extensions": [
+          ".dfl"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "dfl",
+        "scopeName": "source.dfl",
+        "path": "./syntaxes/dfl.tmLanguage.json"
+      }
+    ]
+  }
+}

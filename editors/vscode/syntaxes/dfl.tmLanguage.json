@@ -1,0 +1,97 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "DFL",
+  "scopeName": "source.dfl",
+  "patterns": [
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#string"
+    },
+    {
+      "include": "#template"
+    },
+    {
+      "include": "#keyword"
+    },
+    {
+      "include": "#boolean"
+    },
+    {
+      "include": "#number"
+    },
+    {
+      "include": "#builtin"
+    },
+    {
+      "include": "#form"
+    },
+    {
+      "include": "#symbol"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.semicolon.dfl",
+      "match": ";.*$"
+    },
+    "string": {
+      "name": "string.quoted.double.dfl",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "include": "#template"
+        },
+        {
+          "name": "constant.character.escape.line-continuation.dfl",
+          "match": "\\\\[ \\t]*\\r?\\n[ \\t]*"
+        },
+        {
+          "name": "constant.character.escape.dfl",
+          "match": "\\\\[ntr0\\\\\"]"
+        },
+        {
+          "name": "invalid.illegal.escape.dfl",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "template": {
+      "name": "variable.parameter.template.dfl",
+      "match": "\\{\\{(?:output\\??:)?[A-Za-z_][A-Za-z0-9_-]*\\}\\}"
+    },
+    "keyword": {
+      "name": "keyword.other.option.dfl",
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-]):[A-Za-z_][A-Za-z0-9_-]*"
+    },
+    "boolean": {
+      "name": "constant.language.boolean.dfl",
+      "match": "#[tf]"
+    },
+    "number": {
+      "name": "constant.numeric.integer.dfl",
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])-?[0-9]+(?![A-Za-z0-9_?!+*/<>=.-])"
+    },
+    "builtin": {
+      "name": "support.function.builtin.dfl",
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|not|and|or|concat|artifact|output)(?![A-Za-z0-9_?!+*/<>=.-])"
+    },
+    "form": {
+      "name": "keyword.other.dfl",
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|run-file|run|bash|until|seq|parallel|if|log|set|optional)(?![A-Za-z0-9_?!+*/<>=.-])"
+    },
+    "symbol": {
+      "name": "variable.other.symbol.dfl",
+      "match": "[A-Za-z_][A-Za-z0-9_?!+*/<>=.-]*"
+    },
+    "punctuation": {
+      "name": "punctuation.parens.dfl",
+      "match": "[()]"
+    }
+  }
+}

@@ -224,12 +224,15 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   `examples/*.dfl`, `.agents/skills/dfl/SKILL.md`,
   `.agents/skills/dfl/references/authoring.md` и
   `.agents/skills/dfl/references/language.md` (копия `docs/language.md`,
-  сверяется тестом), `editors/emacs/dfl-mode.el` и `editors/nvim/`, а также
-  тесты.
+  сверяется тестом), `editors/emacs/dfl-mode.el`, `editors/nvim/` и
+  `editors/vscode/`, а также тесты.
 - Локальная установка бинарника после изменений:
   `cargo install --path . --root "$HOME/.local" --force`.
 - Пользовательская подсветка Neovim лежит в `~/.config/nvim` (ftdetect/
   ftplugin/queries/dfl + `lua/plugins/dfl.lua`); репозиторные копии — в
   `editors/nvim/`. При изменении ключевых слов языка обновлять оба места.
+- VS Code-расширение — декларативное (TextMate-грамматика), лежит в
+  `editors/vscode/`; локальная установка — `make install-vscode`. При
+  изменении ключевых слов языка обновлять его грамматику.
 - Осознанно отложено (не реализовывать без запроса): бюджеты, `include` и
   шаблоны, LSP, собственная Tree-sitter-грамматика.

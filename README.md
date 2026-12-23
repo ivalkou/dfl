@@ -34,6 +34,22 @@ dfl check examples/hello.dfl
 To have an AI agent install DFL and create or configure `init.dfl`, point it at
 [AI_INSTALL.md](AI_INSTALL.md).
 
+### Editor support
+
+Repository copies of editor integrations live under `editors/`:
+
+- **VS Code**: run `make install-vscode` to symlink `editors/vscode` into
+  `~/.vscode/extensions/dfl.dfl-0.1.0` (or `~/.vscode-oss/extensions/...` when
+  `~/.vscode-oss` exists, e.g. Code - OSS/VSCodium; override
+  `VSCODE_EXTENSIONS` for custom paths), then reload VS Code. See
+  [editors/vscode/README.md](editors/vscode/README.md) for manual install and
+  uninstall commands.
+- **Neovim**: copy the contents of `editors/nvim/` (or symlink its
+  directories) into `~/.config/nvim`; highlighting requires the `scheme`
+  Tree-sitter parser.
+- **Emacs**: add `editors/emacs/dfl-mode.el` to `load-path` and `(require
+  'dfl-mode)` (Emacs 28+ for `lisp-data-mode`).
+
 ## Quick start
 
 From the repository root:
@@ -177,7 +193,7 @@ src/adapters/     built-in adapters (pi: invocation, JSONL logs, summary)
 examples/         example workflows and configs
 docs/             language and runtime specifications
 .agents/skills/   DFL authoring skill
-editors/          Emacs and Neovim editing support
+editors/          Emacs, Neovim, and VS Code editing support
 tests/            unit and integration tests
 ```
 
