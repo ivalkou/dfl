@@ -44,15 +44,31 @@ and `docs/runtime.md`.
 ## Rules
 
 - A config is a DFL file whose first form is exactly `(dfl 1)` followed only
-  by `set` forms. Header options are not allowed in a config file.
-- Config keys are `:models`, `:agent-vars`, `:log-dir`, `:adapter`,
+  by `set` and `adapter` forms. Header options are not allowed in a config file.
+- `set` keys are `:models`, `:agent-vars`, `:log-dir`, `:adapter`,
   `:pi-command`, `:pi-flags`, `:agent-command`, `:agent-timeout`, and
   `:bash-timeout`. Other keys, unknown forms, and wrong value types are
   errors.
 - `:workspace`, `:dry-run`, and `(log ...)` are not config keys/forms.
   Workspace belongs in `--workspace` or the workflow header/agent; dry-run is
   a CLI flag only.
-- `pi` is the default built-in adapter; `:adapter "pi"` is optional.
+- Pi is the default. Select Codex with `(set :adapter "codex")` or `--adapter codex`.
+  Config-only sections such as `(adapter pi :command "subpi" :flags ("--offline"))`
+  and `(adapter codex :command "subcodex")` do not select an adapter. Use only
+  installed executables. All fields are optional, including each section's
+  `:models`. Keep `:agent-vars` global. Do not duplicate Pi section fields with
+  flat `:pi-command`, `:pi-flags` or `:models`.
+- Codex command precedence: `--codex-command` > `DFL_CODEX_CMD` > Codex `:command`
+  > `codex`. Supply one executable without whitespace. It must support
+  `mcp list --json`, `exec` and `--profile`. See [temporary Codex configuration](docs/runtime.md#temporary-codex-configuration).
+- Codex adapter `:flags` and agent-only `:codex-flags` accept `--subagents`,
+  `--no-subagents` and `--strict-config`. Reject duplicates and opposing switches
+  within or across lists. Only the adapter config accepts `--yolo`. Never enable
+  it without explicit consent: it bypasses approvals and sandboxing.
+- Pi ignores `:codex-flags`. Codex ignores `:tools`, `:exclude-tools` and
+  `:pi-flags`. Both support `:skills`. Omit it for default discovery, use `()` to
+  suppress the automatic catalog, or list skills. Codex receives absolute
+  `SKILL.md` paths in the prompt, not a filesystem or tool restriction.
 - `:agent-timeout` is an optional string duration: a positive integer with a
   mandatory lowercase suffix `s`, `m`, or `h` (for example `"45s"`, `"30m"`,
   `"2h"`). Default is `30m`; repeated `set` keeps the last value. There is no
@@ -61,8 +77,7 @@ and `docs/runtime.md`.
   statement. Default is `5m` (shorter than agents); repeated `set` keeps the
   last value. A statement's `:timeout "..."` overrides it; there is no CLI or
   environment override.
-- `:models` is optional. When present, model profiles are defined by exactly
-  one `set :models` whose value is a list of profile declarations:
+- `:models` is optional. Use one list per adapter. The flat Pi equivalent is:
   `(set :models ((fast "provider/fast" "low") (default "provider/default" "medium") (smart "provider/smart" "high")))`.
 - When `:models` is present, the profiles `fast`, `default`, and `smart` are
   mandatory. Additional profiles (for example `review`) are allowed only in
@@ -70,7 +85,7 @@ and `docs/runtime.md`.
   errors.
 - Without `:models`, a config is valid. Workflow `:model` references and an
   `:agent-vars (model "profile" ...)` setting emit warnings and fall back to
-  pi's default model (no `--model`; explicit thinking still applies). When
+  the selected adapter's default model (no `--model`; explicit thinking still applies). When
   `:models` is present, a reference to an unknown profile is an error.
 - The model string inside a profile is the concrete pi model identifier.
   DFL validates only that it is a non-empty string; the `provider/model`
@@ -159,7 +174,7 @@ and `docs/runtime.md`.
    so ambient configuration can affect the command. On success the output
    reports `ok <file>  config  forms <N>` (or `✓ <file>  config  forms <N>` on
    a decorated terminal). Static checking validates config structure,
-   keys/types, `:agent-timeout` and `:bash-timeout` duration syntax/value, one `:models` with
+   keys/types, `:agent-timeout` and `:bash-timeout` duration syntax/value, one `:models` per adapter with
    required profiles when present, thinking values, and `:agent-vars` profile
    references when `:models` is present (without `:models` such references are
    warnings). It does not parse or validate the config's `:pi-command`, verify

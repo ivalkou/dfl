@@ -1,6 +1,6 @@
 (dfl 1
   :name "agent-context-demo"
-  :description "Показывает управление контекстом агента: :system-prompt, :instructions, :tools, :exclude-tools, :mcp, :skills и :pi-flags.")
+  :description "Показывает управление контекстом агента: :system-prompt, :instructions, :tools, :exclude-tools, :mcp, :skills, :pi-flags и :codex-flags.")
 
 ;; Управление контекстом и инструментами агента.
 ;;
@@ -12,7 +12,9 @@
 ;; :instructions добавляется отдельно (--append-system-prompt).
 ;; :tools задаёт явный allowlist инструментов; :exclude-tools исключает
 ;; из него перечисленные инструменты (здесь bash исключён из allowlist).
-;; :mcp () и :skills () безопасно отключают MCP-серверы и discovery скиллов.
+;; :mcp () отключает MCP-серверы, :skills () — автоматический каталог скиллов.
+;; Codex игнорирует :tools, :exclude-tools и :pi-flags, а Pi — :codex-flags.
+;; Для Codex не дублируйте флаги из конфига и не сочетайте противоположные флаги.
 ;; Для реального использования замените их, например:
 ;;   :mcp ("docs")              — сервер docs должен быть настроен в mcp.json;
 ;;   :skills ("skills/reviewer") — путь относительно workspace агента,
@@ -27,6 +29,7 @@
   :mcp ()
   :skills ()
   :pi-flags ("--no-context-files")
+  :codex-flags ("--no-subagents")
   :prompt "Создай файл context.txt с одной строкой: Context controls work."
   :writes ("context.txt"))
 

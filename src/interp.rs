@@ -21,7 +21,7 @@ use crate::journal::{
 use crate::parser::parse_program;
 use crate::report::{self, json_optional_string, json_string, OutputFormat};
 use crate::sexp::Span;
-use crate::validate::{has_parent_component, validate};
+use crate::validate::{has_parent_component, validate_for_adapter};
 
 /// Run-scoped directories shared by the interpreter and the agent runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,11 @@ pub struct BashRequest<'a> {
 }
 
 pub trait AgentRunner: Send + Sync {
+    /// Codex ignores Pi tool and extension settings when applying MCP policy.
+    fn uses_codex(&self) -> bool {
+        false
+    }
+
     /// In dry-run mode the interpreter does not verify output files.
     fn is_dry_run(&self) -> bool {
         false
@@ -357,7 +362,7 @@ fn run_program_with_source(
     default_vars: &AgentVars,
     checkpoint: CheckpointMode,
 ) -> Result<Option<String>> {
-    validate(program)?;
+    validate_for_adapter(program, runner.uses_codex())?;
     for key in params.keys() {
         if !is_valid_param_name(key) {
             return Err(Error::validate(
@@ -426,6 +431,7 @@ fn run_program_with_source(
                 log_root: setup.log_root,
                 log_base: setup.log_base,
                 pi_tokens: setup.pi_tokens,
+                codex_tokens: setup.codex_tokens,
                 agent_command: setup.agent_command,
                 models: models.clone(),
                 agent_vars: default_vars.clone(),
@@ -1506,7 +1512,7 @@ fn exec_run_file(
         err.message = format!("run-file '{target}' failed to parse: {}", err.message);
         err
     })?;
-    validate(&child).map_err(|mut err| {
+    validate_for_adapter(&child, ctx.runner.uses_codex()).map_err(|mut err| {
         err.message = format!("run-file '{target}' failed validation: {}", err.message);
         err
     })?;

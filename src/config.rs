@@ -13,14 +13,17 @@
 //! ```
 //!
 //! The file is parsed by the same S-expression parser and executed at CLI startup.
-//! The set of forms is closed: only `set`.
+//! The set of forms is closed: only `set` and `adapter`.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::ast::{validate_pi_flags, AgentVars, ModelProfiles, REQUIRED_MODEL_PROFILES};
+use crate::adapters::pi::{parse_command_line, validate_pi_command};
+use crate::ast::{
+    validate_codex_flags, validate_pi_flags, AgentVars, ModelProfiles, REQUIRED_MODEL_PROFILES,
+};
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
 
@@ -29,8 +32,17 @@ pub const DEFAULT_AGENT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Default wall-clock limit for one bash statement: 5 minutes.
 pub const DEFAULT_BASH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdapterSection {
+    command: Option<String>,
+    flags: Option<Vec<String>>,
+    models: Option<ModelProfiles>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
+    pi: AdapterSection,
+    codex: AdapterSection,
     pub models: ModelProfiles,
     pub agent_vars: AgentVars,
     pub adapter: Option<String>,
@@ -45,6 +57,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            pi: AdapterSection::default(),
+            codex: AdapterSection::default(),
             models: ModelProfiles::new(),
             agent_vars: AgentVars::default(),
             adapter: None,
@@ -60,6 +74,8 @@ impl Default for Config {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigKey {
+    PiSection,
+    CodexSection,
     PiFlags,
     Models,
     AgentVars,
@@ -89,6 +105,7 @@ impl ConfigKey {
 
     pub fn expected_type(self) -> &'static str {
         match self {
+            ConfigKey::PiSection | ConfigKey::CodexSection => "adapter section",
             ConfigKey::PiFlags => "list of strings",
             ConfigKey::Models => "list of profiles ((name \"model\" [\"thinking\"]) ...)",
             ConfigKey::AgentVars => "list (model \"profile\" thinking \"level\")",
@@ -105,6 +122,7 @@ impl ConfigKey {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigValue {
+    Section(AdapterSection),
     Str(String),
     Strings(Vec<String>),
     Vars(AgentVars),
@@ -149,7 +167,7 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
             SexpKind::List(items) => items,
             _ => {
                 return Err(Error::parse(
-                    "expected a config form (set ...)",
+                    "expected a config form (set ...) or (adapter ...)",
                     Some(form.span),
                 ))
             }
@@ -160,15 +178,145 @@ pub fn parse_config(source: &str) -> Result<Vec<ConfigAction>> {
             .ok_or_else(|| Error::parse("empty config form", Some(form.span)))?;
         match head {
             "set" => parse_set(form_items, form.span, &mut actions)?,
+            "adapter" => parse_adapter(form_items, form.span, &mut actions)?,
             other => {
                 return Err(Error::parse(
-                    format!("unknown config form '{other}'; only set is available"),
+                    format!("unknown config form '{other}'; only set and adapter are available"),
                     Some(form.span),
                 ))
             }
         }
     }
+    if let Some(pi) = actions
+        .iter()
+        .find(|action| action.key == ConfigKey::PiSection)
+    {
+        if let ConfigValue::Section(section) = &pi.value {
+            for (key, present, label) in [
+                (ConfigKey::PiCommand, section.command.is_some(), "command"),
+                (ConfigKey::PiFlags, section.flags.is_some(), "flags"),
+                (ConfigKey::Models, section.models.is_some(), "models"),
+            ] {
+                if present && actions.iter().any(|action| action.key == key) {
+                    return Err(Error::config(
+                        format!(
+                            "adapter pi :{label} conflicts with set :{}",
+                            config_key_name(key)
+                        ),
+                        Some(pi.span),
+                    ));
+                }
+            }
+        }
+    }
     Ok(actions)
+}
+
+fn parse_adapter(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Result<()> {
+    let name = items.get(1).and_then(Sexp::symbol).ok_or_else(|| {
+        Error::parse(
+            "adapter: expected (adapter pi|codex [:key value ...])",
+            Some(span),
+        )
+    })?;
+    let key = match name {
+        "pi" => ConfigKey::PiSection,
+        "codex" => ConfigKey::CodexSection,
+        _ => {
+            return Err(Error::config(
+                format!("unknown adapter section '{name}'; expected pi or codex"),
+                Some(items[1].span),
+            ))
+        }
+    };
+    if actions.iter().any(|action| action.key == key) {
+        return Err(Error::config(
+            format!("duplicate adapter section '{name}'"),
+            Some(span),
+        ));
+    }
+    if items.len() % 2 != 0 {
+        return Err(Error::parse(
+            format!("adapter {name}: expected :key value pairs"),
+            Some(span),
+        ));
+    }
+    let mut section = AdapterSection::default();
+    for pair in items[2..].chunks_exact(2) {
+        let field = pair[0].keyword().ok_or_else(|| {
+            Error::parse(
+                format!("adapter {name}: expected a keyword"),
+                Some(pair[0].span),
+            )
+        })?;
+        let value = &pair[1];
+        let label = format!("adapter {name} :{field}");
+        match field {
+            "command" if section.command.is_none() => {
+                let SexpKind::String(raw) = &value.kind else {
+                    return Err(Error::config(
+                        format!("{label} expects a string"),
+                        Some(value.span),
+                    ));
+                };
+                if name == "pi" {
+                    validate_command(raw, value.span)?;
+                } else if raw.is_empty()
+                    || raw.starts_with('-')
+                    || raw.contains(char::is_whitespace)
+                    || raw.contains('\0')
+                {
+                    return Err(Error::config(
+                        format!("{label} must be a single executable without arguments"),
+                        Some(value.span),
+                    ));
+                }
+                section.command = Some(raw.clone());
+            }
+            "flags" if section.flags.is_none() => {
+                let flags = crate::parser::parse_string_list(value, &label)?;
+                if name == "pi" {
+                    validate_pi_flags(&flags)
+                } else {
+                    validate_codex_flags(&flags, true)
+                }
+                .map_err(|message| {
+                    Error::config(format!("{label}: {message}"), Some(value.span))
+                })?;
+                section.flags = Some(flags);
+            }
+            "models" if section.models.is_none() => {
+                section.models = Some(crate::parser::parse_model_profiles(value, &label)?);
+            }
+            "command" | "flags" | "models" => {
+                return Err(Error::config(
+                    format!("adapter {name}: duplicate key :{field}"),
+                    Some(pair[0].span),
+                ))
+            }
+            _ => {
+                return Err(Error::config(
+                    format!("adapter {name}: unknown key :{field}"),
+                    Some(pair[0].span),
+                ))
+            }
+        }
+    }
+    actions.push(ConfigAction {
+        key,
+        value: ConfigValue::Section(section),
+        span,
+    });
+    Ok(())
+}
+
+fn validate_command(raw: &str, span: Span) -> Result<()> {
+    if raw.contains('\0') {
+        return Err(Error::config("pi command must not contain NUL", Some(span)));
+    }
+    parse_command_line(raw)
+        .and_then(|tokens| validate_pi_command(&tokens))
+        .map_err(|err| Error::config(err.message, Some(span)))
 }
 
 fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Result<()> {
@@ -259,21 +407,38 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
 /// Executes config actions top to bottom and returns the resulting config.
 pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
     let mut config = Config::default();
-    let mut models_defined = false;
+
     for action in actions {
         match (&action.key, &action.value) {
             (ConfigKey::Models, ConfigValue::Profiles(profiles)) => {
-                models_defined = true;
-                config.models.extend(profiles.clone())
+                config.pi.models = Some(profiles.clone())
+            }
+            (ConfigKey::PiSection | ConfigKey::CodexSection, ConfigValue::Section(section)) => {
+                let target = if action.key == ConfigKey::PiSection {
+                    &mut config.pi
+                } else {
+                    &mut config.codex
+                };
+                if section.models.is_some() {
+                    target.models.clone_from(&section.models);
+                }
+                if section.command.is_some() {
+                    target.command.clone_from(&section.command);
+                }
+                if section.flags.is_some() {
+                    target.flags.clone_from(&section.flags);
+                }
             }
             (ConfigKey::AgentVars, ConfigValue::Vars(vars)) => config.agent_vars = vars.clone(),
             (ConfigKey::Adapter, ConfigValue::Str(s)) => config.adapter = Some(s.clone()),
-            (ConfigKey::PiCommand, ConfigValue::Str(s)) => config.pi_command = Some(s.clone()),
+            (ConfigKey::PiCommand, ConfigValue::Str(s)) => config.pi.command = Some(s.clone()),
             (ConfigKey::AgentCommand, ConfigValue::Str(s)) => {
                 config.agent_command = Some(s.clone())
             }
             (ConfigKey::LogDir, ConfigValue::Str(s)) => config.log_dir = Some(expand_tilde(s)),
-            (ConfigKey::PiFlags, ConfigValue::Strings(flags)) => config.pi_flags = flags.clone(),
+            (ConfigKey::PiFlags, ConfigValue::Strings(flags)) => {
+                config.pi.flags = Some(flags.clone())
+            }
             (ConfigKey::AgentTimeout, ConfigValue::Timeout(timeout)) => {
                 config.agent_timeout = *timeout
             }
@@ -291,11 +456,14 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
             }
         }
     }
-    if models_defined {
+    for models in [&config.pi.models, &config.codex.models]
+        .into_iter()
+        .flatten()
+    {
         let missing: Vec<&str> = REQUIRED_MODEL_PROFILES
             .iter()
             .copied()
-            .filter(|name| !config.models.contains_key(*name))
+            .filter(|name| !models.contains_key(*name))
             .collect();
         if !missing.is_empty() {
             return Err(Error::config(
@@ -308,18 +476,57 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
             ));
         }
     }
-    if let Some(model) = &config.agent_vars.model {
-        if !config.models.is_empty() && !config.models.contains_key(model) {
-            let available = config.models.keys().cloned().collect::<Vec<_>>().join(", ");
-            return Err(Error::config(
+    let selected = if config.adapter.as_deref() == Some("codex") {
+        "codex"
+    } else {
+        "pi"
+    };
+    config.select_section(selected);
+    Ok(config)
+}
+
+impl Config {
+    /// Resolve adapter-local settings without changing the configured adapter preference.
+    pub fn for_adapter(&self, name: &str) -> Config {
+        let mut selected = self.clone();
+        selected.select_section(name);
+        selected
+    }
+
+    fn select_section(&mut self, name: &str) {
+        let section = if name == "codex" {
+            &self.codex
+        } else {
+            &self.pi
+        };
+        self.models = section.models.clone().unwrap_or_default();
+        self.pi_command.clone_from(&self.pi.command);
+        self.pi_flags = self.pi.flags.clone().unwrap_or_default();
+    }
+
+    pub fn codex_command(&self) -> Option<&str> {
+        self.codex.command.as_deref()
+    }
+
+    pub fn codex_flags(&self) -> &[String] {
+        self.codex.flags.as_deref().unwrap_or_default()
+    }
+
+    /// Check global defaults only after CLI and environment adapter overrides are resolved.
+    pub fn validate_agent_vars(&self) -> Result<()> {
+        if let Some(model) = &self.agent_vars.model {
+            if !self.models.is_empty() && !self.models.contains_key(model) {
+                let available = self.models.keys().cloned().collect::<Vec<_>>().join(", ");
+                return Err(Error::config(
                 format!(
                     "key :agent-vars references unknown model profile '{model}'; available profiles: {available}"
                 ),
                 None,
             ));
+            }
         }
+        Ok(())
     }
-    Ok(config)
 }
 
 /// Warnings for `:agent-vars` model references that resolve to pi's default
@@ -337,6 +544,8 @@ pub fn model_profile_warnings(models: &ModelProfiles, agent_vars: &AgentVars) ->
 
 fn config_key_name(key: ConfigKey) -> &'static str {
     match key {
+        ConfigKey::PiSection => "adapter pi",
+        ConfigKey::CodexSection => "adapter codex",
         ConfigKey::PiFlags => "pi-flags",
         ConfigKey::Models => "models",
         ConfigKey::AgentVars => "agent-vars",
@@ -562,12 +771,120 @@ mod tests {
             "(dfl 1)\n(set :models ((fast \"f\") (default \"d\") (smart \"s\")))\n(set :agent-vars (model \"missing\"))\n",
         )
         .unwrap();
-        let err = evaluate(&actions).unwrap_err();
+        let config = evaluate(&actions).unwrap().for_adapter("pi");
+        let err = config.validate_agent_vars().unwrap_err();
         assert!(
             err.message.contains("unknown model profile 'missing'"),
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn selects_adapter_settings_before_validating_global_model() {
+        let config = evaluate(
+            &parse_config(
+                r#"
+            (dfl 1)
+            (set :adapter "pi" :agent-vars (model "custom"))
+            (adapter pi :command "subpi --no-extensions" :flags ("--offline")
+                :models ((fast "p") (default "p") (smart "p")))
+            (adapter codex :command "subcodex" :flags ("--yolo" "--strict-config" "--subagents")
+                :models ((fast "c") (default "c") (smart "c") (custom "x" "high")))
+        "#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let pi = config.for_adapter("pi");
+        assert_eq!(pi.pi_command.as_deref(), Some("subpi --no-extensions"));
+        assert_eq!(pi.pi_flags, ["--offline"]);
+        assert_eq!(pi.models["fast"].model, "p");
+        assert!(pi.validate_agent_vars().is_err());
+        let codex = config.for_adapter("codex");
+        assert_eq!(codex.adapter.as_deref(), Some("pi"));
+        assert_eq!(codex.codex_command(), Some("subcodex"));
+        assert_eq!(
+            codex.codex_flags(),
+            ["--yolo", "--strict-config", "--subagents"]
+        );
+        assert_eq!(codex.models["fast"].model, "c");
+        assert_eq!(codex.models["custom"].thinking.as_deref(), Some("high"));
+        codex.validate_agent_vars().unwrap();
+        assert_eq!(codex.for_adapter("pi"), pi);
+    }
+
+    #[test]
+    fn codex_never_inherits_pi_settings() {
+        for extra in ["", "(adapter codex)", "(adapter codex :flags ())"] {
+            let source = format!(
+                r#"(dfl 1)
+                (set :pi-command "subpi" :models ((fast "p") (default "p") (smart "p")))
+                (adapter pi :flags ("--offline")) {extra}"#
+            );
+            let config = evaluate(&parse_config(&source).unwrap()).unwrap();
+            assert_eq!(config.pi_command.as_deref(), Some("subpi"));
+            assert_eq!(config.pi_flags, ["--offline"]);
+            assert_eq!(config.models.len(), 3);
+            let codex = config.for_adapter("codex");
+            assert!(codex.codex_command().is_none());
+            assert!(codex.codex_flags().is_empty());
+            assert!(codex.models.is_empty());
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_adapter_and_conflicting_legacy_settings() {
+        for (flat, section) in [
+            (r#"(set :pi-command "pi")"#, r#"(adapter pi :command "pi")"#),
+            ("(set :pi-flags ())", "(adapter pi :flags ())"),
+            ("(set :models ())", "(adapter pi :models ())"),
+            ("(adapter pi)", "(adapter pi)"),
+            ("(adapter codex)", "(adapter codex)"),
+        ] {
+            for source in [
+                format!("(dfl 1){flat}{section}"),
+                format!("(dfl 1){section}{flat}"),
+            ] {
+                assert!(parse_config(&source).is_err(), "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_adapter_sections_even_when_not_selected() {
+        for form in [
+            "(adapter)",
+            "(adapter other)",
+            r#"(adapter "pi")"#,
+            "(adapter pi :flags)",
+            "(adapter pi flags ())",
+            "(adapter pi :pi-flags ())",
+            "(adapter codex :foo ())",
+            "(set :codex-flags ())",
+            r#"(adapter codex :flags ("--no-subagents" "--subagents"))"#,
+            r#"(adapter codex :flags ("--strict-config" "--strict-config"))"#,
+            "(adapter codex :flags () :flags ())",
+            "(adapter pi :models () :models ())",
+            r#"(adapter pi :command "pi" :command "subpi")"#,
+            "(adapter pi :command 1)",
+            r#"(adapter pi :command "pi --help")"#,
+            r#"(adapter pi :command "pi 'unfinished")"#,
+            r#"(adapter pi :flags ("--yolo"))"#,
+            r#"(adapter codex :command "")"#,
+            r#"(adapter codex :command "codex --yolo")"#,
+            r#"(adapter codex :command "--yolo")"#,
+            r#"(adapter codex :flags "--yolo")"#,
+            r#"(adapter codex :flags ("--yolo" "--yolo"))"#,
+            r#"(adapter codex :flags ("--offline"))"#,
+            r#"(adapter codex :models ((fast "c") (fast "c")))"#,
+            r#"(adapter codex :models ((fast "c")))"#,
+            "(adapter pi :models ())",
+        ] {
+            let result =
+                parse_config(&format!("(dfl 1){form}")).and_then(|actions| evaluate(&actions));
+            assert!(result.is_err(), "{form}");
+        }
     }
 
     #[test]

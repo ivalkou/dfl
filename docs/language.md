@@ -103,7 +103,8 @@ agent-opt    = ":prompt" string
              | ":exclude-tools" "(" tool* ")"
              | ":mcp" "(" server* ")"
              | ":skills" "(" string* ")"
-             | ":pi-flags" "(" string* ")" ;
+             | ":pi-flags" "(" string* ")"
+             | ":codex-flags" "(" string* ")" ;
 path         = string | "(" "artifact" string ")" ;
 read-path    = path | "(" "optional" path ")" ;
 model-ref    = symbol | string | "(" (symbol | string) string ")" ;
@@ -129,8 +130,9 @@ keys, missing values, and values of the wrong type are parse errors.
 | `:tools` | list of tool names/patterns | Allowlisted pi tools. Absent: pi defaults; empty list: no tools (`--no-tools`). Entries must be non-empty and must not start with `+` or `-`. |
 | `:exclude-tools` | list of tool names/patterns | Passed as pi tool exclusions after the allowlist. Same non-empty/no-modifier rules. |
 | `:mcp` | list of server names | Allowlist of MCP servers (see MCP rules below). Each name must be non-empty and contain only `[A-Za-z0-9_-]`. |
-| `:skills` | list of path strings or `skill:<name>` references | Exact skill roots: absent = pi discovery; empty = no skills; non-empty = only those entries. Paths are relative to the agent workspace, must exist, and are confined there. `"skill:<name>"` resolves a discovered Agent Skill by name (see Skill names below). |
-| `:pi-flags` | list of flag strings | Narrow allowlist of extra pi flags (see below). Not applied to an external `:agent-command`. |
+| `:skills` | list of paths or `skill:<name>` references | Both adapters: omit for default discovery, use `()` to suppress the automatic catalog, or list skills to select them explicitly. See below for adapter differences. |
+| `:pi-flags` | list of flag strings | Extra Pi flags from the allowlist below. Only Pi applies them. |
+| `:codex-flags` | list of flag strings | Agent-only option. Only Codex applies these flags: `--subagents`, `--no-subagents`, `--strict-config`. |
 
 Path strings in `:reads`, `:writes`, `:skills`, artifacts, and the header
 `(dfl 1 :workspace ...)`/`:log-dir` are validated as non-empty relative paths:
@@ -482,7 +484,8 @@ by the agent name; a `bash` output is keyed by its optional leading name; a
 `run-file` output is keyed by its optional leading name and is the value
 returned by the child program's `return`. Agent output is the final text of
 the agent's last assistant message (for the built-in `pi` adapter, `text`
-content blocks joined with `\n`). A named `bash` output is the command's
+content blocks joined with `\n`; for Codex, the text captured with
+`--output-last-message`). A named `bash` output is the command's
 stdout: it must be valid UTF-8 (otherwise the step fails with a runtime error),
 trailing `\r`/`\n` characters are removed, and stdout that is empty or
 whitespace-only after that is treated as no output. Raw stdout is still
@@ -555,16 +558,18 @@ in `init.dfl`), never to a raw provider/model ID in a workflow file. Accepted
 forms are a profile name as symbol or string, or `(profile "thinking")` where
 the first element is a symbol or string and the second is the thinking level.
 The profile name must be non-empty; thinking must be one of `off`, `minimal`,
-`low`, `medium`, `high`, `xhigh`, `max`. The built-in adapter receives the
-resolved concrete profile model as `DFL_AGENT_MODEL` and `--model`, and
-resolved thinking as `DFL_AGENT_THINKING` and `--thinking`.
+`low`, `medium`, `high`, `xhigh`, `max`. Both built-in adapters receive the resolved
+model as `DFL_AGENT_MODEL` and `--model`, and thinking as `DFL_AGENT_THINKING`.
+Pi uses `--thinking`; Codex uses `-c model_reasoning_effort` (`off` becomes `none`).
 
-Profile resolution depends on whether `:models` is configured:
+The config-only forms `(adapter pi ...)` and `(adapter codex ...)` define separate
+profile lists. Flat `(set :models ...)` configures Pi. Profile resolution depends
+on whether the selected adapter has `:models`:
 
 - If `:models` is present, every referenced profile must exist; an unknown
   profile is a runtime error and `dfl check` reports it as an error.
 - If `:models` is absent (no profiles configured), the reference emits a
-  `warning: ...` line on stderr and falls back to pi's default model: no
+  `warning: ...` line on stderr and falls back to the adapter's default model: no
   `--model` is passed (`DFL_AGENT_MODEL` is unset), while explicit thinking
   still applies. `dfl check` prints the same warning. This lets portable
   examples and workflows run without a model configuration.
@@ -575,11 +580,32 @@ in the configuration and apply to all agents, including agents entered through
 `:model ("profile" "level")` tuple, then the profile's configured thinking,
 then `:agent-vars` thinking. When an agent omits `:model`, `:agent-vars` model
 is used if configured; when `:agent-vars` has no model, no model is passed and
-pi's default applies. Without `:models`, an `:agent-vars` model reference is
-accepted with a warning and the same pi-default fallback (thinking still
+the adapter's default applies. Without `:models`, an `:agent-vars` model reference is
+accepted with a warning and the same fallback (thinking still
 applies); config load, `dfl check`, and `dfl resume` print that warning. An
 agent `:model` overrides the default model/profile.
 See `docs/runtime.md` for profile configuration and CLI/env precedence.
+
+Codex ignores `:tools`, `:exclude-tools` and `:pi-flags`. Even `:tools ()`
+leaves Codex tools available. Pi ignores `:codex-flags`. DFL checks the syntax
+of all options regardless of adapter.
+
+Use `:codex-flags ("--no-subagents" "--strict-config")` on an agent, not in
+`set`. The same flags and `--subagents` are available in the Codex adapter's
+`:flags` in `init.dfl`. DFL rejects repeated flags and the combination of
+`--subagents` and `--no-subagents` within or across the two lists. Only the
+config list accepts `--yolo`, which bypasses approvals and sandboxing.
+
+Both adapters resolve skill paths and names as described below. Omit `:skills`
+to keep default discovery. For Codex, any explicit list (including `()`)
+suppresses the automatic skill catalog. For a non-empty list, DFL also adds
+absolute `SKILL.md` paths to the prompt and asks Codex to read the selected
+skills when relevant. This does not restrict filesystem or tool access.
+
+Both adapters support `:mcp`. DFL disables listed Codex MCP
+servers outside `:mcp` (all if omitted or empty). Requested servers must be enabled.
+Codex uses `developer_instructions` for `:instructions` and
+`model_instructions_file` for `:system-prompt`.
 
 Agent context controls map to the built-in pi adapter as follows:
 

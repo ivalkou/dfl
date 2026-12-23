@@ -2,17 +2,13 @@
 //! a concise summary without shell scripts or jq.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use super::{build_agent_prompt, execute, Stream};
 use crate::ast::AgentSpec;
-use crate::cancel;
 use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::RunDirs;
@@ -64,319 +60,23 @@ impl PiAdapter {
         let mut args = agent_flags(&self.tokens, agent)?;
         args.push("--".to_string());
         args.push(build_agent_prompt(agent, reads, writes, run_dirs));
-        self.execute(
-            step,
-            &agent.name,
-            &args,
+        let mut command = Command::new(&self.tokens[0]);
+        command.args(args).stdin(Stdio::null());
+        let mut summary =
+            PiStreamSummary::new(step, &agent.name, run_id, workspace, output_format, verbose)
+                .with_live_output(console::live_output_enabled());
+        execute(
+            command,
+            "pi",
+            &mut summary,
             workspace,
             envs,
             step_log,
             stderr_log,
-            &format!("agent '{}'", agent.name),
-            run_id,
-            output_format,
-            verbose,
-            agent_timeout,
+            &super::AgentDeadline::new(&agent.name, agent_timeout),
             stats,
             on_stats,
         )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn execute(
-        &self,
-        step: usize,
-        agent_name: &str,
-        args: &[String],
-        workspace: &Path,
-        envs: &[(String, String)],
-        step_log: &Path,
-        stderr_log: &Path,
-        what: &str,
-        run_id: &str,
-        output_format: OutputFormat,
-        verbose: bool,
-        agent_timeout: Duration,
-        stats: &mut PiStats,
-        on_stats: Option<&dyn Fn(&PiStats)>,
-    ) -> Result<Option<String>> {
-        let open = |path: &Path| {
-            OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(path)
-                .map_err(|err| {
-                    Error::runtime(
-                        format!("failed to open log '{}': {err}", path.display()),
-                        None,
-                    )
-                })
-        };
-        let mut step_file = open(step_log)?;
-        let stderr = open(stderr_log)?;
-        // Capture stdout in a regular file rather than a pipe: a background
-        // descendant that inherits the descriptor must not keep the adapter
-        // blocked after the direct pi process has exited.
-        let (mut capture, capture_writer) = CaptureFile::create(step_log)?;
-        let mut command = Command::new(&self.tokens[0]);
-        command
-            .args(args)
-            .current_dir(workspace)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(capture_writer))
-            .stderr(Stdio::from(stderr));
-        for (key, value) in envs {
-            command.env(key, value);
-        }
-        #[cfg(unix)]
-        command.process_group(0);
-        let mut child = match command.spawn() {
-            Ok(child) => {
-                drop(command);
-                child
-            }
-            Err(err) => {
-                return Err(Error::runtime(
-                    format!("failed to start {what}: {err}"),
-                    None,
-                ));
-            }
-        };
-        let mut summary =
-            PiStreamSummary::new(step, agent_name, run_id, workspace, output_format, verbose)
-                .with_live_output(console::live_output_enabled());
-        let mut first_error: Option<String> = None;
-        let mut total_bytes = 0usize;
-        let mut ended_with_lf = false;
-        let mut pending = Vec::new();
-        let mut fatal_error: Option<String> = None;
-        let mut status: Option<ExitStatus> = None;
-        let mut buffer = [0u8; 8192];
-        let started = Instant::now();
-        let mut child_cancel = cancel::ChildCancel::new();
-        let mut timed_out = false;
-        'drain: loop {
-            let cancelled = cancel::is_cancelled();
-            if !cancelled && !timed_out && status.is_none() {
-                match cancel::check_deadline(&mut child, started, agent_timeout) {
-                    Ok(cancel::DeadlineState::NotDue) => {}
-                    Ok(cancel::DeadlineState::Exited(exit_status)) => status = Some(exit_status),
-                    Ok(cancel::DeadlineState::TimedOut) => {
-                        timed_out = true;
-                        child_cancel.request_stop(child.id());
-                    }
-                    Err(err) => {
-                        fatal_error = Some(format!("failed to wait for {what}: {err}"));
-                        break 'drain;
-                    }
-                }
-            }
-            child_cancel.poll(child.id());
-            let mut read_some = false;
-            loop {
-                if cancel::is_cancelled() || timed_out {
-                    break;
-                }
-                if status.is_none() {
-                    match cancel::check_deadline(&mut child, started, agent_timeout) {
-                        Ok(cancel::DeadlineState::NotDue) => {}
-                        Ok(cancel::DeadlineState::Exited(exit_status)) => {
-                            status = Some(exit_status);
-                        }
-                        Ok(cancel::DeadlineState::TimedOut) => {
-                            timed_out = true;
-                            child_cancel.request_stop(child.id());
-                            child_cancel.poll(child.id());
-                            break;
-                        }
-                        Err(err) => {
-                            fatal_error = Some(format!("failed to wait for {what}: {err}"));
-                            break 'drain;
-                        }
-                    }
-                }
-                match capture.reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        read_some = true;
-                        let chunk = &buffer[..n];
-                        total_bytes += n;
-                        ended_with_lf = chunk.last() == Some(&b'\n');
-                        if let Err(err) = step_file.write_all(chunk) {
-                            fatal_error = Some(format!(
-                                "failed to write JSONL log '{}': {err}",
-                                step_log.display()
-                            ));
-                            break 'drain;
-                        }
-                        if cancel::is_cancelled() || timed_out {
-                            break;
-                        }
-                        pending.extend_from_slice(chunk);
-                        while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
-                            if cancel::is_cancelled() || timed_out {
-                                break;
-                            }
-                            let line: Vec<u8> = pending.drain(..=position).collect();
-                            if first_error.is_some() {
-                                continue;
-                            }
-                            let content = &line[..line.len() - 1];
-                            let content = content.strip_suffix(b"\r").unwrap_or(content);
-                            match std::str::from_utf8(content) {
-                                Ok(line) => {
-                                    let previous_stats = summary.stats.clone();
-                                    let feed_result = summary.feed_line(line);
-                                    if summary.stats != previous_stats {
-                                        if let Some(callback) = on_stats {
-                                            callback(&summary.stats);
-                                        }
-                                    }
-                                    if let Err(err) = feed_result {
-                                        first_error = Some(err);
-                                    }
-                                }
-                                Err(_) => {
-                                    first_error = Some(format!(
-                                        "failed to read JSONL log '{}': stream did not contain valid UTF-8",
-                                        step_log.display()
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                    Err(err) => {
-                        fatal_error = Some(format!(
-                            "failed to read JSONL log '{}': {err}",
-                            step_log.display()
-                        ));
-                        break 'drain;
-                    }
-                }
-            }
-            if status.is_some() {
-                let stopping = cancel::is_cancelled() || timed_out;
-                if !stopping || !cancel::process_group_alive(child.id()) {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(5));
-                continue;
-            }
-            match child.try_wait() {
-                Ok(Some(exit_status)) => status = Some(exit_status),
-                Ok(None) => {
-                    if !read_some {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                }
-                Err(err) => {
-                    fatal_error = Some(format!("failed to wait for {what}: {err}"));
-                    break;
-                }
-            }
-        }
-        if let Some(err) = fatal_error {
-            *stats = summary.stats.clone();
-            cancel::terminate_and_reap(&mut child, &mut child_cancel);
-            return Err(Error::runtime(format!("{what}: {err}"), None));
-        }
-        if cancel::is_cancelled() {
-            *stats = summary.stats.clone();
-            if status.is_none() {
-                cancel::terminate_and_reap(&mut child, &mut child_cancel);
-            }
-            return Err(Error::interrupted(format!("{what} interrupted")));
-        }
-        if timed_out {
-            // Preserve any partial output still buffered in the capture file
-            // without feeding it into normal stream validation/summary output.
-            let mut tail = [0u8; 8192];
-            loop {
-                match capture.reader.read(&mut tail) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let _ = step_file.write_all(&tail[..n]);
-                    }
-                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-            *stats = summary.stats.clone();
-            return Err(Error::runtime(
-                format!(
-                    "{what} timed out after {}",
-                    crate::config::format_timeout(agent_timeout)
-                ),
-                None,
-            ));
-        }
-        let status = status.expect("child status is observed before leaving the drain loop");
-        let summary_result = if total_bytes == 0 {
-            Err("pi produced no JSONL events".to_string())
-        } else if !ended_with_lf {
-            Err("pi JSONL stream does not end with LF".to_string())
-        } else if let Some(err) = first_error {
-            Err(err)
-        } else {
-            summary.finish(step_log, stderr_log)
-        };
-        *stats = summary.stats.clone();
-        if !status.success() {
-            return Err(Error::runtime(
-                format!("{what} exited with an error: {status}"),
-                None,
-            ));
-        }
-        summary_result.map_err(|message| Error::runtime(format!("{what}: {message}"), None))?;
-        let output = if summary.last_text.is_empty() {
-            None
-        } else {
-            Some(summary.last_text.clone())
-        };
-        Ok(output)
-    }
-}
-
-struct CaptureFile {
-    path: PathBuf,
-    reader: fs::File,
-}
-
-impl CaptureFile {
-    fn create(step_log: &Path) -> Result<(Self, fs::File)> {
-        let name = step_log
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "step".to_string());
-        let path =
-            step_log.with_file_name(format!(".{name}.{}.stdout.capture", std::process::id()));
-        let writer = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&path)
-            .map_err(|err| {
-                Error::runtime(
-                    format!(
-                        "failed to create stdout capture '{}': {err}",
-                        path.display()
-                    ),
-                    None,
-                )
-            })?;
-        let reader = OpenOptions::new().read(true).open(&path).map_err(|err| {
-            Error::runtime(
-                format!("failed to open stdout capture '{}': {err}", path.display()),
-                None,
-            )
-        })?;
-        Ok((Self { path, reader }, writer))
-    }
-}
-
-impl Drop for CaptureFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -659,33 +359,6 @@ fn append_tool_args(args: &mut Vec<String>, agent: &AgentSpec) {
     }
 }
 
-fn build_agent_prompt(
-    agent: &AgentSpec,
-    reads: &[String],
-    writes: &[String],
-    run_dirs: &RunDirs,
-) -> String {
-    let mut header = format!("You are DFL agent '{}'.", agent.name);
-    if !reads.is_empty() {
-        header.push_str(&format!("\nInput files:\n{}", reads.join("\n")));
-    }
-    if !writes.is_empty() {
-        header.push_str(&format!(
-            "\nOutput files (you must create them):\n{}",
-            writes.join("\n")
-        ));
-    }
-    header.push_str(&format!(
-        "\nArtifacts directory: {}",
-        run_dirs.artifacts_dir.display()
-    ));
-    header.push_str(&format!(
-        "\nScratch directory (intermediate files, not validated): {}",
-        run_dirs.tmp_dir.display()
-    ));
-    format!("{header}\n\n{}", agent.prompt)
-}
-
 /// Splits a pi command override into argv without invoking a shell.
 pub fn parse_command_line(raw: &str) -> Result<Vec<String>> {
     let mut tokens = Vec::new();
@@ -826,7 +499,7 @@ enum ToolRender {
     },
 }
 
-struct PiStreamSummary {
+pub(super) struct PiStreamSummary {
     step: usize,
     agent: String,
     run_id: String,
@@ -837,13 +510,13 @@ struct PiStreamSummary {
     line_number: usize,
     saw_event: bool,
     saw_terminal: bool,
-    last_text: String,
-    stats: PiStats,
+    pub(super) last_text: String,
+    pub(super) stats: PiStats,
     tool_calls: HashMap<String, ToolCallEntry>,
 }
 
 impl PiStreamSummary {
-    fn new(
+    pub(super) fn new(
         step: usize,
         agent: &str,
         run_id: &str,
@@ -868,7 +541,7 @@ impl PiStreamSummary {
         }
     }
 
-    fn with_live_output(mut self, enabled: bool) -> Self {
+    pub(super) fn with_live_output(mut self, enabled: bool) -> Self {
         self.live_output = enabled && self.output_format.is_text();
         self
     }
@@ -880,6 +553,97 @@ impl PiStreamSummary {
         )
     }
 
+    pub(super) fn start_tool(&mut self, id: &str, tool: &str, args: &Json) {
+        let event_detail = describe_tool(tool, args, &self.workspace, &self.run_id, false, "…");
+        let call = build_tool_call(tool, args, &self.workspace, &self.run_id, self.verbose);
+        let mut live_key = None;
+        if self.output_format.is_text() {
+            let rendered = render_active_tool_line(self.step, &self.agent, Some(&call), tool);
+            if self.live_output {
+                let key = self.live_key(id);
+                console::begin_tool_line(&key, &rendered);
+                live_key = Some(key);
+            } else {
+                console::stdout_wrapped_block(&rendered);
+            }
+        }
+        self.tool_calls.insert(
+            id.to_string(),
+            ToolCallEntry {
+                event_detail,
+                call,
+                live_key,
+            },
+        );
+    }
+    pub(super) fn end_tool(
+        &mut self,
+        id: Option<&str>,
+        tool: &str,
+        is_error: bool,
+        result: Option<&Json>,
+    ) {
+        let entry = id.and_then(|id| self.tool_calls.remove(id));
+        self.stats.tools += 1;
+        if is_error {
+            self.stats.tool_errors += 1;
+        }
+
+        let result_text = result.map(extract_tool_result_text).unwrap_or_default();
+        if self.live_output {
+            let call = entry.as_ref().map(|entry| &entry.call);
+            let result_details = result.and_then(|result| result.get("details"));
+            let text = render_tool_event(
+                self.step,
+                &self.agent,
+                call,
+                tool,
+                is_error,
+                &result_text,
+                result_details,
+                self.verbose,
+            );
+            match entry.as_ref().and_then(|entry| entry.live_key.as_deref()) {
+                Some(key) => console::finish_tool_line(key, &text),
+                None => console::stdout_wrapped_block(&text),
+            }
+        } else {
+            let detail_event = entry
+                .as_ref()
+                .and_then(|entry| entry.event_detail.as_deref());
+            let call = entry.as_ref().map(|entry| &entry.call);
+            let result_details = result.and_then(|result| result.get("details"));
+            let text = render_tool_event(
+                self.step,
+                &self.agent,
+                call,
+                tool,
+                is_error,
+                &result_text,
+                result_details,
+                self.verbose,
+            );
+            report::emit_wrapped_block(self.output_format, &text, || {
+                format!(
+                            "{{\"type\":\"tool\",\"run_id\":{},\"step\":{},\"agent\":{},\"tool\":{},\"ok\":{},\"detail\":{}}}",
+                            json_string(&self.run_id),
+                            self.step,
+                            json_string(&self.agent),
+                            json_string(tool),
+                            !is_error,
+                            report::json_optional_string(detail_event),
+                        )
+            });
+        }
+    }
+}
+
+impl Stream for PiStreamSummary {
+    const REPORT_ON_FAILURE: bool = true;
+
+    fn stats(&self) -> &PiStats {
+        &self.stats
+    }
     fn feed_line(&mut self, line: &str) -> std::result::Result<(), String> {
         self.line_number += 1;
         let index = self.line_number;
@@ -927,30 +691,7 @@ impl PiStreamSummary {
                     value.get("toolCallId").and_then(Json::as_str),
                     value.get("args"),
                 ) {
-                    let event_detail =
-                        describe_tool(tool, args, &self.workspace, &self.run_id, false, "…");
-                    let call =
-                        build_tool_call(tool, args, &self.workspace, &self.run_id, self.verbose);
-                    let mut live_key = None;
-                    if self.output_format.is_text() {
-                        let rendered =
-                            render_active_tool_line(self.step, &self.agent, Some(&call), tool);
-                        if self.live_output {
-                            let key = self.live_key(id);
-                            console::begin_tool_line(&key, &rendered);
-                            live_key = Some(key);
-                        } else {
-                            console::stdout_wrapped_block(&rendered);
-                        }
-                    }
-                    self.tool_calls.insert(
-                        id.to_string(),
-                        ToolCallEntry {
-                            event_detail,
-                            call,
-                            live_key,
-                        },
-                    );
+                    self.start_tool(id, tool, args);
                 }
             }
             "tool_execution_end" => {
@@ -962,61 +703,12 @@ impl PiStreamSummary {
                     .get("isError")
                     .and_then(Json::as_bool)
                     .unwrap_or(false);
-                let entry = value
-                    .get("toolCallId")
-                    .and_then(Json::as_str)
-                    .and_then(|id| self.tool_calls.remove(id));
-                self.stats.tools += 1;
-                if is_error {
-                    self.stats.tool_errors += 1;
-                }
-                let result = value.get("result");
-                let result_text = result.map(extract_tool_result_text).unwrap_or_default();
-                if self.live_output {
-                    let call = entry.as_ref().map(|entry| &entry.call);
-                    let result_details = result.and_then(|result| result.get("details"));
-                    let text = render_tool_event(
-                        self.step,
-                        &self.agent,
-                        call,
-                        tool,
-                        is_error,
-                        &result_text,
-                        result_details,
-                        self.verbose,
-                    );
-                    match entry.as_ref().and_then(|entry| entry.live_key.as_deref()) {
-                        Some(key) => console::finish_tool_line(key, &text),
-                        None => console::stdout_wrapped_block(&text),
-                    }
-                } else {
-                    let detail_event = entry
-                        .as_ref()
-                        .and_then(|entry| entry.event_detail.as_deref());
-                    let call = entry.as_ref().map(|entry| &entry.call);
-                    let result_details = result.and_then(|result| result.get("details"));
-                    let text = render_tool_event(
-                        self.step,
-                        &self.agent,
-                        call,
-                        tool,
-                        is_error,
-                        &result_text,
-                        result_details,
-                        self.verbose,
-                    );
-                    report::emit_wrapped_block(self.output_format, &text, || {
-                        format!(
-                            "{{\"type\":\"tool\",\"run_id\":{},\"step\":{},\"agent\":{},\"tool\":{},\"ok\":{},\"detail\":{}}}",
-                            json_string(&self.run_id),
-                            self.step,
-                            json_string(&self.agent),
-                            json_string(tool),
-                            !is_error,
-                            report::json_optional_string(detail_event),
-                        )
-                    });
-                }
+                self.end_tool(
+                    value.get("toolCallId").and_then(Json::as_str),
+                    tool,
+                    is_error,
+                    value.get("result"),
+                );
             }
             "turn_end" => {
                 self.stats.turns += 1;
@@ -1068,13 +760,22 @@ impl PiStreamSummary {
         Ok(())
     }
 
-    fn finish(&self, step_log: &Path, stderr_log: &Path) -> std::result::Result<(), String> {
+    fn finish(
+        &mut self,
+        step_log: &Path,
+        stderr_log: &Path,
+    ) -> std::result::Result<Option<String>, String> {
         if !self.saw_event {
             return Err("pi produced no JSONL events".to_string());
         }
         if !self.saw_terminal {
             return Err("pi JSONL stream has no terminal agent_settled event".to_string());
         }
+        Ok(self.report(step_log, stderr_log))
+    }
+}
+impl PiStreamSummary {
+    pub(super) fn report(&mut self, step_log: &Path, stderr_log: &Path) -> Option<String> {
         let indent = console::line_indent();
         if !self.last_text.is_empty() {
             let block = if self.output_format.is_text() {
@@ -1122,7 +823,7 @@ impl PiStreamSummary {
                 ));
             }
         }
-        Ok(())
+        (!self.last_text.is_empty()).then(|| std::mem::take(&mut self.last_text))
     }
 }
 

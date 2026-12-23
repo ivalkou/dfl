@@ -7,19 +7,28 @@
 ;; запущен dfl; для конкретного файла используется (dfl 1 :workspace "sub").
 ;; Dry-run включается только флагом --dry-run при запуске.
 
-;; Профили моделей опциональны. Если :models не задан, workflow с :model
-;; работает с предупреждением и использует модель pi по умолчанию; thinking
-;; из :model / :agent-vars при этом сохраняется. Чтобы включить профили,
-;; раскомментируйте ОДИН set :models и замените модели на доступные в вашем
-;; pi (pi --list-models). Формат записи: (имя "provider/model" ["thinking"]).
-;; fast, default и smart обязательны, когда :models задан; thinking опционален,
-;; дополнительные профили можно добавить в тот же список.
-;; (set :models
-;;   ((fast    "provider/fast-model"    "low")
-;;    (default "provider/default-model" "medium")
-;;    (smart   "provider/smart-model"   "high")
-;;    ;; (review "provider/reviewer" "high")
-;;    ))
+;; Adapter sections configure but do not select an adapter. All fields are optional.
+;; Replace wrapper names and model IDs with ones available on your machine.
+;; Each model list must include fast, default and smart. Without a list,
+;; profile references warn and use the adapter default; explicit thinking remains.
+;; (adapter pi
+;;   :command "subpi"
+;;   :flags ("--offline")
+;;   :models ((fast "provider/fast" "low")
+;;            (default "provider/default" "medium")
+;;            (smart "provider/smart" "high")))
+;; Legacy Pi set keys :pi-command, :pi-flags and :models still work.
+;; Do not set the same Pi field in both forms.
+;;
+;; (adapter codex
+;;   :command "subcodex"
+;;   :models ((fast "fast-id") (default "default-id") (smart "smart-id")))
+;; Codex :flags accepts --subagents, --no-subagents and --strict-config.
+;; Do not repeat flags or use opposing switches across config and agent :codex-flags.
+;; Only this config section accepts --yolo. It bypasses approvals and sandboxing.
+;; Never enable it without explicit consent.
+;; Select Codex with --adapter codex or replace the selection below with:
+;; (set :adapter "codex")
 
 ;; Значения по умолчанию для всех агентов (имя профиля и thinking).
 ;; Агентский :model переопределяет их:

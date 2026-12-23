@@ -16,6 +16,10 @@ enum ExprType {
 }
 
 pub fn validate(program: &Program) -> Result<()> {
+    validate_for_adapter(program, false)
+}
+
+pub(crate) fn validate_for_adapter(program: &Program, codex: bool) -> Result<()> {
     if program.version != 1 {
         return Err(Error::validate(
             format!("only DFL version 1 is supported, got {}", program.version),
@@ -62,7 +66,7 @@ pub fn validate(program: &Program) -> Result<()> {
     let mut agent_names = HashSet::new();
     let mut agents: HashMap<&str, &AgentSpec> = HashMap::new();
     for agent in &program.agents {
-        validate_agent(agent)?;
+        validate_agent(agent, codex)?;
         if !agent_names.insert(agent.name.as_str()) {
             return Err(Error::validate(
                 format!("agent '{}' is declared more than once", agent.name),
@@ -333,7 +337,7 @@ fn check_stmt_placeholders(stmt: &Stmt, declared: &HashSet<&str>) -> Result<()> 
     Ok(())
 }
 
-fn validate_agent(agent: &AgentSpec) -> Result<()> {
+fn validate_agent(agent: &AgentSpec, codex: bool) -> Result<()> {
     if agent.name.trim().is_empty() {
         return Err(Error::validate(
             "agent name must not be empty",
@@ -460,8 +464,8 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
             }
             normalized.push(name);
         }
-        let has_tools = agent.tools.as_ref().is_some_and(|tools| tools.is_empty());
-        if !mcp.is_empty() && has_tools {
+        let empty_tools = agent.tools.as_ref().is_some_and(|tools| tools.is_empty());
+        if !codex && !mcp.is_empty() && empty_tools {
             return Err(Error::validate(
                 format!(
                     "agent '{}': :tools () conflicts with non-empty :mcp",
@@ -474,7 +478,7 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
             .tools
             .as_ref()
             .is_some_and(|tools| tools.iter().any(|tool| tool.starts_with("mcp__")));
-        if mcp.is_empty() && has_mcp_pattern {
+        if !codex && mcp.is_empty() && has_mcp_pattern {
             return Err(Error::validate(
                 format!(
                     "agent '{}': :mcp () conflicts with mcp__ tool patterns in :tools",
@@ -511,12 +515,19 @@ fn validate_agent(agent: &AgentSpec) -> Result<()> {
             Some(agent.span),
         )
     })?;
+    crate::ast::validate_codex_flags(&agent.codex_flags, false).map_err(|message| {
+        Error::validate(
+            format!("agent '{}': :codex-flags: {message}", agent.name),
+            Some(agent.span),
+        )
+    })?;
     let has_mcp = agent.mcp.as_ref().is_some_and(|mcp| !mcp.is_empty())
         || agent
             .tools
             .as_ref()
             .is_some_and(|tools| tools.iter().any(|tool| tool.starts_with("mcp__")));
-    if has_mcp
+    if !codex
+        && has_mcp
         && agent
             .pi_flags
             .iter()
@@ -1356,6 +1367,62 @@ fn output_placeholder(name: &str, optional: bool) -> String {
 mod tests {
     use super::*;
     use crate::parser::parse_program;
+
+    #[test]
+    fn codex_flags_are_checked_for_both_adapters() {
+        for codex in [false, true] {
+            let check = |flags: &str| {
+                let source =
+                    format!(r#"(dfl 1) (agent a :prompt "x" :codex-flags {flags}) (run a)"#);
+                crate::check_source_for_adapter(&source, codex)
+            };
+            check("()").unwrap();
+            check(r#"("--subagents")"#).unwrap();
+            let program = check(r#"("--strict-config" "--no-subagents")"#).unwrap();
+            assert_eq!(
+                program.agents[0].codex_flags,
+                ["--strict-config", "--no-subagents"]
+            );
+            for flags in [
+                r#""--subagents""#,
+                "(subagents)",
+                "() :codex-flags ()",
+                r#"("--yolo")"#,
+                r#"("--offline")"#,
+                r#"("--subagents=true")"#,
+                r#"("--subagents" "--no-subagents")"#,
+                r#"("--subagents" "--strict-config" "--subagents")"#,
+            ] {
+                assert!(check(flags).is_err(), "{flags}");
+            }
+        }
+    }
+
+    #[test]
+    fn codex_ignores_only_pi_option_conflicts() {
+        for options in [
+            r#":tools () :mcp ("docs")"#,
+            r#":tools ("mcp__docs__*") :mcp ()"#,
+            r#":mcp ("docs") :pi-flags ("--no-extensions")"#,
+            r#":tools ("mcp__docs__*") :pi-flags ("-ne")"#,
+        ] {
+            let source = format!(r#"(dfl 1) (agent a :prompt "x" {options}) (run a)"#);
+            crate::check_source_for_adapter(&source, true).unwrap();
+            assert!(crate::check_source(&source).is_err(), "{options}");
+        }
+        for options in [
+            r#":tools ("")"#,
+            r#":exclude-tools ("")"#,
+            r#":mcp ("bad name")"#,
+            r#":pi-flags ("--no-tools")"#,
+        ] {
+            let source = format!(r#"(dfl 1) (agent a :prompt "x" {options}) (run a)"#);
+            assert!(
+                crate::check_source_for_adapter(&source, true).is_err(),
+                "{options}"
+            );
+        }
+    }
 
     fn validate_source(source: &str) -> Result<()> {
         let program = parse_program(source)?;

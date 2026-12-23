@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use crate::ast::{ParamSpec, Params, Program};
-use crate::check_source;
+use crate::check_source_for_adapter;
 use crate::error::{Error, Result};
 
 const NO_DESCRIPTION: &str = "(no description)";
@@ -65,6 +65,10 @@ fn global_workflows_dir_from(home: Option<OsString>) -> Option<PathBuf> {
 /// Scans the given directories for regular `*.dfl` files without recursion
 /// and without following symlinks. Missing directories are ignored.
 pub fn scan_workflow_dirs(dirs: &[PathBuf]) -> ScanResult {
+    scan_workflow_dirs_for_adapter(dirs, false)
+}
+
+pub fn scan_workflow_dirs_for_adapter(dirs: &[PathBuf], codex: bool) -> ScanResult {
     let mut result = ScanResult::default();
     let mut seen = BTreeSet::new();
 
@@ -143,7 +147,7 @@ pub fn scan_workflow_dirs(dirs: &[PathBuf]) -> ScanResult {
                     continue;
                 }
             };
-            match check_source(&source) {
+            match check_source_for_adapter(&source, codex) {
                 Ok(program) => {
                     let name = program.name.clone().unwrap_or_else(|| fallback_name(&path));
                     let description = program
@@ -508,7 +512,7 @@ mod tests {
             path: PathBuf::from(format!("/tmp/{name}.dfl")),
             name: name.to_string(),
             description: description.to_string(),
-            program: check_source(source).expect("valid test program"),
+            program: crate::check_source(source).expect("valid test program"),
             source_fingerprint: crate::journal::fingerprint_bytes(source.as_bytes()),
         }
     }

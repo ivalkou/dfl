@@ -1163,6 +1163,7 @@ fn cli_run(program: &Path, workspace: &Path, log_dir: Option<&Path>, config: &Pa
     for key in [
         "DFL_ADAPTER",
         "DFL_PI_CMD",
+        "DFL_CODEX_CMD",
         "DFL_AGENT_CMD",
         "DFL_LOG_DIR",
         "PI_BIN",
@@ -1170,6 +1171,602 @@ fn cli_run(program: &Path, workspace: &Path, log_dir: Option<&Path>, config: &Pa
         command.env_remove(key);
     }
     command
+}
+
+#[cfg(unix)]
+const ADAPTER_CONFIG: &str = r#"(dfl 1)
+(set :adapter "codex")
+(adapter pi :command "subpi"
+  :models ((fast "pi-fast") (default "pi-default") (smart "pi-smart" "low")))
+(adapter codex :command "subcodex" :flags ("--yolo")
+  :models ((fast "cx-fast") (default "cx-default") (smart "cx-smart" "high")))
+"#;
+
+#[cfg(unix)]
+#[test]
+fn adapter_selection_switches_commands_and_profiles_in_dry_run() {
+    let temp = TempDir::new("adapter-dry-run");
+    let config = temp.path.join("init.dfl");
+    let program = temp.path.join("task.dfl");
+    fs::write(&config, ADAPTER_CONFIG).unwrap();
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent worker :model smart :prompt "task" :tools ("read") :exclude-tools ("bash")
+  :pi-flags ("--offline"))
+(run worker)"#,
+    )
+    .unwrap();
+    let dry_run = |args: &[&str], env_cmd: Option<&str>| {
+        let mut command = cli_run(&program, &temp.path, None, &config);
+        if let Some(cmd) = env_cmd {
+            command.env("DFL_CODEX_CMD", cmd);
+        }
+        let output = command.arg("--dry-run").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let pi = dry_run(&["--adapter", "pi"], None);
+    for arg in [
+        "subpi --offline",
+        "--tools read",
+        "--exclude-tools bash",
+        "--model pi-smart --thinking low",
+    ] {
+        assert!(pi.contains(arg), "missing {arg}: {pi}");
+    }
+    assert!(!pi.contains("--yolo"), "{pi}");
+    let configured = dry_run(&[], None);
+    let from_env = dry_run(&[], Some("env-codex"));
+    fs::write(
+        &config,
+        ADAPTER_CONFIG.replace(":adapter \"codex\"", ":adapter \"pi\""),
+    )
+    .unwrap();
+    for (stdout, expected) in [
+        (configured, "subcodex"),
+        (from_env, "env-codex"),
+        (
+            dry_run(
+                &["--adapter", "codex", "--codex-command", "cli-codex"],
+                Some("env-codex"),
+            ),
+            "cli-codex",
+        ),
+    ] {
+        let argv = stdout
+            .lines()
+            .find(|line| line.contains(&format!("{expected} exec ")))
+            .unwrap_or_else(|| panic!("missing {expected} argv: {stdout}"));
+        assert!(argv.contains("--yolo"), "{argv}");
+        assert!(argv.contains("--model cx-smart"), "{argv}");
+        assert!(argv.contains("model_reasoning_effort="), "{argv}");
+        assert!(argv.contains("high"), "{argv}");
+        for ignored in ["--offline", "--tools", "--exclude-tools"] {
+            assert!(!argv.contains(ignored), "{argv}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn adapter_sections_allow_omitted_options_and_legacy_pi_config() {
+    let temp = TempDir::new("adapter-options");
+    let config = temp.path.join("init.dfl");
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1) (agent a :prompt \"task\") (run a)").unwrap();
+    fs::write(&config, "(dfl 1) (adapter pi) (adapter codex)").unwrap();
+    let output = cli_run(&program, &temp.path, None, &config)
+        .args(["--adapter", "codex", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("codex exec --json"), "{stdout}");
+    assert!(!stdout.contains("--yolo"), "{stdout}");
+    assert!(!stdout.contains("--model"), "{stdout}");
+
+    fs::write(
+        &config,
+        r#"(dfl 1)
+(set :pi-command "legacy-pi" :models ((fast "f") (default "legacy-model") (smart "s")))
+(adapter codex :command "subcodex")"#,
+    )
+    .unwrap();
+    fs::write(
+        &program,
+        r#"(dfl 1) (agent a :model default :prompt "task") (run a)"#,
+    )
+    .unwrap();
+    let output = cli_run(&program, &temp.path, None, &config)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("legacy-pi --mode json"), "{stdout}");
+    assert!(stdout.contains("--model legacy-model"), "{stdout}");
+}
+
+#[cfg(unix)]
+fn codex_workflow(workspace: &Path) -> Command {
+    codex_program(
+        workspace,
+        r#"(dfl 1)
+(agent writer :model smart :prompt "write" :tools ("read") :exclude-tools ("bash")
+  :pi-flags ("--offline"))
+(agent reviewer :model smart :prompt "review {{output:writer}}" :tools ())
+(run writer)
+(run reviewer)"#,
+    )
+}
+
+#[cfg(unix)]
+fn codex_program(workspace: &Path, source: &str) -> Command {
+    codex_program_with_script(
+        workspace,
+        source,
+        r#"#!/bin/sh
+set -eu
+if [ "$*" = 'mcp list --json' ]; then
+    if [ -f pause-discovery ]; then
+        echo "$$" > discovery.pid
+        exec sleep 30
+    fi
+    if [ -f inventory.json ]; then exec cat inventory.json; fi
+    printf '%s\n' '[{"name":"not-requested","enabled":true}]'
+    exit 0
+fi
+touch exec-started
+[ "$#" = 14 ] || exit 10
+[ "$1 $2 $3" = 'exec -c mcp_servers.not-requested.enabled=false' ] || exit 15
+shift 3
+set -- exec "$@"
+[ "$1 $2 $3 $4 $5" = 'exec --json --ephemeral --skip-git-repo-check --yolo' ] || exit 11
+[ "$6 $7 $8" = '--model cx-smart -c' ] || exit 12
+case "$9" in model_reasoning_effort=high|'model_reasoning_effort="high"') ;; *) exit 13 ;; esac
+[ "${10}" = --output-last-message ] && [ "${12}" = - ] || exit 14
+prompt=$(cat)
+case "$prompt" in "You are DFL agent "*) ;; *) exit 16 ;; esac
+prompt=$(printf '%s' "$prompt" | tail -n 1)
+printf '%s|%s\n' "$DFL_AGENT_NAME" "$prompt" >> calls.log
+printf '%s\n' '{"type":"thread.started","thread_id":"test"}' '{"type":"turn.started"}'
+if [ "$DFL_AGENT_NAME" = reviewer ] && [ -f fail-review ]; then
+    printf '%s\n' 'review failed' >&2
+    printf '%s\n' '{"type":"turn.failed","error":{"message":"review failed"}}'
+    exit 7
+fi
+printf '%s' 'final answer' > "${11}"
+printf '%s\n' '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"final answer"}}'
+printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":30,"output_tokens":20}}'
+"#,
+    )
+}
+
+#[cfg(unix)]
+fn codex_program_with_script(workspace: &Path, source: &str, script: &str) -> Command {
+    let config = workspace.join("init.dfl");
+    let program = workspace.join("task.dfl");
+    fs::write(&config, ADAPTER_CONFIG).unwrap();
+    fs::write(&program, source).unwrap();
+    write_executable(&workspace.join("subcodex"), script);
+    let home = workspace.join("codex-home");
+    fs::create_dir_all(&home).unwrap();
+    let mut command = cli_run(&program, workspace, None, &config);
+    command.env("CODEX_HOME", home);
+    command.env("PATH", format!("{}:/usr/bin:/bin", workspace.display()));
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_exec_hands_off_output_and_records_jsonl_and_usage() {
+    let temp = TempDir::new("codex-output");
+    let output = codex_workflow(&temp.path)
+        .args(["--output", "jsonl"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(temp.path.join("calls.log")).unwrap(),
+        "writer|write\nreviewer|review final answer\n"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let events = parse_jsonl_stdout(&stdout);
+    let stats = events
+        .iter()
+        .find(|event| event.kind() == "stats")
+        .unwrap_or_else(|| panic!("missing stats: {stdout}"));
+    assert_eq!(stats.u64_field("turns"), 2);
+    assert_eq!(stats.u64_field("cache_read_tokens"), 60);
+    assert_eq!(stats.u64_field("output_tokens"), 40);
+    assert_eq!(stats.u64_field("total_tokens"), 240);
+    let logs = only_run_dir(&temp.path).join("logs");
+    for log in ["001-agent.jsonl", "002-agent.jsonl"] {
+        let raw = fs::read_to_string(logs.join(log)).unwrap();
+        assert_eq!(
+            event_types(&parse_jsonl_stdout(&raw)),
+            [
+                "thread.started",
+                "turn.started",
+                "item.completed",
+                "turn.completed"
+            ]
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_failure_and_resume_preserve_adapter_flags_profiles_and_output() {
+    let temp = TempDir::new("codex-resume");
+    let fail = temp.path.join("fail-review");
+    fs::write(&fail, "").unwrap();
+    let first = codex_workflow(&temp.path).output().unwrap();
+    assert!(!first.status.success());
+    let run = only_run_dir(&temp.path);
+    let stderr = fs::read_to_string(run.join("logs/002-agent.stderr.log")).unwrap();
+    assert!(stderr.contains("review failed"), "{stderr}");
+    fs::remove_file(fail).unwrap();
+    fs::remove_file(temp.path.join("init.dfl")).unwrap();
+    let resumed = cli_resume(run.file_name().unwrap().to_str().unwrap(), &temp.path)
+        .env("CODEX_HOME", temp.path.join("codex-home"))
+        .env("PATH", format!("{}:/usr/bin:/bin", temp.path.display()))
+        .env("DFL_ADAPTER", "pi")
+        .env("DFL_CODEX_CMD", "missing-codex")
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert_eq!(
+        fs::read_to_string(temp.path.join("calls.log")).unwrap(),
+        "writer|write\nreviewer|review final answer\nreviewer|review final answer\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_interrupt_during_mcp_discovery_bypasses_on_fail_and_resumes() {
+    let temp = TempDir::new("codex-interrupt");
+    let pause = temp.path.join("pause-discovery");
+    fs::write(&pause, "").unwrap();
+    let mut child = codex_program(
+        &temp.path,
+        r#"(dfl 1)
+(agent writer :model smart :prompt "write")
+(run writer :on-fail (bash "touch recovered"))"#,
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+    let discovery = temp.path.join("discovery.pid");
+    assert!(wait_for(Duration::from_secs(5), || {
+        fs::read_to_string(&discovery).is_ok_and(|s| !s.is_empty())
+    }));
+    let pid = fs::read_to_string(discovery)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(Command::new("kill")
+        .arg("-INT")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap()
+        .success());
+    if !wait_for(Duration::from_secs(8), || {
+        child.try_wait().unwrap().is_some()
+    }) {
+        let _ = child.kill();
+        panic!("dfl did not exit after SIGINT during MCP discovery");
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    assert!(!pid_is_alive(pid));
+    assert!(!temp.path.join("exec-started").exists());
+    let run = only_run_dir(&temp.path);
+    let journal = fs::read_to_string(run.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"status\":\"interrupted\""), "{journal}");
+
+    fs::remove_file(pause).unwrap();
+    let resumed = cli_resume(run.file_name().unwrap().to_str().unwrap(), &temp.path)
+        .env("CODEX_HOME", temp.path.join("codex-home"))
+        .env("PATH", format!("{}:/usr/bin:/bin", temp.path.display()))
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert!(!temp.path.join("recovered").exists());
+    assert_eq!(
+        fs::read_to_string(temp.path.join("calls.log")).unwrap(),
+        "writer|write\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_rejects_malformed_mcp_inventory_without_logging_credentials() {
+    for inventory in [
+        r#"[{"token":"credential-marker""#,
+        r#"[{"name":"docs","enabled":"true","token":"credential-marker"}]"#,
+    ] {
+        let temp = TempDir::new("codex-invalid-inventory");
+        fs::write(temp.path.join("inventory.json"), inventory).unwrap();
+        let output = codex_workflow(&temp.path).output().unwrap();
+        assert!(!output.status.success());
+        assert!(!temp.path.join("exec-started").exists());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("invalid Codex MCP"), "{stderr}");
+        assert!(!stderr.contains("credential-marker"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("credential-marker"));
+        let run = only_run_dir(&temp.path);
+        let logs = fs::read_dir(run.join("logs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path());
+        for path in logs.chain(std::iter::once(run.join("journal.jsonl"))) {
+            let data = fs::read_to_string(&path).unwrap();
+            assert!(!data.contains("credential-marker"), "leak in {path:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn both_adapters_reject_missing_skill_paths() {
+    let temp = TempDir::new("missing-skill-path");
+    let mut command = codex_program(
+        &temp.path,
+        r#"(dfl 1) (agent a :prompt "task" :skills ("missing/path")) (run a)"#,
+    );
+    command.arg("--dry-run");
+    for adapter in ["pi", "codex"] {
+        let output = command.env("DFL_ADAPTER", adapter).output().unwrap();
+        assert!(!output.status.success(), "{adapter}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("skill path 'missing/path' does not exist"),
+            "{adapter}: {output:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+const RECORD_CODEX: &str = r#"#!/bin/sh
+set -eu
+case " $* " in
+    *' mcp list '*) phase=mcp ;;
+    *' exec '*) phase=exec ;;
+    *) exit 11 ;;
+esac
+prefix=$DFL_AGENT_NAME.$phase
+printf '%s\n' "$@" > "$prefix.args"
+printf '%s' "$CODEX_HOME" > "$prefix.home"
+if [ -f "$CODEX_HOME/config.toml" ]; then
+    cp "$CODEX_HOME/config.toml" "$prefix.config"
+fi
+previous=
+for arg in "$@"; do
+    if [ "$previous" = --profile ]; then
+        test -f "$CODEX_HOME/$arg.config.toml" || exit 12
+    fi
+    previous=$arg
+done
+if [ "$phase" = mcp ]; then
+    printf '[]\n'
+    exit 0
+fi
+cat > "$prefix.stdin"
+printf '%s\n' '{"type":"thread.started","thread_id":"test"}' '{"type":"turn.started"}'
+if [ "$DFL_AGENT_NAME" = "${DFL_TEST_FAIL_AGENT:-}" ]; then
+    printf '%s\n' '{"type":"turn.failed","error":{"message":"fixture failure"}}'
+    exit 7
+fi
+while [ "$1" != --output-last-message ]; do shift; done
+printf 'done' > "$2"
+printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
+"#;
+
+#[cfg(unix)]
+#[test]
+fn codex_explicit_skills_disable_discovery_and_select_skill_in_prompt() {
+    let temp = TempDir::new("codex-skills");
+    let skill = temp.path.join("skills/foo");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: foo\ndescription: Example\n---\nDo the task.",
+    )
+    .unwrap();
+    let skill = skill.canonicalize().unwrap();
+    let mut command = codex_program_with_script(
+        &temp.path,
+        r#"(dfl 1)
+(agent empty :prompt "task" :skills ())
+(agent selected :prompt "task" :skills ("skills/foo"))
+(agent automatic :prompt "task")
+(run empty) (run selected) (run automatic)"#,
+        RECORD_CODEX,
+    );
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    for agent in ["empty", "selected", "automatic"] {
+        let args = fs::read_to_string(temp.path.join(format!("{agent}.exec.args"))).unwrap();
+        let stdin = fs::read_to_string(temp.path.join(format!("{agent}.exec.stdin"))).unwrap();
+        for setting in [
+            "skills.include_instructions=false",
+            "skills.bundled.enabled=false",
+        ] {
+            assert_eq!(
+                args.contains(&format!("-c\n{setting}\n")),
+                agent != "automatic",
+                "{agent}: {args}"
+            );
+        }
+        assert_eq!(
+            stdin.contains(skill.join("SKILL.md").to_str().unwrap()),
+            agent == "selected",
+            "{agent}: {stdin}"
+        );
+    }
+    let dry = command.arg("--dry-run").output().unwrap();
+    assert!(dry.status.success(), "{dry:?}");
+    let stdout = String::from_utf8_lossy(&dry.stdout);
+    let skills: Vec<_> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("skills:"))
+        .collect();
+    assert_eq!(skills.len(), 2, "{stdout}");
+    assert_eq!(skills[0], "skills: (none)");
+    assert!(skills[1].contains(skill.to_str().unwrap()), "{stdout}");
+    assert!(!skills[1].contains("ignored"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_codex_flags_apply_only_to_codex_exec() {
+    let temp = TempDir::new("agent-codex-flags");
+    let mut command = codex_program_with_script(
+        &temp.path,
+        r#"(dfl 1)
+(agent a :prompt "task" :codex-flags ("--no-subagents" "--strict-config"))
+(run a)"#,
+        RECORD_CODEX,
+    );
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let args = fs::read_to_string(temp.path.join("a.exec.args")).unwrap();
+    let pi = command
+        .args(["--adapter", "pi", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(pi.status.success(), "{pi:?}");
+    let stdout = String::from_utf8_lossy(&pi.stdout);
+    let argv = stdout
+        .lines()
+        .find(|line| line.contains("pi argv:"))
+        .unwrap();
+    for flag in ["--no-subagents", "--strict-config"] {
+        assert!(args.lines().any(|arg| arg == flag), "{args}");
+        assert!(!argv.contains(flag), "{argv}");
+    }
+}
+
+#[test]
+fn agent_codex_flags_reject_adapter_owned_and_conflicting_flags() {
+    for (flags, expected) in [
+        (r#""--yolo""#, "--yolo"),
+        (r#""--model" "other""#, "--model"),
+        (r#""--subagents" "--no-subagents""#, "conflict"),
+    ] {
+        let source = format!(r#"(dfl 1) (agent a :prompt "task" :codex-flags ({flags})) (run a)"#);
+        let error = parse_program(&source).unwrap_err().to_string();
+        assert!(error.contains(expected), "{flags}: {error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_isolates_each_agent_home_and_cleans_up_after_success_and_failure() {
+    for authenticated in [false, true] {
+        for fail in [false, true] {
+            let temp = TempDir::new("codex-isolation");
+            let mut command = codex_program_with_script(
+                &temp.path,
+                r#"(dfl 1)
+(agent writer :prompt "write")
+(agent reviewer :prompt "review")
+(run writer) (run reviewer)"#,
+                RECORD_CODEX,
+            );
+            let home = temp.path.join("codex-home").canonicalize().unwrap();
+            command.env("CODEX_HOME", &home);
+            let config = "model = \"fixture\"\n";
+            fs::write(home.join("config.toml"), config).unwrap();
+            if authenticated {
+                fs::write(home.join("auth.json"), "{}").unwrap();
+            }
+            if fail {
+                command.env("DFL_TEST_FAIL_AGENT", "reviewer");
+            }
+            let output = command.output().unwrap();
+            assert_eq!(output.status.success(), !fail, "{output:?}");
+            let mut identities = Vec::new();
+            for agent in ["writer", "reviewer"] {
+                let mut phases = Vec::new();
+                for phase in ["mcp", "exec"] {
+                    let read = |key| {
+                        fs::read_to_string(temp.path.join(format!("{agent}.{phase}.{key}")))
+                            .unwrap()
+                    };
+                    let child = PathBuf::from(read("home"));
+                    let args = read("args");
+                    let mut argv = args.lines();
+                    let profile = argv
+                        .find(|arg| *arg == "--profile")
+                        .and_then(|_| argv.next());
+                    if authenticated {
+                        assert_eq!(child, home);
+                        let name = profile.expect("temporary Codex profile");
+                        assert!(!name.is_empty());
+                        phases.push(name.to_owned());
+                    } else {
+                        assert!(profile.is_none(), "{args}");
+                        assert_ne!(child, home);
+                        assert_eq!(read("config"), config);
+                        assert!(!child.exists(), "leaked {child:?}");
+                        phases.push(child.display().to_string());
+                    }
+                }
+                assert_eq!(phases[0], phases[1]);
+                identities.push(phases.remove(0));
+            }
+            assert_ne!(identities[0], identities[1]);
+            assert_eq!(
+                fs::read_to_string(home.join("config.toml")).unwrap(),
+                config
+            );
+            if authenticated {
+                assert_eq!(fs::read_to_string(home.join("auth.json")).unwrap(), "{}");
+            }
+            assert_eq!(
+                fs::read_dir(&home).unwrap().count(),
+                if authenticated { 2 } else { 1 }
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_ignores_pi_tool_conflicts_but_pi_rejects_them() {
+    let temp = TempDir::new("codex-tool-conflicts");
+    let mut command = codex_program(
+        &temp.path,
+        r#"(dfl 1)
+(agent writer :model smart :prompt "write" :tools () :mcp ("docs") :pi-flags ("--no-extensions"))
+(run writer)"#,
+    );
+    fs::write(
+        temp.path.join("inventory.json"),
+        r#"[{"name":"docs","enabled":true},{"name":"not-requested","enabled":true}]"#,
+    )
+    .unwrap();
+    let pi = command.env("DFL_ADAPTER", "pi").output().unwrap();
+    assert!(!pi.status.success());
+    let stderr = String::from_utf8_lossy(&pi.stderr);
+    assert!(
+        stderr.contains(":tools () conflicts with non-empty :mcp"),
+        "{stderr}"
+    );
+    let codex = command.args(["--adapter", "codex"]).output().unwrap();
+    assert!(codex.status.success(), "{codex:?}");
+    assert_eq!(
+        fs::read_to_string(temp.path.join("calls.log")).unwrap(),
+        "writer|write\n"
+    );
 }
 
 #[cfg(unix)]
@@ -1529,7 +2126,11 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         "(dfl 1)\n(set :models ((fast \"f\") (default \"m\") (smart \"s\")) :agent-vars (model \"missing\"))\n",
     )
     .unwrap();
-    assert!(dfl::config::evaluate(&actions).is_err());
+    assert!(dfl::config::evaluate(&actions)
+        .unwrap()
+        .for_adapter("pi")
+        .validate_agent_vars()
+        .is_err());
 }
 
 #[cfg(unix)]
@@ -1601,7 +2202,10 @@ fn model_reference_without_models_warns_and_falls_back() {
         stderr.contains("warning: agent 'a': unknown model profile 'fast'; no :models configured"),
         "stderr: {stderr}"
     );
-    assert!(stderr.contains("pi's default model"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("the adapter's default model"),
+        "stderr: {stderr}"
+    );
 }
 
 #[cfg(unix)]

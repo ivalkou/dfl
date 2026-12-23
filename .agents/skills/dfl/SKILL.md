@@ -62,10 +62,17 @@ has no runtime meta-agent or `generate` form.
    `run`; they are workflow statements and are dry-run rendered without
    execution. Bash timeout defaults to 5 minutes via
    `(set :bash-timeout "5m")`, overridable per step with `:timeout`.
-   `:skills` accepts paths relative to the agent workspace or
-   `"skill:<name>"` references resolved from `.agents/skills` in the workspace
-   and then `~/.agents/skills` (use `./skill:...` for a literal path with that
-   prefix); `:skills ()` disables discovery.
+   In configs only, use `(adapter pi ...)` and `(adapter codex ...)` for per-adapter
+   commands, flags and profiles. Select with `(set :adapter "codex")` or `--adapter codex`.
+   Codex ignores `:tools`, `:exclude-tools` and `:pi-flags`. Pi ignores agent
+   `:codex-flags` (`--subagents`, `--no-subagents`, `--strict-config`). Avoid
+   duplicates and opposing switches within or across agent flags and Codex
+   config `:flags`. Only the latter accepts `--yolo`; never put it in a workflow.
+   Both adapters resolve `:skills` paths relative to the agent workspace and
+   `"skill:<name>"` from workspace `.agents/skills` before `~/.agents/skills`.
+   Omit the option for default discovery. An explicit list suppresses the
+   automatic catalog. Codex receives selected `SKILL.md` paths in the prompt;
+   this does not restrict filesystem or tool access.
    Child workflows can return a value with `(return <string-expr>)` or
    `(return)`; the parent captures it by naming the step:
    `(run-file result "child.dfl" ...)`, then uses `{{output:result}}` or
@@ -85,7 +92,7 @@ has no runtime meta-agent or `generate` form.
 5. Report which files changed and confirm that `dfl check` passed. Static
    check success is not proof of runtime readiness for skills or `run-file`
    children; `dfl check` resolves workflow `:model` references against the
-   startup config (warnings with pi-default fallback when no `:models` are
+   startup config (warnings with adapter-default fallback when no `:models` are
    configured, errors for unknown profiles when `:models` is present) but does
    not perform every run-time config check (`:pi-command` parsing/tail flags,
    supported `:adapter` value in a checked target config, or `--provider`

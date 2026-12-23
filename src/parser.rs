@@ -215,13 +215,14 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
     let mut mcp: Option<Vec<String>> = None;
     let mut skills: Option<Vec<String>> = None;
     let mut pi_flags = Vec::new();
+    let mut codex_flags = None;
 
     let mut i = 2;
     while i < items.len() {
         let kw_sexp = &items[i];
         let kw = kw_sexp.keyword().ok_or_else(|| {
             Error::parse(
-                "agent: expected key :prompt, :system-prompt, :instructions, :model, :workspace, :reads, :writes, :tools, :exclude-tools, :mcp, :skills, or :pi-flags",
+                "agent: expected key :prompt, :system-prompt, :instructions, :model, :workspace, :reads, :writes, :tools, :exclude-tools, :mcp, :skills, :pi-flags, or :codex-flags",
                 Some(kw_sexp.span),
             )
         })?;
@@ -245,6 +246,22 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
             "mcp" => mcp = Some(parse_tool_list(value, "agent :mcp")?),
             "skills" => skills = Some(parse_string_list(value, "agent :skills")?),
             "pi-flags" => pi_flags = parse_string_list(value, "agent :pi-flags")?,
+            "codex-flags" => {
+                if codex_flags.is_some() {
+                    return Err(Error::parse(
+                        "agent: duplicate key :codex-flags",
+                        Some(kw_sexp.span),
+                    ));
+                }
+                let flags = parse_string_list(value, "agent :codex-flags")?;
+                crate::ast::validate_codex_flags(&flags, false).map_err(|message| {
+                    Error::parse(
+                        format!("agent '{name}': :codex-flags: {message}"),
+                        Some(value.span),
+                    )
+                })?;
+                codex_flags = Some(flags);
+            }
             other => {
                 return Err(Error::parse(
                     format!("agent: unknown key :{other}"),
@@ -273,6 +290,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         skills,
         resolved_skills: Vec::new(),
         pi_flags,
+        codex_flags: codex_flags.unwrap_or_default(),
         span,
     })
 }

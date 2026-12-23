@@ -18,11 +18,32 @@ A configuration file uses the DFL S-expression syntax and has exactly this
 shape:
 
 - Its first form must be exactly `(dfl 1)` with no header options.
-- Every later form must be a `set` form. There are no other forms in a config
+- Every later form must be a `set` or `adapter` form. There are no other forms in a config
   file; unknown forms are parse errors.
 - `:workspace`, `:dry-run`, and `log` are not supported in configs. Workspace is
   set by `--workspace`, the workflow header, or an agent; dry-run is a CLI flag
   only.
+
+Adapter sections are config-only. They configure an adapter without selecting
+it. Replace the sample executables and model IDs before use:
+
+```scheme
+(dfl 1)
+(set :adapter "codex" :agent-vars (model "default"))
+(adapter pi
+  :command "subpi"
+  :flags ("--offline")
+  :models ((fast "pi-fast") (default "pi-default") (smart "pi-smart")))
+(adapter codex
+  :command "subcodex"
+  :models ((fast "codex-fast") (default "codex-default") (smart "codex-smart")))
+```
+
+All three fields are optional. Each adapter has its own model list; global
+`:agent-vars` defaults refer to the selected adapter's profiles. The flat Pi keys
+`:pi-command`, `:pi-flags` and `:models` correspond to Pi's `:command`,
+`:flags` and `:models`, respectively. Do not define the same Pi field both ways.
+See the [Codex adapter](#built-in-codex-adapter) before enabling any flags.
 
 A `set` form contains one or more keyword/value pairs:
 
@@ -31,22 +52,18 @@ A `set` form contains one or more keyword/value pairs:
 ```
 
 Forms are executed top to bottom. Repeating a `set` key overrides its earlier
-value, except `:models`, which must occur in exactly one `set :models` across
-the whole file (a second occurrence anywhere is an error). Unknown keys,
+value, except that each adapter can have only one `:models` list. Unknown keys,
 wrong value types, and empty strings for string-valued keys are errors.
-During evaluation, when `:models` is present an `:agent-vars` model reference
-must name a configured profile; without `:models` it is accepted and falls
-back to pi's default model with a warning (see below).
 
 | Key | Value type | Rules |
 | --- | --- | --- |
-| `:models` | list of profiles | Exactly one `set :models`. Each entry is `(name "model" ["thinking"])`; `name` is a symbol or string, non-empty after trimming, unique; `"model"` is a non-empty string; optional `"thinking"` is one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. If `:models` is present, profiles `fast`, `default`, and `smart` are mandatory; additional profiles (for example `review`) are allowed in the same list. |
-| `:agent-vars` | flat list of alternating keys and values | Empty list or a subset of the flat pairs `(model "profile" thinking "level")` (for example `(set :agent-vars (model "default" thinking "medium"))`). Duplicate or unknown pair names and odd lists are parse errors. When `:models` is present, `model` must name a configured profile (unknown is an error); without `:models`, a `model` reference is accepted with a warning and falls back to pi's default model. `thinking` must be in the allowed enum. Defaults apply to all agents, including agents from `run-file`; an agent `:model` overrides them. |
-| `:adapter` | string | Built-in adapter name. Currently only `pi` is supported; `pi` is also the default when no adapter and no external command are selected. The selected adapter (CLI > environment > config) is validated at CLI startup for `check`, `run`, and `exec`; an unknown name is an error. |
+| `:models` | list of profiles | Flat Pi profile list. The same rules apply inside either section. Each entry is `(name "model" ["thinking"])`; `name` is a symbol or string, non-empty after trimming, unique; `"model"` is a non-empty string; optional `"thinking"` is one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. If `:models` is present, profiles `fast`, `default`, and `smart` are mandatory; additional profiles (for example `review`) are allowed in the same list. |
+| `:agent-vars` | flat list of alternating keys and values | Empty list or a subset of the flat pairs `(model "profile" thinking "level")` (for example `(set :agent-vars (model "default" thinking "medium"))`). Duplicate or unknown pair names and odd lists are parse errors. When `:models` is present, `model` must name a configured profile (unknown is an error); without `:models`, a `model` reference is accepted with a warning and falls back to the adapter's default model. `thinking` must be in the allowed enum. Defaults apply to all agents, including agents from `run-file`; an agent `:model` overrides them. |
+| `:adapter` | string | Built-in adapter name. Use `pi` or `codex`; `pi` is also the default when no adapter and no external command are selected. The selected adapter (CLI > environment > config) is validated at CLI startup for `check`, `run`, and `exec`; an unknown name is an error. |
 | `:pi-command` | string | Command line for the built-in pi adapter, parsed without a shell at run/dry-run time. Supports whitespace-separated arguments, single/double quotes, and backslash escapes; quotes must be balanced and the line non-empty. The tail after the executable is validated by the pi-flag allowlist. See precedence below. |
 | `:pi-flags` | list of strings | Global rare pi flags in the same narrow allowlist as agent `:pi-flags` (see [language.md](language.md)). Entries are validated when the config is parsed. The `--provider` model requirement is checked only when building a pi argv at run/dry-run time. |
 | `:agent-command` | string | External command run through `sh -c` when no adapter is selected explicitly. Not parsed by DFL; non-empty string required. |
-| `:agent-timeout` | string duration | Wall-clock timeout for each agent invocation. Value is a positive integer with a mandatory lowercase suffix `s`, `m`, or `h` (for example `"45s"`, `"30m"`, `"2h"`). Default is 30 minutes (`1800` seconds). Empty strings, zero, signs/decimals/whitespace, missing or unknown/uppercase suffixes, and overflow are config errors with the key and source span. Repeated `set` keeps the last value. Applies to both the built-in pi adapter and an external `:agent-command`; there is no CLI, environment, or per-agent override. The limit is per invocation, measured in wall-clock time from process spawn until the direct child exits; parallel branches and `run-file` agents each get their own deadline. |
+| `:agent-timeout` | string duration | Wall-clock timeout for each agent invocation. Value is a positive integer with a mandatory lowercase suffix `s`, `m`, or `h` (for example `"45s"`, `"30m"`, `"2h"`). Default is 30 minutes (`1800` seconds). Empty strings, zero, signs/decimals/whitespace, missing or unknown/uppercase suffixes, and overflow are config errors with the key and source span. Repeated `set` keeps the last value. Applies to both built-in adapters and an external `:agent-command`; there is no CLI, environment, or per-agent override. The limit is per invocation, measured in wall-clock time from process spawn until the direct child exits; parallel branches and `run-file` agents each get their own deadline. |
 | `:bash-timeout` | string duration | Wall-clock timeout for each `(bash ...)` statement. Same duration syntax and validation as `:agent-timeout`. Default is 5 minutes (`300` seconds), so it is intentionally shorter than the agent timeout. Repeated `set` keeps the last value. There is no CLI or environment override; a statement's `:timeout` overrides it per step. The limit is per bash invocation, measured from process spawn until exit; parallel branches and `run-file` children each get their own deadline. |
 | `:log-dir` | string | Default log root. Non-empty; leading `~` or `~/` is expanded using `HOME`. A relative path is resolved against the base workspace; absolute paths and `~` are allowed and are not confinement-checked. Overridden by CLI/environment as described under Logs. |
 
@@ -66,12 +83,12 @@ keeps precedence and still yields `interrupted`/exit code `130`. Dry-run does
 not execute agents or bash steps; it renders the effective bash timeout.
 
 The model string inside a `:models` profile is the concrete model identifier
-passed to pi. DFL validates only that it is non-empty; the `provider/model`
+passed to the selected adapter. DFL validates only that it is non-empty; the `provider/model`
 form is a convention, not a DFL validation rule. Workflows may reference only
 profile names, never concrete model IDs. `:models` is optional: without it, a
 config is valid even if `:agent-vars` names a model profile, and workflow
 `:model` references are allowed. Each such reference emits a
-`warning: ...` line on stderr and falls back to pi's default model (no
+`warning: ...` line on stderr and falls back to the adapter's default model (no
 `--model` is passed; `DFL_AGENT_MODEL` is unset) while explicit thinking still
 applies. Config load, `run`/`exec`, and `dfl resume` print the `:agent-vars` warning;
 runtime agent execution and `dfl check` print workflow `:model` warnings.
@@ -103,7 +120,8 @@ file over built-in default:
 | Setting | Precedence (first present wins) |
 | --- | --- |
 | Adapter | `--adapter` > `$DFL_ADAPTER` > `:adapter` > `pi` (unless an external command is selected as described below) |
-| Pi command | `--pi-command` > `$DFL_PI_CMD` > `:pi-command` > `$PI_BIN` > `pi` |
+| Pi command | `--pi-command` > `$DFL_PI_CMD` > Pi `:command` or `:pi-command` > `$PI_BIN` > `pi` |
+| Codex command | `--codex-command` > `$DFL_CODEX_CMD` > Codex `:command` > `codex` |
 | External command | `--agent-command` > `$DFL_AGENT_CMD` > `:agent-command` |
 | Log root | `--log-dir` > `$DFL_LOG_DIR` > workflow header `:log-dir` > config `:log-dir` > default run logs |
 
@@ -117,7 +135,7 @@ appended to the command tail; that assembled tail is validated by the pi-flag
 allowlist. Agent `:pi-flags` are appended later by the adapter.
 
 Adapter selection: if `--adapter`, `$DFL_ADAPTER`, or config `:adapter` selects
-an adapter, it is used (only `pi` is currently valid). Otherwise, if an
+an adapter, it is used (`pi` or `codex`). Otherwise, if an
 external command is configured via CLI/env/config, the external command is
 used; otherwise built-in `pi` is used. An explicit adapter (for example
 `--adapter pi` or `(set :adapter "pi")`) overrides `:agent-command`.
@@ -151,7 +169,8 @@ Flag applicability:
 | --- | --- | --- | --- | --- | --- |
 | `--workspace <dir>` | Accepted, ignored | Base workspace | Base workspace | Rejected | Base directory used to locate the run |
 | `--config <path>` | Startup config path | Startup config path | Startup config path | Rejected | Rejected |
-| `--adapter <name>` | Startup adapter validation | Adapter selection | Adapter selection | Rejected | Rejected |
+| `--adapter pi` or `--adapter codex` | Startup adapter validation | Adapter selection | Adapter selection | Rejected | Rejected |
+| `--codex-command <exe>` | Accepted, ignored | Codex executable override | Codex executable override | Rejected | Rejected |
 | `--pi-command <cmd>` | Accepted, ignored | Pi command override | Pi command override | Rejected | Rejected |
 | `--agent-command <cmd>` | Accepted, ignored | External command override | External command override | Rejected | Rejected |
 | `--log-dir <dir>` | Accepted, ignored | Log root override | Log root override | Rejected | Rejected |
@@ -176,7 +195,7 @@ and `resume`; it affects only text mode and is rejected by `check`, `exec`, and
 
 `check` loads the startup config first, then reads the target file. It treats
 the target as a config when, after parsing S-expressions, any top-level form
-after the first is a list whose first element is the symbol `set`; otherwise
+after the first is a list whose first element is `set` or `adapter`; otherwise
 it treats the target as a workflow.
 
 - Workflow: parse and validate it and print one success line
@@ -186,22 +205,20 @@ it treats the target as a workflow.
   `warning: ...` lines on stderr and `check` still succeeds; when `:models` is
   configured, a workflow `:model` referencing an unknown profile is an error.
 - Config: parse and evaluate it and print
-  `ok <file>  config  forms <N>`, where `N` is the number of key/value actions
-  across all `set` forms. A target config whose `:agent-vars` names a model
+  `ok <file>  config  forms <N>`. A target config whose `:agent-vars` names a model
   profile without `:models` prints a warning and still succeeds.
 - Static checking covers workflow syntax/validation, workflow `:model` profile
   references against the startup config, and target config structure
-  (keys/types, one `:models`, required profiles, profile model/thinking
+  (keys/types, one `:models` per adapter, required profiles, profile model/thinking
   validity, `:agent-vars` profile reference when `:models` is present,
   `:pi-flags` allowlist). It does not check workflow `:skills` path existence
   or `skill:<name>` resolution, or `run-file` children, or exercise runtime
-  adapters. Checking a target config
-  does not validate that its `:adapter` names a supported adapter, does not
-  parse or validate its `:pi-command` (including command-tail allowlist), and
-  does not enforce the `--provider` requires-model rule; those run-time checks
+  adapters. Checking a target config validates the selected adapter and section commands.
+  It does not validate the legacy `:pi-command` tail or enforce the
+  `--provider` requires-model rule; those run-time checks
   happen in `run`/dry-run. (The startup config's selected adapter name is still
   validated at CLI startup.)
-- Edge case: a file containing only `(dfl 1)` has no `set`, so `check` treats
+- Edge case: a file containing only `(dfl 1)` has no `set` or `adapter`, so `check` treats
   it as a workflow and fails validation with “the file must contain at least
   one statement”, even though startup accepts `(dfl 1)` as a valid empty
   config with defaults.
@@ -249,7 +266,7 @@ selected workflow uses the same base workspace (`cwd`/`--workspace`), not the
 workflow file's directory, unless the header/agent changes it.
 
 Dry-run differences: creates the run directory and `artifacts/`/`tmp/`,
-validates parameters/workspaces/models/skills (including `skill:<name>` resolution)/reads/prompt templates, and
+validates parameters/workspaces/models/reads/prompt templates, resolves skills, and
 renders dry-run step output; does not execute adapters, does not check or
 create `:writes`, and does not write logs (no `run.jsonl`, no step logs, no
 `.stderr.log`). Required output placeholders and `(output "name")` evaluate to
@@ -259,7 +276,7 @@ steps are rendered as `dry_run_bash` / text blocks without execution. A
 emits its normal text/JSONL event, and ends the current program early, and a
 reached `(fail "message")` aborts the dry run with that message. External
 `:agent-command` output is not captured at runtime, so workflows must use the
-built-in `pi` adapter to refer to agent outputs. For the built-in pi adapter dry-run also builds and validates each
+built-in `pi` or `codex` adapter to refer to agent outputs. For the built-in pi adapter dry-run also builds and validates each
 effective pi argv (including models, MCP conflicts, and `--provider`), and
 shows it in text/JSONL dry-run output. For an external `:agent-command` no
 argv is constructed or validated and JSONL `argv` is `null`.
@@ -293,7 +310,7 @@ launch flags: the canonical root workflow path, effective parameters, base and
 program workspaces, log root/base, adapter configuration, model profiles,
 agent defaults, and the effective agent and bash timeouts are restored from
 the run journal. `--config`, `--adapter`,
-`--pi-command`, `--agent-command`, `--log-dir`, `--prompt`, `--param`, and
+`--pi-command`, `--codex-command`, `--agent-command`, `--log-dir`, `--prompt`, `--param`, and
 `--dry-run` are rejected; only `--workspace` (for locating the run directory),
 `--verbose`, and `--output` are accepted.
 
@@ -438,7 +455,8 @@ Log files in the effective per-run log directory:
 - `NNN-agent.jsonl` — per-agent attempt log, numbered sequentially (for
   example `001-agent.jsonl`); the sequence continues across resumes and is
   independent of the logical step number after a retry. For the built-in pi
-  adapter this is the full stdout JSONL stream from `pi --mode json`; for an
+  adapter this is the full stdout JSONL stream from `pi --mode json`; for Codex it is
+  the JSONL stream from `codex exec --json`; for an
   external `:agent-command` an empty file is created.
 - `NNN-agent.stderr.log` — stderr log for the attempt. For pi it contains pi's
   stderr; for an external command an empty file is created.
@@ -456,7 +474,7 @@ Log files in the effective per-run log directory:
 | --- | --- |
 | `run_start` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
 | `run_resume` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
-| `step_start` | Agent step: `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` (`""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if option absent, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path). Bash step: `ts`, `run_id`, `step`, `kind` (`"bash"`), `name` (output name string or `null`), `command` (template-expanded command), `workspace`, `timeout_secs` (effective positive integer seconds), `env` (JSON object of the effective environment additions/overrides, including `DFL_*` and `:env` values), `step_log` (absolute stdout log path). |
+| `step_start` | Agent step: `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` (`""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if absent, `[]` if explicitly empty, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path). Bash step: `ts`, `run_id`, `step`, `kind` (`"bash"`), `name` (output name string or `null`), `command` (template-expanded command), `workspace`, `timeout_secs` (effective positive integer seconds), `env` (JSON object of the effective environment additions/overrides, including `DFL_*` and `:env` values), `step_log` (absolute stdout log path). |
 | `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"` or `"bash"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`). Bash steps also include `exit_code` (integer exit code, or `null` when no exit status was obtained, for example on spawn failure, timeout, or interruption). |
 
 `run_start` is written once when a fresh run starts (real runs only); each
@@ -480,7 +498,7 @@ a trailing incomplete line after a hard crash is ignored on load.
 
 | `type` | Fields / meaning |
 | --- | --- |
-| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data (`pi_tokens` or `agent_command`), `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`). Written once at run creation. |
+| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data for Pi, Codex or the external command, `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`). Written once at run creation. |
 | `source` | A loaded included source file: `path`, `fingerprint` (FNV-1a). Added for each `run-file` target using the lexical workspace-relative target path, so retargeting a symlink is detected; duplicated paths must keep the same fingerprint. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
 | `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output, normalized named-bash stdout, normalized named-`run-file`/`return` output, or `null`), `error` (string or `null` for caught failures). |
@@ -503,7 +521,7 @@ create one.
 
 ## Agent environment
 
-Both the built-in pi adapter and an external `:agent-command` receive the
+Both built-in adapters and an external `:agent-command` receive the
 following variables in addition to the inherited process environment. Empty
 optional values are set as empty strings, not omitted.
 
@@ -520,7 +538,7 @@ optional values are set as empty strings, not omitted.
 | `DFL_AGENT_TOOLS` | Raw `:tools` values joined by `,`, or empty when absent/empty. |
 | `DFL_AGENT_EXCLUDE_TOOLS` | Raw `:exclude-tools` values joined by `,`, or empty. |
 | `DFL_AGENT_MCP` | Raw `:mcp` server names joined by `,`, or empty when absent/empty. |
-| `DFL_AGENT_SKILLS` | Resolved absolute skill paths joined by newline, or empty when absent/empty. |
+| `DFL_AGENT_SKILLS` | Resolved absolute skill paths joined by newline. Empty when absent or explicitly empty. |
 | `DFL_AGENT_TOOLS_SET` | `1` if `:tools` was present (including `()`), else `0`. |
 | `DFL_AGENT_MCP_SET` | `1` if `:mcp` was present (including `()`), else `0`. |
 | `DFL_AGENT_SKILLS_SET` | `1` if `:skills` was present (including `()`), else `0`. |
@@ -799,6 +817,7 @@ Dry-run text output emits one block per executed agent statement:
   mcp:    <names | (none)>                       # only if :mcp present
   skills: <absolute paths | (none)>              # only if :skills present
   pi flags: <flags>                              # only if non-empty
+  codex flags: <flags>                           # only if non-empty
   prompt: <first line>
 ```
 
@@ -890,9 +909,9 @@ share the dry-run `step` counter. End of stream is EOF and exit status is the
 result. A `dry_run` event has fields:
 
 `type`, `step`, `agent`, `workspace`, `argv` (`null` for an external command;
-otherwise the effective pi argv array *without* the positional prompt),
+otherwise the adapter argv array *without* the positional prompt),
 `reads`, `writes`, `system_prompt`, `instructions`, `model`, `thinking`,
-`tools`, `exclude_tools`, `mcp`, `skills`, `pi_flags`, `prompt`.
+`tools`, `exclude_tools`, `mcp`, `skills`, `pi_flags`, `codex_flags`, `prompt`.
 
 A `dry_run_bash` event has fields: `type`, `step`, `name` (string or `null`),
 `workspace`, `timeout_secs` (effective integer seconds), `env` (array of
@@ -903,10 +922,10 @@ A `dry_run_bash` event has fields: `type`, `step`, `name` (string or `null`),
 For `dry_run`, `reads` and `writes` are arrays of the original declared path
 strings (for example `"in.md"`, `"(artifact \"plan.md\")"`, or
 `"(optional \"x\")"`), not resolved absolute paths. Optional lists use `null`
-when the option was absent and `[]` when present but empty; `exclude_tools`
-and `pi_flags` are always arrays (empty if none). `skills` is `null` when
-`:skills` was absent, `[]` when explicitly empty, otherwise the resolved
-absolute paths. String fields are full values (not truncated to one line).
+when the option was absent and `[]` when present but empty. The fields
+`exclude_tools`, `pi_flags` and `codex_flags` are always arrays (empty if none).
+For both adapters, non-empty `skills` arrays contain resolved absolute paths.
+String fields are full values (not truncated to one line).
 
 ## Built-in `pi` adapter
 
@@ -1000,6 +1019,78 @@ may be emitted even when pi exits with a non-zero status; the non-zero exit
 then produces the step error. If the stream is invalid, these summaries are
 not produced. The last five stderr lines are echoed to stderr (when stderr is
 valid UTF-8); the full stream remains in the log files.
+
+## Built-in `codex` adapter
+
+Select Codex with `--adapter codex`, `DFL_ADAPTER=codex` or `(set :adapter "codex")`.
+The command is a single executable name or path without whitespace or arguments.
+DFL passes the prompt on stdin to
+`codex exec --json --ephemeral --skip-git-repo-check --output-last-message <file> -`.
+The final message file supplies the agent output, not the JSONL event stream.
+
+### Codex flags
+
+Set defaults in `init.dfl` with `(adapter codex :flags ("--strict-config"))`.
+Use `:codex-flags ("--no-subagents")` on an agent, not in `set`. Both lists
+accept `--subagents`, `--no-subagents` and `--strict-config`. DFL rejects duplicate
+flags and opposing subagent switches within or across the lists. An agent
+cannot override a switch from the config.
+
+**Danger:** Only `(adapter codex :flags ...)` in the config accepts `--yolo`.
+It bypasses approvals and sandboxing. DFL never adds it by default. Enable it
+only with explicit consent in an independently isolated environment.
+
+### Agent options by adapter
+
+DFL checks the syntax of all options. Both adapters support `:mcp` and `:skills`.
+
+| Agent option | Pi | Codex |
+| --- | --- | --- |
+| `:tools` | Allows only the listed tools. | Ignores the list. Even `:tools ()` leaves tools available. |
+| `:exclude-tools` | Excludes the listed tools. | Does not exclude any tools. |
+| `:pi-flags` | Passes validated flags to Pi. | Ignores them. |
+| `:codex-flags` | Ignores them. | Passes validated flags to Codex. |
+| `:skills` omitted | Uses default discovery. | Uses default discovery. |
+| `:skills ()` | Passes `--no-skills`. | Suppresses the automatic skill catalog. |
+| Non-empty `:skills` | Passes `--no-skills` and one `--skill` per entry. | Suppresses the catalog and lists selected skills in the prompt. |
+
+For either adapter, DFL resolves paths and `skill:<name>` references before
+launch. Dry-run output and `step_start` logs show resolved absolute paths.
+For any explicit list, DFL passes `-c skills.include_instructions=false` and
+`-c skills.bundled.enabled=false` to Codex. For a non-empty list, the prompt
+asks Codex to read the selected skills at their absolute `SKILL.md` paths when
+relevant. This does not isolate files or restrict tools.
+
+### Temporary Codex configuration
+
+DFL uses the same temporary configuration for `mcp list --json` and `exec`
+within each agent invocation. It never copies authentication files.
+
+- For ordinary file-based authentication with `auth.json` present, DFL keeps
+  the original `CODEX_HOME`. It copies `config.toml` to a unique temporary
+  profile there (mode `0600`) and selects it with `--profile` for both commands.
+  The base and project configuration layers still apply.
+- Otherwise, DFL creates a private `CODEX_HOME` (mode `0700`) in the system
+  temporary directory. It copies `config.toml` or creates an empty one if
+  absent. For default discovery on Unix, DFL links individual user skills into
+  the temporary home. It skips broken links and the managed `.system` directory.
+
+DFL removes the temporary profile or home on normal exit, errors and handled
+interrupts. `SIGKILL` prevents cleanup.
+
+### Codex settings
+
+DFL passes the resolved model with `--model` and uses Codex `-c` overrides:
+
+- `:instructions` sets `developer_instructions`.
+- `:system-prompt` supplies a file via `model_instructions_file`.
+- Thinking sets `model_reasoning_effort`, with `off` mapped to `none`.
+- Before each real invocation, DFL runs the selected executable with
+  `mcp list --json` in the agent workspace. It disables each enabled server
+  outside `:mcp` by name. Omitted or empty lists disable all listed servers.
+  Unknown or disabled requested servers, invalid inventory and discovery failures
+  stop the step. Dry-run does not run discovery or show dynamic overrides.
+  This filters configured servers; it is not a sandbox.
 
 ## External command adapter (`:agent-command`)
 

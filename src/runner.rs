@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::adapters::codex::{dry_argv, CodexAdapter};
 use crate::adapters::pi::{agent_flags, format_pi_argv, PiAdapter, PiStats};
 use crate::ast::{AgentPath, AgentSpec};
 use crate::cancel;
@@ -26,6 +27,7 @@ use crate::report::{
 
 pub struct DryRunRunner {
     pub pi_tokens: Option<Vec<String>>,
+    codex_tokens: Option<Vec<String>>,
     next_step: AtomicUsize,
     output_format: OutputFormat,
     verbose: bool,
@@ -39,9 +41,17 @@ impl Default for DryRunRunner {
 }
 
 impl DryRunRunner {
+    pub fn codex(tokens: Vec<String>) -> Self {
+        Self {
+            codex_tokens: Some(tokens),
+            ..Self::default()
+        }
+    }
+
     pub fn new(pi_tokens: Option<Vec<String>>) -> Self {
         Self {
             pi_tokens,
+            codex_tokens: None,
             next_step: AtomicUsize::new(0),
             output_format: OutputFormat::Text,
             verbose: false,
@@ -87,6 +97,10 @@ fn push_dry_run_text(
 }
 
 impl AgentRunner for DryRunRunner {
+    fn uses_codex(&self) -> bool {
+        self.codex_tokens.is_some()
+    }
+
     fn is_dry_run(&self) -> bool {
         true
     }
@@ -100,6 +114,11 @@ impl AgentRunner for DryRunRunner {
             Some(tokens) => Some((tokens, agent_flags(tokens, agent)?)),
             None => None,
         };
+        let codex_args = self
+            .codex_tokens
+            .as_deref()
+            .map(|tokens| dry_argv(tokens, agent))
+            .transpose()?;
         let step = self.next_step.fetch_add(1, Ordering::SeqCst) + 1;
         let indent = console::line_indent();
         let mut lines = Vec::new();
@@ -117,6 +136,9 @@ impl AgentRunner for DryRunRunner {
                 console::dim("pi argv:"),
                 format_pi_argv(&tokens[0], flags, self.verbose)
             ));
+        } else if let Some(args) = &codex_args {
+            let argv = format_pi_argv(&args[0], &args[1..], self.verbose);
+            lines.push(format!("{indent}  {} {argv}", console::dim("codex argv:")));
         }
         if !agent.reads.is_empty() {
             lines.push(format!(
@@ -169,12 +191,20 @@ impl AgentRunner for DryRunRunner {
                     .join(", ")
             ));
         }
+        let ignored = if self.uses_codex() {
+            " (ignored by Codex)"
+        } else {
+            ""
+        };
         if let Some(tools) = &agent.tools {
             if tools.is_empty() {
-                lines.push(format!("{indent}  {} (none)", console::dim("tools: ")));
+                lines.push(format!(
+                    "{indent}  {} (none){ignored}",
+                    console::dim("tools: ")
+                ));
             } else {
                 lines.push(format!(
-                    "{indent}  {} {}",
+                    "{indent}  {} {}{ignored}",
                     console::dim("tools: "),
                     tools.join(", ")
                 ));
@@ -182,7 +212,7 @@ impl AgentRunner for DryRunRunner {
         }
         if !agent.exclude_tools.is_empty() {
             lines.push(format!(
-                "{indent}  {} {}",
+                "{indent}  {} {}{ignored}",
                 console::dim("exclude tools:"),
                 agent.exclude_tools.join(", ")
             ));
@@ -198,41 +228,49 @@ impl AgentRunner for DryRunRunner {
                 ));
             }
         }
-        if let Some(skills) = &agent.skills {
-            if skills.is_empty() {
-                lines.push(format!("{indent}  {} (none)", console::dim("skills:")));
+        let skills = agent
+            .skills
+            .as_ref()
+            .map(|_| agent.resolved_skills.as_slice());
+        if let Some(entries) = skills {
+            let list = if entries.is_empty() {
+                "(none)".to_owned()
             } else {
-                lines.push(format!(
-                    "{indent}  {} {}",
-                    console::dim("skills:"),
-                    agent.resolved_skills.join(", ")
-                ));
-            }
+                entries.join(", ")
+            };
+            lines.push(format!("{indent}  {} {list}", console::dim("skills:")));
         }
         if !agent.pi_flags.is_empty() {
             lines.push(format!(
-                "{indent}  {} {}",
+                "{indent}  {} {}{ignored}",
                 console::dim("pi flags:"),
                 agent.pi_flags.join(" ")
+            ));
+        }
+        if !agent.codex_flags.is_empty() {
+            let ignored = if self.uses_codex() { "" } else { " (ignored)" };
+            lines.push(format!(
+                "{indent}  {} {}{ignored}",
+                console::dim("codex flags:"),
+                agent.codex_flags.join(" ")
             ));
         }
         push_dry_run_text(&mut lines, &indent, "prompt: ", &agent.prompt, self.verbose);
         let text = lines.join("\n");
         report::emit_block(self.output_format, &text, || {
-            let argv: Option<Vec<String>> = flags.as_ref().map(|(tokens, flags)| {
-                let mut argv = Vec::with_capacity(flags.len() + 1);
-                argv.push(tokens[0].clone());
-                argv.extend(flags.iter().cloned());
-                argv
-            });
+            let argv: Option<Vec<String>> = flags
+                .as_ref()
+                .map(|(tokens, flags)| {
+                    let mut argv = Vec::with_capacity(flags.len() + 1);
+                    argv.push(tokens[0].clone());
+                    argv.extend(flags.iter().cloned());
+                    argv
+                })
+                .or(codex_args);
             let reads: Vec<String> = agent.reads.iter().map(ToString::to_string).collect();
             let writes: Vec<String> = agent.writes.iter().map(ToString::to_string).collect();
-            let skills: Option<&[String]> = agent
-                .skills
-                .as_ref()
-                .map(|_| agent.resolved_skills.as_slice());
             format!(
-                "{{\"type\":\"dry_run\",\"step\":{step},\"agent\":{},\"workspace\":{},\"argv\":{},\"reads\":{},\"writes\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"pi_flags\":{},\"prompt\":{}}}",
+                "{{\"type\":\"dry_run\",\"step\":{step},\"agent\":{},\"workspace\":{},\"argv\":{},\"reads\":{},\"writes\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"pi_flags\":{},\"codex_flags\":{},\"prompt\":{}}}",
                 json_string(&agent.name),
                 json_string(&workspace.display().to_string()),
                 json_optional_list(argv.as_deref()),
@@ -247,6 +285,7 @@ impl AgentRunner for DryRunRunner {
                 json_optional_list(agent.mcp.as_deref()),
                 json_optional_list(skills),
                 json_string_array(&agent.pi_flags),
+                json_string_array(&agent.codex_flags),
                 json_string(&agent.prompt),
             )
         });
@@ -316,12 +355,12 @@ impl AgentRunner for DryRunRunner {
 /// Each step is recorded in the run log directory: by default
 /// `<workspace>/.dfl/runs/<run_id>/logs/`, or `<log-dir>/<run_id>/` when a
 /// log-dir override is configured. The full path to the step JSONL file is
-/// passed as `DFL_STEP_LOG` for external commands; the native pi adapter
-/// writes its JSONL stream there directly.
-#[derive(Clone)]
+/// passed as `DFL_STEP_LOG` for external commands; built-in adapters write
+/// their JSONL streams there directly.
 enum RunnerCommand {
     Shell(String),
     Pi(PiAdapter),
+    Codex(CodexAdapter),
 }
 
 #[derive(Default)]
@@ -374,20 +413,16 @@ impl SubprocessRunner {
     }
 
     pub fn pi(tokens: Vec<String>, log_dir: Option<PathBuf>) -> Result<Self> {
-        let adapter = PiAdapter::new(tokens)?;
         Ok(Self {
-            command: Some(RunnerCommand::Pi(adapter)),
-            log_dir,
-            log_base: None,
-            run_id: new_run_id(),
-            resume: false,
-            output_format: OutputFormat::Text,
-            verbose: false,
-            agent_timeout: config::DEFAULT_AGENT_TIMEOUT,
-            bash_timeout: config::DEFAULT_BASH_TIMEOUT,
-            state: Mutex::new(RunnerState::default()),
-            write_lock: Mutex::new(()),
-            title_guard: Mutex::new(None),
+            command: Some(RunnerCommand::Pi(PiAdapter::new(tokens)?)),
+            ..Self::new(None, log_dir)
+        })
+    }
+
+    pub fn codex(tokens: Vec<String>, log_dir: Option<PathBuf>) -> Result<Self> {
+        Ok(Self {
+            command: Some(RunnerCommand::Codex(CodexAdapter::new(tokens)?)),
+            ..Self::new(None, log_dir)
         })
     }
 
@@ -428,8 +463,8 @@ impl SubprocessRunner {
         self
     }
 
-    fn configured_command(&self) -> Result<RunnerCommand> {
-        self.command.clone().ok_or_else(|| {
+    fn configured_command(&self) -> Result<&RunnerCommand> {
+        self.command.as_ref().ok_or_else(|| {
             Error::runtime(
                 "agent adapter or command is not configured: set :adapter or :agent-command in init.dfl, --adapter/--agent-command, DFL_ADAPTER, or DFL_AGENT_CMD",
                 None,
@@ -968,6 +1003,10 @@ impl SubprocessRunner {
 }
 
 impl AgentRunner for SubprocessRunner {
+    fn uses_codex(&self) -> bool {
+        matches!(self.command, Some(RunnerCommand::Codex(_)))
+    }
+
     fn run_id(&self) -> Option<&str> {
         Some(self.run_id.as_str())
     }
@@ -1528,7 +1567,7 @@ impl AgentRunner for SubprocessRunner {
 
         let started = Instant::now();
         let mut pi_step_stats: Option<PiStats> = None;
-        let result = match &command {
+        let result = match command {
             RunnerCommand::Shell(command) => Self::spawn_shell(
                 command,
                 workspace,
@@ -1538,7 +1577,7 @@ impl AgentRunner for SubprocessRunner {
                 self.agent_timeout,
             )
             .map(|_| None),
-            RunnerCommand::Pi(adapter) => {
+            RunnerCommand::Pi(_) | RunnerCommand::Codex(_) => {
                 let stderr_log = Self::stderr_log_path(&step_log);
                 let mut stats = PiStats::default();
                 {
@@ -1571,23 +1610,32 @@ impl AgentRunner for SubprocessRunner {
                             console::set_status_usage(usage);
                         }
                     };
-                    adapter.run_agent(
-                        step,
-                        agent,
-                        &reads,
-                        &writes,
-                        workspace,
-                        &run_dirs,
-                        &envs,
-                        &step_log,
-                        &stderr_log,
-                        &self.run_id,
-                        self.output_format,
-                        self.verbose,
-                        self.agent_timeout,
-                        &mut stats,
-                        Some(&on_stats),
-                    )
+                    macro_rules! run_agent {
+                        ($adapter:expr) => {
+                            $adapter.run_agent(
+                                step,
+                                agent,
+                                &reads,
+                                &writes,
+                                workspace,
+                                &run_dirs,
+                                &envs,
+                                &step_log,
+                                &stderr_log,
+                                &self.run_id,
+                                self.output_format,
+                                self.verbose,
+                                self.agent_timeout,
+                                &mut stats,
+                                Some(&on_stats),
+                            )
+                        };
+                    }
+                    match command {
+                        RunnerCommand::Pi(adapter) => run_agent!(adapter),
+                        RunnerCommand::Codex(adapter) => run_agent!(adapter),
+                        RunnerCommand::Shell(_) => unreachable!(),
+                    }
                 };
                 pi_step_stats = Some(stats);
                 result

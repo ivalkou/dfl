@@ -14,8 +14,9 @@
 ;;   dfl run examples/dynamic-workflow.dfl --workspace /tmp/dfl-dynamic
 ;;   cat /tmp/dfl-dynamic/dynamic-result.md
 ;;
-;; :skills ("skill:dfl") загружает только скилл с именем dfl: он ищется
-;; в .agents/skills внутри workspace агента, затем в ~/.agents/skills.
+;; :skills ("skill:dfl") выбирает скилл dfl из .agents/skills внутри workspace
+;; агента или, если его там нет, из ~/.agents/skills. Pi загружает только его.
+;; Codex получает путь к SKILL.md в промпте вместо автоматического каталога.
 ;; В изолированном /tmp копируем .agents, чтобы скилл был доступен
 ;; генератору; можно также использовать глобально установленный
 ;; ~/.agents/skills/dfl.

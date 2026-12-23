@@ -10,7 +10,7 @@ functions, macros, `eval`, and `ask-human`.
 
 Early bootstrap (`0.1.0`): S-expression parser, typed AST, static validator,
 interpreter with pluggable agent adapters and inline `(bash ...)` steps, CLI,
-built-in `pi` adapter, resumable runs with an append-only journal, and
+built-in `pi` and `codex` adapters, resumable runs with an append-only journal, and
 configuration written in DFL itself. Workflow authoring is done by an external
 agent using the repository skill at `.agents/skills/dfl/SKILL.md`; there is no
 built-in meta-agent or `generate` form.
@@ -114,7 +114,23 @@ written, but no resumable journal is created; `--output`, `--verbose`, and
 `--dry-run` are rejected. External `:agent-command` stdout is routed to
 stderr.
 
-The default built-in adapter is `pi`; an external command can be used through
+Pi is the default. Use `--adapter pi` or `--adapter codex` for one launch, or
+set `(set :adapter "codex")` in `init.dfl`. Config-only `(adapter pi ...)` and
+`(adapter codex ...)` sections can each set `:command`, `:flags` and `:models`.
+See [examples/init.dfl](examples/init.dfl) for both sections and legacy Pi settings.
+
+Both adapters support `:mcp` and `:skills`. Omit `:skills` for default discovery,
+use `:skills ()` to suppress the automatic catalog, or list paths and names.
+Codex receives the selected `SKILL.md` paths in its prompt. This does not
+restrict file or tool access.
+
+Only Pi applies `:tools`, `:exclude-tools` and `:pi-flags`. Only Codex applies
+agent `:codex-flags`, for example `:codex-flags ("--no-subagents" "--strict-config")`.
+Do not repeat flags or combine `--subagents` with `--no-subagents`, even across
+config and workflow. Only the Codex adapter's config `:flags` accepts `--yolo`;
+it bypasses approvals and sandboxing. See [Codex flags](docs/runtime.md#codex-flags).
+
+An external command can be used through
 `:agent-command`, `$DFL_AGENT_CMD`, or `--agent-command` when no adapter is
 selected explicitly. Each agent invocation has a 30-minute wall-clock timeout
 by default; override it in `init.dfl` with `(set :agent-timeout "30m")`
@@ -148,7 +164,7 @@ a DFL file, loaded from `--config`, `$DFL_CONFIG`,
 All workflow examples are safe to run in an isolated workspace such as
 `--workspace /tmp/dfl-example`; files are then written only under `/tmp`.
 They also run without configured `:models`: a `:model` profile reference then
-emits a warning and falls back to pi's default model with the explicit
+emits a warning and falls back to the adapter's default model with the explicit
 thinking kept. To select concrete models, configure `:models` in `init.dfl`
 (`examples/init.dfl` shows a commented template and contains no placeholder
 model IDs). In dry-run, producer/consumer examples that read an artifact
@@ -181,7 +197,7 @@ dry-run limitation, not a workflow error.
 | --- | --- |
 | [feature-with-review.dfl](examples/feature-with-review.dfl) | Metadata, `:params` default, artifacts, `optional` reads, `until`, `exists?`, `read-file`, `starts-with?`, `:on-limit`, `:model` profile reference. |
 | [agent-output.dfl](examples/agent-output.dfl) | `:model` with thinking override, `{{output:...}}`, `{{output?:...}}`, `(output "...")`, `:tools ()`; built-in pi adapter. |
-| [agent-context.dfl](examples/agent-context.dfl) | `:system-prompt`, `:instructions`, `:tools` allowlist, `:exclude-tools`, `:mcp`, `:skills`, `:pi-flags`. |
+| [agent-context.dfl](examples/agent-context.dfl) | `:system-prompt`, `:instructions`, `:tools` allowlist, `:exclude-tools`, `:mcp`, `:skills`, `:pi-flags`, `:codex-flags`. |
 
 ### Configuration
 
@@ -204,7 +220,7 @@ src/runner.rs     runners: dry-run, external shell commands, adapter selection
 src/journal.rs    run journal, run locator, lock, and source fingerprints
 src/cancel.rs     SIGINT/SIGTERM cancellation and child process groups
 src/json.rs       minimal JSON parser shared by the pi adapter and journal
-src/adapters/     built-in adapters (pi: invocation, JSONL logs, summary)
+src/adapters/     built-in adapters (pi and codex)
 examples/         example workflows and configs
 docs/             language and runtime specifications
 .agents/skills/   DFL authoring skill

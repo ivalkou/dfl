@@ -88,6 +88,32 @@ impl fmt::Display for AgentPath {
 
 pub const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+/// Validate a single Codex flag list. Only global adapter settings may opt into --yolo.
+pub fn validate_codex_flags(
+    tokens: &[String],
+    allow_yolo: bool,
+) -> std::result::Result<(), String> {
+    for (i, token) in tokens.iter().enumerate() {
+        match token.as_str() {
+            "--subagents" | "--no-subagents" | "--strict-config" => {}
+            "--yolo" if allow_yolo => {}
+            "--yolo" => {
+                return Err(
+                    "Codex flag '--yolo' is only allowed in adapter codex :flags".to_string(),
+                )
+            }
+            _ => return Err(format!("unsupported Codex flag '{token}'")),
+        }
+        if tokens[..i].contains(token) {
+            return Err(format!("duplicate Codex flag '{token}'"));
+        }
+    }
+    if tokens.iter().any(|t| t == "--subagents") && tokens.iter().any(|t| t == "--no-subagents") {
+        return Err("conflicting Codex flags '--subagents' and '--no-subagents'".to_string());
+    }
+    Ok(())
+}
+
 /// Validates the small allowlist of rare pi flags accepted in `:pi-flags`
 /// and in the tail of `:pi-command`. Adapter-owned flags (tools, model,
 /// skills, extensions, system prompts, session/mode controls, ...) are
@@ -191,7 +217,7 @@ pub type ModelProfiles = BTreeMap<String, ModelProfile>;
 /// Warning emitted when a profile is referenced but no `:models` is configured.
 pub fn fallback_model_warning(owner: &str, profile: &str) -> String {
     format!(
-        "{owner}: unknown model profile '{profile}'; no :models configured, falling back to pi's default model"
+        "{owner}: unknown model profile '{profile}'; no :models configured, falling back to the adapter's default model"
     )
 }
 
@@ -352,6 +378,8 @@ pub struct AgentSpec {
     pub resolved_skills: Vec<String>,
     /// Extra raw flags passed to pi (for rare options).
     pub pi_flags: Vec<String>,
+    /// Extra Codex flags; only the adapter config may enable --yolo.
+    pub codex_flags: Vec<String>,
     pub span: Span,
 }
 

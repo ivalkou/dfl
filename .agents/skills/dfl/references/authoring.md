@@ -48,7 +48,7 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   agent name, scoped per file, last successful run wins, and empty output
   errors only when referenced. Use `:tools ()` or a read-only tool list plus
   no `:writes` for pure text agents. External `:agent-command` does not
-  capture output; use the built-in `pi` adapter for output handoff.
+  capture output; use `pi` or `codex` for output handoff.
 - A bash step is written inline where a statement is allowed:
   `(bash [name] "command" [:timeout "5m"] [:env (("NAME" "value") ...)]
   [:on-fail <stmt>])`. The optional name captures stdout as an output;
@@ -103,7 +103,7 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   workflows should use the required `fast`, `default`, or `smart` profiles;
   custom profiles are allowed when the target `init.dfl` defines them. If no
   `:models` are configured, `:model` and `:agent-vars model` references emit a
-  warning and fall back to pi's default model (explicit thinking still
+  warning and fall back to the selected adapter's default model (explicit thinking still
   applies), so such workflows still run; when `:models` is configured, an
   unknown profile is an error.
 - Include `:name` and `:description` in the header when they help identify the
@@ -113,10 +113,22 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 
 ## Context controls
 
-- `:tools ()` means no tools; omit `:tools` for pi defaults. Tool entries must
+- In `init.dfl` only, define `(adapter pi :command "subpi" :flags ("--offline"))`
+  or `(adapter codex :command "subcodex")`. Each field is optional. Add `:models`
+  per adapter; keep `:agent-vars` global. Do not duplicate Pi fields with flat
+  `:pi-command`, `:pi-flags` or `:models`. Select with `--adapter pi` or `--adapter codex`.
+  Codex takes one executable without whitespace. Only Codex config `:flags`
+  accepts `--yolo`. It bypasses approvals and sandboxing; require explicit consent.
+- Use `:codex-flags ("--no-subagents" "--strict-config")` on an agent only.
+  These flags and `--subagents` also work in Codex config `:flags`. Never repeat
+  a flag or combine opposing switches, even across the two lists.
+- Pi ignores `:codex-flags`. Codex ignores `:tools`, `:exclude-tools` and
+  `:pi-flags`. Even `:tools ()` leaves Codex tools available. Both adapters
+  support `:mcp` and `:skills`.
+- For Pi, `:tools ()` means no tools; omit `:tools` for pi defaults. Tool entries must
   not use pi `+`/`-` modifiers.
 - `:mcp` names allow `[A-Za-z0-9_-]` and must be unique after normalizing
-  `-` to `_`. Do not combine MCP (`:mcp` or `mcp__...` tool patterns) with
+  `-` to `_`. For Pi, do not combine MCP (`:mcp` or `mcp__...` tool patterns) with
   `--no-extensions`/`-ne`. Non-empty `:mcp` conflicts with `:tools ()`, and
   `:mcp ()` conflicts with `mcp__` patterns in `:tools`.
 - `:skills` accepts paths relative to the agent workspace (must exist and be
@@ -124,9 +136,12 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   (lowercase letters, digits, hyphens, up to 64 chars); DFL resolves them from
   `<agent_workspace>/.agents/skills/**/SKILL.md` first, then
   `~/.agents/skills/**/SKILL.md`, and errors if missing or duplicated in one
-  root. Prefer `:skills ("skill:dfl")` when only the named skill should be
-  loaded; an empty list disables skill discovery. A path literally starting
-  with `skill:` must be written with a leading `./`.
+  root. Write `./skill:...` for a literal path starting with `skill:`.
+  Omit `:skills` for default discovery. Use `:skills ()` to suppress the
+  automatic catalog or `:skills ("skill:dfl")` to select a skill instead.
+  Pi loads only selected skills. Codex gets absolute `SKILL.md` paths in the
+  prompt to read when relevant. This does not restrict file or tool access.
+  Verify resolved paths in dry-run output or `step_start` logs.
 - `:pi-flags` accepts only the narrow allowlist in `language.md`; `--provider`
   requires an effective model. For an external `:agent-command`, pi flags and
   pi context controls are not applied.
@@ -142,7 +157,7 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 
 - Validate with `dfl check path/to/file.dfl` (or `cargo run -- check ...` from
   the DFL repository root). `dfl check` loads the ambient startup config and
-  also recognizes `init.dfl` configs by their `set` forms; use an explicit
+  also recognizes `init.dfl` configs by their `set` or `adapter` forms; use an explicit
   `--config <path>` when validation must be reproducible.
 - Fix every reported static error and rerun until `dfl check` reports success
   (an `ok`/`✓` line).
@@ -158,7 +173,7 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   does not validate the supported `:adapter` value or parse/check
   `:pi-command`/tail flags or the `--provider` model rule. A file containing
   only `(dfl 1)` is accepted as a startup config but `dfl check` treats it as a
-  workflow and fails; include at least one `set` when checking a config file.
+  workflow and fails; include at least one `set` or `adapter` when checking a config file.
 - `dfl resume <run_id>` resumes an interrupted/failed real run from
   `.dfl/runs/<run_id>/journal.jsonl` without taking workflow or parameter
   flags; completed statements (including branches, loop iterations, and

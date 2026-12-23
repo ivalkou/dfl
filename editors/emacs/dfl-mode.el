@@ -10,15 +10,15 @@
 
 (defconst dfl-keywords
   '("dfl" "agent" "run" "run-file" "bash" "return" "until" "seq" "parallel" "if"
-    "log" "fail" "set" "optional"
+    "log" "fail" "set" "adapter" "optional"
     "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
     "and" "or" "concat" "artifact" "output" "param"))
 
 (defconst dfl-keyword-args
   '(":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"
-    ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":max"
+    ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
     ":on-limit" ":on-fail" ":workspace" ":log-dir" ":models" ":agent-vars"
-    ":adapter" ":pi-command" ":agent-command" ":agent-timeout"
+    ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout"
     ":name" ":description" ":author" ":params" ":default"))
 
 (defun dfl--match-keyword-args (limit)

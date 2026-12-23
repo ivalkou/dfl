@@ -49,6 +49,7 @@ fn run_cli() -> Result<()> {
     let mut config_arg: Option<PathBuf> = None;
     let mut adapter_arg: Option<String> = None;
     let mut pi_command_arg: Option<String> = None;
+    let mut codex_command_arg: Option<String> = None;
     let mut agent_command_arg: Option<String> = None;
     let mut log_dir_arg: Option<PathBuf> = None;
     let mut prompt_arg: Option<String> = None;
@@ -76,6 +77,10 @@ fn run_cli() -> Result<()> {
             "--pi-command" => {
                 i += 1;
                 pi_command_arg = Some(take_arg(&args, i, "--pi-command")?);
+            }
+            "--codex-command" => {
+                i += 1;
+                codex_command_arg = Some(take_arg(&args, i, "--codex-command")?);
             }
             "--agent-command" => {
                 i += 1;
@@ -143,6 +148,7 @@ fn run_cli() -> Result<()> {
         if config_arg.is_some()
             || adapter_arg.is_some()
             || pi_command_arg.is_some()
+            || codex_command_arg.is_some()
             || agent_command_arg.is_some()
             || log_dir_arg.is_some()
             || prompt_arg.is_some()
@@ -197,6 +203,7 @@ fn run_cli() -> Result<()> {
             || config_arg.is_some()
             || adapter_arg.is_some()
             || pi_command_arg.is_some()
+            || codex_command_arg.is_some()
             || agent_command_arg.is_some()
             || log_dir_arg.is_some()
             || !cli_params.is_empty()
@@ -221,31 +228,48 @@ fn run_cli() -> Result<()> {
     let env_adapter = env::var("DFL_ADAPTER")
         .ok()
         .filter(|value| !value.trim().is_empty());
-    let selected_adapter = adapter_arg.or(env_adapter).or(config.adapter);
-    if let Some(adapter) = selected_adapter.as_deref() {
-        if adapter != "pi" {
+    let adapter_override = adapter_arg.or(env_adapter);
+    let config = select_adapter(&config, adapter_override.as_deref())?;
+    let effective_agent_command = if config.adapter.is_none() {
+        agent_command_arg
+            .or_else(|| {
+                env::var("DFL_AGENT_CMD")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .or_else(|| config.agent_command.clone())
+    } else {
+        None
+    };
+    let codex = config.adapter.as_deref() == Some("codex");
+    let codex_tokens = if codex && command != "check" {
+        let executable = codex_command_arg
+            .or_else(|| {
+                env::var("DFL_CODEX_CMD")
+                    .ok()
+                    .filter(|value| !value.is_empty())
+            })
+            .or_else(|| config.codex_command().map(str::to_owned))
+            .unwrap_or_else(|| "codex".to_string());
+        if executable.is_empty()
+            || executable.starts_with('-')
+            || executable.contains(char::is_whitespace)
+            || executable.contains('\0')
+        {
             return Err(Error::config(
-                format!("unknown agent adapter '{adapter}'; available adapters: pi"),
+                "Codex command must be a single executable without arguments",
                 None,
             ));
         }
-    }
-    let env_pi_command = env::var("DFL_PI_CMD")
-        .ok()
-        .filter(|value| !value.trim().is_empty());
-    let pi_bin = env::var("PI_BIN").ok().filter(|value| !value.is_empty());
-    let effective_pi_command = pi_command_arg.or(env_pi_command).or(config.pi_command);
-    let env_agent_command = env::var("DFL_AGENT_CMD")
-        .ok()
-        .filter(|value| !value.trim().is_empty());
-    let effective_agent_command = agent_command_arg
-        .or(env_agent_command)
-        .or(config.agent_command);
-    let use_pi = selected_adapter.is_some() || effective_agent_command.is_none();
-    let config_models = config.models.clone();
-    let config_agent_vars = config.agent_vars.clone();
+        let mut tokens = vec![executable];
+        tokens.extend_from_slice(config.codex_flags());
+        Some(tokens)
+    } else {
+        None
+    };
+    let config_models = config.models;
+    let config_agent_vars = config.agent_vars;
     let config_model_warnings = config::model_profile_warnings(&config_models, &config_agent_vars);
-    let config_pi_flags = config.pi_flags.clone();
     let config_log_dir = config.log_dir;
     let config_agent_timeout = config.agent_timeout;
     let config_bash_timeout = config.bash_timeout;
@@ -283,10 +307,12 @@ fn run_cli() -> Result<()> {
                     err.message = format!("{}: {}", file.display(), err.message);
                     err
                 })?;
-                let evaluated = dfl::config::evaluate(&actions).map_err(|mut err| {
-                    err.message = format!("{}: {}", file.display(), err.message);
-                    err
-                })?;
+                let evaluated = dfl::config::evaluate(&actions)
+                    .and_then(|cfg| select_adapter(&cfg, adapter_override.as_deref()))
+                    .map_err(|mut err| {
+                        err.message = format!("{}: {}", file.display(), err.message);
+                        err
+                    })?;
                 for warning in
                     config::model_profile_warnings(&evaluated.models, &evaluated.agent_vars)
                 {
@@ -299,7 +325,7 @@ fn run_cli() -> Result<()> {
                     actions.len()
                 ));
             } else {
-                let program = dfl::check_source(&source)?;
+                let program = dfl::check_source_for_adapter(&source, codex)?;
                 for warning in &config_model_warnings {
                     emit_warning(warning);
                 }
@@ -326,11 +352,11 @@ fn run_cli() -> Result<()> {
                     let source = fs::read_to_string(&file).map_err(|err| {
                         Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
                     })?;
-                    let program = dfl::check_source(&source)?;
+                    let program = dfl::check_source_for_adapter(&source, codex)?;
                     let fingerprint = journal::fingerprint_bytes(source.as_bytes());
                     (file, program, cli_params.clone(), fingerprint)
                 }
-                None => match select_run_workflow(&launch_dir, &cli_params)? {
+                None => match select_run_workflow(&launch_dir, &cli_params, codex)? {
                     Some(selected) => selected,
                     None => return Ok(()),
                 },
@@ -344,25 +370,36 @@ fn run_cli() -> Result<()> {
                     None,
                 ));
             }
-            let pi_tokens = if use_pi {
-                let mut tokens = if let Some(raw) = effective_pi_command.as_deref() {
+            let pi_tokens = if codex_tokens.is_none() && effective_agent_command.is_none() {
+                let pi_command = pi_command_arg
+                    .or_else(|| {
+                        env::var("DFL_PI_CMD")
+                            .ok()
+                            .filter(|value| !value.trim().is_empty())
+                    })
+                    .or(config.pi_command);
+                let mut tokens = if let Some(raw) = pi_command.as_deref() {
                     parse_command_line(raw)?
-                } else if let Some(pi_bin) = pi_bin.as_deref() {
-                    vec![pi_bin.to_string()]
                 } else {
-                    vec!["pi".to_string()]
+                    vec![env::var("PI_BIN")
+                        .ok()
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or_else(|| "pi".to_string())]
                 };
-                tokens.extend(config_pi_flags.iter().cloned());
+                tokens.extend(config.pi_flags);
                 validate_pi_command(&tokens)?;
                 Some(tokens)
             } else {
                 None
             };
             if dry_run_arg {
-                let mut runner = DryRunRunner::new(pi_tokens)
-                    .with_output_format(output_arg)
-                    .with_verbose(verbose_arg)
-                    .with_bash_timeout(config_bash_timeout);
+                let mut runner = match codex_tokens {
+                    Some(tokens) => DryRunRunner::codex(tokens),
+                    None => DryRunRunner::new(pi_tokens),
+                }
+                .with_output_format(output_arg)
+                .with_verbose(verbose_arg)
+                .with_bash_timeout(config_bash_timeout);
                 interp::run_program_from_file_with_config_and_params(
                     &program,
                     &effective_workspace,
@@ -402,26 +439,30 @@ fn run_cli() -> Result<()> {
                         None,
                     )
                 };
+                let mut runner = if let Some(tokens) = &codex_tokens {
+                    SubprocessRunner::codex(tokens.clone(), effective_log_dir.clone())?
+                } else if let Some(tokens) = &pi_tokens {
+                    SubprocessRunner::pi(tokens.clone(), effective_log_dir.clone())?
+                } else {
+                    SubprocessRunner::new(
+                        effective_agent_command.clone(),
+                        effective_log_dir.clone(),
+                    )
+                };
+                runner = runner
+                    .with_output_format(if is_exec {
+                        OutputFormat::Exec
+                    } else {
+                        output_arg
+                    })
+                    .with_verbose(verbose_arg)
+                    .with_agent_timeout(config_agent_timeout)
+                    .with_bash_timeout(config_bash_timeout);
+                if let Some(base) = effective_log_base.clone() {
+                    runner = runner.confine_log_to(base);
+                }
+                dfl::cancel::install();
                 if is_exec {
-                    let agent_snapshot = if use_pi {
-                        None
-                    } else {
-                        effective_agent_command.clone()
-                    };
-                    let mut runner = if let Some(tokens) = pi_tokens {
-                        SubprocessRunner::pi(tokens, effective_log_dir)?
-                    } else {
-                        SubprocessRunner::new(agent_snapshot, effective_log_dir)
-                    };
-                    runner = runner
-                        .with_output_format(OutputFormat::Exec)
-                        .with_verbose(false)
-                        .with_agent_timeout(config_agent_timeout)
-                        .with_bash_timeout(config_bash_timeout);
-                    if let Some(base) = effective_log_base {
-                        runner = runner.confine_log_to(base);
-                    }
-                    dfl::cancel::install();
                     let output = interp::run_program_from_file_with_config_and_params_captured(
                         &program,
                         &effective_workspace,
@@ -436,35 +477,16 @@ fn run_cli() -> Result<()> {
                     }
                     return Ok(());
                 }
-                let pi_snapshot = pi_tokens.clone();
-                let agent_snapshot = if use_pi {
-                    None
-                } else {
-                    effective_agent_command.clone()
-                };
                 let setup = journal::JournalSetup {
-                    root_fingerprint: source_fingerprint.clone(),
-                    log_root: effective_log_dir.clone(),
-                    log_base: effective_log_base.clone(),
-                    pi_tokens: pi_snapshot,
-                    agent_command: agent_snapshot,
+                    root_fingerprint: source_fingerprint,
+                    log_root: effective_log_dir,
+                    log_base: effective_log_base,
+                    pi_tokens,
+                    codex_tokens,
+                    agent_command: effective_agent_command,
                     agent_timeout: config_agent_timeout,
                     bash_timeout: config_bash_timeout,
                 };
-                let mut runner = if let Some(tokens) = pi_tokens {
-                    SubprocessRunner::pi(tokens, effective_log_dir)?
-                } else {
-                    SubprocessRunner::new(effective_agent_command, effective_log_dir)
-                };
-                runner = runner
-                    .with_output_format(output_arg)
-                    .with_verbose(verbose_arg)
-                    .with_agent_timeout(config_agent_timeout)
-                    .with_bash_timeout(config_bash_timeout);
-                if let Some(base) = effective_log_base {
-                    runner = runner.confine_log_to(base);
-                }
-                dfl::cancel::install();
                 interp::run_program_from_file_with_config_and_params_and_journal(
                     &program,
                     &effective_workspace,
@@ -551,14 +573,10 @@ fn run_resume(
             None,
         )
     })?;
-    let program = dfl::check_source(&source)?;
-    let mut runner = if let Some(tokens) = meta.pi_tokens.clone() {
-        if meta.agent_command.is_some() {
-            return Err(Error::runtime(
-                "run journal has both pi_tokens and agent_command",
-                None,
-            ));
-        }
+    let program = dfl::check_source_for_adapter(&source, meta.codex_tokens.is_some())?;
+    let mut runner = if let Some(tokens) = meta.codex_tokens.clone() {
+        SubprocessRunner::codex(tokens, meta.log_root.clone())?
+    } else if let Some(tokens) = meta.pi_tokens.clone() {
         SubprocessRunner::pi(tokens, meta.log_root.clone())?
     } else {
         let command = meta
@@ -616,7 +634,10 @@ fn looks_like_config(source: &str) -> bool {
     };
     forms.iter().skip(1).any(|form| match &form.kind {
         dfl::sexp::SexpKind::List(items) => {
-            items.first().and_then(|item| item.symbol()) == Some("set")
+            matches!(
+                items.first().and_then(|item| item.symbol()),
+                Some("set" | "adapter")
+            )
         }
         _ => false,
     })
@@ -627,6 +648,7 @@ type SelectedRunWorkflow = (PathBuf, Program, BTreeMap<String, String>, String);
 fn select_run_workflow(
     launch_dir: &Path,
     initial_params: &BTreeMap<String, String>,
+    codex: bool,
 ) -> Result<Option<SelectedRunWorkflow>> {
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
         return Err(Error::runtime(
@@ -635,7 +657,7 @@ fn select_run_workflow(
         ));
     }
     let dirs = workflow_picker::default_workflow_dirs(launch_dir);
-    let scan = workflow_picker::scan_workflow_dirs(&dirs);
+    let scan = workflow_picker::scan_workflow_dirs_for_adapter(&dirs, codex);
     for warning in &scan.warnings {
         console::stderr_line(&console::stderr_warning_line(warning));
     }
@@ -726,6 +748,21 @@ fn print_program_info(path: &Path, program: &Program) {
     }
 }
 
+fn select_adapter(config: &Config, override_name: Option<&str>) -> Result<Config> {
+    let selected = override_name.or(config.adapter.as_deref());
+    let name = selected.unwrap_or("pi");
+    if !matches!(name, "pi" | "codex") {
+        return Err(Error::config(
+            format!("unknown agent adapter '{name}'; available adapters: pi, codex"),
+            None,
+        ));
+    }
+    let mut resolved = config.for_adapter(name);
+    resolved.adapter = selected.map(str::to_owned);
+    resolved.validate_agent_vars()?;
+    Ok(resolved)
+}
+
 fn load_startup_config(explicit: Option<&std::path::Path>) -> Result<Config> {
     let (path, explicit_or_env) = config::resolve_config_path(explicit);
     let Some(path) = path else {
@@ -749,18 +786,20 @@ fn print_usage() {
 DFL — Dark Factory Language
 
 Usage:
-  dfl check <file.dfl> [--config <path>]
+  dfl check <file.dfl> [--config <path>] [--adapter pi|codex]
   dfl info <file.dfl>
   dfl run [<file.dfl>] [--workspace <dir>] [--prompt <text>]
                      [--param <name=value>]...
-                     [--config <path>] [--adapter pi]
-                     [--pi-command <cmd>] [--agent-command <cmd>]
+                     [--config <path>] [--adapter pi|codex]
+                     [--pi-command <cmd>] [--codex-command <exe>]
+                     [--agent-command <cmd>]
                      [--log-dir <dir>] [--dry-run] [--verbose]
                      [--output <text|jsonl>]
   dfl exec <file.dfl> [--workspace <dir>] [--prompt <text>]
                      [--param <name=value>]...
-                     [--config <path>] [--adapter pi]
-                     [--pi-command <cmd>] [--agent-command <cmd>]
+                     [--config <path>] [--adapter pi|codex]
+                     [--pi-command <cmd>] [--codex-command <exe>]
+                     [--agent-command <cmd>]
                      [--log-dir <dir>]
   dfl resume <run_id> [--workspace <dir>] [--verbose]
                      [--output <text|jsonl>]
@@ -786,9 +825,9 @@ Commands:
          when no value is returned). Logs and artifacts are still written to
          the run directory, but no resumable journal is created.
          --output, --verbose, and --dry-run are not accepted.
-  --adapter selects a built-in adapter (pi, the default); --pi-command
-  overrides the pi invocation command; --agent-command is the external
-  command used when no adapter is selected explicitly.
+  --adapter selects pi (default) or codex. --pi-command overrides the pi
+  command line; --codex-command sets one executable without arguments or
+  whitespace. --agent-command is used only without an explicit adapter.
   --output selects the stdout format for run and resume: text (default,
   human-readable) or jsonl (one JSON event object per line, flushed
   immediately). Diagnostics and errors always go to stderr; exit codes are
@@ -821,6 +860,7 @@ Config:
 Environment:
   DFL_ADAPTER         overrides :adapter from the config
   DFL_PI_CMD          overrides :pi-command (full pi command line)
+  DFL_CODEX_CMD       overrides the Codex executable (default: codex)
   PI_BIN              fallback executable path for the pi adapter
   DFL_AGENT_CMD       overrides :agent-command from the config (external)
   DFL_LOG_DIR         overrides the default log directory
@@ -830,11 +870,30 @@ Logs and resume:
   precedence: --log-dir > $DFL_LOG_DIR > file (dfl 1 :log-dir ...) >
               config :log-dir > default
   explicit log-dir overrides use <log-dir>/<run_id>/
-  run.jsonl is the DFL event log; pi JSON streams go to NNN-agent.jsonl
+  run.jsonl is the DFL event log; pi and Codex JSON streams go to NNN-agent.jsonl
   and bash steps use NNN-bash.stdout.log / NNN-bash.stderr.log
   journal.jsonl in <workspace>/.dfl/runs/<run_id>/ stores resume state;
   `dfl resume <run_id>` restores the recorded launch settings and skips
   completed steps. Interrupted steps are re-run from the start.
 "
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adapter_sections_identify_config_files_and_overrides_select_models_first() {
+        assert!(looks_like_config("(dfl 1) (adapter codex)"));
+        let source = r#"(dfl 1)
+            (set :adapter "pi" :agent-vars (model "extra"))
+            (adapter pi :models ((fast "p") (default "p") (smart "p")))
+            (adapter codex :models ((fast "c") (default "c") (smart "c") (extra "x")))"#;
+        let config = config::evaluate(&config::parse_config(source).unwrap()).unwrap();
+        assert!(select_adapter(&config, None).is_err());
+        let selected = select_adapter(&config, Some("codex")).unwrap();
+        assert_eq!(selected.adapter.as_deref(), Some("codex"));
+        assert!(selected.models.contains_key("extra"));
+    }
 }

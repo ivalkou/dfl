@@ -4,7 +4,7 @@
 ((symbol) @keyword
   (#any-of? @keyword
     "dfl" "agent" "run" "run-file" "bash" "return" "until" "seq"
-    "parallel" "if" "log" "fail" "set" "optional"))
+    "parallel" "if" "log" "fail" "set" "adapter" "optional"))
 
 ; Built-in pure predicates and functions.
 ((symbol) @function.builtin
@@ -16,9 +16,9 @@
 ((symbol) @property
   (#any-of? @property
     ":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"
-    ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":max"
+    ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
     ":on-limit" ":on-fail" ":timeout" ":env" ":workspace" ":log-dir" ":models" ":agent-vars"
-    ":adapter" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
+    ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
     ":name" ":description" ":author" ":params" ":default"))
 
 ; Named run-file parameters and other keyword-like options.

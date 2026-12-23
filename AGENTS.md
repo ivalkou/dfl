@@ -48,7 +48,8 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   :exclude-tools ("bash")
   :mcp ("docs")
   :skills ("skills/writer")
-  :pi-flags ("--no-context-files"))
+  :pi-flags ("--no-context-files")
+  :codex-flags ("--no-subagents" "--strict-config"))
 
 (run writer)
 ```
@@ -69,8 +70,8 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
     thinking из `off|minimal|low|medium|high|xhigh|max`). Разрешённые значения
     передаются как `DFL_AGENT_MODEL`/`DFL_AGENT_THINKING`. Глобальные defaults —
     `(set :agent-vars (model "default" thinking "level"))`. Сырые имена
-    моделей в `.dfl` не подставляются: при отсутствии `:models` или неизвестном
-    профиле — ошибка. Defaults наследуются и агентами из `run-file`;
+    моделей в `.dfl` не подставляются: без `:models` — предупреждение и модель
+    адаптера по умолчанию; с `:models` неизвестный профиль — ошибка. Defaults наследуются и агентами из `run-file`;
   - `:tools` — allowlist инструментов; не указан — дефолт pi; `:tools ()` —
     `--no-tools`; `:exclude-tools` — `--exclude-tools`;
   - `:mcp` — allowlist MCP-серверов по именам: `mcp__<server>__*` с заменой
@@ -80,9 +81,14 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
     валидации. Без `:tools` при непустом `:mcp` используются стандартные
     `read,bash,edit,write` + discovery + MCP. MCP-серверы/креды остаются в
     `mcp.json` pi;
-  - `:skills` — точный список путей или имён `"skill:<name>"`: `()` →
-    `--no-skills`; непустой список → `--no-skills` + `--skill <abs>`; не
-    указан — discovery pi. Пути относительные, без `..`/`~`, существуют,
+  - `:skills` — список путей или имён `"skill:<name>"` для обоих адаптеров.
+    Без него действует штатный поиск. В Pi явный список → `--no-skills`
+    плюс `--skill <abs>` на каждый элемент. В Codex даже `()` отключает
+    автоматический каталог (`-c skills.include_instructions=false` и
+    `-c skills.bundled.enabled=false`). Для непустого списка DFL добавляет
+    в промпт абсолютные пути к `SKILL.md` с просьбой читать их по необходимости.
+    Это не ограничивает доступ к файлам и инструментам. Dry-run и логи
+    показывают разрешённые пути. Пути относительные, без `..`/`~`, существуют,
     считаются от директории агента, канонически ограничены. Имена
     (`[a-z0-9-]`, до 64 символов) ищутся в `<agent_workspace>/.agents/skills`
     (frontmatter `name:`), затем в `~/.agents/skills`; workspace перекрывает
@@ -97,6 +103,10 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
     `--list-models` и т.п.) запрещены; хвост `:pi-command` проверяется тем же
     allowlist; `--provider` требует эффективной модели; для внешнего
     `:agent-command` `:pi-flags` не применяются.
+  - `:codex-flags` — только у агента: `--subagents`, `--no-subagents` и
+    `--strict-config`. Pi игнорирует эту опцию. Те же флаги доступны в
+    `:flags` секции Codex; повторы и противоположные переключатели запрещены
+    как внутри каждого списка, так и между ними.
 - Внешний промпт: CLI `dfl run file.dfl --prompt <text>` и форма
   `(run-file "other.dfl" ["prompt"])` в DFL. В строках промптов
   (`agent :prompt`, `run-file`) `{{prompt}}` заменяется на
@@ -166,24 +176,41 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   `<base>/.dfl/runs/<run_id>.locator`. Гарантия at-least-once: файлы не
   откатываются, прерванный шаг выполняется заново.
 
-## Конфигурация и pi
+## Конфигурация и адаптеры
 
-- Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` (других форм нет). Ключи
+- Конфиг — тоже DFL-файл: `(dfl 1)` + формы `set` и `adapter`. Ключи
   `set`: `:log-dir`, `:models`, `:agent-vars`, `:adapter`, `:pi-command`,
   `:pi-flags`, `:agent-command`. `:workspace` и `:dry-run` в конфиге не
   поддерживаются (workspace — `--workspace`/шапка/агент, dry-run — только CLI).
   `:pi-flags` — глобальные редкие флаги pi из allowlist для агентов.
   `:models` — список профилей `(имя "конкретная-модель" ["thinking"])` в
-  одном `set :models`; если `:models` задан, профили `fast`, `default`,
+  одном списке на адаптер; если `:models` задан, профили `fast`, `default`,
   `smart` обязательны, дополнительные профили разрешены в том же списке
   (повторный `set :models` и дубликаты имён — ошибка). Конкретные модели и
   thinking по умолчанию держатся в `init.dfl`, а workflow ссылается на имена
   профилей. Приоритет thinking: у агента явный `:model ("имя" "уровень")` →
   thinking профиля → thinking из `:agent-vars`.
 - Встроенные адаптеры пишутся на Rust (`src/adapters/<name>.rs`), без
-  bash/jq и внешних crates; сейчас есть `pi`, и он используется по умолчанию.
+  bash/jq и внешних crates; есть `pi` (по умолчанию) и `codex`.
   `:agent-command` — внешний адаптер через `sh -c`, используется, только если
   адаптер не выбран явно.
+- Только в конфиге: `(adapter pi ...)` и `(adapter codex ...)` с необязательными
+  `:command`, `:flags` и `:models`. Не дублировать поля pi через плоские
+  `:pi-command`, `:pi-flags` и `:models`. `:agent-vars` глобальны.
+  Секции не выбирают адаптер; для Codex — `(set :adapter "codex")`.
+- Codex: `--codex-command` → `$DFL_CODEX_CMD` → `:command` секции → `codex`;
+  только исполняемый файл без пробелов. Только в `:flags` секции Codex
+  разрешён `--yolo`: отключает подтверждения и песочницу, не включать без
+  явного согласия. Codex игнорирует `:tools`, `:exclude-tools` и `:pi-flags`;
+  серверы вне `:mcp` отключаются по результатам `mcp list --json`.
+- Временная конфигурация Codex общая для `mcp list` и `exec` одного вызова
+  агента. При обычной файловой авторизации с `auth.json` DFL копирует
+  `config.toml` в уникальный профиль (0600) в исходном `CODEX_HOME` и передаёт
+  `--profile`; базовые и проектные настройки по-прежнему действуют. Иначе
+  DFL создаёт `CODEX_HOME` (0700) во временном каталоге ОС, копирует
+  `config.toml` или создаёт пустой и при наличии пользовательских скиллов
+  добавляет ссылку на их каталог. Файлы авторизации не копируются. Очистка
+  при выходе, ошибке и обработанном прерывании, но не при SIGKILL.
 - Выбор адаптера: CLI `--adapter` → `$DFL_ADAPTER` → `:adapter` (явный выбор;
   без него при наличии `:agent-command` работает внешняя команда, иначе `pi`).
   Команда pi: CLI `--pi-command` → `$DFL_PI_CMD` → `:pi-command` → `$PI_BIN` →

@@ -11,7 +11,7 @@ use crate::ast::{is_valid_param_name, AgentVars, ModelProfile, ModelProfiles, Pa
 use crate::config::{DEFAULT_AGENT_TIMEOUT, DEFAULT_BASH_TIMEOUT};
 use crate::error::{Error, Result};
 use crate::json::{parse_json_line, Json};
-use crate::report::{json_optional_string, json_string, json_string_array};
+use crate::report::{json_optional_list, json_optional_string, json_string};
 
 pub const JOURNAL_FILE: &str = "journal.jsonl";
 pub const JOURNAL_VERSION: u32 = 1;
@@ -28,6 +28,7 @@ pub struct JournalMeta {
     pub log_root: Option<PathBuf>,
     pub log_base: Option<PathBuf>,
     pub pi_tokens: Option<Vec<String>>,
+    pub codex_tokens: Option<Vec<String>>,
     pub agent_command: Option<String>,
     pub models: ModelProfiles,
     pub agent_vars: AgentVars,
@@ -42,6 +43,7 @@ pub struct JournalSetup {
     pub log_root: Option<PathBuf>,
     pub log_base: Option<PathBuf>,
     pub pi_tokens: Option<Vec<String>>,
+    pub codex_tokens: Option<Vec<String>>,
     pub agent_command: Option<String>,
     pub agent_timeout: Duration,
     pub bash_timeout: Duration,
@@ -775,28 +777,35 @@ fn parse_meta(value: &Json) -> std::result::Result<JournalMeta, String> {
     )?;
     let log_root = optional_path(value.get("log_root"), "log_root")?;
     let log_base = optional_path(value.get("log_base"), "log_base")?;
-    let pi_tokens = match value.get("pi_tokens") {
-        None | Some(Json::Null) => None,
+    let parse_tokens = |field: &str| match value.get(field) {
+        None | Some(Json::Null) => Ok(None),
         Some(Json::Array(items)) => {
             let mut tokens = Vec::with_capacity(items.len());
             for item in items {
                 tokens.push(
                     item.as_str()
-                        .ok_or_else(|| "pi_tokens must contain strings".to_string())?
+                        .ok_or_else(|| format!("{field} must contain strings"))?
                         .to_string(),
                 );
             }
-            Some(tokens)
+            Ok(Some(tokens))
         }
-        Some(_) => return Err("pi_tokens must be an array or null".to_string()),
+        Some(_) => Err(format!("{field} must be an array or null")),
     };
+    let pi_tokens = parse_tokens("pi_tokens")?;
+    let codex_tokens = parse_tokens("codex_tokens")?;
     let agent_command = match value.get("agent_command") {
         None | Some(Json::Null) => None,
         Some(Json::String(text)) => Some(text.clone()),
         Some(_) => return Err("agent_command must be a string or null".to_string()),
     };
-    if pi_tokens.is_none() && agent_command.is_none() {
-        return Err("meta has neither pi_tokens nor agent_command".to_string());
+    if !matches!(
+        (&pi_tokens, &codex_tokens, &agent_command),
+        (Some(_), None, None) | (None, Some(_), None) | (None, None, Some(_))
+    ) {
+        return Err(
+            "meta must specify exactly one of pi_tokens, codex_tokens or agent_command".to_string(),
+        );
     }
     let models = parse_models(
         value
@@ -858,6 +867,7 @@ fn parse_meta(value: &Json) -> std::result::Result<JournalMeta, String> {
         log_root,
         log_base,
         pi_tokens,
+        codex_tokens,
         agent_command,
         models,
         agent_vars,
@@ -981,14 +991,11 @@ fn meta_json(meta: &JournalMeta) -> String {
         .as_ref()
         .map(|path| json_string(&path.to_string_lossy()))
         .unwrap_or_else(|| "null".to_string());
-    let pi_tokens = meta
-        .pi_tokens
-        .as_ref()
-        .map(|tokens| json_string_array(tokens))
-        .unwrap_or_else(|| "null".to_string());
+    let pi_tokens = json_optional_list(meta.pi_tokens.as_deref());
+    let codex_tokens = json_optional_list(meta.codex_tokens.as_deref());
     let agent_command = json_optional_string(meta.agent_command.as_deref());
     format!(
-        "{{\"type\":\"meta\",\"version\":{},\"ts\":{},\"run_id\":{},\"root\":{},\"root_fingerprint\":{},\"base_workspace\":{},\"program_workspace\":{},\"params\":{{{}}},\"log_root\":{},\"log_base\":{},\"pi_tokens\":{},\"agent_command\":{},\"models\":{{{}}},\"agent_vars\":{{\"model\":{},\"thinking\":{}}},\"agent_timeout_secs\":{},\"bash_timeout_secs\":{}}}",
+        "{{\"type\":\"meta\",\"version\":{},\"ts\":{},\"run_id\":{},\"root\":{},\"root_fingerprint\":{},\"base_workspace\":{},\"program_workspace\":{},\"params\":{{{}}},\"log_root\":{},\"log_base\":{},\"pi_tokens\":{},\"codex_tokens\":{},\"agent_command\":{},\"models\":{{{}}},\"agent_vars\":{{\"model\":{},\"thinking\":{}}},\"agent_timeout_secs\":{},\"bash_timeout_secs\":{}}}",
         JOURNAL_VERSION,
         unix_millis(),
         json_string(&meta.run_id),
@@ -1000,6 +1007,7 @@ fn meta_json(meta: &JournalMeta) -> String {
         log_root,
         log_base,
         pi_tokens,
+        codex_tokens,
         agent_command,
         models.join(","),
         json_optional_string(meta.agent_vars.model.as_deref()),
@@ -1039,12 +1047,30 @@ mod tests {
             log_root: None,
             log_base: None,
             pi_tokens: Some(vec!["pi".to_string()]),
+            codex_tokens: None,
             agent_command: None,
             models: ModelProfiles::new(),
             agent_vars: AgentVars::default(),
             agent_timeout: DEFAULT_AGENT_TIMEOUT,
             bash_timeout: DEFAULT_BASH_TIMEOUT,
         }
+    }
+
+    #[test]
+    fn adapter_settings_are_exclusive_and_legacy_meta_is_supported() {
+        let mut meta = meta_for(Path::new("/tmp"));
+        let parse = |line: &str| parse_meta(&parse_json_line(line).unwrap());
+        let legacy = meta_json(&meta).replace(r#","codex_tokens":null"#, "");
+        assert_eq!(parse(&legacy).unwrap().pi_tokens, meta.pi_tokens);
+        meta.codex_tokens = Some(vec!["subcodex".into(), "--yolo".into()]);
+        assert!(parse(&meta_json(&meta)).is_err());
+        meta.pi_tokens = None;
+        assert_eq!(
+            parse(&meta_json(&meta)).unwrap().codex_tokens,
+            meta.codex_tokens
+        );
+        meta.agent_command = Some("external".into());
+        assert!(parse(&meta_json(&meta)).is_err());
     }
 
     #[test]
