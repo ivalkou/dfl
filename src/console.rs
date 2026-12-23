@@ -33,7 +33,22 @@ struct Activity {
     id: u64,
     step: usize,
     agent: String,
+    model: Option<String>,
     started: Instant,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StatusUsage {
+    pub total_tokens: u64,
+    pub cost_total: f64,
+    pub cost_reported: bool,
+}
+
+struct StatusFooter {
+    workspace: String,
+    branch: Option<String>,
+    started: Instant,
+    usage: StatusUsage,
 }
 
 struct TitleStep {
@@ -52,7 +67,7 @@ struct StdoutState {
     active_tools: Vec<ActiveToolLine>,
     status_lines: usize,
     cursor_hidden: bool,
-    footer_hint: String,
+    footer: Option<StatusFooter>,
     ticker_started: bool,
     title_base: Option<String>,
     title_steps: Vec<TitleStep>,
@@ -64,7 +79,7 @@ static STDOUT_STATE: Mutex<StdoutState> = Mutex::new(StdoutState {
     active_tools: Vec::new(),
     status_lines: 0,
     cursor_hidden: false,
-    footer_hint: String::new(),
+    footer: None,
     ticker_started: false,
     title_base: None,
     title_steps: Vec::new(),
@@ -1407,13 +1422,14 @@ impl Drop for IndentGuard {
 }
 
 /// Registers a running agent activity. The returned guard removes it on drop.
-pub fn start_activity(step: usize, agent: &str) -> ActivityGuard {
+pub fn start_activity(step: usize, agent: &str, model: Option<&str>) -> ActivityGuard {
     let id = NEXT_ACTIVITY.fetch_add(1, Ordering::Relaxed);
     let mut state = lock_stdout_state();
     state.activities.push(Activity {
         id,
         step,
         agent: agent.to_string(),
+        model: model.filter(|value| !value.is_empty()).map(str::to_string),
         started: Instant::now(),
     });
     if spinner_enabled() {
@@ -1428,10 +1444,20 @@ pub fn active_count() -> usize {
     lock_stdout_state().activities.len()
 }
 
-/// Sets the persistent footer hint drawn below the spinner status line.
-pub fn set_footer_hint(hint: Option<String>) {
+/// Sets the persistent footer drawn below the spinner status line.
+pub fn set_status_footer(
+    workspace: String,
+    branch: Option<String>,
+    started: Instant,
+    usage: StatusUsage,
+) {
     let mut state = lock_stdout_state();
-    state.footer_hint = hint.unwrap_or_default();
+    state.footer = Some(StatusFooter {
+        workspace,
+        branch,
+        started,
+        usage,
+    });
     if state.activities.is_empty() {
         clear_status(&mut state);
     } else {
@@ -1439,9 +1465,28 @@ pub fn set_footer_hint(hint: Option<String>) {
     }
 }
 
-/// Clears the persistent footer hint.
-pub fn clear_footer_hint() {
-    set_footer_hint(None);
+/// Updates the live usage shown in the status footer.
+pub fn set_status_usage(usage: StatusUsage) {
+    let mut state = lock_stdout_state();
+    if let Some(footer) = state.footer.as_mut() {
+        footer.usage = usage;
+    }
+    if state.activities.is_empty() {
+        clear_status(&mut state);
+    } else {
+        draw_status(&mut state);
+    }
+}
+
+/// Clears the persistent status footer.
+pub fn clear_status_footer() {
+    let mut state = lock_stdout_state();
+    state.footer = None;
+    if state.activities.is_empty() {
+        clear_status(&mut state);
+    } else {
+        draw_status(&mut state);
+    }
 }
 
 pub struct ActivityGuard {
@@ -1728,34 +1773,75 @@ fn render_spinner_line(state: &StdoutState) -> String {
     let frame = cyan(frame);
     if state.activities.len() == 1 {
         let activity = &state.activities[0];
-        format!(
-            "{frame} {} {}  {}  {}",
+        let mut line = format!(
+            "{frame} {} {}  {}",
             dim("step"),
             bold(&activity.step.to_string()),
             cyan(&activity.agent),
+        );
+        if let Some(model) = &activity.model {
+            line.push_str(&format!("  {}", cyan(model)));
+        }
+        line.push_str(&format!(
+            "  {}",
             format_elapsed_short(activity.started.elapsed())
-        )
+        ));
+        line
     } else {
         let parts: Vec<String> = state
             .activities
             .iter()
             .map(|activity| {
-                format!(
-                    "{} {}  {}",
+                let mut part = format!(
+                    "{} {}",
                     dim(&activity.step.to_string()),
-                    cyan(&activity.agent),
+                    cyan(&activity.agent)
+                );
+                if let Some(model) = &activity.model {
+                    part.push_str(&format!("  {}", cyan(model)));
+                }
+                part.push_str(&format!(
+                    "  {}",
                     format_elapsed_short(activity.started.elapsed())
-                )
+                ));
+                part
             })
             .collect();
         format!("{frame} {}", parts.join(&dim(" · ")))
     }
 }
 
+fn render_footer_line(footer: &StatusFooter) -> String {
+    let separator = format!("  {}  ", dim("·"));
+    let mut line = dim("Ctrl+C interrupt");
+    let mut location = footer.workspace.clone();
+    if let Some(branch) = footer.branch.as_deref().filter(|branch| !branch.is_empty()) {
+        if !location.is_empty() {
+            location.push_str("  ");
+        }
+        location.push_str(branch);
+    }
+    if !location.is_empty() {
+        line.push_str(&separator);
+        line.push_str(&location);
+    }
+    line.push_str(&separator);
+    line.push_str(&format_elapsed_short(footer.started.elapsed()));
+    if footer.usage.total_tokens > 0 {
+        line.push_str(&separator);
+        line.push_str(&format!("{} tok", format_count(footer.usage.total_tokens)));
+    }
+    if footer.usage.cost_reported {
+        line.push_str(&separator);
+        line.push_str(&format_cost(footer.usage.cost_total));
+    }
+    line
+}
+
 fn render_status_lines(state: &StdoutState) -> Vec<String> {
     let mut lines = vec![fit_output_line(&render_spinner_line(state))];
-    if !state.footer_hint.is_empty() {
-        lines.push(fit_output_line(&state.footer_hint));
+    if let Some(footer) = &state.footer {
+        lines.push(fit_output_line(&render_footer_line(footer)));
     }
     lines
 }
@@ -2135,18 +2221,28 @@ mod tests {
     }
 
     #[test]
-    fn status_lines_include_spinner_and_footer_only() {
+    fn status_lines_include_spinner_model_and_footer() {
         let state = StdoutState {
             activities: vec![Activity {
                 id: 1,
                 step: 1,
-                agent: "a".to_string(),
+                agent: "writer".to_string(),
+                model: Some("deepseek-v4.1-flash".to_string()),
                 started: Instant::now(),
             }],
             active_tools: Vec::new(),
             status_lines: 0,
             cursor_hidden: false,
-            footer_hint: "Ctrl+C to interrupt".to_string(),
+            footer: Some(StatusFooter {
+                workspace: "~/code/dfl".to_string(),
+                branch: Some("main".to_string()),
+                started: Instant::now() - Duration::from_secs(134),
+                usage: StatusUsage {
+                    total_tokens: 12_300,
+                    cost_total: 0.0123,
+                    cost_reported: true,
+                },
+            }),
             ticker_started: false,
             title_base: None,
             title_steps: Vec::new(),
@@ -2154,13 +2250,57 @@ mod tests {
         };
         let lines = render_status_lines(&state);
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].contains("step"), "{lines:?}");
-        assert!(lines[1].contains("Ctrl+C"), "{lines:?}");
+        let spinner = strip_sgr(&lines[0]);
+        assert!(spinner.contains("step 1"), "{spinner:?}");
+        assert!(spinner.contains("writer"), "{spinner:?}");
+        assert!(spinner.contains("deepseek-v4.1-flash"), "{spinner:?}");
+        let footer = strip_sgr(&lines[1]);
+        assert!(footer.contains("Ctrl+C interrupt"), "{footer:?}");
+        assert!(footer.contains("~/code/dfl  main"), "{footer:?}");
+        assert!(footer.contains("2m14s"), "{footer:?}");
+        assert!(footer.contains("12.3k tok"), "{footer:?}");
+        assert!(footer.contains("$0.012"), "{footer:?}");
+        assert!(!footer.contains("run "), "{footer:?}");
         let empty = StdoutState {
-            footer_hint: String::new(),
+            footer: None,
             ..state
         };
         assert_eq!(render_status_lines(&empty).len(), 1);
+    }
+
+    #[test]
+    fn footer_omits_missing_branch_and_usage() {
+        let footer = StatusFooter {
+            workspace: "~/code/dfl".to_string(),
+            branch: None,
+            started: Instant::now(),
+            usage: StatusUsage::default(),
+        };
+        let line = strip_sgr(&render_footer_line(&footer));
+        assert_eq!(line, "Ctrl+C interrupt  ·  ~/code/dfl  ·  0s");
+    }
+
+    #[test]
+    fn spinner_omits_missing_model() {
+        let state = StdoutState {
+            activities: vec![Activity {
+                id: 1,
+                step: 2,
+                agent: "writer".to_string(),
+                model: None,
+                started: Instant::now(),
+            }],
+            active_tools: Vec::new(),
+            status_lines: 0,
+            cursor_hidden: false,
+            footer: None,
+            ticker_started: false,
+            title_base: None,
+            title_steps: Vec::new(),
+            title_run_id: None,
+        };
+        let line = strip_sgr(&render_spinner_line(&state));
+        assert!(line.contains("step 2  writer  0s"), "{line:?}");
     }
 
     #[test]

@@ -640,9 +640,22 @@ Real runs print:
   failures before journal creation do not print a resume line. The resume
   command line is never width-truncated so it remains copy-pasteable.
 - While a built-in pi step runs in text mode on a decorated terminal, the
-  status area has a spinner line `⠋ step <n>  <agent>  <elapsed>` (for several
-  parallel steps: `⠋ <n> <agent> <elapsed> · ...`) and a separate footer line
-  `Ctrl+C to interrupt  ·  run <run_id>`. The terminal cursor is hidden while
+  status area has a spinner line `⠋ step <n>  <agent>  <model>  <elapsed>`
+  (`<model>` is omitted when unresolved; for several parallel steps:
+  `⠋ <n> <agent> <model> <elapsed> · ...`) and a separate footer line
+  `Ctrl+C interrupt  ·  <workspace>  <branch>  ·  <elapsed>  ·  <tokens> tok  ·  <cost>`
+  with a subdued `Ctrl+C interrupt` hint. `<workspace>` is the workflow
+  workspace shortened with `~` for the home directory and, when still longer
+  than 24 characters, keeping the last path components with a leading `…/`.
+  `<branch>` is the current Git branch of the workspace (walking up to the
+  repository root and following a `.git` gitdir file for worktrees; a detached
+  HEAD shows the short commit hash), shortened in the middle with `…` above 20
+  characters. The branch, tokens, and cost segments are omitted when
+  unavailable (non-Git workspace, external adapter, or no usage yet). The
+  footer elapsed time is the total workflow time since the start of the
+  current invocation, updated live; token and cost usage is accumulated across
+  pi steps and updated live from each `turn_end` event. On resume the footer
+  covers the current invocation. The terminal cursor is hidden while
   the status area is drawn and restored when it is cleared. The status area is
   cleared before any other console output and when the step ends; it is never
   drawn in plain output or in `jsonl` mode.

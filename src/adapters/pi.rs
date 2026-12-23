@@ -59,6 +59,7 @@ impl PiAdapter {
         verbose: bool,
         agent_timeout: Duration,
         stats: &mut PiStats,
+        on_stats: Option<&dyn Fn(&PiStats)>,
     ) -> Result<Option<String>> {
         let mut args = agent_flags(&self.tokens, agent)?;
         args.push("--".to_string());
@@ -77,6 +78,7 @@ impl PiAdapter {
             verbose,
             agent_timeout,
             stats,
+            on_stats,
         )
     }
 
@@ -96,6 +98,7 @@ impl PiAdapter {
         verbose: bool,
         agent_timeout: Duration,
         stats: &mut PiStats,
+        on_stats: Option<&dyn Fn(&PiStats)>,
     ) -> Result<Option<String>> {
         let open = |path: &Path| {
             OpenOptions::new()
@@ -222,7 +225,14 @@ impl PiAdapter {
                             let content = content.strip_suffix(b"\r").unwrap_or(content);
                             match std::str::from_utf8(content) {
                                 Ok(line) => {
-                                    if let Err(err) = summary.feed_line(line) {
+                                    let previous_stats = summary.stats.clone();
+                                    let feed_result = summary.feed_line(line);
+                                    if summary.stats != previous_stats {
+                                        if let Some(callback) = on_stats {
+                                            callback(&summary.stats);
+                                        }
+                                    }
+                                    if let Err(err) = feed_result {
                                         first_error = Some(err);
                                     }
                                 }

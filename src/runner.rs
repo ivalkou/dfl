@@ -1,5 +1,6 @@
 //! Agent runner implementations for the CLI.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -268,6 +269,7 @@ struct RunnerState {
     steps_ok: usize,
     pi_steps: usize,
     pi_stats: PiStats,
+    live_stats: BTreeMap<usize, PiStats>,
     run_log: Option<PathBuf>,
     started: Option<Instant>,
 }
@@ -390,6 +392,18 @@ impl SubprocessRunner {
         crate::interp::resolve_in_workspace(&dirs.run_dir, "logs", None)
     }
 
+    fn status_usage_from(state: &RunnerState) -> console::StatusUsage {
+        let mut stats = state.pi_stats.clone();
+        for live in state.live_stats.values() {
+            stats.merge(live);
+        }
+        console::StatusUsage {
+            total_tokens: stats.total_tokens,
+            cost_total: stats.cost_total,
+            cost_reported: stats.cost_reported,
+        }
+    }
+
     fn prepare_run(&self) -> Result<()> {
         if self
             .state
@@ -485,6 +499,8 @@ impl SubprocessRunner {
                 None,
             )
         })?;
+        let started = state.started.unwrap_or_else(Instant::now);
+        let initial_usage = Self::status_usage_from(&state);
         let run_dirs = state.run_dirs.clone();
         state.run_log = Some(run_log);
         drop(state);
@@ -514,13 +530,15 @@ impl SubprocessRunner {
             )
         });
         if !self.output_format.is_jsonl() {
-            console::set_footer_hint(Some(format!(
-                "{} {}  {}  run {}",
-                console::bold_yellow("Ctrl+C"),
-                "to interrupt",
-                console::dim("·"),
-                console::dim(&self.run_id)
-            )));
+            let workspace = run_dirs
+                .as_ref()
+                .map(|dirs| shorten_workspace(&dirs.workspace))
+                .unwrap_or_default();
+            let branch = run_dirs
+                .as_ref()
+                .and_then(|dirs| git_branch(&dirs.workspace))
+                .map(|branch| shorten_branch(&branch));
+            console::set_status_footer(workspace, branch, started, initial_usage);
         }
         Ok(())
     }
@@ -857,7 +875,7 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn finish_run(&self, result: &Result<()>) {
-        console::clear_footer_hint();
+        console::clear_status_footer();
         let (steps, steps_ok, started, run_dirs, pi_steps, pi_stats, base_workspace, resumable) = {
             let state = self
                 .state
@@ -1170,11 +1188,35 @@ impl AgentRunner for SubprocessRunner {
             RunnerCommand::Pi(adapter) => {
                 let stderr_log = Self::stderr_log_path(&step_log);
                 let mut stats = PiStats::default();
+                {
+                    let mut state = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state.live_stats.insert(step, PiStats::default());
+                }
                 let result = {
                     let _activity = if self.output_format.is_jsonl() {
                         None
                     } else {
-                        Some(console::start_activity(step, &agent.name))
+                        Some(console::start_activity(
+                            step,
+                            &agent.name,
+                            agent.vars.model.as_deref(),
+                        ))
+                    };
+                    let on_stats = |stats: &PiStats| {
+                        let usage = {
+                            let mut state = self
+                                .state
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            state.live_stats.insert(step, stats.clone());
+                            Self::status_usage_from(&state)
+                        };
+                        if !self.output_format.is_jsonl() {
+                            console::set_status_usage(usage);
+                        }
                     };
                     adapter.run_agent(
                         step,
@@ -1191,6 +1233,7 @@ impl AgentRunner for SubprocessRunner {
                         self.verbose,
                         self.agent_timeout,
                         &mut stats,
+                        Some(&on_stats),
                     )
                 };
                 pi_step_stats = Some(stats);
@@ -1220,6 +1263,12 @@ impl AgentRunner for SubprocessRunner {
             if let Some(stats) = pi_step_stats {
                 state.pi_steps += 1;
                 state.pi_stats.merge(&stats);
+                state.live_stats.remove(&step);
+            }
+            let usage = Self::status_usage_from(&state);
+            drop(state);
+            if !self.output_format.is_jsonl() {
+                console::set_status_usage(usage);
             }
         }
         let styled_marker = if result.is_ok() {
@@ -1250,6 +1299,127 @@ impl AgentRunner for SubprocessRunner {
         log_result?;
         result
     }
+}
+
+const WORKSPACE_STATUS_MAX_CHARS: usize = 24;
+const BRANCH_STATUS_MAX_CHARS: usize = 20;
+
+fn shorten_workspace(path: &Path) -> String {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    shorten_workspace_with_home(path, home.as_deref())
+}
+
+fn shorten_workspace_with_home(path: &Path, home: Option<&Path>) -> String {
+    let display = match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => path.to_string_lossy().into_owned(),
+    };
+    if display.chars().count() <= WORKSPACE_STATUS_MAX_CHARS {
+        return display;
+    }
+    let components: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    let Some(last) = components.last() else {
+        return truncate_left_chars(&display, WORKSPACE_STATUS_MAX_CHARS);
+    };
+    if components.len() >= 2 {
+        let tail = format!("{}/{}", components[components.len() - 2], last);
+        let candidate = format!("…/{tail}");
+        if candidate.chars().count() <= WORKSPACE_STATUS_MAX_CHARS {
+            return candidate;
+        }
+    }
+    let candidate = format!("…/{last}");
+    if candidate.chars().count() <= WORKSPACE_STATUS_MAX_CHARS {
+        return candidate;
+    }
+    let budget = WORKSPACE_STATUS_MAX_CHARS.saturating_sub(3);
+    if budget == 0 {
+        return "…".to_string();
+    }
+    let suffix = last_chars(last, budget);
+    format!("…/…{suffix}")
+}
+
+fn truncate_left_chars(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= 1 {
+        return "…".to_string();
+    }
+    format!("…{}", last_chars(text, max_chars - 1))
+}
+
+fn last_chars(text: &str, count: usize) -> String {
+    let total = text.chars().count();
+    text.chars().skip(total.saturating_sub(count)).collect()
+}
+
+fn shorten_branch(branch: &str) -> String {
+    let chars: Vec<char> = branch.chars().collect();
+    if chars.len() <= BRANCH_STATUS_MAX_CHARS {
+        return branch.to_string();
+    }
+    let head_len = 8.min(chars.len());
+    let tail_len = BRANCH_STATUS_MAX_CHARS.saturating_sub(head_len + 1);
+    let head: String = chars[..head_len].iter().collect();
+    let tail: String = chars[chars.len() - tail_len..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+fn git_branch(workspace: &Path) -> Option<String> {
+    let git_dir = find_git_dir(workspace)?;
+    read_git_head(&git_dir)
+}
+
+fn find_git_dir(start: &Path) -> Option<PathBuf> {
+    let mut current = Some(start);
+    while let Some(dir) = current {
+        let dot_git = dir.join(".git");
+        if let Ok(metadata) = fs::metadata(&dot_git) {
+            if metadata.is_dir() {
+                return Some(dot_git);
+            }
+            if metadata.is_file() {
+                let content = fs::read_to_string(&dot_git).ok()?;
+                let line = content.lines().next()?.trim();
+                let raw = line.strip_prefix("gitdir:")?.trim();
+                if raw.is_empty() {
+                    return None;
+                }
+                let path = PathBuf::from(raw);
+                return Some(if path.is_absolute() {
+                    path
+                } else {
+                    dir.join(path)
+                });
+            }
+        }
+        current = dir.parent();
+    }
+    None
+}
+
+fn read_git_head(git_dir: &Path) -> Option<String> {
+    let content = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let line = content.trim();
+    if let Some(reference) = line.strip_prefix("ref:") {
+        let reference = reference.trim();
+        let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+        return (!branch.is_empty()).then(|| branch.to_string());
+    }
+    if line.len() >= 7 && line.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Some(line.chars().take(7).collect());
+    }
+    None
 }
 
 fn format_pi_stats_line(stats: &PiStats) -> String {
@@ -1327,5 +1497,82 @@ mod tests {
         assert_eq!(shell_quote("/tmp/work space"), "'/tmp/work space'");
         assert_eq!(shell_quote("/tmp/a'b"), "'/tmp/a'\\''b'");
         assert_eq!(shell_quote("/tmp/a$b"), "'/tmp/a$b'");
+    }
+
+    fn status_test_dir(name: &str) -> PathBuf {
+        let path = env::temp_dir().join(format!("dfl-runner-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn shortens_workspace_paths_for_status_footer() {
+        let home = Path::new("/home/user");
+        assert_eq!(
+            shorten_workspace_with_home(Path::new("/home/user/code/dfl"), Some(home)),
+            "~/code/dfl"
+        );
+        assert_eq!(
+            shorten_workspace_with_home(
+                Path::new("/home/user/projects/company/dfl-monorepo/services/api"),
+                Some(home)
+            ),
+            "…/services/api"
+        );
+        let long = shorten_workspace_with_home(
+            Path::new("/srv/data/very-long-repository-component-name"),
+            Some(home),
+        );
+        assert!(long.starts_with("…/…"), "{long:?}");
+        assert!(
+            long.chars().count() <= WORKSPACE_STATUS_MAX_CHARS,
+            "{long:?}"
+        );
+        assert!(long.ends_with("component-name"), "{long:?}");
+    }
+
+    #[test]
+    fn shortens_long_git_branches_in_the_middle() {
+        assert_eq!(shorten_branch("main"), "main");
+        assert_eq!(shorten_branch("fix/12345"), "fix/12345");
+        assert_eq!(
+            shorten_branch("feature/implement-status-line"),
+            "feature/…status-line"
+        );
+        let shortened = shorten_branch("a-very-long-branch-name-without-slashes");
+        assert!(shortened.chars().count() <= BRANCH_STATUS_MAX_CHARS);
+        assert!(shortened.contains('…'));
+    }
+
+    #[test]
+    fn detects_git_branch_from_workspace_or_parent() {
+        let root = status_test_dir("git-branch");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/feature/status\n").unwrap();
+        let nested = root.join("nested/work");
+        fs::create_dir_all(&nested).unwrap();
+        assert_eq!(git_branch(&nested).as_deref(), Some("feature/status"));
+
+        fs::write(
+            root.join(".git/HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .unwrap();
+        assert_eq!(git_branch(&root).as_deref(), Some("0123456"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_git_branch_from_worktree_gitdir_file() {
+        let root = status_test_dir("git-worktree");
+        let worktree_git = root.join("actual-git");
+        fs::create_dir_all(&worktree_git).unwrap();
+        fs::write(worktree_git.join("HEAD"), "ref: refs/heads/worktree\n").unwrap();
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join(".git"), "gitdir: ../actual-git\n").unwrap();
+        assert_eq!(git_branch(&work).as_deref(), Some("worktree"));
+        let _ = fs::remove_dir_all(&root);
     }
 }

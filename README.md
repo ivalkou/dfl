@@ -67,8 +67,10 @@ from `<run_dir>/journal.jsonl`, skips completed steps, and re-runs only the
 interrupted or failed step. It accepts only `--workspace` (to locate the run),
 `--verbose`, and `--output`; configuration and parameters are not re-read from
 the environment or CLI. Text-mode console output uses terminal colors, Unicode
-markers, and a spinner when stdout is a TTY; `NO_COLOR` disables colors,
-`TERM=dumb` disables decorations, and piped output stays plain ASCII.
+markers, and a spinner with a live status footer (shortened workspace and Git
+branch, total workflow time, cumulative pi token/cost usage) when stdout is a
+TTY; `NO_COLOR` disables colors, `TERM=dumb` disables decorations, and piped
+output stays plain ASCII.
 During real text-mode runs on an interactive terminal, DFL temporarily sets
 the terminal title to `dfl run <run_id>` (or `dfl resume <run_id>`, with the
 active step or parallel count) and clears it on exit; piped output,
