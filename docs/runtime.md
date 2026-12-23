@@ -47,19 +47,23 @@ back to pi's default model with a warning (see below).
 | `:pi-flags` | list of strings | Global rare pi flags in the same narrow allowlist as agent `:pi-flags` (see [language.md](language.md)). Entries are validated when the config is parsed. The `--provider` model requirement is checked only when building a pi argv at run/dry-run time. |
 | `:agent-command` | string | External command run through `sh -c` when no adapter is selected explicitly. Not parsed by DFL; non-empty string required. |
 | `:agent-timeout` | string duration | Wall-clock timeout for each agent invocation. Value is a positive integer with a mandatory lowercase suffix `s`, `m`, or `h` (for example `"45s"`, `"30m"`, `"2h"`). Default is 30 minutes (`1800` seconds). Empty strings, zero, signs/decimals/whitespace, missing or unknown/uppercase suffixes, and overflow are config errors with the key and source span. Repeated `set` keeps the last value. Applies to both the built-in pi adapter and an external `:agent-command`; there is no CLI, environment, or per-agent override. The limit is per invocation, measured in wall-clock time from process spawn until the direct child exits; parallel branches and `run-file` agents each get their own deadline. |
+| `:bash-timeout` | string duration | Wall-clock timeout for each `(bash ...)` statement. Same duration syntax and validation as `:agent-timeout`. Default is 5 minutes (`300` seconds), so it is intentionally shorter than the agent timeout. Repeated `set` keeps the last value. There is no CLI or environment override; a statement's `:timeout` overrides it per step. The limit is per bash invocation, measured from process spawn until exit; parallel branches and `run-file` children each get their own deadline. |
 | `:log-dir` | string | Default log root. Non-empty; leading `~` or `~/` is expanded using `HOME`. A relative path is resolved against the base workspace; absolute paths and `~` are allowed and are not confinement-checked. Overridden by CLI/environment as described under Logs. |
 
-`:agent-timeout` is a global config-only setting; it is not overridable by a
-CLI flag, environment variable, or agent option. When an agent invocation
-reaches the timeout, DFL stops its whole process group with SIGTERM, sends
-SIGKILL after a two-second grace period, waits until the process group is
-gone, and fails the step with the runtime error
+`:agent-timeout` and `:bash-timeout` are global config-only settings; they are
+not overridable by CLI flags or environment variables. A bash statement's own
+`:timeout` overrides `:bash-timeout` for that invocation. When an agent
+invocation reaches its timeout, DFL stops its whole process group with
+SIGTERM, sends SIGKILL after a two-second grace period, waits until the
+process group is gone, and fails the step with the runtime error
 `agent '<name>' timed out after <duration>` (for example `after 1s` or
-`after 30m`). The run status is `failed` with exit code `1` (it is not an
-interrupted run) and remains resumable; partial step logs and stderr logs are
-preserved. SIGINT/SIGTERM cancellation keeps precedence and still yields
-`interrupted`/exit code `130`. Dry-run does not execute agents, so it only
-validates the timeout setting.
+`after 30m`). A timed-out bash step fails with
+`bash '<name>' timed out after <duration>` when named and
+`bash timed out after <duration>` when unnamed. The run status is `failed`
+with exit code `1` (it is not an interrupted run) and remains resumable;
+partial step logs and stderr logs are preserved. SIGINT/SIGTERM cancellation
+keeps precedence and still yields `interrupted`/exit code `130`. Dry-run does
+not execute agents or bash steps; it renders the effective bash timeout.
 
 The model string inside a `:models` profile is the concrete model identifier
 passed to pi. DFL validates only that it is non-empty; the `provider/model`
@@ -90,8 +94,8 @@ command work. If an explicit `--config` or `$DFL_CONFIG` path is missing,
 loading fails with an error. If the default path is missing, built-in defaults
 are used. A config parse/evaluation error aborts the command. `info` and
 `resume` never load configuration: `resume` restores the effective adapter,
-model profiles, agent defaults, agent timeout, log directory, and parameters
-recorded in the run journal when the run started.
+model profiles, agent defaults, agent and bash timeouts, log directory, and
+parameters recorded in the run journal when the run started.
 
 Runtime setting precedence is CLI flag over environment variable over config
 file over built-in default:
@@ -242,14 +246,14 @@ Dry-run differences: creates the run directory and `artifacts/`/`tmp/`,
 validates parameters/workspaces/models/skills/reads/prompt templates, and
 renders dry-run step output; does not execute adapters, does not check or
 create `:writes`, and does not write logs (no `run.jsonl`, no step logs, no
-`.stderr.log`). Required agent-output placeholders and `(output "name")`
-evaluate to `<output:name>` in dry-run; external `:agent-command` output is
-not captured at runtime, so workflows must use the built-in `pi` adapter to
-refer to agent outputs. For the built-in pi adapter it also builds and
-validates each effective pi argv (including models, MCP conflicts, and
-`--provider`), and shows it in text/JSONL dry-run output. For an external
-`:agent-command` no argv is constructed or validated and JSONL `argv` is
-`null`.
+`.stderr.log`). Required output placeholders and `(output "name")` evaluate to
+`<output:name>` in dry-run; bash steps are rendered as `dry_run_bash` / text
+blocks without execution. External `:agent-command` output is not captured at
+runtime, so workflows must use the built-in `pi` adapter to refer to agent
+outputs. For the built-in pi adapter dry-run also builds and validates each
+effective pi argv (including models, MCP conflicts, and `--provider`), and
+shows it in text/JSONL dry-run output. For an external `:agent-command` no
+argv is constructed or validated and JSONL `argv` is `null`.
 
 ### `dfl resume`
 
@@ -257,8 +261,8 @@ validates each effective pi argv (including models, MCP conflicts, and
 terminated by a crash. The command does not take a workflow file or any
 launch flags: the canonical root workflow path, effective parameters, base and
 program workspaces, log root/base, adapter configuration, model profiles,
-agent defaults, and the effective agent timeout are restored from the run
-journal. `--config`, `--adapter`,
+agent defaults, and the effective agent and bash timeouts are restored from
+the run journal. `--config`, `--adapter`,
 `--pi-command`, `--agent-command`, `--log-dir`, `--prompt`, `--param`, and
 `--dry-run` are rejected; only `--workspace` (for locating the run directory),
 `--verbose`, and `--output` are accepted.
@@ -285,16 +289,17 @@ stale `running` status after `SIGKILL` is treated as interrupted.
 Execution semantics:
 
 - DFL replays the program from its first statement using the journal. Completed
-  leaf statements (`run`, `run-file`, `log`) are skipped without invoking the
-  adapter, and recorded `if`/`until` decisions are reused instead of
-  re-evaluating conditions.
+  leaf statements (`run`, `run-file`, `log`, `bash`) are skipped without
+  invoking the adapter or shell, and recorded `if`/`until` decisions are reused
+  instead of re-evaluating conditions.
 - Completed `parallel` branches and `run-file` children are skipped; unfinished
   branches/iterations and interrupted agent steps are re-run from the start.
-- Captured agent outputs from completed steps are restored from the journal so
+- Captured agent and named-bash outputs from completed steps are restored from the journal so
   later prompts and conditions use the same values.
-- A failed `run`/`run-file` whose `:on-fail` fallback was recorded is replayed
-  as a failure into the fallback without retrying the failed primary step; an
-  error caught by `:on-fail` is therefore not repeated on every resume.
+- A failed `run`/`run-file`/`bash` whose `:on-fail` fallback was recorded is
+  replayed as a failure into the fallback without retrying the failed primary
+  step; an error caught by `:on-fail` is therefore not repeated on every
+  resume.
 - Recovery is at-least-once at statement granularity: workspace files,
   `artifacts/`, and `tmp/` are kept as they were, partial files written by an
   interrupted agent are not rolled back, and the interrupted step is executed
@@ -398,6 +403,11 @@ Log files in the effective per-run log directory:
   external `:agent-command` an empty file is created.
 - `NNN-agent.stderr.log` — stderr log for the attempt. For pi it contains pi's
   stderr; for an external command an empty file is created.
+- `NNN-bash.stdout.log` and `NNN-bash.stderr.log` — raw stdout and stderr of a
+  bash step attempt. Bash attempts share the same sequential attempt number as
+  agent attempts (for example after `001-agent.jsonl` a bash step uses
+  `002-bash.stdout.log`), and the sequence continues across resumes. Both
+  files are created even if the process fails to start.
 
 ### `run.jsonl` schema
 
@@ -407,16 +417,19 @@ Log files in the effective per-run log directory:
 | --- | --- |
 | `run_start` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
 | `run_resume` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
-| `step_start` | `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` (`""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if option absent, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path) |
-| `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`) |
+| `step_start` | Agent step: `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` (`""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if option absent, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path). Bash step: `ts`, `run_id`, `step`, `kind` (`"bash"`), `name` (output name string or `null`), `command` (template-expanded command), `workspace`, `timeout_secs` (effective positive integer seconds), `env` (JSON object of the effective environment additions/overrides, including `DFL_*` and `:env` values), `step_log` (absolute stdout log path). |
+| `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"` or `"bash"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`). Bash steps also include `exit_code` (integer exit code, or `null` when no exit status was obtained, for example on spawn failure, timeout, or interruption). |
 
 `run_start` is written once when a fresh run starts (real runs only); each
-successful `dfl resume` appends a `run_resume` event. Each executed agent
-attempt writes `step_start` then `step_end`; a retried step keeps its logical
-step number across resumes, while its `NNN-agent.jsonl` log receives a new
-sequence number. `step_end` records the agent run itself; declared `:writes`
-verification happens after the runner returns. `log`, `until`, and `run-file`
-events are not written to `run.jsonl`.
+successful `dfl resume` appends a `run_resume` event. Each executed agent or
+bash attempt writes `step_start` then `step_end`; a retried step keeps its
+logical step number across resumes, while its attempt logs receive a new `NNN`
+sequence number. `step_end` records the agent or bash process itself; for
+agents, declared `:writes` verification happens after the runner returns. For
+named bash, the runner captures stdout and rejects invalid UTF-8 before
+logging `step_end`, while trailing line-ending trimming and empty-output
+handling happen in the interpreter. `log`, `until`, and `run-file` events are
+not written to `run.jsonl`.
 
 ### `journal.jsonl` schema
 
@@ -428,20 +441,23 @@ a trailing incomplete line after a hard crash is ignored on load.
 
 | `type` | Fields / meaning |
 | --- | --- |
-| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data (`pi_tokens` or `agent_command`), `models`, `agent_vars`, and `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`). Written once at run creation. |
+| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data (`pi_tokens` or `agent_command`), `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`). Written once at run creation. |
 | `source` | A loaded included source file: `path`, `fingerprint` (FNV-1a). Added for each `run-file` target using the lexical workspace-relative target path, so retargeting a symlink is detected; duplicated paths must keep the same fingerprint. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
-| `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output string or `null`), `error` (string or `null` for caught failures). |
+| `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output or normalized named-bash stdout string, or `null`), `error` (string or `null` for caught failures). |
 | `status` | `ts`, `pid`, `status`: `running`, `interrupted`, `failed`, or `done`. |
 
-Because `leaf` records include captured agent output, `journal.jsonl` may
-contain sensitive model text just like the step logs. Journal format version
-mismatch or corruption is an error, and a run directory without `journal.jsonl`
-(older runs) is not resumable. A version-1 journal whose `meta` omits
-`agent_timeout_secs` (or stores `null`) resumes with the default 30-minute
-timeout; malformed values (zero, negative, fractional, non-numeric, or
-overflow) are journal load errors. `resume` uses the stored timeout instead of
-the current `init.dfl`. The journal is created
+Because `leaf` records include captured agent and bash output, `journal.jsonl`
+may contain sensitive model or command text just like the step logs. Journal
+format version mismatch or corruption is an error, and a run directory without
+`journal.jsonl` (older runs) is not resumable. A version-1 journal whose `meta`
+omits `agent_timeout_secs` (or stores `null`) resumes with the default
+30-minute agent timeout, and one that omits `bash_timeout_secs` (or stores
+`null`) resumes with the default 5-minute bash timeout; malformed values
+(zero, negative, fractional, non-numeric, or overflow) are journal load
+errors. `resume` uses the stored timeouts instead of the current `init.dfl`;
+a bash statement's `:timeout` from the replayed workflow still overrides the
+stored global bash timeout. The journal is created
 for every fresh real run produced by the CLI; library-embedded interpreter
 calls without journal setup and dry-runs do not create one.
 
@@ -485,6 +501,36 @@ left inherited. `DFL_STEP_LOG` points to the step's `NNN-agent.jsonl` log file
 (which is empty for an external adapter), while `DFL_RUN_LOG` points to
 `run.jsonl`, which contains DFL's run/step events. These are log destinations,
 not an output protocol for external commands.
+
+## Bash environment
+
+Each `(bash ...)` step runs `bash -c <expanded command>` with stdin
+`/dev/null`, the current program workspace as working directory, and the
+inherited process environment plus the following DFL variables. `:env` entries
+are applied last and override inherited or DFL values (the `DFL_` prefix is
+reserved and rejected by validation). `DFL_LOG_DIR` is not set; inherited
+variables are left inherited.
+
+| Variable | Value |
+| --- | --- |
+| `DFL_WORKSPACE` | Absolute program workspace path. |
+| `DFL_RUN_DIR` | Absolute `<program_workspace>/.dfl/runs/<run_id>` path. |
+| `DFL_RUN_LOGS_DIR` | Absolute effective per-run log directory. |
+| `DFL_ARTIFACTS_DIR` | Absolute `<run_dir>/artifacts` path. |
+| `DFL_TMP_DIR` | Absolute `<run_dir>/tmp` path. |
+| `DFL_RUN_ID` | Current run identifier. |
+| `DFL_STEP` | Current logical step number (shared with agent steps). |
+| `DFL_STEP_LOG` | Absolute path to this attempt's `NNN-bash.stdout.log` file. |
+| `DFL_RUN_LOG` | Absolute path to `run.jsonl`. |
+
+Raw command stdout and stderr are written to `NNN-bash.stdout.log` and
+`NNN-bash.stderr.log`; they are not streamed to the console. Named stdout is
+captured as described in `docs/language.md` (UTF-8, trailing `\r`/`\n`
+removed, whitespace-only treated as no output). A failing step echoes the last
+five stderr-log lines to stderr (`stderr  step <n>  bash [<name>]  <line>`),
+or all lines with `--verbose`. Bash steps run with the same process-group
+cancellation and timeout supervision as agents; timeout errors use the
+effective per-step or global bash timeout and remain resumable.
 
 ## Console and machine-readable output
 
@@ -629,6 +675,12 @@ Real runs print:
 - Step end: `ok step <n>  <agent>  <duration>` or
   `failed step <n>  <agent>  <duration>` (decorated terminal shows a green
   `✓` or red `✗` marker instead of the status word).
+- Bash steps print `> step <n>  bash [<name>]  timeout <duration>  workspace
+  <path>` at start (the name is omitted when unnamed) and `ok step <n>  bash
+  [<name>]  <duration>` or `failed step <n>  bash [<name>]  <duration>` at
+  end, with the same markers/colors as agent step lines. On failure the last
+  five stderr-log lines are echoed to stderr as
+  `stderr  step <n>  bash [<name>]  <line>` (all lines with `--verbose`).
 - Control flow and statements: `~ until <i>/<max>`, `-> run-file <target>  depth <n>`,
   `* <message>` for `log` statements, and nested step/statement lines
   indented by two spaces per `until`/`run-file` level.
@@ -640,8 +692,9 @@ Real runs print:
   ran, `stats      tools <n>  errors <n>  turns <n>  tokens <n> (in <n>,
   out <n>, cache <n>)` with `  cost <formatted>` only when the provider
   reported a cost. External adapters do not produce a stats line. On a resume,
-  `steps`/`ok`/`failed` and `stats` count agent attempts performed by this
-  invocation. Token counts and cost use compact human formatting; durations
+  `steps`/`ok`/`failed` count agent and bash attempts performed by this
+  invocation, while `stats` counts only pi agent attempts. Token counts and
+  cost use compact human formatting; durations
   print seconds below one minute and `XmYYs`/`XhYYmZZs` for longer runs.
   When the run status is `failed` or `interrupted` and a resumable journal
   exists, a final `resume     dfl resume <run_id>` column is printed; it adds
@@ -700,14 +753,24 @@ Dry-run text output emits one block per executed agent statement:
   prompt: <first line>
 ```
 
+and one block per bash statement:
+
+```text
+> dry-run  step <n>  bash [<name>]  workspace <abs-path>
+  timeout: <effective duration>
+  env: <NAME=value, ...>                         # only if :env non-empty
+  command: <first line>
+```
+
 The `pi argv` line shows the effective executable/flags before `-- <prompt>`;
 values of `--system-prompt` and `--append-system-prompt` are elided as
 `<elided>` unless `--verbose` is set, in which case their actual values are
 shown (the positional prompt remains `<prompt>`). With `--verbose`, multiline
-`system prompt`, `instructions`, and `prompt` values print the label line
-followed by each value line indented four spaces. Dry-run `log`/`until`/
-`run-file` text lines use the same markers as real runs. Dry-run writes no
-logs.
+`system prompt`, `instructions`, `prompt`, and `bash` `command`/`env` values
+print the label line followed by each value line indented four spaces. Dry-run
+`log`/`until`/`run-file` text lines use the same markers as real runs. Dry-run
+shares the logical step counter between agents and bash statements and writes
+no logs.
 
 ### Machine-readable mode (`--output jsonl`)
 
@@ -734,6 +797,8 @@ Real-run events:
 | `run_start` | `run_id`, `logs`, `artifacts`, `workspace` |
 | `run_resume` | `run_id`, `logs`, `artifacts`, `workspace` |
 | `step_start` | `run_id`, `step`, `agent`, `workspace`, `model`, `thinking` |
+| `bash_start` | `run_id`, `step`, `name` (string or `null`), `command`, `workspace`, `timeout_secs` |
+| `bash_end` | `run_id`, `step`, `name` (string or `null`), `ok`, `duration_ms`, `exit_code` (number or `null`), `error` (string or `null`) |
 | `tool` | `run_id`, `step`, `agent`, `tool`, `ok`, `detail` (`null` when no detail) |
 | `agent_final` | `run_id`, `step`, `agent`, `text` (only emitted when non-empty; raw last assistant text, never Markdown-rendered or control-sanitized) |
 | `trace` | `run_id`, `step`, `agent`, `step_log` |
@@ -766,16 +831,24 @@ written atomically. `tool` events occur as pi reports
 step log.
 
 Dry-run JSONL events: one `dry_run` event per agent invocation whose dry-run
-preparation succeeds (plus `log`, `until`, and `run_file` events when those
-execute) and no `run_start`, `step_start`, `step_end`, `stats`, or `done`;
-preparation failures (for example pi argv/provider checks) produce no
-`dry_run` event and do not consume a dry-run step number. End of stream is EOF
-and exit status is the result. A `dry_run` event has fields:
+preparation succeeds, one `dry_run_bash` event per bash statement, and `log`,
+`until`, and `run_file` events when those execute; dry-run emits no
+`run_start`, `bash_start`, `bash_end`, `step_start`, `step_end`, `stats`, or
+`done`. Preparation failures (for example pi argv/provider checks) produce no
+`dry_run` event and do not consume a dry-run step number. Agents and bash
+share the dry-run `step` counter. End of stream is EOF and exit status is the
+result. A `dry_run` event has fields:
 
 `type`, `step`, `agent`, `workspace`, `argv` (`null` for an external command;
 otherwise the effective pi argv array *without* the positional prompt),
 `reads`, `writes`, `system_prompt`, `instructions`, `model`, `thinking`,
 `tools`, `exclude_tools`, `mcp`, `skills`, `pi_flags`, `prompt`.
+
+A `dry_run_bash` event has fields: `type`, `step`, `name` (string or `null`),
+`workspace`, `timeout_secs` (effective integer seconds), `env` (array of
+`[name, value]` string pairs after template expansion), and `command`
+(template-expanded command, with unavailable required outputs shown as
+`<output:name>`).
 
 For `dry_run`, `reads` and `writes` are arrays of the original declared path
 strings (for example `"in.md"`, `"(artifact \"plan.md\")"`, or

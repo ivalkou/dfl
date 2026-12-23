@@ -355,6 +355,18 @@ pub enum StmtKind {
     Log {
         message: String,
     },
+    /// Run a non-interactive shell command in the program workspace.
+    Bash {
+        /// Optional output name; captured stdout is stored under it.
+        name: Option<String>,
+        /// Raw command template expanded before execution.
+        command: String,
+        /// Optional per-step timeout duration string (`s`/`m`/`h` suffix).
+        timeout: Option<String>,
+        /// Environment overrides applied to the child process (template-expanded values).
+        env: Vec<(String, String)>,
+        on_fail: Option<Box<Stmt>>,
+    },
     Seq {
         body: Vec<Stmt>,
     },

@@ -119,7 +119,7 @@ keys, missing values, and values of the wrong type are parse errors.
 
 | Option | Value | Rules and semantics |
 | --- | --- | --- |
-| `:prompt` | string | Required. Must not be empty after trimming. Template-expanded for each run (parameters and agent outputs). |
+| `:prompt` | string | Required. Must not be empty after trimming. Template-expanded for each run (parameters and captured outputs). |
 | `:system-prompt` | string | Must not be empty after trimming if present. Replaces pi's base system prompt. Not template-expanded. |
 | `:instructions` | string | Must not be empty after trimming if present. Appended persistent role/system instructions. Not template-expanded. |
 | `:model` | model-ref | Model-profile reference with optional thinking override (see Models and agent context controls). |
@@ -149,12 +149,17 @@ template-expands either value.
 ## Statements and control flow
 
 ```ebnf
-stmt         = run | run-file | log | seq | parallel | if | until ;
+stmt         = run | run-file | log | bash | seq | parallel | if | until ;
 run          = "(" "run" symbol on-fail? ")" ;
 run-file     = "(" "run-file" string string? (param | on-fail)* ")" ;
 param        = ":" symbol string ;
 on-fail      = ":on-fail" stmt ;
 log          = "(" "log" string ")" ;
+bash         = "(" "bash" (symbol string | string) bash-opt* ")" ;
+bash-opt     = ":timeout" string
+             | ":env" "(" env-decl* ")"
+             | on-fail ;
+env-decl     = "(" string string ")" ;
 seq          = "(" "seq" stmt+ ")" ;
 parallel     = "(" "parallel" stmt+ ")" ;
 if           = "(" "if" expr stmt stmt? ")" ;
@@ -207,6 +212,30 @@ missing values, and malformed special forms are parse errors.
   parallel branches. An empty `parallel` body is rejected by the validator.
 - `log <string>` emits a message. The message must be non-empty after trimming
   and is not template-expanded.
+- `bash [name] "command" [options...]` is an inline shell step, not a
+  declaration and not an expression; it may appear wherever a statement is
+  allowed. The optional leading symbol `name` registers captured stdout as an
+  output (see Step outputs); the command string must be non-empty after
+  trimming. The command and `:env` values are template-expanded (parameters
+  and outputs) immediately before execution. Non-interactive execution uses
+  `bash -c <command>` with stdin `/dev/null` and the current program workspace
+  as working directory; it inherits the process environment, adds the DFL
+  variables listed in `docs/runtime.md`, and applies `:env` overrides
+  afterwards. Environment variable names must match `[A-Za-z_][A-Za-z0-9_]*`,
+  be unique, and not start with the reserved `DFL_` prefix; values may be
+  empty. `:timeout` uses the same duration grammar as the configuration keys
+  (positive integer with `s`/`m`/`h` suffix) and overrides the config
+  `:bash-timeout` (default 5 minutes) for this step. Exit code 0 succeeds;
+  non-zero exit, spawn failure, timeout, or interruption is a step error.
+  Timeout and cancellation terminate the whole process group. `:on-fail`
+  behaves like `run`/`run-file`: an error from the `bash` step runs the
+  fallback statement and execution continues; an error inside the fallback is
+  fatal and interruption is never caught. Duplicate options are parse errors;
+  unknown options, missing values, and malformed `:env` entries are parse
+  errors. `bash` executes arbitrary host commands with the caller's
+  privileges: path confinement does not sandbox shell commands, and workflow
+  authors are responsible for quoting interpolated values (prefer `:env` when
+  passing untrusted data).
 - `if <bool-expr> <then> [<else>]` requires a statically boolean condition and
   executes one branch. A false condition without an `else` branch is a no-op.
 - `until <bool-expr> [:max N] [:on-limit stmt] <body>...` is a bounded
@@ -276,15 +305,15 @@ from the agent's resolved input list. `:writes` are checked after the adapter
 returns; a missing declared output is an error. In `--dry-run`, the interpreter
 still validates parameters, resolves models/workspaces/skills, checks
 non-optional reads, creates the run `artifacts/` and `tmp/` directories, and
-renders per-step dry-run output, but does not run agents, does not check or
-create `:writes`, and does not write logs. The built-in pi dry run also
+renders per-step dry-run output, but does not run agents or `bash` steps, does
+not check or create `:writes`, and does not write logs. The built-in pi dry run also
 validates the effective pi command/argv; an external command has no argv to
 validate or display.
 
-Errors abort execution unless caught by `:on-fail` on the enclosing `run` or
-`run-file`. `:on-fail` catches errors from the step itself (including missing
-reads/writes, model/template/path errors, and child `run-file` errors); an
-error in the fallback is fatal. Interruption by SIGINT/SIGTERM is not an
+Errors abort execution unless caught by `:on-fail` on the enclosing `run`,
+`run-file`, or `bash`. `:on-fail` catches errors from the step itself
+(including missing reads/writes, model/template/path errors, non-zero shell
+exit/timeout, and child `run-file` errors); an error in the fallback is fatal. Interruption by SIGINT/SIGTERM is not an
 `:on-fail` error: it stops the run with status `interrupted` and exit code
 `130`. There is no `ask-human` form and no interactive confirmation step.
 
@@ -353,9 +382,10 @@ When `:params` is present, the parameter contract is strict:
   missing optional parameters, and reports all missing required parameters as
   an error.
 - `dfl check` statically verifies that every valid `{{name}}` placeholder in
-  template-processed strings (all agent `:prompt` strings and all `run-file`
-  parameter values, including those inside nested statements and fallbacks)
-  is declared by `:params`; undeclared placeholders are validation errors.
+  template-processed strings (all agent `:prompt` strings, all `bash` command
+  strings and `:env` values, and all `run-file` parameter values, including
+  those inside nested statements and fallbacks) is declared by `:params`;
+  undeclared placeholders are validation errors.
 - Template strings located in `:system-prompt`, `:instructions`, `log`,
   metadata, paths, defaults, descriptions, and parameter names are not
   processed.
@@ -382,43 +412,58 @@ Output placeholders are described in the next section.
 Template expansion applies only to:
 
 - agent `:prompt` strings, using the current scope's effective parameters and
-  captured agent outputs; and
+  captured outputs;
+- `bash` command strings and `:env` values, using the current scope's
+  effective parameters and captured outputs; and
 - `run-file` parameter values, using the parent scope's effective parameters
-  and captured agent outputs.
+  and captured outputs.
 
 For `run-file`, the expanded values become the passed values checked against
 the child's `:params` contract before the child body runs. If the child has no
 `:params`, those values are the child's open-mode parameters. Defaults and
 metadata are never template-expanded.
 
-## Agent outputs
+## Step outputs
 
-Every successful agent run may produce an in-memory text output keyed by the
-agent name. The output is the final text of the agent's last assistant message
-(for the built-in `pi` adapter, `text` content blocks joined with `\n`).
-Agents do not need `:writes` or file tools to produce output; `:tools ()` or a
-read-only allowlist works. Outputs are not written to separate output files by
-this mechanism; the interpreter keeps them for the current run and records
-completed step outputs in the internal resume journal (`journal.jsonl`) so a
-resumed run sees the same values. The journal may therefore contain sensitive
-model text. Outputs are not available after the run finishes (the full pi JSONL
-log remains the trace of record).
+Every successful agent run and every successful named `bash` step may produce
+an in-memory text output. Agent outputs are keyed by the agent name; a `bash`
+output is keyed by its optional leading name. Agent output is the final text
+of the agent's last assistant message (for the built-in `pi` adapter, `text`
+content blocks joined with `\n`). A named `bash` output is the command's
+stdout: it must be valid UTF-8 (otherwise the step fails with a runtime error),
+trailing `\r`/`\n` characters are removed, and stdout that is empty or
+whitespace-only after that is treated as no output. Raw stdout is still
+written in full to the step's `NNN-bash.stdout.log` log. Agent names and named
+`bash` outputs share one output namespace and must be unique across the file;
+a `bash` output name must match `[A-Za-z_][A-Za-z0-9_-]*` (not `on-fail`),
+whereas agent names only need to be non-empty. Agents do not need `:writes` or
+file tools to produce output; `:tools ()` or a read-only allowlist works.
+Outputs are not written to separate output files by this mechanism; the
+interpreter keeps them for the current run and records completed step outputs
+in the internal resume journal (`journal.jsonl`) so a resumed run sees the
+same values. The journal may therefore contain sensitive model and command
+output text. Outputs are not available after the run finishes (the full pi
+JSONL log and bash logs remain the trace of record).
 
-- `{{output:name}}` inserts the output of agent `name` into an agent `:prompt`
-  or a `run-file` parameter value. If no output is available, it is a runtime
-  error.
+- `{{output:name}}` inserts the output of agent or named `bash` step `name`
+  into an agent `:prompt`, a `bash` command or `:env` value, or a `run-file`
+  parameter value. If no output is available, it is a runtime error.
 - `{{output?:name}}` is optional: a missing output expands to an empty string.
   It is useful in loops where an agent has not run yet on the first iteration.
 - `(output "name")` returns the output in expressions, so it can be used with
   `starts-with?`, `contains?`, `equal?`, and `concat` in conditions. A missing
   output is a runtime error.
 - Outputs are inserted verbatim and are not template-expanded recursively. If
-  the final text is empty or whitespace-only, the agent is considered to have
-  no output: leaving it unused is allowed, while referencing it via
+  an agent's final text is empty or whitespace-only, or a named `bash` has no
+  stdout after trimming line endings, the step is considered to have no
+  output: leaving it unused is allowed, while referencing it via
   `{{output:name}}` or `(output "name")` is an error; `{{output?:name}}`
   expands to an empty string.
-- A repeated successful run of the same agent overwrites its previous output
-  with the latest text. A failed step does not update the stored output.
+- A repeated successful run of the same agent, or repeated success of the same
+  named `bash` statement (for example in an `until` body), overwrites the
+  previous output with the latest value. A failed step does not update the
+  stored output; a failed `bash` step that is caught does not produce its
+  named output.
 - Outputs are scoped to the current program execution; `run-file` starts with
   its own empty output map. The parent can pass outputs to a child through
   `run-file` parameter values; child outputs are not visible to the parent.
@@ -428,14 +473,16 @@ log remains the trace of record).
   branches guarantee it; `parallel` branches do not see each other's outputs,
   and outputs of all branches become available after the parallel statement;
   an `until` condition and `on-limit` see outputs produced by the loop body,
-  and those outputs remain available after the loop; a `run` with `:on-fail`
-  makes its output available afterwards only if the fallback also guarantees
-  it. Optional placeholders only require the referenced agent to be declared.
+  and those outputs remain available after the loop; a `run` or named `bash`
+  with `:on-fail` makes its output available afterwards only if the fallback
+  also guarantees it. Optional placeholders only require the referenced
+  output name to be declared somewhere in the file.
 - The external `:agent-command` adapter does not capture output in this
   release; referencing the output of such an agent is a runtime error.
 - In dry-run mode, required output placeholders and `(output "name")` evaluate
   to the literal placeholder text `<output:name>` so workflows can be rendered
-  without executing agents.
+  without executing agents or commands; `bash` steps still appear in dry-run
+  output but are not executed.
 
 ## Models and agent context controls
 
@@ -551,6 +598,7 @@ options above; the command receives the resolved values through the
 More examples are in `examples/`. Intentional exclusions from DFL include
 `define`, `lambda`, `eval`, macros, user-defined functions/variables, maps,
 `ask-human`, the old `(process ...)` wrapper, direct filesystem/network/process
-access beyond confined file predicates and configured agent adapters, and any
-unbounded loop (only `:max`-bounded `until` is available). `run-file` is the
-only composition mechanism, with cycle detection and a depth limit.
+access beyond confined file predicates, configured agent adapters, and inline
+`bash` statements, and any unbounded loop (only `:max`-bounded `until` is
+available). `run-file` is the only composition mechanism, with cycle detection
+and a depth limit.

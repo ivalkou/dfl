@@ -6,7 +6,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ast::{
     is_valid_param_name, parse_template, AgentPath, AgentSpec, AgentVars, Expr, ExprKind,
@@ -47,10 +47,34 @@ pub(crate) fn new_run_id() -> String {
     format!("{millis}-{}-{seq}", std::process::id())
 }
 
+/// A resolved bash statement passed to the runner.
+pub struct BashRequest<'a> {
+    pub name: Option<&'a str>,
+    pub command: &'a str,
+    pub env: &'a [(String, String)],
+    pub workspace: &'a Path,
+    pub run_dirs: &'a RunDirs,
+    pub run_id: &'a str,
+    pub timeout: Duration,
+}
+
 pub trait AgentRunner: Send + Sync {
     /// In dry-run mode the interpreter does not verify output files.
     fn is_dry_run(&self) -> bool {
         false
+    }
+
+    /// Effective global timeout for bash statements.
+    fn bash_timeout(&self) -> Duration {
+        crate::config::DEFAULT_BASH_TIMEOUT
+    }
+
+    /// Execute a bash statement, returning raw stdout bytes when `name` is set.
+    fn run_bash(&self, bash: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
+        if self.is_dry_run() {
+            return Ok(None);
+        }
+        crate::runner::run_unlogged_bash(bash)
     }
 
     /// Optional run id owned by the runner; the interpreter uses it to make
@@ -378,6 +402,7 @@ fn run_program_with_source(
                 models: models.clone(),
                 agent_vars: default_vars.clone(),
                 agent_timeout: setup.agent_timeout,
+                bash_timeout: setup.bash_timeout,
             };
             let journal = Journal::create(&run_dir.join(JOURNAL_FILE), meta)?;
             if base_workspace != program_workspace {
@@ -653,13 +678,13 @@ fn expand_template(
                     out.push_str(value);
                 } else if name == "prompt" {
                     return Err(Error::runtime(
-                        "prompt template uses {{prompt}}, but no external prompt was provided (use --prompt, --param prompt=..., or run-file)",
+                        "template uses {{prompt}}, but no external prompt was provided (use --prompt, --param prompt=..., or run-file)",
                         Some(span),
                     ));
                 } else {
                     return Err(Error::runtime(
                         format!(
-                            "prompt template uses {{{{{name}}}}}, but parameter '{name}' was not provided (use --param {name}=... or run-file)"
+                            "template uses {{{{{name}}}}}, but parameter '{name}' was not provided (use --param {name}=... or run-file)"
                         ),
                         Some(span),
                     ));
@@ -675,7 +700,7 @@ fn expand_template(
                 } else {
                     return Err(Error::runtime(
                         format!(
-                            "prompt template uses {{{{output:{name}}}}}, but agent '{name}' has no output yet (run agent '{name}' successfully first)"
+                            "template uses {{{{output:{name}}}}}, but output '{name}' has no output yet (run it successfully first)"
                         ),
                         Some(span),
                     ));
@@ -741,9 +766,12 @@ fn check_cancel() -> Result<()> {
 }
 
 fn insert_output(agent: &str, output: Option<String>, ctx: &mut ExecCtx<'_>) {
-    if let Some(output) = output {
-        if !output.trim().is_empty() {
+    match output {
+        Some(output) if !output.trim().is_empty() => {
             ctx.outputs.insert(agent.to_string(), output);
+        }
+        _ => {
+            ctx.outputs.remove(agent);
         }
     }
 }
@@ -828,6 +856,72 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 }
             } else {
                 exec_run_file(target, params, ctx, stmt.span, addr)
+            };
+            handle_on_fail(
+                result,
+                on_fail.as_deref(),
+                &extend_addr(addr, "on-fail"),
+                ctx,
+            )
+        }
+        StmtKind::Bash {
+            name,
+            command,
+            timeout,
+            env,
+            on_fail,
+        } => {
+            let journal = ctx.journal;
+            let record_output = |output: Option<String>, ctx: &mut ExecCtx<'_>| {
+                if let Some(name) = name {
+                    insert_output(name, output, ctx);
+                }
+            };
+            let result = if let Some(journal) = journal {
+                match journal.leaf(addr) {
+                    Some(LeafOutcome::Ok { output }) => {
+                        record_output(output, ctx);
+                        Ok(())
+                    }
+                    Some(LeafOutcome::Failed { error }) => {
+                        Err(Error::runtime(error, Some(stmt.span)))
+                    }
+                    None => match exec_bash(
+                        name.as_deref(),
+                        command,
+                        timeout.as_deref(),
+                        env,
+                        ctx,
+                        stmt.span,
+                    ) {
+                        Ok(output) => {
+                            journal.record_leaf_ok(addr, output.as_deref())?;
+                            record_output(output, ctx);
+                            Ok(())
+                        }
+                        Err(err) => {
+                            if on_fail.is_some() && !err.is_interrupted() {
+                                journal.record_leaf_failed(addr, &err.message)?;
+                            }
+                            Err(err)
+                        }
+                    },
+                }
+            } else {
+                match exec_bash(
+                    name.as_deref(),
+                    command,
+                    timeout.as_deref(),
+                    env,
+                    ctx,
+                    stmt.span,
+                ) {
+                    Ok(output) => {
+                        record_output(output, ctx);
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
             };
             handle_on_fail(
                 result,
@@ -1164,6 +1258,71 @@ fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<Option<Str
         }
     }
     Ok(output)
+}
+
+fn exec_bash(
+    name: Option<&str>,
+    command: &str,
+    timeout: Option<&str>,
+    env: &[(String, String)],
+    ctx: &mut ExecCtx<'_>,
+    span: Span,
+) -> Result<Option<String>> {
+    let dry_run = ctx.runner.is_dry_run();
+    let expanded_command = expand_template(command, ctx.params, &ctx.outputs, dry_run, span)
+        .map_err(|mut err| {
+            err.message = format!("bash: command: {}", err.message);
+            err
+        })?;
+    let mut expanded_env = Vec::with_capacity(env.len());
+    for (key, value) in env {
+        let expanded = expand_template(value, ctx.params, &ctx.outputs, dry_run, span).map_err(
+            |mut err| {
+                err.message = format!("bash: env '{key}': {}", err.message);
+                err
+            },
+        )?;
+        expanded_env.push((key.clone(), expanded));
+    }
+    let timeout = match timeout {
+        Some(raw) => crate::config::parse_duration(raw)
+            .map_err(|message| Error::runtime(format!("bash: :timeout: {message}"), Some(span)))?,
+        None => ctx.runner.bash_timeout(),
+    };
+    let request = BashRequest {
+        name,
+        command: &expanded_command,
+        env: &expanded_env,
+        workspace: ctx.workspace,
+        run_dirs: ctx.run_dirs,
+        run_id: ctx.run_id,
+        timeout,
+    };
+    let raw = ctx.runner.run_bash(&request)?;
+    if dry_run || name.is_none() {
+        return Ok(None);
+    }
+    let raw = raw.ok_or_else(|| {
+        Error::runtime(
+            "bash runner did not return stdout for a named bash step",
+            Some(span),
+        )
+    })?;
+    let text = String::from_utf8(raw).map_err(|_| {
+        Error::runtime(
+            format!(
+                "bash '{}': stdout is not valid UTF-8",
+                name.unwrap_or_default()
+            ),
+            Some(span),
+        )
+    })?;
+    let text = text.trim_end_matches(['\r', '\n']).to_string();
+    if text.trim().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(text))
+    }
 }
 
 fn exec_run_file(
@@ -1566,6 +1725,10 @@ pub struct NoopRunner;
 
 impl AgentRunner for NoopRunner {
     fn run(&self, _agent: &AgentSpec, _workspace: &Path) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn run_bash(&self, _bash: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
 }

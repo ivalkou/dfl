@@ -9,11 +9,11 @@ functions, macros, `eval`, and `ask-human`.
 ## Status
 
 Early bootstrap (`0.1.0`): S-expression parser, typed AST, static validator,
-interpreter with pluggable agent adapters, CLI, built-in `pi` adapter,
-resumable runs with an append-only journal, and configuration written in DFL
-itself. Workflow authoring is done by an external agent using the repository
-skill at `.agents/skills/dfl/SKILL.md`; there is no built-in meta-agent or
-`generate` form.
+interpreter with pluggable agent adapters and inline `(bash ...)` steps, CLI,
+built-in `pi` adapter, resumable runs with an append-only journal, and
+configuration written in DFL itself. Workflow authoring is done by an external
+agent using the repository skill at `.agents/skills/dfl/SKILL.md`; there is no
+built-in meta-agent or `generate` form.
 
 ## Installation
 
@@ -95,7 +95,10 @@ The default built-in adapter is `pi`; an external command can be used through
 `:agent-command`, `$DFL_AGENT_CMD`, or `--agent-command` when no adapter is
 selected explicitly. Each agent invocation has a 30-minute wall-clock timeout
 by default; override it in `init.dfl` with `(set :agent-timeout "30m")`
-(positive integer plus `s`, `m`, or `h`). Configuration (`init.dfl`) is itself
+(positive integer plus `s`, `m`, or `h`). Inline `(bash ...)` steps have a
+separate shorter 5-minute default (`(set :bash-timeout "5m")`), and a step's
+`:timeout` overrides it; named bash stdout is reusable through `{{output:name}}`
+and `(output "name")` just like agent output. Configuration (`init.dfl`) is itself
 a DFL file, loaded from `--config`, `$DFL_CONFIG`,
 `$XDG_CONFIG_HOME/dfl/init.dfl`, or `~/.config/dfl/init.dfl`.
 
@@ -130,6 +133,7 @@ dry-run limitation, not a workflow error.
 | [hello.dfl](examples/hello.dfl) | Minimal agent with `:instructions` and `:writes`. |
 | [params.dfl](examples/params.dfl) | Required/default parameters, `--param`, `dfl info`, and picker metadata. |
 | [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `read-file`, `contains?`, `not`, `and`, `or`, `equal?`, `concat`, `log`. |
+| [bash.dfl](examples/bash.dfl) | Inline `(bash ...)` steps, `:env`, `:timeout`, captured stdout via `{{output:...}}` and `(output "...")`. |
 | [parallel.dfl](examples/parallel.dfl) | `parallel`, `:on-fail` on `run`, `read-file`, `starts-with?`, and artifacts. |
 
 ### Composition and workspaces

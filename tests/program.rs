@@ -149,6 +149,9 @@ fn example_is_valid() {
     let control = include_str!("../examples/control-flow.dfl");
     let program = dfl::check_source(control).expect("control flow example must validate");
     assert_described(&program, "control-flow.dfl");
+    let bash = include_str!("../examples/bash.dfl");
+    let program = dfl::check_source(bash).expect("bash example must validate");
+    assert_described(&program, "bash.dfl");
     let external_prompt = include_str!("../examples/external-prompt.dfl");
     let program =
         dfl::check_source(external_prompt).expect("external prompt example must validate");
@@ -6633,6 +6636,399 @@ fn cli_dry_run_renders_output_placeholders() {
         stdout.contains("prompt: Critic got <output:writer>"),
         "stdout: {stdout}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn bash_captures_stdout_env_and_reuses_output_without_files() {
+    let temp = TempDir::new("bash-basic");
+    let program = dfl::check_source(
+        r#"
+        (dfl 1 :params ((who :default "world")))
+        (bash greet "printf 'hello %s\n\n' \"$WHO\"; printf 'warn' >&2"
+          :env (("WHO" "{{who}}")))
+        (bash "printf '%s' \"$PREV\" > got.txt"
+          :env (("PREV" "{{output:greet}}")))
+        (bash "printf '%s' \"{{who}}\" > param.txt")
+        (bash "printf '%s' \"$DFL_WORKSPACE\" > workspace.txt")
+        (if (equal? (output "greet") "hello world")
+          (bash "echo ok > ok.txt")
+          (bash "echo bad > bad.txt"))
+        "#,
+    )
+    .unwrap();
+    let mut runner = SubprocessRunner::new(None, None);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(
+        fs::read_to_string(temp.path.join("got.txt")).unwrap(),
+        "hello world"
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("param.txt")).unwrap(),
+        "world"
+    );
+    let workspace = fs::canonicalize(&temp.path).unwrap();
+    assert_eq!(
+        fs::read_to_string(temp.path.join("workspace.txt")).unwrap(),
+        workspace.display().to_string()
+    );
+    assert!(temp.path.join("ok.txt").exists());
+    assert!(!temp.path.join("bad.txt").exists());
+
+    let run_dir = only_run_dir(&temp.path);
+    let logs = run_dir.join("logs");
+    assert_eq!(
+        fs::read_to_string(logs.join("001-bash.stdout.log")).unwrap(),
+        "hello world\n\n"
+    );
+    assert_eq!(
+        fs::read_to_string(logs.join("001-bash.stderr.log")).unwrap(),
+        "warn"
+    );
+    let run_log = fs::read_to_string(logs.join("run.jsonl")).unwrap();
+    assert!(run_log.contains("\"kind\":\"bash\""), "{run_log}");
+    assert!(run_log.contains("\"name\":\"greet\""), "{run_log}");
+    assert!(run_log.contains("\"exit_code\":0"), "{run_log}");
+    assert!(run_log.contains("\"WHO\":\"world\""), "{run_log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn bash_failure_on_fail_empty_output_and_invalid_utf8() {
+    let temp = TempDir::new("bash-failures");
+    let program = dfl::check_source(
+        r#"
+        (dfl 1)
+        (bash failed "printf partial; echo boom >&2; exit 7"
+          :on-fail (bash "printf recovered > recovered.txt"))
+        (bash empty "printf '  \n'")
+        (bash "printf '%s' \"{{output?:empty}}\" > optional.txt")
+        "#,
+    )
+    .unwrap();
+    let mut runner = SubprocessRunner::new(None, None);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(
+        fs::read_to_string(temp.path.join("recovered.txt")).unwrap(),
+        "recovered"
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("optional.txt")).unwrap(),
+        ""
+    );
+    let run_dir = only_run_dir(&temp.path);
+    let run_log = fs::read_to_string(run_dir.join("logs/run.jsonl")).unwrap();
+    assert!(run_log.contains("\"ok\":false"), "{run_log}");
+    assert!(run_log.contains("\"exit_code\":7"), "{run_log}");
+    assert!(run_log.contains("exited with an error"), "{run_log}");
+    assert!(run_log.contains("\"ok\":true"), "{run_log}");
+    assert_eq!(
+        fs::read_to_string(run_dir.join("logs/001-bash.stderr.log")).unwrap(),
+        "boom\n"
+    );
+
+    let temp_err = TempDir::new("bash-nonzero");
+    let program = dfl::check_source("(dfl 1)\n(bash \"exit 9\")\n").unwrap();
+    let mut runner = SubprocessRunner::new(None, None);
+    let err = run_program(&program, &temp_err.path, &mut runner).unwrap_err();
+    assert!(
+        err.message.contains("bash exited with an error"),
+        "{}",
+        err.message
+    );
+
+    let temp_required = TempDir::new("bash-empty-required");
+    let program = dfl::check_source(
+        "(dfl 1)\n(bash empty \"printf '  \\n'\")\n(bash \"printf '%s' \\\"{{output:empty}}\\\"\")\n",
+    )
+    .unwrap();
+    let mut runner = SubprocessRunner::new(None, None);
+    let err = run_program(&program, &temp_required.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("no output yet"), "{}", err.message);
+
+    let temp_utf8 = TempDir::new("bash-utf8");
+    let program = dfl::check_source("(dfl 1)\n(bash bad \"printf '\\\\377'\")\n").unwrap();
+    let mut runner = SubprocessRunner::new(None, None);
+    let err = run_program(&program, &temp_utf8.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("not valid UTF-8"), "{}", err.message);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_bash_timeout_config_and_per_step_override() {
+    let temp = TempDir::new("bash-timeout");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :bash-timeout \"1s\")\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(bash slow \"sleep 30\")\n").unwrap();
+    let (output, elapsed) = command_with_deadline(
+        cli_run(&program, &temp.path, None, &config),
+        Duration::from_secs(6),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("bash 'slow' timed out after 1s"),
+        "stderr: {stderr}"
+    );
+    assert!(elapsed < Duration::from_secs(4), "elapsed: {elapsed:?}");
+    let run_dir = only_run_dir(&temp.path);
+    let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"bash_timeout_secs\":1"), "{journal}");
+    assert!(journal.contains("\"agent_timeout_secs\":1800"), "{journal}");
+    assert!(journal.contains("\"status\":\"failed\""), "{journal}");
+
+    let temp_step = TempDir::new("bash-step-timeout");
+    let config = temp_step.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :bash-timeout \"10m\")\n").unwrap();
+    let program = temp_step.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(bash slow \"sleep 30\" :timeout \"1s\")\n",
+    )
+    .unwrap();
+    let (output, elapsed) = command_with_deadline(
+        cli_run(&program, &temp_step.path, None, &config),
+        Duration::from_secs(6),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("bash 'slow' timed out after 1s"),
+        "stderr: {stderr}"
+    );
+    assert!(elapsed < Duration::from_secs(4), "elapsed: {elapsed:?}");
+    let journal = fs::read_to_string(only_run_dir(&temp_step.path).join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"bash_timeout_secs\":600"), "{journal}");
+}
+
+#[test]
+fn dry_run_and_noop_runners_do_not_execute_bash_shells() {
+    let temp = TempDir::new("bash-dry-runner-safety");
+    let program = dfl::check_source("(dfl 1)\n(bash \"echo bad > side.txt\")\n").unwrap();
+    let mut counting = dfl::interp::CountingRunner::default();
+    run_program(&program, &temp.path, &mut counting).unwrap();
+    assert!(!temp.path.join("side.txt").exists());
+    let mut noop = dfl::interp::NoopRunner;
+    run_program(&program, &temp.path, &mut noop).unwrap();
+    assert!(!temp.path.join("side.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn named_bash_empty_stdout_clears_previous_output() {
+    let temp = TempDir::new("bash-empty-clears");
+    let program = dfl::check_source(
+        r#"
+        (dfl 1)
+        (until (starts-with? (read-file "n") "2")
+          :max 3
+          (bash value "n=$(cat n 2>/dev/null || echo 0); n=$((n+1)); echo $n > n; if [ \"$n\" = 1 ]; then printf old; fi")
+          (bash "printf '%s\\n' \"{{output?:value}}\" >> seen.txt"))
+        "#,
+    )
+    .unwrap();
+    let mut runner = SubprocessRunner::new(None, None);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(
+        fs::read_to_string(temp.path.join("seen.txt")).unwrap(),
+        "old\n\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_bash_jsonl_and_dry_run_events() {
+    let temp = TempDir::new("bash-jsonl");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :bash-timeout \"42s\")\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+        (dfl 1 :params ((who :default "world")))
+        (bash greet "printf 'hello {{who}}'" :env (("WHO" "{{who}}")) :timeout "7s")
+        (bash "printf '%s' \"{{output:greet}}\" > got.txt")
+        "#,
+    )
+    .unwrap();
+    let output = cli_run(&program, &temp.path, None, &config)
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let events = parse_jsonl_stdout(&stdout);
+    assert_eq!(
+        event_types(&events),
+        vec![
+            "run_start",
+            "bash_start",
+            "bash_end",
+            "bash_start",
+            "bash_end",
+            "done"
+        ],
+        "stdout: {stdout}"
+    );
+    let first_start = &events[1];
+    assert_eq!(first_start.u64_field("step"), 1);
+    assert_eq!(first_start.str_field("name"), "greet");
+    assert_eq!(first_start.str_field("command"), "printf 'hello world'");
+    assert_eq!(first_start.u64_field("timeout_secs"), 7);
+    let first_end = &events[2];
+    assert_eq!(first_end.u64_field("step"), 1);
+    assert!(first_end.bool_field("ok"));
+    assert_eq!(first_end.u64_field("exit_code"), 0);
+    let done = events.last().unwrap();
+    assert_eq!(done.str_field("status"), "ok");
+    assert_eq!(done.u64_field("steps"), 2);
+    assert_eq!(done.u64_field("ok"), 2);
+    assert_eq!(
+        fs::read_to_string(temp.path.join("got.txt")).unwrap(),
+        "hello world"
+    );
+
+    let temp_dry = TempDir::new("bash-dry");
+    let config = temp_dry.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :bash-timeout \"42s\")\n").unwrap();
+    let program = temp_dry.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+        (dfl 1 :params ((who :default "world")))
+        (bash greet "printf 'hello {{who}}'" :env (("WHO" "{{who}}")) :timeout "7s")
+        (bash "printf '%s' \"{{output:greet}}\" > got.txt")
+        "#,
+    )
+    .unwrap();
+    let output = cli_run(&program, &temp_dry.path, None, &config)
+        .arg("--dry-run")
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let events = parse_jsonl_stdout(&stdout);
+    assert_eq!(event_types(&events), vec!["dry_run_bash", "dry_run_bash"]);
+    let first = &events[0];
+    assert_eq!(first.u64_field("step"), 1);
+    assert_eq!(first.str_field("name"), "greet");
+    assert_eq!(first.str_field("command"), "printf 'hello world'");
+    assert_eq!(first.u64_field("timeout_secs"), 7);
+    let env = first.array_field("env");
+    assert_eq!(env.len(), 1);
+    let pair = env[0].as_array().unwrap();
+    assert_eq!(pair[0].as_str(), Some("WHO"));
+    assert_eq!(pair[1].as_str(), Some("world"));
+    let second = &events[1];
+    assert_eq!(second.u64_field("step"), 2);
+    assert!(second.null_field("name"));
+    assert!(second.str_field("command").contains("<output:greet>"));
+    assert_eq!(second.u64_field("timeout_secs"), 42);
+    assert!(!temp_dry.path.join("got.txt").exists());
+    let run_dir = only_run_dir(&temp_dry.path);
+    assert!(!run_dir.join("logs").exists());
+    assert!(!run_dir.join("journal.jsonl").exists());
+
+    // Text dry-run shows the effective timeout and expanded command.
+    let temp_text = TempDir::new("bash-dry-text");
+    let config = temp_text.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n(set :bash-timeout \"42s\")\n").unwrap();
+    let program = temp_text.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(bash \"echo hi\")\n").unwrap();
+    let output = cli_run(&program, &temp_text.path, None, &config)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("dry-run  step 1  bash"), "{stdout}");
+    assert!(stdout.contains("timeout: 42s"), "{stdout}");
+    assert!(stdout.contains("command: echo hi"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_skips_completed_bash_and_restores_its_output() {
+    let temp = TempDir::new("bash-resume");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+        (dfl 1)
+        (bash count "n=$(cat count 2>/dev/null || echo 0); n=$((n+1)); echo $n > count; printf 'v%s' \"$n\"")
+        (agent gate :prompt "gate")
+        (run gate)
+        (bash "printf '%s' \"{{output:count}}\" > final.txt")
+        "#,
+    )
+    .unwrap();
+    let stub = temp.path.join("gate.sh");
+    write_executable(
+        &stub,
+        "#!/bin/sh\nif [ -f passed ]; then exit 0; else touch passed; exit 1; fi\n",
+    );
+    let first = cli_run(&program, &temp.path, None, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert_eq!(first.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    assert!(stderr.contains("exited with an error"), "stderr: {stderr}");
+    assert_eq!(
+        fs::read_to_string(temp.path.join("count")).unwrap().trim(),
+        "1"
+    );
+    let run_dir = only_run_dir(&temp.path);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"status\":\"failed\""), "{journal}");
+    assert!(journal.contains("\"output\":\"v1\""), "{journal}");
+
+    let resumed = cli_resume(&run_id, &temp.path).output().unwrap();
+    assert!(
+        resumed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("count")).unwrap().trim(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("final.txt")).unwrap(),
+        "v1"
+    );
+    let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"status\":\"done\""), "{journal}");
+    let run_log = fs::read_to_string(run_dir.join("logs/run.jsonl")).unwrap();
+    assert!(run_log.contains("\"type\":\"run_resume\""), "{run_log}");
+    // The completed first bash step was skipped; only the final bash step logged again.
+    let bash_stdout_logs = fs::read_dir(run_dir.join("logs"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with("-bash.stdout.log")
+        })
+        .count();
+    assert_eq!(bash_stdout_logs, 2);
 }
 
 #[cfg(unix)]

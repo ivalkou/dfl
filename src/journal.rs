@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ast::{is_valid_param_name, AgentVars, ModelProfile, ModelProfiles, Params};
-use crate::config::DEFAULT_AGENT_TIMEOUT;
+use crate::config::{DEFAULT_AGENT_TIMEOUT, DEFAULT_BASH_TIMEOUT};
 use crate::error::{Error, Result};
 use crate::json::{parse_json_line, Json};
 use crate::report::{json_optional_string, json_string, json_string_array};
@@ -32,6 +32,7 @@ pub struct JournalMeta {
     pub models: ModelProfiles,
     pub agent_vars: AgentVars,
     pub agent_timeout: Duration,
+    pub bash_timeout: Duration,
 }
 
 /// Launch inputs passed by the CLI for a fresh resumable run.
@@ -43,6 +44,7 @@ pub struct JournalSetup {
     pub pi_tokens: Option<Vec<String>>,
     pub agent_command: Option<String>,
     pub agent_timeout: Duration,
+    pub bash_timeout: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -826,6 +828,26 @@ fn parse_meta(value: &Json) -> std::result::Result<JournalMeta, String> {
         }
         Some(_) => return Err("agent_timeout_secs must be a positive integer".to_string()),
     };
+    let bash_timeout = match value.get("bash_timeout_secs") {
+        None | Some(Json::Null) => DEFAULT_BASH_TIMEOUT,
+        Some(Json::UInt(seconds)) => {
+            if *seconds == 0 {
+                return Err("bash_timeout_secs must be a positive integer".to_string());
+            }
+            Duration::from_secs(*seconds)
+        }
+        Some(Json::Number(number)) => {
+            if !number.is_finite()
+                || *number < 1.0
+                || number.fract() != 0.0
+                || *number >= u64::MAX as f64
+            {
+                return Err("bash_timeout_secs must be a positive integer".to_string());
+            }
+            Duration::from_secs(*number as u64)
+        }
+        Some(_) => return Err("bash_timeout_secs must be a positive integer".to_string()),
+    };
     Ok(JournalMeta {
         run_id,
         root,
@@ -840,6 +862,7 @@ fn parse_meta(value: &Json) -> std::result::Result<JournalMeta, String> {
         models,
         agent_vars,
         agent_timeout,
+        bash_timeout,
     })
 }
 
@@ -965,7 +988,7 @@ fn meta_json(meta: &JournalMeta) -> String {
         .unwrap_or_else(|| "null".to_string());
     let agent_command = json_optional_string(meta.agent_command.as_deref());
     format!(
-        "{{\"type\":\"meta\",\"version\":{},\"ts\":{},\"run_id\":{},\"root\":{},\"root_fingerprint\":{},\"base_workspace\":{},\"program_workspace\":{},\"params\":{{{}}},\"log_root\":{},\"log_base\":{},\"pi_tokens\":{},\"agent_command\":{},\"models\":{{{}}},\"agent_vars\":{{\"model\":{},\"thinking\":{}}},\"agent_timeout_secs\":{}}}",
+        "{{\"type\":\"meta\",\"version\":{},\"ts\":{},\"run_id\":{},\"root\":{},\"root_fingerprint\":{},\"base_workspace\":{},\"program_workspace\":{},\"params\":{{{}}},\"log_root\":{},\"log_base\":{},\"pi_tokens\":{},\"agent_command\":{},\"models\":{{{}}},\"agent_vars\":{{\"model\":{},\"thinking\":{}}},\"agent_timeout_secs\":{},\"bash_timeout_secs\":{}}}",
         JOURNAL_VERSION,
         unix_millis(),
         json_string(&meta.run_id),
@@ -982,6 +1005,7 @@ fn meta_json(meta: &JournalMeta) -> String {
         json_optional_string(meta.agent_vars.model.as_deref()),
         json_optional_string(meta.agent_vars.thinking.as_deref()),
         meta.agent_timeout.as_secs(),
+        meta.bash_timeout.as_secs(),
     )
 }
 
@@ -1019,6 +1043,7 @@ mod tests {
             models: ModelProfiles::new(),
             agent_vars: AgentVars::default(),
             agent_timeout: DEFAULT_AGENT_TIMEOUT,
+            bash_timeout: DEFAULT_BASH_TIMEOUT,
         }
     }
 
@@ -1122,6 +1147,49 @@ mod tests {
             };
             assert!(
                 err.message.contains("agent_timeout_secs"),
+                "{raw}: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn bash_timeout_roundtrips_and_defaults_for_old_journals() {
+        let temp = temp_dir("bash-timeout");
+        let path = temp.join(JOURNAL_FILE);
+        let mut meta = meta_for(&temp);
+        meta.bash_timeout = Duration::from_secs(9);
+        let journal = Journal::create(&path, meta.clone()).unwrap();
+        let loaded = Journal::load(&path).unwrap();
+        assert_eq!(loaded.meta().bash_timeout, Duration::from_secs(9));
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"bash_timeout_secs\":9"), "{raw}");
+        assert!(raw.contains("\"agent_timeout_secs\":1800"), "{raw}");
+        drop(journal);
+
+        let base = meta_json(&meta);
+        let old = base.replace(",\"bash_timeout_secs\":9", "");
+        fs::write(&path, format!("{old}\n")).unwrap();
+        let loaded = Journal::load(&path).unwrap();
+        assert_eq!(loaded.meta().bash_timeout, DEFAULT_BASH_TIMEOUT);
+
+        let null_line = base.replace("\"bash_timeout_secs\":9", "\"bash_timeout_secs\":null");
+        fs::write(&path, format!("{null_line}\n")).unwrap();
+        let loaded = Journal::load(&path).unwrap();
+        assert_eq!(loaded.meta().bash_timeout, DEFAULT_BASH_TIMEOUT);
+
+        for raw in ["0", "-1", "1.5", "\"9\"", "{}"] {
+            let line = base.replace(
+                "\"bash_timeout_secs\":9",
+                &format!("\"bash_timeout_secs\":{raw}"),
+            );
+            fs::write(&path, format!("{line}\n")).unwrap();
+            let err = match Journal::load(&path) {
+                Ok(_) => panic!("malformed bash timeout {raw} was accepted"),
+                Err(err) => err,
+            };
+            assert!(
+                err.message.contains("bash_timeout_secs"),
                 "{raw}: {}",
                 err.message
             );

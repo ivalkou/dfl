@@ -49,6 +49,14 @@ has no runtime meta-agent or `generate` form.
    event per stdout line; the schema is in `../../../docs/runtime.md`.
    Agents with `:tools ()` and no `:writes` can still hand off their final
    text via `{{output:<agent>}}` and `(output "<agent>")` in later steps.
+   Inline `(bash [name] "command" [:timeout "..."] [:env (...)] [:on-fail ...])`
+   statements run shell steps in the program workspace; a named step captures
+   its stdout into the same output mechanism (`{{output:name}}`,
+   `(output "name")`), and `:env` is the safe place to pass parameter/output
+   values into the shell. Bash steps are not declared and are not run with
+   `run`; they are workflow statements and are dry-run rendered without
+   execution. Bash timeout defaults to 5 minutes via
+   `(set :bash-timeout "5m")`, overridable per step with `:timeout`.
    Runs that are interrupted or fail (including agent timeout, 30 minutes per
    invocation by default and configurable via `(set :agent-timeout "30m")` in
    `init.dfl`) can be resumed with `dfl resume <run_id>`; the journal under

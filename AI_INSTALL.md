@@ -46,8 +46,9 @@ and `docs/runtime.md`.
 - A config is a DFL file whose first form is exactly `(dfl 1)` followed only
   by `set` forms. Header options are not allowed in a config file.
 - Config keys are `:models`, `:agent-vars`, `:log-dir`, `:adapter`,
-  `:pi-command`, `:pi-flags`, `:agent-command`, and `:agent-timeout`. Other
-  keys, unknown forms, and wrong value types are errors.
+  `:pi-command`, `:pi-flags`, `:agent-command`, `:agent-timeout`, and
+  `:bash-timeout`. Other keys, unknown forms, and wrong value types are
+  errors.
 - `:workspace`, `:dry-run`, and `(log ...)` are not config keys/forms.
   Workspace belongs in `--workspace` or the workflow header/agent; dry-run is
   a CLI flag only.
@@ -56,6 +57,10 @@ and `docs/runtime.md`.
   mandatory lowercase suffix `s`, `m`, or `h` (for example `"45s"`, `"30m"`,
   `"2h"`). Default is `30m`; repeated `set` keeps the last value. There is no
   CLI, environment, or per-agent override.
+- `:bash-timeout` uses the same duration syntax for each `(bash ...)`
+  statement. Default is `5m` (shorter than agents); repeated `set` keeps the
+  last value. A statement's `:timeout "..."` overrides it; there is no CLI or
+  environment override.
 - `:models` is optional. When present, model profiles are defined by exactly
   one `set :models` whose value is a list of profile declarations:
   `(set :models ((fast "provider/fast" "low") (default "provider/default" "medium") (smart "provider/smart" "high")))`.
@@ -136,7 +141,7 @@ and `docs/runtime.md`.
 
    Add only the optional keys the user actually needs (`:log-dir`,
    `:pi-flags`, `:pi-command`, `:agent-command`, `:adapter`,
-   `:agent-timeout`).
+   `:agent-timeout`, `:bash-timeout`).
 
 5. Validate the config. Use an explicit `--config` when the startup config
    should not depend on the ambient environment:
@@ -150,7 +155,7 @@ and `docs/runtime.md`.
    so ambient configuration can affect the command. On success the output
    reports `ok <file>  config  forms <N>` (or `✓ <file>  config  forms <N>` on
    a decorated terminal). Static checking validates config structure,
-   keys/types, `:agent-timeout` duration syntax/value, one `:models` with
+   keys/types, `:agent-timeout` and `:bash-timeout` duration syntax/value, one `:models` with
    required profiles when present, thinking values, and `:agent-vars` profile
    references when `:models` is present (without `:models` such references are
    warnings). It does not parse or validate the config's `:pi-command`, verify

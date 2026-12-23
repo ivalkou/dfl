@@ -13,13 +13,16 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 - The language is closed: use only forms, options, and expressions from the
   specification. Never invent keys, variables, functions, macros, or
   `ask-human`.
-- Prefer existing constructs (`run`, `run-file`, `log`, `seq`, `parallel`,
-  `if`, `until`) and minimal changes.
+- Prefer existing constructs (`run`, `run-file`, `log`, `bash`, `seq`,
+  `parallel`, `if`, `until`) and minimal changes. Use inline `(bash ...)`
+  statements only for deterministic shell steps; they run arbitrary host
+  commands (not sandboxed) in the program workspace.
 - There is no runtime meta-agent or `generate` form; authoring is done by the
   external agent with this skill and the `dfl` CLI.
 - Duplicate agent options and duplicate `until` options currently parse with
-  the last value winning; do not rely on this. Header keys, parameters, and
-  `:on-fail` reject duplicates.
+  the last value winning; do not rely on this. Header keys, parameters,
+  `:on-fail`, and `bash` options (`:timeout`, `:env`, `:on-fail`) reject
+  duplicates.
 
 ## Paths and files
 
@@ -38,22 +41,38 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 - Use `(artifact "name")` for run-scoped handoff files; write final results
   needed after the run to ordinary workspace paths.
 - Agents can also pass their final answer without files: after a successful
-  `(run writer)`, `{{output:writer}}` expands in later prompts or `run-file`
-  parameter values, `{{output?:writer}}` is the optional empty-if-missing
-  form, and `(output "writer")` works in expressions/conditions. Outputs are
-  keyed by agent name, scoped per file, last successful run wins, and empty
-  output errors only when referenced. Use `:tools ()` or a read-only
-  tool list plus no `:writes` for pure text agents. External `:agent-command`
-  does not capture output; use the built-in `pi` adapter for output handoff.
+  `(run writer)`, `{{output:writer}}` expands in later prompts, `bash`
+  commands, `:env` values, or `run-file` parameter values,
+  `{{output?:writer}}` is the optional empty-if-missing form, and
+  `(output "writer")` works in expressions/conditions. Outputs are keyed by
+  agent name, scoped per file, last successful run wins, and empty output
+  errors only when referenced. Use `:tools ()` or a read-only tool list plus
+  no `:writes` for pure text agents. External `:agent-command` does not
+  capture output; use the built-in `pi` adapter for output handoff.
+- A bash step is written inline where a statement is allowed:
+  `(bash [name] "command" [:timeout "5m"] [:env (("NAME" "value") ...)]
+  [:on-fail <stmt>])`. The optional name captures stdout as an output;
+  names share the agent output namespace, use `[A-Za-z_][A-Za-z0-9_-]*`
+  (`on-fail` reserved), and must be unique in the file. Stdout must be UTF-8;
+  trailing `\r`/`\n` is removed and empty/whitespace-only stdout means no
+  output. Non-zero exit or timeout is a step error; `:on-fail` catches it and
+  the failed step does not update its output. Command and `:env` values are
+  template-expanded. Prefer `:env` for parameters/model outputs that may
+  contain shell metacharacters, and quote shell variables (`"$NAME"`);
+  `:env` names must match `[A-Za-z_][A-Za-z0-9_]*`, be unique, and not start
+  with `DFL_`. Bash steps run with stdin `/dev/null` in the program workspace;
+  stdout/stderr go to `NNN-bash.stdout.log`/`NNN-bash.stderr.log`, and the
+  named output is saved in the journal for resume.
 - Non-optional declared `:reads` inputs must exist before running; a read path
   marked `(optional ...)` may be absent and is then omitted from the agent's
   inputs. Declared `:writes` are verified after the agent finishes.
 
 ## Parameters and models
 
-- If the workflow uses any valid `{{name}}` placeholder in an agent `:prompt`
-  or `run-file` parameter value, declare every such name in
-  `(dfl 1 :params (...))`; a parameter without `:default` is required.
+- If the workflow uses any valid `{{name}}` placeholder in an agent `:prompt`,
+  a `bash` `command` or `:env` value, or a `run-file` parameter value, declare
+  every such name in `(dfl 1 :params (...))`; a parameter without `:default`
+  is required.
   `--prompt` fills the special `prompt` parameter. `:params ()` rejects every
   passed parameter, including `prompt`.
 - Placeholder names use `[A-Za-z_][A-Za-z0-9_-]*`; `on-fail` is reserved.
@@ -86,11 +105,13 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 - `:pi-flags` accepts only the narrow allowlist in `language.md`; `--provider`
   requires an effective model. For an external `:agent-command`, pi flags and
   pi context controls are not applied.
-- `init.dfl` may set `:agent-timeout` as a positive integer duration with a
-  lowercase `s`, `m`, or `h` suffix (for example `"30m"`); default is 30
-  minutes and there is no per-agent or CLI override. A timed-out agent step
-  fails the run (`failed`, exit 1) but remains resumable; cancellation remains
-  `interrupted` (exit 130).
+- `init.dfl` may set `:agent-timeout` and `:bash-timeout` as positive integer
+  durations with a lowercase `s`, `m`, or `h` suffix (for example `"30m"`);
+  defaults are 30 minutes for agents and 5 minutes for bash, with no CLI/env
+  override. A `bash` statement may override the global bash timeout with
+  `:timeout "<duration>"` (same syntax; `:timeout` is validated by `dfl
+  check`). Timed-out agent or bash steps fail the run (`failed`, exit 1) but
+  remain resumable; cancellation remains `interrupted` (exit 130).
 
 ## Validation loop
 
@@ -101,6 +122,9 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 - Fix every reported static error and rerun until `dfl check` reports success
   (an `ok`/`✓` line).
 - Use `dfl info path/to/file.dfl` to inspect metadata and parameters.
+- `dfl check` validates `bash` command presence, `:timeout` syntax, `:env`
+  names/duplicates, template placeholders, and output-name uniqueness; it
+  cannot execute the shell command.
 - `dfl check` resolves workflow `:model` profiles against the startup config:
   without `:models`, missing profiles print warnings and still succeed; with
   `:models`, an unknown profile is an error. Static check limits: it does not

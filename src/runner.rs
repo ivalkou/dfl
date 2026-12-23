@@ -18,18 +18,24 @@ use crate::cancel;
 use crate::config;
 use crate::console;
 use crate::error::{Error, Result};
-use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, RunDirs};
+use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, BashRequest, RunDirs};
 use crate::json::{parse_json_line, Json};
 use crate::report::{
     self, json_optional_list, json_optional_string, json_string, json_string_array, OutputFormat,
 };
 
-#[derive(Default)]
 pub struct DryRunRunner {
     pub pi_tokens: Option<Vec<String>>,
     next_step: AtomicUsize,
     output_format: OutputFormat,
     verbose: bool,
+    bash_timeout: Duration,
+}
+
+impl Default for DryRunRunner {
+    fn default() -> Self {
+        Self::new(None)
+    }
 }
 
 impl DryRunRunner {
@@ -39,6 +45,7 @@ impl DryRunRunner {
             next_step: AtomicUsize::new(0),
             output_format: OutputFormat::Text,
             verbose: false,
+            bash_timeout: config::DEFAULT_BASH_TIMEOUT,
         }
     }
 
@@ -49,6 +56,11 @@ impl DryRunRunner {
 
     pub fn with_verbose(mut self, verbose: bool) -> Self {
         self.verbose = verbose;
+        self
+    }
+
+    pub fn with_bash_timeout(mut self, timeout: Duration) -> Self {
+        self.bash_timeout = timeout;
         self
     }
 }
@@ -240,6 +252,60 @@ impl AgentRunner for DryRunRunner {
         });
         Ok(None)
     }
+
+    fn bash_timeout(&self) -> Duration {
+        self.bash_timeout
+    }
+
+    fn run_bash(&self, bash: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
+        let step = self.next_step.fetch_add(1, Ordering::SeqCst) + 1;
+        let indent = console::line_indent();
+        let mut lines = Vec::new();
+        let label = match bash.name {
+            Some(name) => format!("bash {name}"),
+            None => "bash".to_string(),
+        };
+        lines.push(format!(
+            "{indent}{} {}  step {step}  {}  {} {}",
+            console::cyan(console::marker_step_start()),
+            console::bold("dry-run"),
+            console::bold_cyan(&label),
+            console::dim("workspace"),
+            console::dim(&bash.workspace.display().to_string())
+        ));
+        lines.push(format!(
+            "{indent}  {} {}",
+            console::dim("timeout:"),
+            config::format_timeout(bash.timeout)
+        ));
+        if !bash.env.is_empty() {
+            let env_text = bash
+                .env
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            push_dry_run_text(&mut lines, &indent, "env: ", &env_text, self.verbose);
+        }
+        push_dry_run_text(&mut lines, &indent, "command: ", bash.command, self.verbose);
+        let text = lines.join("\n");
+        report::emit_block(self.output_format, &text, || {
+            let env_items: Vec<String> = bash
+                .env
+                .iter()
+                .map(|(name, value)| format!("[{},{}]", json_string(name), json_string(value)))
+                .collect();
+            format!(
+                "{{\"type\":\"dry_run_bash\",\"step\":{step},\"name\":{},\"workspace\":{},\"timeout_secs\":{},\"env\":[{}],\"command\":{}}}",
+                json_optional_string(bash.name),
+                json_string(&bash.workspace.display().to_string()),
+                bash.timeout.as_secs(),
+                env_items.join(","),
+                json_string(bash.command),
+            )
+        });
+        Ok(None)
+    }
 }
 
 /// Runs agents as external processes via `sh -c`.
@@ -283,6 +349,7 @@ pub struct SubprocessRunner {
     output_format: OutputFormat,
     verbose: bool,
     agent_timeout: Duration,
+    bash_timeout: Duration,
     state: Mutex<RunnerState>,
     write_lock: Mutex<()>,
     title_guard: Mutex<Option<console::RunTitleGuard>>,
@@ -299,6 +366,7 @@ impl SubprocessRunner {
             output_format: OutputFormat::Text,
             verbose: false,
             agent_timeout: config::DEFAULT_AGENT_TIMEOUT,
+            bash_timeout: config::DEFAULT_BASH_TIMEOUT,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
             title_guard: Mutex::new(None),
@@ -316,6 +384,7 @@ impl SubprocessRunner {
             output_format: OutputFormat::Text,
             verbose: false,
             agent_timeout: config::DEFAULT_AGENT_TIMEOUT,
+            bash_timeout: config::DEFAULT_BASH_TIMEOUT,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
             title_guard: Mutex::new(None),
@@ -350,6 +419,12 @@ impl SubprocessRunner {
     /// Sets the wall-clock timeout for each agent invocation.
     pub fn with_agent_timeout(mut self, timeout: Duration) -> Self {
         self.agent_timeout = timeout;
+        self
+    }
+
+    /// Sets the wall-clock timeout for each bash statement.
+    pub fn with_bash_timeout(mut self, timeout: Duration) -> Self {
+        self.bash_timeout = timeout;
         self
     }
 
@@ -615,6 +690,28 @@ impl SubprocessRunner {
         Ok((step, run_log, step_log))
     }
 
+    fn prepare_bash_step(&self) -> Result<(usize, PathBuf, PathBuf, PathBuf)> {
+        self.prepare_run()?;
+        let dir = self.run_dir()?;
+        let (step, log_step, run_log) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.next_step += 1;
+            state.next_log_step += 1;
+            let step = state.next_step;
+            let log_step = state.next_log_step;
+            let run_log = state.run_log.clone().expect("run_log is initialized above");
+            (step, log_step, run_log)
+        };
+        let stdout_log = dir.join(format!("{log_step:03}-bash.stdout.log"));
+        let stderr_log = dir.join(format!("{log_step:03}-bash.stderr.log"));
+        Self::create_log_file(&stdout_log)?;
+        Self::create_log_file(&stderr_log)?;
+        Ok((step, run_log, stdout_log, stderr_log))
+    }
+
     fn create_log_file(path: &Path) -> Result<()> {
         OpenOptions::new()
             .create_new(true)
@@ -674,29 +771,33 @@ impl SubprocessRunner {
         Ok(out)
     }
 
-    fn spawn_shell(
-        command: &str,
-        workspace: &Path,
-        envs: &[(String, String)],
+    fn echo_stderr_tail(stderr_log: &Path, step: usize, label: &str, verbose: bool) {
+        let Ok(content) = fs::read_to_string(stderr_log) else {
+            return;
+        };
+        let lines: Vec<&str> = content.lines().collect();
+        let start = if verbose {
+            0
+        } else {
+            lines.len().saturating_sub(5)
+        };
+        for line in &lines[start..] {
+            console::stderr_line(&format!("stderr  step {step}  {label}  {line}"));
+        }
+    }
+
+    fn supervise_spawn(
+        mut cmd: Command,
         what: &str,
-        output_format: OutputFormat,
-        agent_timeout: Duration,
-    ) -> Result<()> {
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(command).current_dir(workspace);
-        if output_format.is_jsonl() {
-            // Keep stdout reserved for NDJSON events: route the external
-            // agent's stdout to stderr instead of inheriting our stdout.
-            cmd.stdout(Stdio::from(std::io::stderr()));
-        }
-        for (key, value) in envs {
-            cmd.env(key, value);
-        }
-        #[cfg(unix)]
-        cmd.process_group(0);
-        let mut child = cmd
-            .spawn()
-            .map_err(|err| Error::runtime(format!("failed to start {what} via sh: {err}"), None))?;
+        timeout: Duration,
+        spawn_context: &str,
+    ) -> Result<std::process::ExitStatus> {
+        let mut child = cmd.spawn().map_err(|err| {
+            Error::runtime(
+                format!("failed to start {what}{spawn_context}: {err}"),
+                None,
+            )
+        })?;
         let started = Instant::now();
         let mut child_cancel = cancel::ChildCancel::new();
         let mut timed_out = false;
@@ -704,7 +805,7 @@ impl SubprocessRunner {
         let status = loop {
             let cancelled = cancel::is_cancelled();
             if !cancelled && !timed_out && status.is_none() {
-                match cancel::check_deadline(&mut child, started, agent_timeout) {
+                match cancel::check_deadline(&mut child, started, timeout) {
                     Ok(cancel::DeadlineState::NotDue) => {}
                     Ok(cancel::DeadlineState::Exited(exited)) => status = Some(exited),
                     Ok(cancel::DeadlineState::TimedOut) => {
@@ -746,13 +847,34 @@ impl SubprocessRunner {
         }
         if timed_out {
             return Err(Error::runtime(
-                format!(
-                    "{what} timed out after {}",
-                    config::format_timeout(agent_timeout)
-                ),
+                format!("{what} timed out after {}", config::format_timeout(timeout)),
                 None,
             ));
         }
+        Ok(status)
+    }
+
+    fn spawn_shell(
+        command: &str,
+        workspace: &Path,
+        envs: &[(String, String)],
+        what: &str,
+        output_format: OutputFormat,
+        agent_timeout: Duration,
+    ) -> Result<()> {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(command).current_dir(workspace);
+        if output_format.is_jsonl() {
+            // Keep stdout reserved for NDJSON events: route the external
+            // agent's stdout to stderr instead of inheriting our stdout.
+            cmd.stdout(Stdio::from(std::io::stderr()));
+        }
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let status = Self::supervise_spawn(cmd, what, agent_timeout, " via sh")?;
         if !status.success() {
             return Err(Error::runtime(
                 format!("{what} exited with an error: {status}"),
@@ -810,6 +932,38 @@ impl SubprocessRunner {
         );
         self.append_line(run_log, &line)
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn log_bash_step_end(
+        &self,
+        run_log: &Path,
+        run_id: &str,
+        step: usize,
+        step_log: &Path,
+        duration_ms: u128,
+        exit_code: Option<i32>,
+        result: &Result<Option<Vec<u8>>>,
+    ) -> Result<()> {
+        let error = match result {
+            Ok(_) => "null".to_string(),
+            Err(err) => json_string(&err.message),
+        };
+        let exit_code = exit_code
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "null".to_string());
+        let line = format!(
+            "{{\"type\":\"step_end\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"bash\",\"ok\":{},\"duration_ms\":{},\"step_log\":{},\"exit_code\":{},\"error\":{}}}",
+            unix_millis(),
+            json_string(run_id),
+            step,
+            result.is_ok(),
+            duration_ms,
+            json_string(&step_log.display().to_string()),
+            exit_code,
+            error
+        );
+        self.append_line(run_log, &line)
+    }
 }
 
 impl AgentRunner for SubprocessRunner {
@@ -819,6 +973,10 @@ impl AgentRunner for SubprocessRunner {
 
     fn output_format(&self) -> OutputFormat {
         self.output_format
+    }
+
+    fn bash_timeout(&self) -> Duration {
+        self.bash_timeout
     }
 
     fn configure_run(&self, dirs: &RunDirs) {
@@ -1026,6 +1184,200 @@ impl AgentRunner for SubprocessRunner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         drop(title_guard);
+    }
+
+    fn run_bash(&self, bash: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
+        let what = match bash.name {
+            Some(name) => format!("bash '{name}'"),
+            None => "bash".to_string(),
+        };
+        if cancel::is_cancelled() {
+            return Err(Error::interrupted(format!("{what} interrupted")));
+        }
+        let run_dirs = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.run_dirs.clone()
+        }
+        .ok_or_else(|| {
+            Error::runtime(
+                "run directories are not configured for the agent runner",
+                None,
+            )
+        })?;
+        let log_dir = self.run_dir()?;
+        let (step, run_log, stdout_log, stderr_log) = self.prepare_bash_step()?;
+        let title_enabled = console::title_enabled(!self.output_format.is_jsonl());
+        let _title_step = console::begin_step_title(title_enabled, step, &what);
+        let mut envs = self.log_environment(&log_dir, &run_log, step, &stdout_log);
+        envs.extend([
+            ("DFL_WORKSPACE".into(), bash.workspace.display().to_string()),
+            ("DFL_RUN_DIR".into(), run_dirs.run_dir.display().to_string()),
+            (
+                "DFL_ARTIFACTS_DIR".into(),
+                run_dirs.artifacts_dir.display().to_string(),
+            ),
+            ("DFL_TMP_DIR".into(), run_dirs.tmp_dir.display().to_string()),
+        ]);
+        envs.extend(bash.env.iter().cloned());
+        let env_json = envs
+            .iter()
+            .map(|(name, value)| format!("{}:{}", json_string(name), json_string(value)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let step_log_text = stdout_log.display().to_string();
+        let start_line = format!(
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"bash\",\"name\":{},\"command\":{},\"workspace\":{},\"timeout_secs\":{},\"env\":{{{}}},\"step_log\":{}}}",
+            unix_millis(),
+            json_string(&self.run_id),
+            step,
+            json_optional_string(bash.name),
+            json_string(bash.command),
+            json_string(&bash.workspace.display().to_string()),
+            bash.timeout.as_secs(),
+            env_json,
+            json_string(&step_log_text),
+        );
+        self.append_line(&run_log, &start_line)?;
+        let indent = console::line_indent();
+        let label = match bash.name {
+            Some(name) => format!("bash {name}"),
+            None => "bash".to_string(),
+        };
+        let step_start_line = format!(
+            "{indent}{} {}  {}  {} {}  {} {}",
+            console::cyan(console::marker_step_start()),
+            console::bold(&format!("step {step}")),
+            console::bold_cyan(&label),
+            console::dim("timeout"),
+            config::format_timeout(bash.timeout),
+            console::dim("workspace"),
+            console::dim(&bash.workspace.display().to_string())
+        );
+        let start_event = format!(
+            "{{\"type\":\"bash_start\",\"run_id\":{},\"step\":{step},\"name\":{},\"command\":{},\"workspace\":{},\"timeout_secs\":{}}}",
+            json_string(&self.run_id),
+            json_optional_string(bash.name),
+            json_string(bash.command),
+            json_string(&bash.workspace.display().to_string()),
+            bash.timeout.as_secs(),
+        );
+        report::emit_line(self.output_format, &step_start_line, || start_event);
+
+        let started = Instant::now();
+        let mut exit_code = None;
+        let result: Result<Option<Vec<u8>>> = (|| {
+            let stdout_file = OpenOptions::new()
+                .append(true)
+                .open(&stdout_log)
+                .map_err(|err| {
+                    Error::runtime(
+                        format!("failed to open log '{}': {err}", stdout_log.display()),
+                        None,
+                    )
+                })?;
+            let stderr_file = OpenOptions::new()
+                .append(true)
+                .open(&stderr_log)
+                .map_err(|err| {
+                    Error::runtime(
+                        format!("failed to open log '{}': {err}", stderr_log.display()),
+                        None,
+                    )
+                })?;
+            let mut cmd = Command::new("bash");
+            cmd.arg("-c")
+                .arg(bash.command)
+                .current_dir(bash.workspace)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(stdout_file))
+                .stderr(Stdio::from(stderr_file));
+            for (key, value) in &envs {
+                cmd.env(key, value);
+            }
+            #[cfg(unix)]
+            cmd.process_group(0);
+            let status = Self::supervise_spawn(cmd, &what, bash.timeout, "")?;
+            exit_code = status.code();
+            if !status.success() {
+                return Err(Error::runtime(
+                    format!("{what} exited with an error: {status}"),
+                    None,
+                ));
+            }
+            if bash.name.is_some() {
+                let bytes = fs::read(&stdout_log).map_err(|err| {
+                    Error::runtime(
+                        format!(
+                            "{what}: failed to read stdout log '{}': {err}",
+                            stdout_log.display()
+                        ),
+                        None,
+                    )
+                })?;
+                std::str::from_utf8(&bytes).map_err(|_| {
+                    Error::runtime(format!("{what}: stdout is not valid UTF-8"), None)
+                })?;
+                Ok(Some(bytes))
+            } else {
+                Ok(None)
+            }
+        })();
+        let duration = started.elapsed();
+        let duration_ms = duration.as_millis();
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.steps_run += 1;
+            if result.is_ok() {
+                state.steps_ok += 1;
+            }
+        }
+        let log_result = self.log_bash_step_end(
+            &run_log,
+            &self.run_id,
+            step,
+            &stdout_log,
+            duration_ms,
+            exit_code,
+            &result,
+        );
+        let styled_marker = if result.is_ok() {
+            console::green(console::marker_ok())
+        } else {
+            console::red(console::marker_failed())
+        };
+        let step_end_text = format!(
+            "{indent}{} {}  {}  {}",
+            styled_marker,
+            console::bold(&format!("step {step}")),
+            console::bold_cyan(&label),
+            console::dim(&console::format_duration(duration))
+        );
+        report::emit_line(self.output_format, &step_end_text, || {
+            let error = match &result {
+                Ok(_) => "null".to_string(),
+                Err(err) => json_string(&err.message),
+            };
+            let exit_code = exit_code
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "null".to_string());
+            format!(
+                "{{\"type\":\"bash_end\",\"run_id\":{},\"step\":{step},\"name\":{},\"ok\":{},\"duration_ms\":{duration_ms},\"exit_code\":{exit_code},\"error\":{error}}}",
+                json_string(&self.run_id),
+                json_optional_string(bash.name),
+                result.is_ok(),
+            )
+        });
+        if result.is_err() {
+            Self::echo_stderr_tail(&stderr_log, step, &label, self.verbose);
+        }
+        log_result?;
+        result
     }
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
@@ -1478,6 +1830,102 @@ fn shell_quote(value: &str) -> String {
     } else {
         value.to_string()
     }
+}
+
+static UNLOGGED_BASH_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn run_unlogged_bash(bash: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
+    let what = match bash.name {
+        Some(name) => format!("bash '{name}'"),
+        None => "bash".to_string(),
+    };
+    let mut envs = vec![
+        ("DFL_RUN_ID".to_string(), bash.run_id.to_string()),
+        (
+            "DFL_WORKSPACE".to_string(),
+            bash.workspace.display().to_string(),
+        ),
+        (
+            "DFL_RUN_DIR".to_string(),
+            bash.run_dirs.run_dir.display().to_string(),
+        ),
+        (
+            "DFL_ARTIFACTS_DIR".to_string(),
+            bash.run_dirs.artifacts_dir.display().to_string(),
+        ),
+        (
+            "DFL_TMP_DIR".to_string(),
+            bash.run_dirs.tmp_dir.display().to_string(),
+        ),
+    ];
+    envs.extend(bash.env.iter().cloned());
+    let capture_path = if bash.name.is_some() {
+        let seq = UNLOGGED_BASH_SEQ.fetch_add(1, Ordering::Relaxed);
+        Some(
+            bash.run_dirs
+                .tmp_dir
+                .join(format!(".dfl-bash-{}-{seq}.stdout", std::process::id())),
+        )
+    } else {
+        None
+    };
+    let outcome = (|| {
+        let mut cmd = Command::new("bash");
+        cmd.arg("-c")
+            .arg(bash.command)
+            .current_dir(bash.workspace)
+            .stdin(Stdio::null());
+        if let Some(path) = &capture_path {
+            let file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(path)
+                .map_err(|err| {
+                    Error::runtime(
+                        format!(
+                            "failed to create temporary stdout file '{}': {err}",
+                            path.display()
+                        ),
+                        None,
+                    )
+                })?;
+            cmd.stdout(Stdio::from(file));
+        } else {
+            cmd.stdout(Stdio::null());
+        }
+        cmd.stderr(Stdio::null());
+        for (key, value) in &envs {
+            cmd.env(key, value);
+        }
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let status = SubprocessRunner::supervise_spawn(cmd, &what, bash.timeout, "")?;
+        if !status.success() {
+            return Err(Error::runtime(
+                format!("{what} exited with an error: {status}"),
+                None,
+            ));
+        }
+        match &capture_path {
+            Some(path) => {
+                let bytes = fs::read(path).map_err(|err| {
+                    Error::runtime(
+                        format!("{what}: failed to read captured stdout: {err}"),
+                        None,
+                    )
+                })?;
+                std::str::from_utf8(&bytes).map_err(|_| {
+                    Error::runtime(format!("{what}: stdout is not valid UTF-8"), None)
+                })?;
+                Ok(Some(bytes))
+            }
+            None => Ok(None),
+        }
+    })();
+    if let Some(path) = capture_path {
+        let _ = fs::remove_file(path);
+    }
+    outcome
 }
 
 fn unix_millis() -> u128 {

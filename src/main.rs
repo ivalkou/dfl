@@ -237,6 +237,7 @@ fn run_cli() -> Result<()> {
     let config_pi_flags = config.pi_flags.clone();
     let config_log_dir = config.log_dir;
     let config_agent_timeout = config.agent_timeout;
+    let config_bash_timeout = config.bash_timeout;
     let launch_dir = env::current_dir().map_err(|err| {
         Error::runtime(
             format!("failed to determine current directory: {err}"),
@@ -348,7 +349,8 @@ fn run_cli() -> Result<()> {
             if dry_run_arg {
                 let mut runner = DryRunRunner::new(pi_tokens)
                     .with_output_format(output_arg)
-                    .with_verbose(verbose_arg);
+                    .with_verbose(verbose_arg)
+                    .with_bash_timeout(config_bash_timeout);
                 interp::run_program_from_file_with_config_and_params(
                     &program,
                     &effective_workspace,
@@ -401,6 +403,7 @@ fn run_cli() -> Result<()> {
                     pi_tokens: pi_snapshot,
                     agent_command: agent_snapshot,
                     agent_timeout: config_agent_timeout,
+                    bash_timeout: config_bash_timeout,
                 };
                 let mut runner = if let Some(tokens) = pi_tokens {
                     SubprocessRunner::pi(tokens, effective_log_dir)?
@@ -410,7 +413,8 @@ fn run_cli() -> Result<()> {
                 runner = runner
                     .with_output_format(output_arg)
                     .with_verbose(verbose_arg)
-                    .with_agent_timeout(config_agent_timeout);
+                    .with_agent_timeout(config_agent_timeout)
+                    .with_bash_timeout(config_bash_timeout);
                 if let Some(base) = effective_log_base {
                     runner = runner.confine_log_to(base);
                 }
@@ -521,7 +525,8 @@ fn run_resume(
         .for_resume(meta.run_id.clone())
         .with_output_format(output)
         .with_verbose(verbose)
-        .with_agent_timeout(meta.agent_timeout);
+        .with_agent_timeout(meta.agent_timeout)
+        .with_bash_timeout(meta.bash_timeout);
     if let Some(base) = meta.log_base.clone() {
         runner = runner.confine_log_to(base);
     }
@@ -718,7 +723,7 @@ Commands:
          --output are accepted; the run must not be completed and its source
          files must be unchanged.
   run    execute a DFL file; --prompt and --param expand {{{{name}}}} in agent
-         :prompt and run-file parameter values.
+         :prompt, bash command/:env values, and run-file parameter values.
          Without a file, list workflows from <cwd>/.dfl/workflows and
          ~/.dfl/workflows on stderr
          and prompt for a number (requires TTY stdin and stderr; empty line,
@@ -744,8 +749,9 @@ Working directory:
 Prompt and parameters:
   --prompt <text> sets the special `prompt` parameter;
   --param name=value passes a named workflow parameter (repeatable).
-  {{{{name}}}} in agent :prompt and run-file parameter values
-  is replaced with the corresponding parameter; missing parameters are errors.
+  {{{{name}}}} in agent :prompt, bash command/:env values, and run-file
+  parameter values is replaced with the corresponding parameter; missing
+  parameters are errors.
   If the file declares (dfl 1 :params (...)), missing required and unknown
   parameters are errors before the first step, and defaults are applied.
 
@@ -767,6 +773,7 @@ Logs and resume:
               config :log-dir > default
   explicit log-dir overrides use <log-dir>/<run_id>/
   run.jsonl is the DFL event log; pi JSON streams go to NNN-agent.jsonl
+  and bash steps use NNN-bash.stdout.log / NNN-bash.stderr.log
   journal.jsonl in <workspace>/.dfl/runs/<run_id>/ stores resume state;
   `dfl resume <run_id>` restores the recorded launch settings and skips
   completed steps. Interrupted steps are re-run from the start.

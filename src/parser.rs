@@ -387,6 +387,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
                 span,
             })
         }
+        "bash" => parse_bash(items, span),
         "seq" | "parallel" => {
             let mut body = Vec::new();
             for item in &items[1..] {
@@ -425,11 +426,110 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "until" => parse_until(items, span),
         other => Err(Error::parse(
             format!(
-                "unknown form '{other}'; expected run, run-file, log, seq, parallel, if, or until"
+                "unknown form '{other}'; expected run, run-file, log, bash, seq, parallel, if, or until"
             ),
             Some(span),
         )),
     }
+}
+
+fn parse_bash(items: &[Sexp], span: Span) -> Result<Stmt> {
+    const USAGE: &str = "bash: expected (bash [name] \"command\" [:timeout \"duration\"] [:env ((\"NAME\" \"value\") ...)] [:on-fail <statement>])";
+    if items.len() < 2 {
+        return Err(Error::parse(USAGE, Some(span)));
+    }
+    let (name, command, mut i) =
+        match &items[1].kind {
+            SexpKind::String(command) => (None, command.clone(), 2),
+            SexpKind::Symbol(name) => {
+                let command_sexp = items
+                    .get(2)
+                    .ok_or_else(|| Error::parse("bash: command string is missing", Some(span)))?;
+                let command = as_string(command_sexp, "bash: command")?.to_string();
+                (Some(name.clone()), command, 3)
+            }
+            _ => return Err(Error::parse(
+                "bash: expected a command string or an output name followed by a command string",
+                Some(items[1].span),
+            )),
+        };
+    let mut timeout = None;
+    let mut env = None;
+    let mut on_fail = None;
+    while i < items.len() {
+        let kw_sexp = &items[i];
+        let kw = kw_sexp.keyword().ok_or_else(|| {
+            Error::parse(
+                "bash: expected keyword :timeout, :env, or :on-fail",
+                Some(kw_sexp.span),
+            )
+        })?;
+        let value = items.get(i + 1).ok_or_else(|| {
+            Error::parse(format!("bash: key :{kw} has no value"), Some(kw_sexp.span))
+        })?;
+        match kw {
+            "timeout" => {
+                if timeout.is_some() {
+                    return Err(Error::parse("bash: duplicate :timeout", Some(kw_sexp.span)));
+                }
+                timeout = Some(as_string(value, "bash :timeout")?.to_string());
+            }
+            "env" => {
+                if env.is_some() {
+                    return Err(Error::parse("bash: duplicate :env", Some(kw_sexp.span)));
+                }
+                env = Some(parse_bash_env(value)?);
+            }
+            "on-fail" => {
+                if on_fail.is_some() {
+                    return Err(Error::parse("bash: duplicate :on-fail", Some(kw_sexp.span)));
+                }
+                on_fail = Some(Box::new(parse_stmt_node(value)?));
+            }
+            other => {
+                return Err(Error::parse(
+                    format!("bash: unknown key :{other}"),
+                    Some(kw_sexp.span),
+                ))
+            }
+        }
+        i += 2;
+    }
+    Ok(Stmt {
+        kind: StmtKind::Bash {
+            name,
+            command,
+            timeout,
+            env: env.unwrap_or_default(),
+            on_fail,
+        },
+        span,
+    })
+}
+
+fn parse_bash_env(sexp: &Sexp) -> Result<Vec<(String, String)>> {
+    let entries = as_list(sexp, "bash :env").map_err(|_| {
+        Error::parse(
+            "bash :env: expected a list of (\"NAME\" \"value\") pairs",
+            Some(sexp.span),
+        )
+    })?;
+    let mut env = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let parts = as_list(entry, "bash :env entry").map_err(|_| {
+            Error::parse("bash :env: expected (\"NAME\" \"value\")", Some(entry.span))
+        })?;
+        if parts.len() != 2 {
+            return Err(Error::parse(
+                "bash :env: expected (\"NAME\" \"value\")",
+                Some(entry.span),
+            ));
+        }
+        let name = as_string(&parts[0], "bash :env variable name")?.to_string();
+        let value = as_string(&parts[1], "bash :env value")?.to_string();
+        env.push((name, value));
+    }
+    Ok(env)
 }
 
 fn parse_on_fail_options(items: &[Sexp], start: usize, form: &str) -> Result<Option<Box<Stmt>>> {
@@ -887,6 +987,61 @@ mod tests {
     fn empty_program_is_rejected_by_validator() {
         let program = parse_program("(dfl 1)").unwrap();
         assert!(crate::validate::validate(&program).is_err());
+    }
+
+    #[test]
+    fn parses_bash_statement() {
+        let source = r#"
+            (dfl 1)
+            (bash checks "echo {{name}}" :timeout "5s" :env (("WHO" "{{name}}") ("MODE" "fast")) :on-fail (log "fallback"))
+        "#;
+        let program = parse_program(source).unwrap();
+        match &program.body[0].kind {
+            StmtKind::Bash {
+                name,
+                command,
+                timeout,
+                env,
+                on_fail,
+            } => {
+                assert_eq!(name.as_deref(), Some("checks"));
+                assert_eq!(command, "echo {{name}}");
+                assert_eq!(timeout.as_deref(), Some("5s"));
+                assert_eq!(
+                    env,
+                    &vec![
+                        ("WHO".to_string(), "{{name}}".to_string()),
+                        ("MODE".to_string(), "fast".to_string())
+                    ]
+                );
+                assert!(on_fail.is_some());
+            }
+            other => panic!("unexpected stmt: {other:?}"),
+        }
+        let unnamed = parse_program("(dfl 1)\n(bash \"echo hi\")").unwrap();
+        assert!(matches!(
+            unnamed.body[0].kind,
+            StmtKind::Bash { name: None, .. }
+        ));
+    }
+
+    #[test]
+    fn rejects_malformed_bash() {
+        let invalid = [
+            "(dfl 1)\n(bash)",
+            "(dfl 1)\n(bash checks)",
+            "(dfl 1)\n(bash 42)",
+            "(dfl 1)\n(bash \"x\" :bogus \"y\")",
+            "(dfl 1)\n(bash \"x\" :timeout \"1s\" :timeout \"1s\")",
+            "(dfl 1)\n(bash \"x\" :env #t)",
+            "(dfl 1)\n(bash \"x\" :env ((\"A\" \"1\" \"extra\")))",
+            "(dfl 1)\n(bash \"x\" :env ((\"A\" 1)))",
+            "(dfl 1)\n(bash \"x\" :on-fail (log \"a\") :on-fail (log \"b\"))",
+            "(dfl 1)\n(bash \"x\" :timeout)",
+        ];
+        for source in invalid {
+            assert!(parse_program(source).is_err(), "source accepted: {source}");
+        }
     }
 
     #[test]

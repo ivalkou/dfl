@@ -26,6 +26,8 @@ use crate::sexp::{self, Sexp, SexpKind, Span};
 
 /// Default wall-clock limit for one agent invocation: 30 minutes.
 pub const DEFAULT_AGENT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Default wall-clock limit for one bash statement: 5 minutes.
+pub const DEFAULT_BASH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -37,6 +39,7 @@ pub struct Config {
     pub log_dir: Option<PathBuf>,
     pub pi_flags: Vec<String>,
     pub agent_timeout: Duration,
+    pub bash_timeout: Duration,
 }
 
 impl Default for Config {
@@ -50,6 +53,7 @@ impl Default for Config {
             log_dir: None,
             pi_flags: Vec::new(),
             agent_timeout: DEFAULT_AGENT_TIMEOUT,
+            bash_timeout: DEFAULT_BASH_TIMEOUT,
         }
     }
 }
@@ -64,6 +68,7 @@ pub enum ConfigKey {
     AgentCommand,
     LogDir,
     AgentTimeout,
+    BashTimeout,
 }
 
 impl ConfigKey {
@@ -77,6 +82,7 @@ impl ConfigKey {
             "agent-command" => Some(ConfigKey::AgentCommand),
             "log-dir" => Some(ConfigKey::LogDir),
             "agent-timeout" => Some(ConfigKey::AgentTimeout),
+            "bash-timeout" => Some(ConfigKey::BashTimeout),
             _ => None,
         }
     }
@@ -90,7 +96,7 @@ impl ConfigKey {
             | ConfigKey::PiCommand
             | ConfigKey::AgentCommand
             | ConfigKey::LogDir => "string",
-            ConfigKey::AgentTimeout => {
+            ConfigKey::AgentTimeout | ConfigKey::BashTimeout => {
                 "duration string (positive integer with s, m, or h suffix, e.g. \"30m\")"
             }
         }
@@ -181,7 +187,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :log-dir, :agent-timeout"
+                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :log-dir, :agent-timeout, :bash-timeout"
                 ),
                 Some(kw_sexp.span),
             )
@@ -217,12 +223,11 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
             | (ConfigKey::PiCommand, SexpKind::String(s))
             | (ConfigKey::AgentCommand, SexpKind::String(s))
             | (ConfigKey::LogDir, SexpKind::String(s)) => ConfigValue::Str(s.clone()),
-            (ConfigKey::AgentTimeout, SexpKind::String(s)) => {
+            (ConfigKey::AgentTimeout, SexpKind::String(s))
+            | (ConfigKey::BashTimeout, SexpKind::String(s)) => {
+                let label = config_key_name(key);
                 let timeout = parse_duration(s).map_err(|message| {
-                    Error::config(
-                        format!("set :agent-timeout: {message}"),
-                        Some(value_sexp.span),
-                    )
+                    Error::config(format!("set :{label}: {message}"), Some(value_sexp.span))
                 })?;
                 ConfigValue::Timeout(timeout)
             }
@@ -271,6 +276,9 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
             (ConfigKey::PiFlags, ConfigValue::Strings(flags)) => config.pi_flags = flags.clone(),
             (ConfigKey::AgentTimeout, ConfigValue::Timeout(timeout)) => {
                 config.agent_timeout = *timeout
+            }
+            (ConfigKey::BashTimeout, ConfigValue::Timeout(timeout)) => {
+                config.bash_timeout = *timeout
             }
             _ => {
                 return Err(Error::config(
@@ -337,10 +345,11 @@ fn config_key_name(key: ConfigKey) -> &'static str {
         ConfigKey::AgentCommand => "agent-command",
         ConfigKey::LogDir => "log-dir",
         ConfigKey::AgentTimeout => "agent-timeout",
+        ConfigKey::BashTimeout => "bash-timeout",
     }
 }
 
-fn parse_duration(value: &str) -> std::result::Result<Duration, String> {
+pub(crate) fn parse_duration(value: &str) -> std::result::Result<Duration, String> {
     let example = "expected a positive integer followed by s, m, or h (for example \"30m\")";
     let Some(last) = value.as_bytes().last().copied() else {
         return Err(format!("invalid duration: {example}"));
@@ -673,6 +682,50 @@ mod tests {
                     || err.message.contains("number is too large")
                     || err.message.contains("duration overflows seconds"),
                 "{raw:?}: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn bash_timeout_defaults_to_five_minutes() {
+        let config = Config::default();
+        assert_eq!(config.bash_timeout, Duration::from_secs(300));
+        let actions = parse_config("(dfl 1)\n(set :log-dir \"/tmp/logs\")\n").unwrap();
+        let config = evaluate(&actions).unwrap();
+        assert_eq!(config.bash_timeout, DEFAULT_BASH_TIMEOUT);
+        assert_eq!(config.agent_timeout, DEFAULT_AGENT_TIMEOUT);
+    }
+
+    #[test]
+    fn bash_timeout_accepts_units_and_last_set_wins() {
+        for (raw, seconds) in [("1s", 1u64), ("30m", 1800), ("2h", 7200)] {
+            let source = format!("(dfl 1)\n(set :bash-timeout \"{raw}\")\n");
+            let actions = parse_config(&source).unwrap();
+            let config = evaluate(&actions).unwrap();
+            assert_eq!(config.bash_timeout, Duration::from_secs(seconds), "{raw}");
+        }
+        let actions =
+            parse_config("(dfl 1)\n(set :bash-timeout \"1s\")\n(set :bash-timeout \"2h\")\n")
+                .unwrap();
+        let config = evaluate(&actions).unwrap();
+        assert_eq!(config.bash_timeout, Duration::from_secs(7200));
+    }
+
+    #[test]
+    fn bash_timeout_rejects_wrong_type_and_invalid_durations() {
+        let err = parse_config("(dfl 1)\n(set :bash-timeout 30)").unwrap_err();
+        assert!(
+            err.message.contains(":bash-timeout expects"),
+            "{}",
+            err.message
+        );
+        for raw in ["", "0s", "-1s", "1.5m", "30", "30M"] {
+            let source = format!("(dfl 1)\n(set :bash-timeout \"{raw}\")\n");
+            let err = parse_config(&source).unwrap_err();
+            assert!(
+                err.message.contains(":bash-timeout"),
+                "{raw}: {}",
                 err.message
             );
         }
