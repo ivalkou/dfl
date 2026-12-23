@@ -786,10 +786,14 @@ four spaces. On a decorated terminal it is separated by blank lines, starts
 with a bold cyan `◆ final  step <n>  <agent>` header, and renders a small
 Markdown subset: ATX headings, bold/italic, inline code, fenced code blocks
 (```/~~~, content indented two extra spaces, no inline parsing inside),
-bullet lists (markers become `•`), ordered lists (numbering preserved),
-block quotes (`>` becomes `›`), and inline links `[label](url)` as
-`label (url)`. Unsupported forms (tables, HTML, horizontal rules, unclosed
-markers) and unknown lines fall back to literal text. Original ESC and
+bullet lists (`•`), task lists (`☐` and `☑`), numbered lists, block quotes
+(`›`), horizontal rules, and inline links as `label (url)`. Wrapped list
+items align under the text. Pipe tables with a header and separator row
+use Unicode borders and respect left, center, and right alignment. Long
+cells wrap within their columns. If the columns would be too narrow,
+DFL prints each record as `header: value` lines instead. Tables with more
+than 64 columns or a malformed separator keep their pipe syntax.
+Unsupported forms such as HTML and unclosed markers remain literal. Original ESC and
 control characters from model text are neutralized in the decorated block
 (`ESC` as `^[`, other controls as U+FFFD) while tabs are preserved. With
 `NO_COLOR` the same decorated structure and Unicode markers are emitted

@@ -929,7 +929,7 @@ fn final_response_block_with(
     out.push_str("  ");
     out.push_str(&header);
     out.push('\n');
-    for line in render_decorated_lines(text, &body_indent, colors) {
+    for line in render_decorated_lines(text, &body_indent, colors, wrap_width) {
         match wrap_width {
             Some(width) => {
                 for part in wrap_visible_words(&line, width) {
@@ -1189,10 +1189,41 @@ fn push_body_line(lines: &mut Vec<String>, body_indent: &str, rendered: &str) {
     }
 }
 
-fn render_decorated_lines(text: &str, body_indent: &str, colors: bool) -> Vec<String> {
+mod table;
+
+fn list_marker(rest: &str, colors: bool) -> Option<(String, &str)> {
+    let (marker, tail) = rest.split_once([' ', '\t']).unwrap_or((rest, ""));
+    if marker == ">" {
+        return Some((paint(colors, "36", "›"), tail));
+    }
+    if marker.len() == rest.len() {
+        return None;
+    }
+    if matches!(marker, "-" | "+" | "*") {
+        for (prefix, symbol, style) in [("[x]", "☑", "32"), ("[X]", "☑", "32"), ("[ ]", "☐", "36")]
+        {
+            if let Some(task) = tail.strip_prefix(prefix).and_then(|s| s.strip_prefix(' ')) {
+                return Some((paint(colors, style, symbol), task));
+            }
+        }
+        return Some((paint(colors, "36", "•"), tail));
+    }
+    let number = marker.strip_suffix(['.', ')'])?;
+    (!number.is_empty() && number.len() <= 9 && number.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| (paint(colors, "36", marker), tail))
+}
+
+fn render_decorated_lines(
+    text: &str,
+    body_indent: &str,
+    colors: bool,
+    width: Option<usize>,
+) -> Vec<String> {
+    let available = width.map(|w| w.saturating_sub(visible_width(body_indent)));
     let mut lines = Vec::new();
     let mut fence: Option<(char, usize)> = None;
-    for raw_line in text.lines() {
+    let mut input = text.lines().peekable();
+    while let Some(raw_line) = input.next() {
         let line = sanitize_decorated_line(raw_line);
         if let Some((fence_ch, fence_len)) = fence {
             let trimmed = line.trim_start();
@@ -1218,28 +1249,48 @@ fn render_decorated_lines(text: &str, body_indent: &str, colors: bool) -> Vec<St
             push_body_line(&mut lines, body_indent, &rendered);
             continue;
         }
+        if line.contains('|') {
+            if let Some(table) = table::render(&line, &mut input, colors, available) {
+                for row in table {
+                    push_body_line(&mut lines, body_indent, &row);
+                }
+                continue;
+            }
+        }
         let (lead, rest) = split_leading_indent(&line);
-        let mut rest_chars = rest.chars();
-        if let Some(first) = rest_chars.next() {
-            let second = rest_chars.next();
-            if matches!(first, '-' | '+' | '*') && matches!(second, Some(' ') | Some('\t')) {
-                let tail = &rest[first.len_utf8()..];
-                let mut rendered = String::with_capacity(rest.len() + 8);
-                rendered.push_str(lead);
-                rendered.push_str(&paint(colors, "36", "•"));
-                rendered.push_str(&inline_render(tail, colors, ""));
-                push_body_line(&mut lines, body_indent, &rendered);
-                continue;
+        let rule = rest.trim_end();
+        if ["---", "***", "___"].iter().any(|prefix| {
+            rule.starts_with(prefix) && rule.bytes().all(|b| b == prefix.as_bytes()[0])
+        }) {
+            let length = available.unwrap_or(48).clamp(1, 72);
+            push_body_line(
+                &mut lines,
+                body_indent,
+                &paint(colors, "2", &"─".repeat(length)),
+            );
+            continue;
+        }
+        if let Some((marker, tail)) = list_marker(rest, colors) {
+            let prefix = format!("{lead}{marker} ");
+            let indent = visible_width(&prefix);
+            let rendered = inline_render(tail, colors, "");
+            if let Some(space) = available
+                .and_then(|w| w.checked_sub(indent))
+                .filter(|&w| w >= 2)
+            {
+                let continuation = " ".repeat(indent);
+                for (i, part) in wrap_visible_words(&rendered, space).iter().enumerate() {
+                    let start = if i == 0 || rest.starts_with('>') {
+                        &prefix
+                    } else {
+                        &continuation
+                    };
+                    lines.push(format!("{body_indent}{start}{part}"));
+                }
+            } else {
+                lines.push(format!("{body_indent}{prefix}{rendered}"));
             }
-            if first == '>' && (matches!(second, Some(' ') | Some('\t')) || second.is_none()) {
-                let tail = &rest[first.len_utf8()..];
-                let mut rendered = String::with_capacity(rest.len() + 4);
-                rendered.push_str(lead);
-                rendered.push('›');
-                rendered.push_str(&inline_render(tail, colors, ""));
-                push_body_line(&mut lines, body_indent, &rendered);
-                continue;
-            }
+            continue;
         }
         let rendered = inline_render(&line, colors, "");
         push_body_line(&mut lines, body_indent, &rendered);
@@ -2570,14 +2621,66 @@ mod tests {
     }
 
     #[test]
+    fn final_table_aligns_unicode_and_preserves_literal_pipes() {
+        let text = "Имя | Тип | N\n:---|:---:|---:\n**界** | `a|b` | 42\nx\\|y | z | 1\nend";
+        let plain = final_response_block_with(text, "", 1, "a", true, false, None);
+        assert!(plain.contains("    ┌─────┬─────┬────┐\n    │ Имя │ Тип │  N │\n    ├─────┼─────┼────┤\n    │ 界  │ a|b │ 42 │\n    │ x|y │  z  │  1 │\n    └─────┴─────┴────┘\n    end"), "{plain}");
+        let colored = final_response_block_with(text, "", 1, "a", true, true, None);
+        assert_eq!(strip_sgr(&colored), plain);
+    }
+
+    #[test]
+    fn final_table_wraps_cells_or_stacks_records() {
+        let text = "| ID | Notes |\n|---|---|\n| 1 | **alpha beta gamma** |\n| 2 | delta\x1b[2J |";
+        for colors in [false, true] {
+            let grid = final_response_block_with(text, "  ", 1, "a", true, colors, Some(25));
+            for line in grid.lines().skip(2).filter(|s| !s.is_empty()) {
+                assert_eq!(visible_width(line), 25, "{line:?}");
+            }
+            let plain = strip_sgr(&grid);
+            assert!(plain.contains("│ 1  │ alpha beta │"), "{plain}");
+            assert!(plain.contains("│    │ gamma      │"), "{plain}");
+            assert!(plain.contains("delta^[[2J"));
+            let narrow = final_response_block_with(text, "", 1, "a", true, colors, Some(20));
+            assert!(
+                strip_sgr(&narrow)
+                    .contains("    ID: 1\n    Notes: alpha\n    beta gamma\n\n    ID: 2"),
+                "{narrow}"
+            );
+        }
+    }
+
+    #[test]
+    fn final_table_does_not_wrap_without_width_or_repeat_huge_labels() {
+        let label = "x".repeat(5000);
+        let table = format!("{label} | N\n---|---\na | 1\n");
+        let full = final_response_block_with(&table, "", 1, "a", true, false, None);
+        assert!(full.contains(&label));
+        assert!(full.contains('┌'));
+        let many = format!("{table}{}", "b | 2\n".repeat(100));
+        for width in [None, Some(18)] {
+            let block = final_response_block_with(&many, "", 1, "a", true, false, width);
+            assert_eq!(block.matches('x').count(), label.len());
+            assert_eq!(block.matches("b | 2").count(), 100);
+        }
+    }
+
+    #[test]
+    fn final_tasks_and_rules_wrap_under_text() {
+        let text = "- [x] alpha beta gamma\n- [ ] todo\n---\n10. alpha beta gamma";
+        let block = final_response_block_with(text, "", 1, "a", true, false, Some(18));
+        assert!(block.contains("    ☑ alpha beta\n      gamma\n    ☐ todo\n    ──────────────\n    10. alpha beta\n        gamma"), "{block}");
+    }
+
+    #[test]
     fn final_block_falls_back_to_literal_unsupported_markdown() {
-        let text = "| a | b |\n|---|---|\n<b>x</b>\n---\n#not-a-heading\nunclosed **bold and `code and [label](url";
+        let text = "| a | b |\n|---|oops|\n<b>x</b>\n--\n#not-a-heading\nunclosed **bold and `code and [label](url";
         let block = final_response_block_with(text, "", 1, "a", true, false, None);
         for expected in [
             "| a | b |",
-            "|---|---|",
+            "|---|oops|",
             "<b>x</b>",
-            "---",
+            "--",
             "#not-a-heading",
             "unclosed **bold and `code and [label](url",
         ] {
