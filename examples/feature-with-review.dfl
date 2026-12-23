@@ -55,7 +55,8 @@
   :writes ((artifact "review.md")))
 
 (run planner)
-(until (approved? (artifact "review.md"))
+(until (and (exists? (artifact "review.md"))
+            (starts-with? (read-file (artifact "review.md")) "STATUS: approved"))
   :max 5
   :on-limit (log "Ревью не прошло за 5 итераций")
   (run coder)

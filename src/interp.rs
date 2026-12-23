@@ -1342,37 +1342,17 @@ fn eval_expr(
                 }
                 Ok(Value::Bool(false))
             }
-            "string-append" => {
+            "concat" => {
                 let mut out = String::new();
                 for arg in args {
                     out.push_str(&eval_str(arg, workspace, artifacts_dir, outputs, dry_run)?);
                 }
                 Ok(Value::Str(out))
             }
-            "approved?" => {
-                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
-                let content = read_artifact(workspace, artifacts_dir, &path, expr.span)?;
-                let approved = content
-                    .as_deref()
-                    .map(|text| {
-                        text.lines().map(str::trim).find(|line| !line.is_empty())
-                            == Some("STATUS: approved")
-                    })
-                    .unwrap_or(false);
-                Ok(Value::Bool(approved))
-            }
             "exists?" => {
                 let path = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
                 let full = resolve_predicate_path(workspace, artifacts_dir, &path, expr.span)?;
                 Ok(Value::Bool(full.exists()))
-            }
-            "contains?" => {
-                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
-                let needle = eval_str(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
-                let content = read_artifact(workspace, artifacts_dir, &path, expr.span)?;
-                Ok(Value::Bool(
-                    content.map(|text| text.contains(&needle)).unwrap_or(false),
-                ))
             }
             "read-file" => {
                 let path = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
@@ -1385,17 +1365,24 @@ fn eval_expr(
                 })?;
                 Ok(Value::Str(content))
             }
-            "string=?" => {
-                let left = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
-                let right = eval_str(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
-                Ok(Value::Bool(left == right))
+            "equal?" => {
+                let left = eval_expr(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
+                let right = eval_expr(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
+                match (&left, &right) {
+                    (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a == b)),
+                    (Value::Str(a), Value::Str(b)) => Ok(Value::Bool(a == b)),
+                    _ => Err(Error::runtime(
+                        "function 'equal?': arguments must have the same type",
+                        Some(expr.span),
+                    )),
+                }
             }
             "starts-with?" => {
                 let text = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
                 let prefix = eval_str(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
                 Ok(Value::Bool(text.starts_with(&prefix)))
             }
-            "string-contains?" => {
+            "contains?" => {
                 let text = eval_str(&args[0], workspace, artifacts_dir, outputs, dry_run)?;
                 let needle = eval_str(&args[1], workspace, artifacts_dir, outputs, dry_run)?;
                 Ok(Value::Bool(text.contains(&needle)))
@@ -1405,23 +1392,6 @@ fn eval_expr(
                 Some(expr.span),
             )),
         },
-    }
-}
-
-fn read_artifact(
-    workspace: &Path,
-    artifacts_dir: &Path,
-    path: &str,
-    span: Span,
-) -> Result<Option<String>> {
-    let full = resolve_predicate_path(workspace, artifacts_dir, path, span)?;
-    match fs::read_to_string(&full) {
-        Ok(text) => Ok(Some(text)),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(Error::runtime(
-            format!("failed to read '{path}': {err}"),
-            Some(span),
-        )),
     }
 }
 

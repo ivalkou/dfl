@@ -89,7 +89,8 @@ const LOOP_PROGRAM: &str = r#"
   :writes ("review.md"))
 
 (run planner)
-(until (approved? "review.md")
+(until (and (exists? "review.md")
+              (starts-with? (read-file "review.md") "STATUS: approved"))
   :max 5
   (run coder)
   (run reviewer))
@@ -282,7 +283,8 @@ const ARTIFACT_PROGRAM: &str = r#"
   :reads ((artifact "plan.md"))
   :writes ((artifact "review.md") "task.md"))
 (run planner)
-(until (approved? (artifact "review.md"))
+(until (and (exists? (artifact "review.md"))
+              (starts-with? (read-file (artifact "review.md")) "STATUS: approved"))
   :max 2
   (run coder))
 "#;
@@ -729,7 +731,7 @@ fn symlink_escapes_are_rejected() {
 
     let predicate = r#"
         (dfl 1)
-        (if (contains? "link/secret.md" "secret")
+        (if (starts-with? (read-file "link/secret.md") "secret")
           (log "leak"))
     "#;
     let program = parse_program(predicate).unwrap();
@@ -1056,7 +1058,8 @@ fn relative_workspace_artifact_predicates_work() {
           :prompt "x"
           :writes ((artifact "review.md")))
         (run coder)
-        (until (approved? (artifact "review.md"))
+        (until (and (exists? (artifact "review.md"))
+                    (starts-with? (read-file (artifact "review.md")) "STATUS: approved"))
           :max 1
           (log "check"))
     "#;
@@ -1071,16 +1074,20 @@ fn relative_workspace_artifact_predicates_work() {
 }
 
 #[test]
-fn predicates_support_or_string_append_and_short_circuit() {
+fn predicates_support_or_concat_and_short_circuit() {
     let temp = TempDir::new("predicates");
     fs::write(temp.path.join("public.md"), "STATUS: approved\nnotes\n").unwrap();
     let source = r#"
         (dfl 1)
         (agent trap :prompt "x" :writes ("never.md"))
-        (if (and #t (contains? "public.md" (string-append "STAT" "US")))
+        (if (and #t (contains? (read-file "public.md") (concat "STAT" "US")))
           (log "ok")
           (run trap))
-        (if (or (exists? "missing.md") (approved? "public.md"))
+        (if (or (exists? "missing.md")
+                (starts-with? (read-file "public.md") "STATUS: approved"))
+          (log "ok")
+          (run trap))
+        (if (equal? (exists? "public.md") #t)
           (log "ok")
           (run trap))
         (if (not (or #f (exists? "missing.md")))
@@ -2667,9 +2674,10 @@ fn read_file_and_string_predicates_work() {
     let source = r#"
         (dfl 1)
         (agent trap :prompt "x" :writes ("never.md"))
-        (if (string=? (read-file "kind.md") "BUG\n") (log "equal") (run trap))
+        (if (equal? (read-file "kind.md") "BUG\n") (log "equal") (run trap))
+        (if (equal? (exists? "kind.md") #t) (log "equal-bool") (run trap))
         (if (starts-with? (read-file "kind.md") "BU") (log "prefix") (run trap))
-        (if (string-contains? (read-file "kind.md") "UG") (log "sub") (run trap))
+        (if (contains? (read-file "kind.md") "UG") (log "sub") (run trap))
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = EmptyRunner;
@@ -2679,13 +2687,13 @@ fn read_file_and_string_predicates_work() {
 #[test]
 fn read_file_missing_or_escaping_is_an_error() {
     let temp = TempDir::new("read-file-error");
-    let missing = "(dfl 1)\n(if (string=? (read-file \"missing.md\") \"x\") (log \"x\"))\n";
+    let missing = "(dfl 1)\n(if (equal? (read-file \"missing.md\") \"x\") (log \"x\"))\n";
     let program = parse_program(missing).unwrap();
     let mut runner = EmptyRunner;
     let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(err.message.contains("read-file"), "{}", err.message);
 
-    let escaping = "(dfl 1)\n(if (string=? (read-file \"../x\") \"y\") (log \"x\"))\n";
+    let escaping = "(dfl 1)\n(if (equal? (read-file \"../x\") \"y\") (log \"x\"))\n";
     let program = parse_program(escaping).unwrap();
     let mut runner = EmptyRunner;
     let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
@@ -2694,9 +2702,9 @@ fn read_file_missing_or_escaping_is_an_error() {
 
 #[test]
 fn read_file_and_string_predicates_are_validated() {
-    let bad_type = "(dfl 1)\n(if (string=? \"a\" #t) (log \"x\"))\n";
+    let bad_type = "(dfl 1)\n(if (equal? \"a\" #t) (log \"x\"))\n";
     let err = dfl::check_source(bad_type).unwrap_err();
-    assert!(err.message.contains("wrong argument type"));
+    assert!(err.message.contains("same type"), "{}", err.message);
 
     let bad_arity = "(dfl 1)\n(if (starts-with? \"a\") (log \"x\"))\n";
     let err = dfl::check_source(bad_arity).unwrap_err();
@@ -2804,7 +2812,7 @@ fn read_file_accepts_artifact_paths() {
         (agent planner :prompt "plan" :writes ((artifact "plan.md")))
         (agent trap :prompt "x" :writes ("never.md"))
         (run planner)
-        (if (string=? (read-file (artifact "plan.md")) "# plan\n")
+        (if (equal? (read-file (artifact "plan.md")) "# plan\n")
           (log "ok")
           (run trap))
     "##;
@@ -2828,7 +2836,7 @@ fn read_file_rejects_symlink_escape() {
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("secret.md"), "secret\n").unwrap();
     symlink(outside.join("secret.md"), work.join("leak.md")).unwrap();
-    let source = "(dfl 1)\n(if (string=? (read-file \"leak.md\") \"secret\\n\") (log \"x\"))\n";
+    let source = "(dfl 1)\n(if (equal? (read-file \"leak.md\") \"secret\\n\") (log \"x\"))\n";
     let program = parse_program(source).unwrap();
     let mut runner = EmptyRunner;
     let err = run_program(&program, &work, &mut runner).unwrap_err();

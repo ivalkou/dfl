@@ -24,12 +24,14 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 ## Paths and files
 
 - Paths inside `.dfl` files (`:workspace`, `:log-dir`, `:reads`, `:writes`,
-  `:skills`, `run-file` targets, artifacts, predicates) are relative, without
-  `..` or `~`; header and agent workspaces are confined to their parent base.
+  `:skills`, `run-file` targets, artifacts, `exists?`/`read-file` paths) are
+  relative, without `..` or `~`; header and agent workspaces are confined to
+  their parent base.
 - Keep the bases straight: `:reads`/`:writes` strings and `:skills` resolve
-  from the agent workspace; predicates (`approved?`, `exists?`, `contains?`,
-  `read-file`) and `run-file` targets resolve from the program workspace;
-  `(artifact "name")` resolves inside the current run's artifacts directory.
+  from the agent workspace; `exists?` and `read-file` paths resolve from the
+  program workspace; `(artifact "name")` resolves inside the current run's
+  artifacts directory. String predicates (`equal?`, `starts-with?`, `contains?`,
+  `concat`) operate on values, including `(read-file ...)` and `(output ...)`.
 - Absolute paths and `~` are allowed only in `init.dfl`, CLI flags, and
   environment variables. Explicit CLI/env/config log roots are not confined;
   a workflow-header `:log-dir` is relative to the base workspace and confined.

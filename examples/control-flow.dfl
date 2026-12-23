@@ -1,9 +1,9 @@
 (dfl 1
   :name "control-flow-demo"
-  :description "Демонстрирует seq, if, exists?, contains?, not, and, or, string=?, string-contains?, string-append и log: writer создаёт note.md, reviser добавляет STATUS: approved.")
+  :description "Демонстрирует seq, if, exists?, read-file, contains?, not, and, or, equal?, concat и log: writer создаёт note.md, reviser добавляет STATUS: approved.")
 
-;; Условная логика: seq, if, exists?, contains?, not, and, or,
-;; string=?, string-contains?, string-append и log.
+;; Условная логика: seq, if, exists?, read-file, contains?, not, and, or,
+;; equal?, concat и log.
 ;;
 ;; Запуск из корня репозитория:
 ;;   mkdir -p /tmp/dfl-control
@@ -26,12 +26,14 @@
 
 (seq
   (run writer)
-  (if (and (exists? "note.md") (not (contains? "note.md" "STATUS: approved")))
+  (if (and (exists? "note.md")
+           (not (contains? (read-file "note.md") "STATUS: approved")))
     (run reviser))
-  (if (or (string=? (string-append "STATUS: " "rejected") "STATUS: approved")
-          (string-contains? (string-append "STATUS: " "approved") "approved"))
+  (if (or (equal? (concat "STATUS: " "rejected") "STATUS: approved")
+          (contains? (concat "STATUS: " "approved") "approved"))
     (log "string expressions matched")
     (log "string expressions did not match"))
-  (if (contains? "note.md" "STATUS: approved")
+  (if (and (exists? "note.md")
+           (contains? (read-file "note.md") "STATUS: approved"))
     (log "note.md approved")
     (log "note.md is not approved")))

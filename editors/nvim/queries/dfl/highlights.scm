@@ -9,9 +9,8 @@
 ; Built-in pure predicates and functions.
 ((symbol) @function.builtin
   (#any-of? @function.builtin
-    "approved?" "exists?" "contains?" "read-file" "string=?"
-    "starts-with?" "string-contains?" "not" "and" "or" "string-append"
-    "artifact" "output"))
+    "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
+    "and" "or" "concat" "artifact" "output"))
 
 ; Keyword arguments such as :prompt, :model, :reads, :writes, :workspace.
 ((symbol) @property

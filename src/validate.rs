@@ -704,15 +704,9 @@ fn validate_expr(
                 }
                 Ok(ExprType::Bool)
             }
-            "approved?" | "exists?" => {
+            "exists?" => {
                 expect_arity(name, args, 1, expr.span)?;
                 expect_arg_type(&args[0], ExprType::Str, name, agents, available)?;
-                Ok(ExprType::Bool)
-            }
-            "contains?" => {
-                expect_arity(name, args, 2, expr.span)?;
-                expect_arg_type(&args[0], ExprType::Str, name, agents, available)?;
-                expect_arg_type(&args[1], ExprType::Str, name, agents, available)?;
                 Ok(ExprType::Bool)
             }
             "read-file" => {
@@ -720,16 +714,32 @@ fn validate_expr(
                 expect_arg_type(&args[0], ExprType::Str, name, agents, available)?;
                 Ok(ExprType::Str)
             }
-            "string=?" | "starts-with?" | "string-contains?" => {
+            "equal?" => {
+                expect_arity(name, args, 2, expr.span)?;
+                let left = validate_expr(&args[0], agents, available)?;
+                let right = validate_expr(&args[1], agents, available)?;
+                if left != right {
+                    return Err(Error::validate(
+                        format!(
+                            "function 'equal?': arguments must have the same type, got {} and {}",
+                            type_name(left),
+                            type_name(right)
+                        ),
+                        Some(expr.span),
+                    ));
+                }
+                Ok(ExprType::Bool)
+            }
+            "starts-with?" | "contains?" => {
                 expect_arity(name, args, 2, expr.span)?;
                 expect_arg_type(&args[0], ExprType::Str, name, agents, available)?;
                 expect_arg_type(&args[1], ExprType::Str, name, agents, available)?;
                 Ok(ExprType::Bool)
             }
-            "string-append" => {
+            "concat" => {
                 if args.is_empty() {
                     return Err(Error::validate(
-                        "function 'string-append' requires at least one argument",
+                        "function 'concat' requires at least one argument",
                         Some(expr.span),
                     ));
                 }
@@ -768,14 +778,8 @@ fn expect_arg_type(
 ) -> Result<()> {
     let actual = validate_expr(arg, agents, available)?;
     if actual != expected {
-        let actual_name = match actual {
-            ExprType::Bool => "boolean",
-            ExprType::Str => "string",
-        };
-        let expected_name = match expected {
-            ExprType::Bool => "boolean",
-            ExprType::Str => "string",
-        };
+        let actual_name = type_name(actual);
+        let expected_name = type_name(expected);
         return Err(Error::validate(
             format!(
                 "function '{func}': wrong argument type, expected {expected_name}, got {actual_name}"
@@ -784,6 +788,13 @@ fn expect_arg_type(
         ));
     }
     Ok(())
+}
+
+fn type_name(ty: ExprType) -> &'static str {
+    match ty {
+        ExprType::Bool => "boolean",
+        ExprType::Str => "string",
+    }
 }
 
 fn check_output_template_declarations(
@@ -861,6 +872,45 @@ mod tests {
     #[test]
     fn example_is_valid() {
         validate_source(include_str!("../examples/feature-with-review.dfl")).unwrap();
+    }
+
+    #[test]
+    fn equal_requires_same_type_arguments() {
+        validate_source(
+            r#"
+                (dfl 1)
+                (if (equal? #t (exists? "x")) (log "x"))
+                (if (equal? "a" "b") (log "x"))
+            "#,
+        )
+        .unwrap();
+
+        let err = validate_source("(dfl 1)\n(if (equal? \"a\" #t) (log \"x\"))\n").unwrap_err();
+        assert!(err.message.contains("same type"), "{}", err.message);
+    }
+
+    #[test]
+    fn removed_functions_are_rejected() {
+        for call in [
+            "(approved? \"a.md\")",
+            "(string=? \"a\" \"b\")",
+            "(string-contains? \"a\" \"b\")",
+            "(string-append \"a\" \"b\")",
+        ] {
+            let source = format!("(dfl 1)\n(if {call} (log \"x\"))\n");
+            let err = validate_source(&source).unwrap_err();
+            assert!(
+                err.message.contains("unknown function"),
+                "{call}: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn concat_requires_an_argument() {
+        let err = validate_source("(dfl 1)\n(if (concat) (log \"x\"))\n").unwrap_err();
+        assert!(err.message.contains("concat"), "{}", err.message);
     }
 
     #[test]

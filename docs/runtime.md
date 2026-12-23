@@ -330,8 +330,8 @@ releases the advisory lock, and a later `resume` treats the run as interrupted.
 ## Path and log resolution
 
 The language specification defines the base, program, and agent workspaces
-and the path rules for `:reads`/`:writes`, predicates, `run-file`, skills, and
-artifacts. The runtime binds workspace and log roots as follows:
+and the path rules for `:reads`/`:writes`, `exists?`/`read-file`, `run-file`,
+skills, and artifacts. The runtime binds workspace and log roots as follows:
 
 | Item | Resolution | Confinement / absolute paths |
 | --- | --- | --- |

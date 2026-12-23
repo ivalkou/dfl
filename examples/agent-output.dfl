@@ -41,6 +41,6 @@
            Return a short approval or a concrete correction.")
 
 (run writer)
-(if (not (string=? (output "writer") ""))
+(if (not (equal? (output "writer") ""))
   (run critic)
   (log "writer returned no output"))

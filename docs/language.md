@@ -236,29 +236,28 @@ function name, arity, and argument types statically:
 
 | Expression | Arity / argument types | Result | Semantics |
 | --- | --- | --- | --- |
-| `(approved? path)` | 1 string | bool | True when the first line that is non-empty after trimming equals exactly `STATUS: approved`. A missing file is `false`; other read errors (permissions, invalid UTF-8, a directory) are runtime errors. |
 | `(exists? path)` | 1 string | bool | True if the path exists as a file or directory; `false` if absent. Confinement and symlink errors are runtime errors. |
-| `(contains? path needle)` | 2 strings | bool | True if the file's UTF-8 contents contain the substring `needle`. Missing file is `false`; other read errors are runtime errors. |
 | `(read-file path)` | 1 string | string | Full UTF-8 file contents; a missing file or read error is a runtime error. |
-| `(string=? a b)` | 2 strings | bool | Exact string equality. |
+| `(equal? a b)` | 2 values of the same type (`string` or `bool`) | bool | Exact equality. Arguments of different types are a validation error. |
 | `(starts-with? s prefix)` | 2 strings | bool | True if `s` starts with `prefix`. |
-| `(string-contains? s needle)` | 2 strings | bool | True if `s` contains `needle`. |
+| `(contains? s needle)` | 2 strings | bool | True if `s` contains `needle`. |
 | `(not e)` | 1 bool | bool | Logical negation. |
 | `(and e...)` | at least 1 bool | bool | Left-to-right conjunction with short-circuiting. |
 | `(or e...)` | at least 1 bool | bool | Left-to-right disjunction with short-circuiting. |
-| `(string-append s...)` | at least 1 string | string | Concatenates all arguments. |
+| `(concat s...)` | at least 1 string | string | Concatenates all arguments. |
 | `(artifact "path")` | 1 string | string | Returns the absolute path of `path` inside the current run's artifacts directory without checking whether it exists. |
 | `(output "agent")` | 1 string | string | Returns the captured final text output of a previously run agent. The agent must be declared and its output must be available at this point; an empty/absent output is a runtime error. |
 
 An unknown function, wrong arity, or wrong argument type is a validation
-error. Predicate and `read-file` path arguments are resolved relative to the
-current program workspace and must remain confined there. A `..` component is
-always an error. An absolute path is accepted by predicates/`read-file` only
-when it lies inside the current run's artifacts directory and passes the same
-confinement check; other absolute paths are runtime errors. `(artifact "...")`
-itself is validated as a non-empty relative path. Its result may be combined
-with `string-append`; any path eventually passed to a predicate or `read-file`
-is checked at that point.
+error. `equal?` is the only polymorphic function: its two arguments must have
+the same type. Path arguments of `exists?` and `read-file` are resolved
+relative to the current program workspace and must remain confined there. A
+`..` component is always an error. An absolute path is accepted by `exists?`
+and `read-file` only when it lies inside the current run's artifacts directory
+and passes the same confinement check; other absolute paths are runtime
+errors. `(artifact "...")` itself is validated as a non-empty relative path.
+Its result may be combined with `concat`; any path eventually passed to
+`exists?` or `read-file` is checked at that point.
 
 ## Execution model
 
@@ -411,8 +410,8 @@ log remains the trace of record).
 - `{{output?:name}}` is optional: a missing output expands to an empty string.
   It is useful in loops where an agent has not run yet on the first iteration.
 - `(output "name")` returns the output in expressions, so it can be used with
-  `starts-with?`, `string-contains?`, `string=?`, and `string-append` in
-  conditions. A missing output is a runtime error.
+  `starts-with?`, `contains?`, `equal?`, and `concat` in conditions. A missing
+  output is a runtime error.
 - Outputs are inserted verbatim and are not template-expanded recursively. If
   the final text is empty or whitespace-only, the agent is considered to have
   no output: leaving it unused is allowed, while referencing it via
@@ -541,7 +540,8 @@ options above; the command receives the resolved values through the
   :writes ((artifact "review.md")))
 
 (run planner)
-(until (approved? (artifact "review.md"))
+(until (and (exists? (artifact "review.md"))
+            (starts-with? (read-file (artifact "review.md")) "STATUS: approved"))
   :max 5
   :on-limit (log "review did not approve after 5 iterations")
   (run coder)

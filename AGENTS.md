@@ -129,9 +129,9 @@ DFL (Dark Factory Language) — минималистичный S-выражен�
   `run-file`, run-директории), проверяются канонически:
   симлинк, ведущий за пределы разрешённой базы, — ошибка. `(artifact "...")`
   в выражениях возвращает абсолютный путь внутри `artifacts/` запуска.
-- Встроенные чистые функции: `approved?`, `exists?`, `contains?`,
-  `read-file`, `string=?`, `starts-with?`, `string-contains?`, `not`, `and`,
-  `or`, `string-append`, `(artifact ...)`, `(output "agent")`.
+- Встроенные чистые функции: `exists?`, `read-file`, `equal?`
+  (`string`/`bool` одного типа), `starts-with?`, `contains?`, `not`, `and`,
+  `or`, `concat`, `(artifact ...)`, `(output "agent")`.
 
 ## Рабочие директории и логи
 

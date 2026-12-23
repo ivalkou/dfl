@@ -11,9 +11,8 @@
 (defconst dfl-keywords
   '("dfl" "agent" "run" "run-file" "until" "seq" "parallel" "if"
     "log" "set" "optional"
-    "approved?" "exists?" "contains?" "read-file" "string=?"
-    "starts-with?" "string-contains?" "not" "and" "or" "string-append"
-    "artifact" "output"))
+    "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
+    "and" "or" "concat" "artifact" "output"))
 
 (defconst dfl-keyword-args
   '(":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"

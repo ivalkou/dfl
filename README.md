@@ -129,7 +129,7 @@ dry-run limitation, not a workflow error.
 | --- | --- |
 | [hello.dfl](examples/hello.dfl) | Minimal agent with `:instructions` and `:writes`. |
 | [params.dfl](examples/params.dfl) | Required/default parameters, `--param`, `dfl info`, and picker metadata. |
-| [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `contains?`, `not`, `and`, `or`, `string=?`, `string-contains?`, `string-append`, `log`. |
+| [control-flow.dfl](examples/control-flow.dfl) | `seq`, `if`, `exists?`, `read-file`, `contains?`, `not`, `and`, `or`, `equal?`, `concat`, `log`. |
 | [parallel.dfl](examples/parallel.dfl) | `parallel`, `:on-fail` on `run`, `read-file`, `starts-with?`, and artifacts. |
 
 ### Composition and workspaces
@@ -144,7 +144,7 @@ dry-run limitation, not a workflow error.
 
 | File | Demonstrates |
 | --- | --- |
-| [feature-with-review.dfl](examples/feature-with-review.dfl) | Metadata, `:params` default, artifacts, `optional` reads, `until`, `approved?`, `:on-limit`, `:model` profile reference. |
+| [feature-with-review.dfl](examples/feature-with-review.dfl) | Metadata, `:params` default, artifacts, `optional` reads, `until`, `exists?`, `read-file`, `starts-with?`, `:on-limit`, `:model` profile reference. |
 | [agent-output.dfl](examples/agent-output.dfl) | `:model` with thinking override, `{{output:...}}`, `{{output?:...}}`, `(output "...")`, `:tools ()`; built-in pi adapter. |
 | [agent-context.dfl](examples/agent-context.dfl) | `:system-prompt`, `:instructions`, `:tools` allowlist, `:exclude-tools`, `:mcp`, `:skills`, `:pi-flags`. |
 
