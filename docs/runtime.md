@@ -540,7 +540,9 @@ Real runs print:
     is written in their place, with any still-active tool lines rewritten
     below it (so parallel calls keep their own lines): marker `✓` green on
     success, `✗` red on failure. In non-TTY text output only the completed line
-    is emitted once on `tool_execution_end`, and update events add no output.
+    is emitted once on `tool_execution_end`; the active line is still printed
+    once when `tool_execution_start` arrives, so the start of a running tool is
+    visible in piped/captured text output as well. Update events add no output.
     JSONL mode keeps its single `tool` event per call.
   - Argument summaries:
     - `bash`/`shell`: command collapsed to one line and truncated at 160

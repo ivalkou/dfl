@@ -3762,6 +3762,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("  > read src/lib.rs\n"), "stdout: {stdout}");
     assert!(
         stdout.contains("  ok read src/lib.rs\n"),
         "stdout: {stdout}"

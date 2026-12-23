@@ -798,12 +798,16 @@ impl PiStreamSummary {
                     let call =
                         build_tool_call(tool, args, &self.workspace, &self.run_id, self.verbose);
                     let mut live_key = None;
-                    if self.live_output {
+                    if !self.output_format.is_jsonl() {
                         let rendered =
                             render_active_tool_line(self.step, &self.agent, Some(&call), tool);
-                        let key = self.live_key(id);
-                        console::begin_tool_line(&key, &rendered);
-                        live_key = Some(key);
+                        if self.live_output {
+                            let key = self.live_key(id);
+                            console::begin_tool_line(&key, &rendered);
+                            live_key = Some(key);
+                        } else {
+                            console::stdout_wrapped_block(&rendered);
+                        }
                     }
                     self.tool_calls.insert(
                         id.to_string(),
