@@ -9,7 +9,7 @@
 (require 'lisp-mode)
 
 (defconst dfl-keywords
-  '("dfl" "agent" "run" "run-file" "bash" "until" "seq" "parallel" "if"
+  '("dfl" "agent" "run" "run-file" "bash" "return" "until" "seq" "parallel" "if"
     "log" "set" "optional"
     "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
     "and" "or" "concat" "artifact" "output"))

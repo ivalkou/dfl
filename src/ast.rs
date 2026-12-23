@@ -348,12 +348,18 @@ pub enum StmtKind {
     /// Run another `.dfl` file with named parameters (the legacy positional
     /// prompt is stored under the `prompt` key).
     RunFile {
+        /// Optional parent output name; the child's `return` value is stored under it.
+        name: Option<String>,
         target: String,
         params: Params,
         on_fail: Option<Box<Stmt>>,
     },
     Log {
         message: String,
+    },
+    /// Stop the current program and optionally return a string output to the parent.
+    Return {
+        value: Option<Expr>,
     },
     /// Run a non-interactive shell command in the program workspace.
     Bash {

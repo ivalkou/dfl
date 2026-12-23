@@ -302,14 +302,28 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "run-file" => {
             if items.len() < 2 {
                 return Err(Error::parse(
-                    "run-file: expected (run-file \"path.dfl\" [\"prompt\" | :param \"value\"]... [:on-fail <statement>])",
+                    "run-file: expected (run-file [name] \"path.dfl\" [\"prompt\" | :param \"value\"]... [:on-fail <statement>])",
                     Some(span),
                 ));
             }
-            let target = as_string(&items[1], "run-file: path")?.to_string();
+            let (name, target, mut i) = match &items[1].kind {
+                SexpKind::String(target) => (None, target.clone(), 2),
+                SexpKind::Symbol(name) => {
+                    let target_sexp = items.get(2).ok_or_else(|| {
+                        Error::parse("run-file: path string is missing", Some(span))
+                    })?;
+                    let target = as_string(target_sexp, "run-file: path")?.to_string();
+                    (Some(name.clone()), target, 3)
+                }
+                _ => {
+                    return Err(Error::parse(
+                        "run-file: expected a path string or an output name followed by a path string",
+                        Some(items[1].span),
+                    ))
+                }
+            };
             let mut params = Params::new();
             let mut on_fail = None;
-            let mut i = 2;
             // Backwards-compatible positional prompt becomes the `prompt` param.
             if let Some(sexp) = items.get(i) {
                 if matches!(sexp.kind, SexpKind::String(_)) {
@@ -370,6 +384,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
             }
             Ok(Stmt {
                 kind: StmtKind::RunFile {
+                    name,
                     target,
                     params,
                     on_fail,
@@ -384,6 +399,23 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
             let message = as_string(&items[1], "log: message")?.to_string();
             Ok(Stmt {
                 kind: StmtKind::Log { message },
+                span,
+            })
+        }
+        "return" => {
+            if items.len() > 2 {
+                return Err(Error::parse(
+                    "return: expected (return [expression])",
+                    Some(span),
+                ));
+            }
+            let value = if items.len() == 2 {
+                Some(parse_expr(&items[1])?)
+            } else {
+                None
+            };
+            Ok(Stmt {
+                kind: StmtKind::Return { value },
                 span,
             })
         }
@@ -426,7 +458,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "until" => parse_until(items, span),
         other => Err(Error::parse(
             format!(
-                "unknown form '{other}'; expected run, run-file, log, bash, seq, parallel, if, or until"
+                "unknown form '{other}'; expected run, run-file, log, bash, return, seq, parallel, if, or until"
             ),
             Some(span),
         )),
@@ -987,6 +1019,61 @@ mod tests {
     fn empty_program_is_rejected_by_validator() {
         let program = parse_program("(dfl 1)").unwrap();
         assert!(crate::validate::validate(&program).is_err());
+    }
+
+    #[test]
+    fn parses_return_and_named_run_file() {
+        let source = r#"
+            (dfl 1)
+            (run-file result "child.dfl" "prompt text")
+            (return (output "result"))
+            (return)
+        "#;
+        let program = parse_program(source).unwrap();
+        match &program.body[0].kind {
+            StmtKind::RunFile {
+                name,
+                target,
+                params,
+                on_fail,
+            } => {
+                assert_eq!(name.as_deref(), Some("result"));
+                assert_eq!(target, "child.dfl");
+                assert_eq!(
+                    params.get("prompt").map(String::as_str),
+                    Some("prompt text")
+                );
+                assert!(on_fail.is_none());
+            }
+            other => panic!("unexpected stmt: {other:?}"),
+        }
+        assert!(matches!(
+            &program.body[1].kind,
+            StmtKind::Return { value: Some(_) }
+        ));
+        assert!(matches!(
+            &program.body[2].kind,
+            StmtKind::Return { value: None }
+        ));
+        let legacy = parse_program("(dfl 1)\n(run-file \"child.dfl\" \"x\")").unwrap();
+        assert!(matches!(
+            &legacy.body[0].kind,
+            StmtKind::RunFile { name: None, .. }
+        ));
+    }
+
+    #[test]
+    fn rejects_malformed_return_and_named_run_file() {
+        let invalid = [
+            "(dfl 1)\n(return \"a\" \"b\")",
+            "(dfl 1)\n(return #t #f)",
+            "(dfl 1)\n(run-file result)",
+            "(dfl 1)\n(run-file result 42)",
+            "(dfl 1)\n(run-file 42 \"child.dfl\")",
+        ];
+        for source in invalid {
+            assert!(parse_program(source).is_err(), "source accepted: {source}");
+        }
     }
 
     #[test]

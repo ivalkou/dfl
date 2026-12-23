@@ -1,6 +1,6 @@
 (dfl 1
   :name "run-file-demo"
-  :description "Запускает другой workflow, передавая ему внешний промпт."
+  :description "Запускает другой workflow с внешним промптом и получает его return-вывод."
   :params (
     (prompt :description "Задача для дочернего workflow.")))
 
@@ -24,7 +24,14 @@
 ;; остановится на отсутствующем (artifact "plan.md") — это то же
 ;; ограничение dry-run для цепочки producer/consumer, а не ошибка примера.
 ;;
+;; Дочерний workflow возвращает текст последнего агента через (return ...).
+;; Именованный run-file сохраняет это значение как output result; далее его
+;; можно вставить в промпт агента или команду bash через {{output:result}}
+;; либо прочитать выражением (output "result"). Без ведущего имени return
+;; ребёнка просто игнорируется.
+;;
 ;; Параметр :prompt — именованная форма; устаревшая позиционная строка
 ;; (run-file "examples/external-prompt.dfl" "{{prompt}}") тоже работает.
 
-(run-file "examples/external-prompt.dfl" :prompt "{{prompt}}")
+(run-file result "examples/external-prompt.dfl" :prompt "{{prompt}}")
+(log "child completed; its return value is stored as output result")

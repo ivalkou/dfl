@@ -114,7 +114,9 @@ by default; override it in `init.dfl` with `(set :agent-timeout "30m")`
 (positive integer plus `s`, `m`, or `h`). Inline `(bash ...)` steps have a
 separate shorter 5-minute default (`(set :bash-timeout "5m")`), and a step's
 `:timeout` overrides it; named bash stdout is reusable through `{{output:name}}`
-and `(output "name")` just like agent output. Configuration (`init.dfl`) is itself
+and `(output "name")` just like agent output. A child workflow can return a
+string expression with `return`; `(run-file name "child.dfl" ...)` captures
+that value into the parent's output namespace. Configuration (`init.dfl`) is itself
 a DFL file, loaded from `--config`, `$DFL_CONFIG`,
 `$XDG_CONFIG_HOME/dfl/init.dfl`, or `~/.config/dfl/init.dfl`.
 
@@ -158,7 +160,7 @@ dry-run limitation, not a workflow error.
 | --- | --- |
 | [file-options.dfl](examples/file-options.dfl) | Base/program/agent `:workspace` levels and header `:log-dir` resolution. |
 | [external-prompt.dfl](examples/external-prompt.dfl) | `{{prompt}}`, `--prompt`, declared `prompt` parameter, artifacts and normal `:writes`. |
-| [run-file.dfl](examples/run-file.dfl) | `run-file` with parent/child parameters in a shared run. |
+| [run-file.dfl](examples/run-file.dfl) | `run-file` with parent/child parameters, named child output, and `return` in a shared run. |
 
 ### Advanced
 

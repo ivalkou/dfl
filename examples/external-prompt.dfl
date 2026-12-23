@@ -44,3 +44,7 @@
 
 (run planner)
 (run coder)
+
+;; Final statement returns the coder's final text to a parent run-file.
+;; When this file is run directly at the root, the value is not published.
+(return (output "coder"))

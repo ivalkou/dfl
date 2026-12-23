@@ -83,7 +83,7 @@
     },
     "form": {
       "name": "keyword.other.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|run-file|run|bash|until|seq|parallel|if|log|set|optional)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|run-file|run|bash|return|until|seq|parallel|if|log|set|optional)(?![A-Za-z0-9_?!+*/<>=.-])"
     },
     "symbol": {
       "name": "variable.other.symbol.dfl",

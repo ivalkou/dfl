@@ -149,9 +149,10 @@ template-expands either value.
 ## Statements and control flow
 
 ```ebnf
-stmt         = run | run-file | log | bash | seq | parallel | if | until ;
+stmt         = run | run-file | log | bash | return | seq | parallel | if | until ;
 run          = "(" "run" symbol on-fail? ")" ;
-run-file     = "(" "run-file" string string? (param | on-fail)* ")" ;
+run-file     = "(" "run-file" symbol? string string? (param | on-fail)* ")" ;
+return       = "(" "return" expr? ")" ;
 param        = ":" symbol string ;
 on-fail      = ":on-fail" stmt ;
 log          = "(" "log" string ")" ;
@@ -196,12 +197,34 @@ missing values, and malformed special forms are parse errors.
   direct or indirect recursive inclusion of a file already on the active
   inclusion stack is an error. Nesting depth is limited to 16 `run-file`
   levels beneath the root file; exceeding it is a runtime error.
-- `:on-fail <statement>` is accepted on `run` and `run-file` only; duplicates
-  are parse errors for both. If the statement fails for any reason (adapter,
-  model profile, prompt template, workspace/skill/path resolution, read/write
-  checks, child parse/validation, child parameters, or child body), the
-  fallback statement runs in the same context and execution continues. An
-  error inside the fallback is fatal.
+  An optional leading symbol `name` binds the child's returned output in the
+  parent (see Step outputs): `(run-file name "child.dfl" ...)`. The name uses
+  the same output-name rules and shared namespace as named `bash`. Without the
+  leading name the child's `return` value is ignored. A child that finishes
+  without executing `return` (or returns an empty/whitespace-only value)
+  succeeds with no output.
+- `return` optionally takes a string-typed expression (`(return (output
+  "review"))`, `(return (concat ...))`, `(return (read-file "result.txt"))`,
+  `(return "literal")`); `(return)` returns no output. It immediately finishes
+  the current program (the nearest `.dfl`): a child program returns the value
+  to its parent `run-file`, while the root program stops successfully and its
+  value is not published. Template placeholders (`{{...}}`) are not expanded
+  in `return`; recognized placeholders in any string literal inside the
+  `return` expression are validation errors, use expressions such as
+  `(output "name")` instead. The
+  optional expression must be statically type `string`. An empty or
+  whitespace-only result means no output. `return` is allowed in `seq`, `if`,
+  `until`, and `:on-fail` fallbacks, and propagates out of nested statements;
+  statements after it are not executed (they are still validated). `return`
+  inside a `parallel` body is a validation error. A runtime error while
+  evaluating the `return` expression fails the step/program normally and is
+  catchable by an enclosing `run-file`'s `:on-fail`.
+- `:on-fail <statement>` is accepted on `run`, `run-file`, and `bash`;
+  duplicates are parse errors for each. If the statement fails for any reason
+  (adapter, model profile, prompt template, workspace/skill/path resolution,
+  read/write checks, child parse/validation, child parameters, or child body),
+  the fallback statement runs in the same context and execution continues
+  unless the fallback returns or fails. An error inside the fallback is fatal.
 - `seq` executes its body statements in order and stops at the first error.
   The validator requires at least one nested statement.
 - `parallel` starts every branch concurrently in a separate thread, waits for
@@ -421,23 +444,27 @@ Template expansion applies only to:
 For `run-file`, the expanded values become the passed values checked against
 the child's `:params` contract before the child body runs. If the child has no
 `:params`, those values are the child's open-mode parameters. Defaults and
-metadata are never template-expanded.
+metadata are never template-expanded. `return` expressions are evaluated with
+the expression language (strings are not template-expanded).
 
 ## Step outputs
 
-Every successful agent run and every successful named `bash` step may produce
-an in-memory text output. Agent outputs are keyed by the agent name; a `bash`
-output is keyed by its optional leading name. Agent output is the final text
-of the agent's last assistant message (for the built-in `pi` adapter, `text`
+Every successful agent run, successful named `bash` step, and successful named
+`run-file` step may produce an in-memory text output. Agent outputs are keyed
+by the agent name; a `bash` output is keyed by its optional leading name; a
+`run-file` output is keyed by its optional leading name and is the value
+returned by the child program's `return`. Agent output is the final text of
+the agent's last assistant message (for the built-in `pi` adapter, `text`
 content blocks joined with `\n`). A named `bash` output is the command's
 stdout: it must be valid UTF-8 (otherwise the step fails with a runtime error),
 trailing `\r`/`\n` characters are removed, and stdout that is empty or
 whitespace-only after that is treated as no output. Raw stdout is still
-written in full to the step's `NNN-bash.stdout.log` log. Agent names and named
-`bash` outputs share one output namespace and must be unique across the file;
-a `bash` output name must match `[A-Za-z_][A-Za-z0-9_-]*` (not `on-fail`),
-whereas agent names only need to be non-empty. Agents do not need `:writes` or
-file tools to produce output; `:tools ()` or a read-only allowlist works.
+written in full to the step's `NNN-bash.stdout.log` log. Agent names, named
+`bash` outputs, and named `run-file` outputs share one output namespace and
+must be unique across the file; `bash` and `run-file` output names must match
+`[A-Za-z_][A-Za-z0-9_-]*` (not `on-fail`), whereas agent names only need to be
+non-empty. Agents do not need `:writes` or file tools to produce output;
+`:tools ()` or a read-only allowlist works.
 Outputs are not written to separate output files by this mechanism; the
 interpreter keeps them for the current run and records completed step outputs
 in the internal resume journal (`journal.jsonl`) so a resumed run sees the
@@ -445,44 +472,52 @@ same values. The journal may therefore contain sensitive model and command
 output text. Outputs are not available after the run finishes (the full pi
 JSONL log and bash logs remain the trace of record).
 
-- `{{output:name}}` inserts the output of agent or named `bash` step `name`
-  into an agent `:prompt`, a `bash` command or `:env` value, or a `run-file`
-  parameter value. If no output is available, it is a runtime error.
+- `{{output:name}}` inserts the output of agent or named `bash`/`run-file`
+  step `name` into an agent `:prompt`, a `bash` command or `:env` value, or a
+  `run-file` parameter value. If no output is available, it is a runtime
+  error.
 - `{{output?:name}}` is optional: a missing output expands to an empty string.
   It is useful in loops where an agent has not run yet on the first iteration.
 - `(output "name")` returns the output in expressions, so it can be used with
-  `starts-with?`, `contains?`, `equal?`, and `concat` in conditions. A missing
-  output is a runtime error.
+  `starts-with?`, `contains?`, `equal?`, `concat`, and `return` in conditions
+  and statements. A missing output is a runtime error.
 - Outputs are inserted verbatim and are not template-expanded recursively. If
   an agent's final text is empty or whitespace-only, or a named `bash` has no
   stdout after trimming line endings, the step is considered to have no
   output: leaving it unused is allowed, while referencing it via
   `{{output:name}}` or `(output "name")` is an error; `{{output?:name}}`
   expands to an empty string.
-- A repeated successful run of the same agent, or repeated success of the same
-  named `bash` statement (for example in an `until` body), overwrites the
-  previous output with the latest value. A failed step does not update the
-  stored output; a failed `bash` step that is caught does not produce its
-  named output.
+- A repeated successful run of the same agent, named `bash`, or named
+  `run-file` (for example in an `until` body), overwrites the previous output
+  with the latest value. A successful `run-file` whose child did not `return`
+  a non-empty value removes any previous value under its name (treated as no
+  output). A failed step does not update the stored output; a failed `bash`
+  step or `run-file` step that is caught does not produce/overwrite its named
+  output.
 - Outputs are scoped to the current program execution; `run-file` starts with
   its own empty output map. The parent can pass outputs to a child through
-  `run-file` parameter values; child outputs are not visible to the parent.
+  `run-file` parameter values; child outputs are not visible to the parent
+  except the single value returned by `return` through a named `run-file`.
 - Outputs are available only after the producing step completes. The
   validator checks this statically: sequential statements see outputs of
   earlier runs; `if` makes an output available afterwards only when both
-  branches guarantee it; `parallel` branches do not see each other's outputs,
-  and outputs of all branches become available after the parallel statement;
-  an `until` condition and `on-limit` see outputs produced by the loop body,
-  and those outputs remain available after the loop; a `run` or named `bash`
-  with `:on-fail` makes its output available afterwards only if the fallback
-  also guarantees it. Optional placeholders only require the referenced
-  output name to be declared somewhere in the file.
+  branches guarantee it; branches that always `return` do not contribute to
+  availability after the construct; `parallel` branches do not see each
+  other's outputs, and outputs of all branches become available after the
+  parallel statement; an `until` condition and `on-limit` see outputs produced
+  by the loop body, and those outputs remain available after the loop, unless
+  the body always returns; a `run`, named `bash`, or named `run-file` with
+  `:on-fail` makes its output available afterwards only if the fallback also
+  guarantees it (a fallback that always returns ends the program and leaves
+  the success path's output available). Optional placeholders only require
+  the referenced output name to be declared somewhere in the file.
 - The external `:agent-command` adapter does not capture output in this
   release; referencing the output of such an agent is a runtime error.
 - In dry-run mode, required output placeholders and `(output "name")` evaluate
   to the literal placeholder text `<output:name>` so workflows can be rendered
   without executing agents or commands; `bash` steps still appear in dry-run
-  output but are not executed.
+  output but are not executed. Executing `return` in dry-run emits the usual
+  return line/event with that placeholder value and stops the program early.
 
 ## Models and agent context controls
 

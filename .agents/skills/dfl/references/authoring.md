@@ -13,8 +13,8 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 - The language is closed: use only forms, options, and expressions from the
   specification. Never invent keys, variables, functions, macros, or
   `ask-human`.
-- Prefer existing constructs (`run`, `run-file`, `log`, `bash`, `seq`,
-  `parallel`, `if`, `until`) and minimal changes. Use inline `(bash ...)`
+- Prefer existing constructs (`run`, `run-file`, `log`, `bash`, `return`,
+  `seq`, `parallel`, `if`, `until`) and minimal changes. Use inline `(bash ...)`
   statements only for deterministic shell steps; they run arbitrary host
   commands (not sandboxed) in the program workspace.
 - There is no runtime meta-agent or `generate` form; authoring is done by the
@@ -63,6 +63,18 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   with `DFL_`. Bash steps run with stdin `/dev/null` in the program workspace;
   stdout/stderr go to `NNN-bash.stdout.log`/`NNN-bash.stderr.log`, and the
   named output is saved in the journal for resume.
+- A child workflow returns a value to its parent with `return`:
+  `(return)` exits successfully without output, and `(return <string-expr>)`
+  stops the current program and returns the evaluated expression (for example
+  `(return (output "review"))`, `(return (concat ...))`, or a literal).
+  Templates (`{{...}}`) are not expanded in `return`; use expressions such as
+  `(output "name")`. The parent captures the value by naming the step:
+  `(run-file result "child.dfl" ...)`; the name shares the output namespace
+  with agents and named `bash` steps and is used as `{{output:result}}` /
+  `(output "result")`. A child without an executed `return`, or with an
+  empty/whitespace value, succeeds with no output (required references fail
+  at runtime, optional ones expand empty). `return` is not allowed inside
+  `parallel`; it is valid in `if`, `seq`, `until`, and `:on-fail` fallbacks.
 - Non-optional declared `:reads` inputs must exist before running; a read path
   marked `(optional ...)` may be absent and is then omitted from the agent's
   inputs. Declared `:writes` are verified after the agent finishes.

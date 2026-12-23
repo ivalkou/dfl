@@ -8003,3 +8003,478 @@ fi
     );
     assert!(temp.path.join("two.txt").is_file());
 }
+
+#[test]
+fn run_file_return_value_is_available_to_parent() {
+    let temp = TempDir::new("run-file-return-value");
+    fs::write(temp.path.join("grand.dfl"), "(dfl 1)\n(return \"deep\")\n").unwrap();
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+            (dfl 1)
+            (agent writer :prompt "write")
+            (run-file inner "grand.dfl")
+            (run writer)
+            (return (concat "[" (output "inner") ":" (output "writer") "]"))
+        "#,
+    )
+    .unwrap();
+    let source = r#"
+        (dfl 1)
+        (run-file result "child.dfl")
+        (agent reporter :prompt "got {{output:result}}")
+        (run reporter)
+    "#;
+    let program = dfl::check_source(source).unwrap();
+    let mut runner = TextOutputRunner::new();
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    let prompts = runner.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0], ("writer".into(), "write".into()));
+    assert_eq!(
+        prompts[1],
+        ("reporter".into(), "got [deep:hello output]".into())
+    );
+}
+
+#[test]
+fn run_file_early_return_skips_remaining_statements() {
+    let temp = TempDir::new("run-file-return-early");
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+            (dfl 1)
+            (return "early")
+            (agent writer :prompt "never")
+            (run writer)
+        "#,
+    )
+    .unwrap();
+    let source = r#"
+        (dfl 1)
+        (run-file result "child.dfl")
+        (agent reporter :prompt "{{output:result}}")
+        (run reporter)
+    "#;
+    let program = dfl::check_source(source).unwrap();
+    let mut runner = TextOutputRunner::new();
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        vec![("reporter".to_string(), "early".to_string())]
+    );
+}
+
+#[test]
+fn run_file_without_return_is_success_without_output() {
+    let temp = TempDir::new("run-file-no-return");
+    fs::write(
+        temp.path.join("child.dfl"),
+        "(dfl 1)\n(agent writer :prompt \"x\")\n(run writer)\n",
+    )
+    .unwrap();
+    let optional = r#"
+        (dfl 1)
+        (run-file result "child.dfl")
+        (agent reporter :prompt "pre{{output?:result}}post")
+        (run reporter)
+    "#;
+    let program = dfl::check_source(optional).unwrap();
+    let mut runner = TextOutputRunner::new();
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        vec![
+            ("writer".to_string(), "x".to_string()),
+            ("reporter".to_string(), "prepost".to_string())
+        ]
+    );
+
+    let required = r#"
+        (dfl 1)
+        (run-file result "child.dfl")
+        (agent reporter :prompt "{{output:result}}")
+        (run reporter)
+    "#;
+    let program = dfl::check_source(required).unwrap();
+    let mut runner = TextOutputRunner::new();
+    let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+    assert!(err.message.contains("no output yet"), "{}", err.message);
+
+    fs::write(temp.path.join("child.dfl"), "(dfl 1)\n(return \"   \")\n").unwrap();
+    let program = dfl::check_source(optional).unwrap();
+    let mut runner = TextOutputRunner::new();
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        vec![("reporter".to_string(), "prepost".to_string())]
+    );
+}
+
+#[test]
+fn run_file_return_expression_reads_file() {
+    let temp = TempDir::new("run-file-return-read-file");
+    fs::write(temp.path.join("data.txt"), "file content\n").unwrap();
+    fs::write(
+        temp.path.join("child.dfl"),
+        "(dfl 1)\n(return (read-file \"data.txt\"))\n",
+    )
+    .unwrap();
+    let source = r#"
+        (dfl 1)
+        (run-file result "child.dfl")
+        (agent reporter :prompt "{{output:result}}")
+        (run reporter)
+    "#;
+    let program = dfl::check_source(source).unwrap();
+    let mut runner = TextOutputRunner::new();
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        vec![("reporter".to_string(), "file content\n".to_string())]
+    );
+}
+
+struct ReturnLoopRunner {
+    calls: AtomicUsize,
+    prompts: Mutex<Vec<String>>,
+    remove_second: bool,
+}
+
+impl AgentRunner for ReturnLoopRunner {
+    fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
+        match agent.name.as_str() {
+            "a" => {
+                let call = self.calls.fetch_add(1, Ordering::SeqCst);
+                if call == 0 {
+                    fs::write(workspace.join("val.txt"), "first").unwrap();
+                } else if self.remove_second {
+                    let _ = fs::remove_file(workspace.join("val.txt"));
+                } else {
+                    fs::write(workspace.join("val.txt"), "").unwrap();
+                }
+                Ok(None)
+            }
+            "b" => {
+                self.prompts.lock().unwrap().push(agent.prompt.clone());
+                Ok(None)
+            }
+            other => panic!("unexpected agent: {other}"),
+        }
+    }
+}
+
+#[test]
+fn run_file_empty_return_removes_previous_output() {
+    let temp = TempDir::new("run-file-return-empty-clears");
+    fs::write(
+        temp.path.join("child.dfl"),
+        "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n(return (read-file \"val.txt\"))\n",
+    )
+    .unwrap();
+    let source = r#"
+        (dfl 1)
+        (until (exists? "never") :max 2 :on-limit (log "limit")
+          (run-file result "child.dfl"))
+        (agent b :prompt "x{{output?:result}}y")
+        (run b)
+    "#;
+    let program = dfl::check_source(source).unwrap();
+    let mut runner = ReturnLoopRunner {
+        calls: AtomicUsize::new(0),
+        prompts: Mutex::new(Vec::new()),
+        remove_second: false,
+    };
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(runner.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(*runner.prompts.lock().unwrap(), vec!["xy".to_string()]);
+}
+
+#[test]
+fn failed_run_file_preserves_previous_output() {
+    let temp = TempDir::new("run-file-return-failure-preserves");
+    fs::write(
+        temp.path.join("child.dfl"),
+        "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n(return (read-file \"val.txt\"))\n",
+    )
+    .unwrap();
+    let source = r#"
+        (dfl 1)
+        (until (exists? "never") :max 2 :on-limit (log "limit")
+          (run-file result "child.dfl" :on-fail (log "caught"))
+          (bash seen "printf '%s' '[{{output?:result}}]'"))
+        (agent b :prompt "{{output:seen}}")
+        (run b)
+    "#;
+    let program = dfl::check_source(source).unwrap();
+    let mut runner = ReturnLoopRunner {
+        calls: AtomicUsize::new(0),
+        prompts: Mutex::new(Vec::new()),
+        remove_second: true,
+    };
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(runner.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(*runner.prompts.lock().unwrap(), vec!["[first]".to_string()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_return_console_and_jsonl_output() {
+    let temp = TempDir::new("return-console");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::write(
+        temp.path.join("child.dfl"),
+        "(dfl 1)\n(return \"hello world\")\n",
+    )
+    .unwrap();
+    let parent = temp.path.join("parent.dfl");
+    fs::write(&parent, "(dfl 1)\n(run-file result \"child.dfl\")\n").unwrap();
+    let logs = temp.path.join("logs");
+    let text = cli_run(&parent, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg(":")
+        .output()
+        .unwrap();
+    assert!(
+        text.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "-> run-file result child.dfl  depth 1"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line == "  <- return hello world"),
+        "{stdout}"
+    );
+
+    let jsonl = cli_run(&parent, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg(":")
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        jsonl.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&jsonl.stderr)
+    );
+    let events = parse_jsonl_stdout(&String::from_utf8_lossy(&jsonl.stdout));
+    let run_files = events_of(&events, "run_file");
+    assert_eq!(run_files.len(), 1);
+    assert_eq!(run_files[0].str_field("name"), "result");
+    assert_eq!(run_files[0].str_field("target"), "child.dfl");
+    let returns = events_of(&events, "return");
+    assert_eq!(returns.len(), 1);
+    assert_eq!(returns[0].str_field("text"), "hello world");
+
+    let unnamed = temp.path.join("unnamed.dfl");
+    fs::write(&unnamed, "(dfl 1)\n(run-file \"child.dfl\")\n").unwrap();
+    let unnamed_jsonl = cli_run(&unnamed, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg(":")
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        unnamed_jsonl.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&unnamed_jsonl.stderr)
+    );
+    let events = parse_jsonl_stdout(&String::from_utf8_lossy(&unnamed_jsonl.stdout));
+    let run_files = events_of(&events, "run_file");
+    assert_eq!(run_files.len(), 1);
+    assert!(matches!(run_files[0].get("name"), Some(TestJson::Null)));
+    let returns = events_of(&events, "return");
+    assert_eq!(returns.len(), 1);
+    assert_eq!(returns[0].str_field("text"), "hello world");
+
+    fs::write(temp.path.join("child.dfl"), "(dfl 1)\n(return)\n").unwrap();
+    let empty = cli_run(&parent, &temp.path, Some(&logs), &config)
+        .arg("--agent-command")
+        .arg(":")
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(empty.status.success());
+    let events = parse_jsonl_stdout(&String::from_utf8_lossy(&empty.stdout));
+    let returns = events_of(&events, "return");
+    assert_eq!(returns.len(), 1);
+    assert!(matches!(returns[0].get("text"), Some(TestJson::Null)));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_restores_named_run_file_return_output() {
+    let temp = TempDir::new("resume-run-file-return");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::write(
+        temp.path.join("child.dfl"),
+        "(dfl 1)\n(return \"returned value\")\n",
+    )
+    .unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        r#"
+            (dfl 1)
+            (run-file result "child.dfl")
+            (agent gate :prompt "gate")
+            (run gate)
+            (bash "printf '%s' \"{{output:result}}\" > final.txt")
+        "#,
+    )
+    .unwrap();
+    let stub = temp.path.join("gate.sh");
+    write_executable(
+        &stub,
+        "#!/bin/sh\nif [ -f passed ]; then exit 0; else touch passed; exit 1; fi\n",
+    );
+    let first = cli_run(&program, &temp.path, None, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let run_dir = only_run_dir(&temp.path);
+    let run_id = run_dir.file_name().unwrap().to_string_lossy().into_owned();
+    let journal = fs::read_to_string(run_dir.join("journal.jsonl")).unwrap();
+    assert!(
+        journal.contains("\"output\":\"returned value\""),
+        "{journal}"
+    );
+
+    let resumed = cli_resume(&run_id, &temp.path).output().unwrap();
+    assert!(
+        resumed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&resumed.stdout);
+    assert!(!stdout.contains("-> run-file"), "{stdout}");
+    assert!(!stdout.contains("<- return"), "{stdout}");
+    assert_eq!(
+        fs::read_to_string(temp.path.join("final.txt")).unwrap(),
+        "returned value"
+    );
+}
+
+#[test]
+fn return_inside_until_stops_loop_and_program() {
+    let temp = TempDir::new("return-until");
+    let source = r#"
+        (dfl 1)
+        (agent a :prompt "a")
+        (agent b :prompt "b")
+        (until (exists? "never") :max 3 :on-limit (log "limit")
+          (run a)
+          (return "done"))
+        (run b)
+    "#;
+    let program = dfl::check_source(source).unwrap();
+    let mut runner = TextOutputRunner::new();
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        vec![("a".to_string(), "a".to_string())]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn return_in_on_fail_fallback_returns_to_parent() {
+    let temp = TempDir::new("return-on-fail");
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+            (dfl 1)
+            (bash "false" :on-fail (return "fallback"))
+            (agent writer :prompt "never")
+            (run writer)
+        "#,
+    )
+    .unwrap();
+    let source = r#"
+        (dfl 1)
+        (run-file result "child.dfl")
+        (agent reporter :prompt "{{output:result}}")
+        (run reporter)
+    "#;
+    let program = dfl::check_source(source).unwrap();
+    let mut runner = TextOutputRunner::new();
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        vec![("reporter".to_string(), "fallback".to_string())]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn dry_run_returns_placeholder_and_stops_program() {
+    let temp = TempDir::new("dry-run-return");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"
+            (dfl 1)
+            (agent a :prompt "x")
+            (run a)
+            (return (output "a"))
+            (agent b :prompt "never")
+            (run b)
+        "#,
+    )
+    .unwrap();
+    let parent = temp.path.join("parent.dfl");
+    fs::write(&parent, "(dfl 1)\n(run-file result \"child.dfl\")\n").unwrap();
+    let text = cli_run(&parent, &temp.path, None, &config)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(
+        text.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        stdout.contains("-> run-file result child.dfl  depth 1"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("<- return <output:a>"), "{stdout}");
+    assert!(!stdout.contains("  b  "), "{stdout}");
+    assert!(!stdout.contains("never"), "{stdout}");
+
+    let jsonl = cli_run(&parent, &temp.path, None, &config)
+        .arg("--dry-run")
+        .arg("--output")
+        .arg("jsonl")
+        .output()
+        .unwrap();
+    assert!(
+        jsonl.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&jsonl.stderr)
+    );
+    let events = parse_jsonl_stdout(&String::from_utf8_lossy(&jsonl.stdout));
+    let run_files = events_of(&events, "run_file");
+    assert_eq!(run_files.len(), 1);
+    assert_eq!(run_files[0].str_field("name"), "result");
+    let returns = events_of(&events, "return");
+    assert_eq!(returns.len(), 1);
+    assert_eq!(returns[0].str_field("text"), "<output:a>");
+    let dry_runs = events_of(&events, "dry_run");
+    assert_eq!(dry_runs.len(), 1);
+    assert_eq!(dry_runs[0].str_field("agent"), "a");
+}

@@ -19,7 +19,7 @@ use crate::journal::{
     extend_addr, Journal, JournalMeta, JournalSetup, LeafOutcome, RunLock, JOURNAL_FILE,
 };
 use crate::parser::parse_program;
-use crate::report::{self, json_string, OutputFormat};
+use crate::report::{self, json_optional_string, json_string, OutputFormat};
 use crate::sexp::Span;
 use crate::validate::{has_parent_component, validate};
 
@@ -529,7 +529,8 @@ fn run_program_with_source(
         &run_id,
         journal.as_ref(),
         "root",
-    );
+    )
+    .map(|_| ());
     let mut result = result;
     if let Some(journal) = &journal {
         let status = match &result {
@@ -563,6 +564,11 @@ fn resolve_program_workspace(program: &Program, base: &Path) -> Result<PathBuf> 
 
 const MAX_RUN_FILE_DEPTH: usize = 16;
 
+enum Flow {
+    Continue,
+    Return(Option<String>),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn exec_program(
     program: &Program,
@@ -578,7 +584,7 @@ fn exec_program(
     run_id: &str,
     journal: Option<&Journal>,
     prefix: &str,
-) -> Result<()> {
+) -> Result<Flow> {
     if depth > MAX_RUN_FILE_DEPTH {
         return Err(Error::runtime(
             format!("run-file: nesting depth limit exceeded ({MAX_RUN_FILE_DEPTH})"),
@@ -776,15 +782,44 @@ fn insert_output(agent: &str, output: Option<String>, ctx: &mut ExecCtx<'_>) {
     }
 }
 
-fn exec_body(body: &[Stmt], prefix: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
+fn exec_body(body: &[Stmt], prefix: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
     for (index, stmt) in body.iter().enumerate() {
         let addr = extend_addr(prefix, &format!("stmt:{index}"));
-        exec_stmt(stmt, &addr, ctx)?;
+        if let flow @ Flow::Return(_) = exec_stmt(stmt, &addr, ctx)? {
+            return Ok(flow);
+        }
     }
-    Ok(())
+    Ok(Flow::Continue)
 }
 
-fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
+fn return_preview_text(text: &str) -> String {
+    const MAX_CHARS: usize = 160;
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    for ch in text.chars() {
+        let piece = match ch {
+            '\n' => "\\n".to_string(),
+            '\r' => "\\r".to_string(),
+            '\t' => "\\t".to_string(),
+            c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
+            c => c.to_string(),
+        };
+        let piece_len = piece.chars().count();
+        if count + piece_len > MAX_CHARS {
+            truncated = true;
+            break;
+        }
+        out.push_str(&piece);
+        count += piece_len;
+    }
+    if truncated {
+        out.push_str(console::ellipsis());
+    }
+    out
+}
+
+fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
     check_cancel()?;
     match &stmt.kind {
         StmtKind::Run { agent, on_fail } => {
@@ -823,42 +858,57 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 }
             };
             handle_on_fail(
-                result,
+                result.map(|_| Flow::Continue),
                 on_fail.as_deref(),
                 &extend_addr(addr, "on-fail"),
                 ctx,
             )
         }
         StmtKind::RunFile {
+            name,
             target,
             params,
             on_fail,
         } => {
             let journal = ctx.journal;
-            let result = if let Some(journal) = journal {
+            let record_output = |output: Option<String>, ctx: &mut ExecCtx<'_>| {
+                if let Some(name) = name {
+                    insert_output(name, output, ctx);
+                }
+            };
+            let result: Result<Option<String>> = if let Some(journal) = journal {
                 match journal.leaf(addr) {
-                    Some(LeafOutcome::Ok { .. }) => Ok(()),
+                    Some(LeafOutcome::Ok { output }) => Ok(output),
                     Some(LeafOutcome::Failed { error }) => {
                         Err(Error::runtime(error, Some(stmt.span)))
                     }
-                    None => match exec_run_file(target, params, ctx, stmt.span, addr) {
-                        Ok(()) => {
-                            journal.record_leaf_ok(addr, None)?;
-                            Ok(())
-                        }
-                        Err(err) => {
-                            if on_fail.is_some() && !err.is_interrupted() {
-                                journal.record_leaf_failed(addr, &err.message)?;
+                    None => {
+                        match exec_run_file(name.as_deref(), target, params, ctx, stmt.span, addr) {
+                            Ok(output) => {
+                                journal.record_leaf_ok(addr, output.as_deref())?;
+                                Ok(output)
                             }
-                            Err(err)
+                            Err(err) => {
+                                if on_fail.is_some() && !err.is_interrupted() {
+                                    journal.record_leaf_failed(addr, &err.message)?;
+                                }
+                                Err(err)
+                            }
                         }
-                    },
+                    }
                 }
             } else {
-                exec_run_file(target, params, ctx, stmt.span, addr)
+                exec_run_file(name.as_deref(), target, params, ctx, stmt.span, addr)
+            };
+            let result = match result {
+                Ok(output) => {
+                    record_output(output, ctx);
+                    Ok(())
+                }
+                Err(err) => Err(err),
             };
             handle_on_fail(
-                result,
+                result.map(|_| Flow::Continue),
                 on_fail.as_deref(),
                 &extend_addr(addr, "on-fail"),
                 ctx,
@@ -924,7 +974,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 }
             };
             handle_on_fail(
-                result,
+                result.map(|_| Flow::Continue),
                 on_fail.as_deref(),
                 &extend_addr(addr, "on-fail"),
                 ctx,
@@ -934,7 +984,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
             let journal = ctx.journal;
             if let Some(journal) = journal {
                 match journal.leaf(addr) {
-                    Some(LeafOutcome::Ok { .. }) => return Ok(()),
+                    Some(LeafOutcome::Ok { .. }) => return Ok(Flow::Continue),
                     Some(LeafOutcome::Failed { error }) => {
                         return Err(Error::runtime(error, Some(stmt.span)));
                     }
@@ -954,7 +1004,63 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
             if let Some(journal) = journal {
                 journal.record_leaf_ok(addr, None)?;
             }
-            Ok(())
+            Ok(Flow::Continue)
+        }
+        StmtKind::Return { value } => {
+            let journal = ctx.journal;
+            if let Some(journal) = journal {
+                match journal.leaf(addr) {
+                    Some(LeafOutcome::Ok { output }) => return Ok(Flow::Return(output)),
+                    Some(LeafOutcome::Failed { error }) => {
+                        return Err(Error::runtime(error, Some(stmt.span)));
+                    }
+                    None => {}
+                }
+            }
+            let output = match value {
+                Some(expr) => {
+                    let text = eval_str(
+                        expr,
+                        ctx.workspace,
+                        &ctx.run_dirs.artifacts_dir,
+                        &ctx.outputs,
+                        ctx.runner.is_dry_run(),
+                    )?;
+                    if text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(text)
+                    }
+                }
+                None => None,
+            };
+            let format = ctx.runner.output_format();
+            let indent = "  ".repeat(ctx.indent);
+            let text = match &output {
+                Some(text) => format!(
+                    "{indent}{} {} {}",
+                    console::cyan(console::marker_return()),
+                    console::bold("return"),
+                    return_preview_text(text)
+                ),
+                None => format!(
+                    "{indent}{} {} {}",
+                    console::cyan(console::marker_return()),
+                    console::bold("return"),
+                    console::dim("(no output)")
+                ),
+            };
+            report::emit_line(format, &text, || {
+                format!(
+                    "{{\"type\":\"return\",\"run_id\":{},\"text\":{}}}",
+                    json_string(ctx.run_id),
+                    json_optional_string(output.as_deref()),
+                )
+            });
+            if let Some(journal) = journal {
+                journal.record_leaf_ok(addr, output.as_deref())?;
+            }
+            Ok(Flow::Return(output))
         }
         StmtKind::Seq { body } => exec_body(body, addr, ctx),
         StmtKind::Parallel { body } => {
@@ -993,7 +1099,14 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     };
                     let branch_addr = extend_addr(addr, &format!("branch:{index}"));
                     handles.push(scope.spawn(move || {
-                        let result = exec_stmt(child, &branch_addr, &mut branch);
+                        let result = match exec_stmt(child, &branch_addr, &mut branch) {
+                            Ok(Flow::Continue) => Ok(()),
+                            Ok(Flow::Return(_)) => Err(Error::runtime(
+                                "parallel: return is not allowed inside parallel",
+                                Some(child.span),
+                            )),
+                            Err(err) => Err(err),
+                        };
                         (result, branch.outputs)
                     }));
                 }
@@ -1029,7 +1142,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 Some(err) => Err(err),
                 None => {
                     ctx.outputs = merged;
-                    Ok(())
+                    Ok(Flow::Continue)
                 }
             }
         }
@@ -1064,7 +1177,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
             } else if let Some(otherwise) = else_branch {
                 exec_stmt(otherwise, &extend_addr(addr, "else"), ctx)
             } else {
-                Ok(())
+                Ok(Flow::Continue)
             }
         }
         StmtKind::Until {
@@ -1101,7 +1214,9 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
                 ctx.indent += 1;
                 let body_result = exec_body(body, &iter_prefix, ctx);
                 ctx.indent -= 1;
-                body_result?;
+                if let Flow::Return(output) = body_result? {
+                    return Ok(Flow::Return(output));
+                }
                 let cond_key = extend_addr(addr, &format!("cond:{iteration}"));
                 let decision = if let Some(journal) = ctx.journal {
                     journal.decision(&cond_key)
@@ -1125,7 +1240,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
                     }
                 };
                 if condition {
-                    return Ok(());
+                    return Ok(Flow::Continue);
                 }
             }
             if let Some(limit_stmt) = on_limit {
@@ -1141,13 +1256,13 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<()> {
 }
 
 fn handle_on_fail(
-    result: Result<()>,
+    result: Result<Flow>,
     on_fail: Option<&Stmt>,
     fallback_addr: &str,
     ctx: &mut ExecCtx<'_>,
-) -> Result<()> {
+) -> Result<Flow> {
     match result {
-        Ok(()) => Ok(()),
+        Ok(flow) => Ok(flow),
         Err(err) if err.is_interrupted() => Err(err),
         Err(err) => match on_fail {
             Some(fallback) => exec_stmt(fallback, fallback_addr, ctx),
@@ -1326,12 +1441,13 @@ fn exec_bash(
 }
 
 fn exec_run_file(
+    name: Option<&str>,
     target: &str,
     params: &Params,
     ctx: &mut ExecCtx<'_>,
     span: Span,
     addr: &str,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let full = resolve_in_workspace(ctx.workspace, target, Some(span))?;
     let source_key = ctx.workspace.join(target);
     let source = fs::read_to_string(&full).map_err(|err| {
@@ -1386,22 +1502,26 @@ fn exec_run_file(
     let format = ctx.runner.output_format();
     let depth = ctx.depth + 1;
     let indent = "  ".repeat(ctx.indent);
+    let target_label = match name {
+        Some(name) => format!("{} {}", console::bold(name), console::bold_cyan(target)),
+        None => console::bold_cyan(target),
+    };
     let text = format!(
-        "{indent}{} {} {}  {} {depth}",
+        "{indent}{} {} {target_label}  {} {depth}",
         console::cyan(console::marker_run_file()),
         console::bold("run-file"),
-        console::bold_cyan(target),
         console::dim("depth")
     );
     report::emit_line(format, &text, || {
         format!(
-            "{{\"type\":\"run_file\",\"run_id\":{},\"target\":{},\"depth\":{depth}}}",
+            "{{\"type\":\"run_file\",\"run_id\":{},\"name\":{},\"target\":{},\"depth\":{depth}}}",
             json_string(ctx.run_id),
+            json_optional_string(name),
             json_string(target),
         )
     });
     let child_prefix = extend_addr(addr, &format!("child:{}", source_key.display()));
-    exec_program(
+    let flow = exec_program(
         &child,
         &child_workspace,
         ctx.runner,
@@ -1415,7 +1535,11 @@ fn exec_run_file(
         ctx.run_id,
         ctx.journal,
         &child_prefix,
-    )
+    )?;
+    Ok(match flow {
+        Flow::Return(output) => output,
+        Flow::Continue => None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1751,5 +1875,33 @@ impl AgentRunner for CountingRunner {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *counts.entry(agent.name.clone()).or_insert(0) += 1;
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn return_preview_escapes_and_caps_values() {
+        assert_eq!(return_preview_text("line1\nline2\t"), "line1\\nline2\\t");
+        assert_eq!(return_preview_text("a\u{1}b"), "a\\u{1}b");
+
+        let exactly = "x".repeat(160);
+        assert_eq!(return_preview_text(&exactly), exactly);
+
+        let longer = "x".repeat(161);
+        let preview = return_preview_text(&longer);
+        assert!(preview.starts_with(&"x".repeat(160)), "{preview}");
+        assert!(preview.ends_with(console::ellipsis()), "{preview}");
+        assert_eq!(
+            preview.chars().count(),
+            160 + console::ellipsis().chars().count()
+        );
+
+        let unicode = "я".repeat(161);
+        let preview = return_preview_text(&unicode);
+        assert!(preview.starts_with(&"я".repeat(160)), "{preview}");
+        assert!(preview.ends_with(console::ellipsis()), "{preview}");
     }
 }

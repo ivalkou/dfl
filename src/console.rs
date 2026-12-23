@@ -1387,6 +1387,14 @@ pub fn marker_log() -> &'static str {
     }
 }
 
+pub fn marker_return() -> &'static str {
+    if decorations_enabled() {
+        "↩"
+    } else {
+        "<-"
+    }
+}
+
 pub fn ellipsis() -> &'static str {
     if decorations_enabled() {
         "…"

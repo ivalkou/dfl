@@ -57,6 +57,11 @@ has no runtime meta-agent or `generate` form.
    `run`; they are workflow statements and are dry-run rendered without
    execution. Bash timeout defaults to 5 minutes via
    `(set :bash-timeout "5m")`, overridable per step with `:timeout`.
+   Child workflows can return a value with `(return <string-expr>)` or
+   `(return)`; the parent captures it by naming the step:
+   `(run-file result "child.dfl" ...)`, then uses `{{output:result}}` or
+   `(output "result")`. A child that does not execute `return` succeeds with
+   no output; `return` inside `parallel` is rejected by validation.
    Runs that are interrupted or fail (including agent timeout, 30 minutes per
    invocation by default and configurable via `(set :agent-timeout "30m")` in
    `init.dfl`) can be resumed with `dfl resume <run_id>`; the journal under

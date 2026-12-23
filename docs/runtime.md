@@ -248,7 +248,9 @@ renders dry-run step output; does not execute adapters, does not check or
 create `:writes`, and does not write logs (no `run.jsonl`, no step logs, no
 `.stderr.log`). Required output placeholders and `(output "name")` evaluate to
 `<output:name>` in dry-run; bash steps are rendered as `dry_run_bash` / text
-blocks without execution. External `:agent-command` output is not captured at
+blocks without execution. A `return` statement executes its expression in
+dry-run (using placeholders), emits its normal text/JSONL event, and ends the
+current program early. External `:agent-command` output is not captured at
 runtime, so workflows must use the built-in `pi` adapter to refer to agent
 outputs. For the built-in pi adapter dry-run also builds and validates each
 effective pi argv (including models, MCP conflicts, and `--provider`), and
@@ -289,12 +291,12 @@ stale `running` status after `SIGKILL` is treated as interrupted.
 Execution semantics:
 
 - DFL replays the program from its first statement using the journal. Completed
-  leaf statements (`run`, `run-file`, `log`, `bash`) are skipped without
-  invoking the adapter or shell, and recorded `if`/`until` decisions are reused
-  instead of re-evaluating conditions.
+  leaf statements (`run`, `run-file`, `log`, `bash`, `return`) are skipped
+  without invoking the adapter or shell, and recorded `if`/`until` decisions
+  are reused instead of re-evaluating conditions.
 - Completed `parallel` branches and `run-file` children are skipped; unfinished
   branches/iterations and interrupted agent steps are re-run from the start.
-- Captured agent and named-bash outputs from completed steps are restored from the journal so
+- Captured agent, named-bash, and named `run-file` outputs from completed steps are restored from the journal so
   later prompts and conditions use the same values.
 - A failed `run`/`run-file`/`bash` whose `:on-fail` fallback was recorded is
   replayed as a failure into the fallback without retrying the failed primary
@@ -428,8 +430,8 @@ sequence number. `step_end` records the agent or bash process itself; for
 agents, declared `:writes` verification happens after the runner returns. For
 named bash, the runner captures stdout and rejects invalid UTF-8 before
 logging `step_end`, while trailing line-ending trimming and empty-output
-handling happen in the interpreter. `log`, `until`, and `run-file` events are
-not written to `run.jsonl`.
+handling happen in the interpreter. `log`, `until`, `run-file`, and `return`
+events are not written to `run.jsonl`.
 
 ### `journal.jsonl` schema
 
@@ -444,10 +446,10 @@ a trailing incomplete line after a hard crash is ignored on load.
 | `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data (`pi_tokens` or `agent_command`), `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`). Written once at run creation. |
 | `source` | A loaded included source file: `path`, `fingerprint` (FNV-1a). Added for each `run-file` target using the lexical workspace-relative target path, so retargeting a symlink is detected; duplicated paths must keep the same fingerprint. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
-| `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output or normalized named-bash stdout string, or `null`), `error` (string or `null` for caught failures). |
+| `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output, normalized named-bash stdout, normalized named-`run-file`/`return` output, or `null`), `error` (string or `null` for caught failures). |
 | `status` | `ts`, `pid`, `status`: `running`, `interrupted`, `failed`, or `done`. |
 
-Because `leaf` records include captured agent and bash output, `journal.jsonl`
+Because `leaf` records include captured agent, bash, `run-file`, and `return` output, `journal.jsonl`
 may contain sensitive model or command text just like the step logs. Journal
 format version mismatch or corruption is an error, and a run directory without
 `journal.jsonl` (older runs) is not resumable. A version-1 journal whose `meta`
@@ -580,8 +582,8 @@ parentheses when it differs: step start `>` (`▶`), active tool `>` (`▸`),
 completed tool `ok` (`✓`), failed tool `x` (`✗`), success `ok` (`✓`),
 failure `failed` (`✗`), interruption
 `interrupted` (`!`), until `~` (`↻`), run-file `->` (`↪`), log `*` (`◆`),
-ellipsis `...` (`…`). Bodies of `until` and `run-file` are indented two
-spaces per nesting level.
+return `<-` (`↩`), ellipsis `...` (`…`). Bodies of `until` and `run-file` are
+indented two spaces per nesting level.
 
 Real runs print:
 
@@ -681,9 +683,14 @@ Real runs print:
   end, with the same markers/colors as agent step lines. On failure the last
   five stderr-log lines are echoed to stderr as
   `stderr  step <n>  bash [<name>]  <line>` (all lines with `--verbose`).
-- Control flow and statements: `~ until <i>/<max>`, `-> run-file <target>  depth <n>`,
-  `* <message>` for `log` statements, and nested step/statement lines
-  indented by two spaces per `until`/`run-file` level.
+- Control flow and statements: `~ until <i>/<max>`,
+  `-> run-file [<name> ]<target>  depth <n>`, `<- return <preview>` for
+  `return` statements (`<- return (no output)` when the value is empty or
+  absent), `* <message>` for `log` statements, and nested step/statement lines
+  indented by two spaces per `until`/`run-file` level. The return preview is
+  single-line: control characters and newlines are escaped, and the escaped
+  preview is capped at 160 characters with an ellipsis (also under
+  `--verbose`). `return` is not a step and does not consume a step number.
 - Done summary:
   `done ok  run <run_id>  steps <n>  ok <n>  failed <n>  <duration>` (status
   may be `ok`, `failed`, or `interrupted`; a decorated terminal prefixes the
@@ -768,7 +775,7 @@ values of `--system-prompt` and `--append-system-prompt` are elided as
 shown (the positional prompt remains `<prompt>`). With `--verbose`, multiline
 `system prompt`, `instructions`, `prompt`, and `bash` `command`/`env` values
 print the label line followed by each value line indented four spaces. Dry-run
-`log`/`until`/`run-file` text lines use the same markers as real runs. Dry-run
+`log`/`until`/`run-file`/`return` text lines use the same markers as real runs. Dry-run
 shares the logical step counter between agents and bash statements and writes
 no logs.
 
@@ -805,7 +812,8 @@ Real-run events:
 | `step_end` | `run_id`, `step`, `agent`, `ok`, `duration_ms`, `error` |
 | `log` | `run_id`, `message` (raw message text, without a console marker prefix) |
 | `until` | `run_id`, `iteration`, `max` |
-| `run_file` | `run_id`, `target`, `depth` |
+| `run_file` | `run_id`, `name` (string or `null`), `target`, `depth` |
+| `return` | `run_id`, `text` (full returned string, or `null` for no output) |
 | `stats` | `run_id`, `tools`, `tool_errors`, `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `cost` (number or `null`), `cost_reported` (bool) |
 | `done` | `run_id`, `status` (`ok`/`failed`/`interrupted`), `steps`, `ok`, `failed`, `duration_ms`, `logs`, `artifacts`, `error` |
 
@@ -832,7 +840,7 @@ step log.
 
 Dry-run JSONL events: one `dry_run` event per agent invocation whose dry-run
 preparation succeeds, one `dry_run_bash` event per bash statement, and `log`,
-`until`, and `run_file` events when those execute; dry-run emits no
+`until`, `run_file`, and `return` events when those execute; dry-run emits no
 `run_start`, `bash_start`, `bash_end`, `step_start`, `step_end`, `stats`, or
 `done`. Preparation failures (for example pi argv/provider checks) produce no
 `dry_run` event and do not consume a dry-run step number. Agents and bash
