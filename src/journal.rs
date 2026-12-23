@@ -120,6 +120,15 @@ impl Journal {
 
     /// Loads an existing journal, ignoring and truncating a trailing incomplete line.
     pub fn load(path: &Path) -> Result<Self> {
+        Self::read(path, true).map(|(journal, _)| journal)
+    }
+
+    /// Return the journal and the same complete records for read-only display.
+    pub fn inspect_snapshot(path: &Path) -> Result<(Self, String)> {
+        Self::read(path, false)
+    }
+
+    fn read(path: &Path, repair: bool) -> Result<(Self, String)> {
         let metadata = fs::symlink_metadata(path).map_err(|err| {
             Error::runtime(
                 format!("failed to inspect run journal '{}': {err}", path.display()),
@@ -132,19 +141,21 @@ impl Journal {
                 None,
             ));
         }
-        let raw = fs::read_to_string(path).map_err(|err| {
+        let mut raw = fs::read(path).map_err(|err| {
             Error::runtime(
                 format!("failed to read run journal '{}': {err}", path.display()),
                 None,
             )
         })?;
-        let valid_len = if raw.ends_with('\n') {
-            raw.len()
-        } else {
-            raw.rfind('\n').map(|index| index + 1).unwrap_or(0)
-        };
-        let content = &raw[..valid_len];
-        let lines: Vec<&str> = content.split('\n').collect();
+        let valid_len = raw.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let partial = valid_len < raw.len();
+        raw.truncate(valid_len);
+        let content = String::from_utf8(raw).map_err(|err| {
+            Error::runtime(
+                format!("invalid UTF-8 in journal '{}': {err}", path.display()),
+                None,
+            )
+        })?;
         let mut meta: Option<JournalMeta> = None;
         let mut saw_meta = false;
         let mut inner = JournalInner {
@@ -153,7 +164,7 @@ impl Journal {
             sources: BTreeMap::new(),
             status: "running".to_string(),
         };
-        for (index, line) in lines.iter().enumerate() {
+        for (index, line) in content.split('\n').enumerate() {
             if line.is_empty() {
                 continue;
             }
@@ -277,7 +288,7 @@ impl Journal {
         {
             entry.insert(meta.root_fingerprint.clone());
         }
-        if valid_len < raw.len() {
+        if repair && partial {
             let file = OpenOptions::new().write(true).open(path).map_err(|err| {
                 Error::runtime(
                     format!("failed to truncate run journal '{}': {err}", path.display()),
@@ -292,11 +303,14 @@ impl Journal {
             })?;
             let _ = file.sync_data();
         }
-        Ok(Self {
-            path: path.to_path_buf(),
-            meta,
-            inner: Mutex::new(inner),
-        })
+        Ok((
+            Self {
+                path: path.to_path_buf(),
+                meta,
+                inner: Mutex::new(inner),
+            },
+            content,
+        ))
     }
 
     pub fn path(&self) -> &Path {
@@ -1236,7 +1250,12 @@ mod tests {
         drop(journal);
         let mut content = fs::read_to_string(&path).unwrap();
         content.push_str("{\"type\":\"decision\",\"value\":");
-        fs::write(&path, content).unwrap();
+        let mut partial = content.into_bytes();
+        partial.push(0xe2);
+        fs::write(&path, &partial).unwrap();
+        let (_, snapshot) = Journal::inspect_snapshot(&path).unwrap();
+        assert_eq!(snapshot.lines().count(), 2);
+        assert_eq!(fs::read(&path).unwrap(), partial);
         let loaded = Journal::load(&path).unwrap();
         assert_eq!(loaded.decision("x"), Some(false));
         let truncated = fs::read_to_string(&path).unwrap();
@@ -1253,7 +1272,7 @@ mod tests {
 
     #[test]
     fn locates_direct_and_header_workspace_runs() {
-        let temp = temp_dir("locate");
+        let temp = temp_dir("locate").canonicalize().unwrap();
         let run_id = "123-45-0";
         let run_dir = temp.join("sub/.dfl/runs").join(run_id);
         fs::create_dir_all(&run_dir).unwrap();

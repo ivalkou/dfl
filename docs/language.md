@@ -2,7 +2,9 @@
 
 One UTF-8 `.dfl` file defines one workflow. Start with `(dfl 1)`. Declare agents
 with `agent` and invoke them with `run`. Statements execute in file order unless
-a control-flow form specifies otherwise. Execution is non-interactive.
+a control-flow form specifies otherwise. Workflow statements do not prompt for input.
+The CLI provides [interactive session controls](runtime.md#interactive-sessions)
+outside the language.
 
 This is the language specification. For `init.dfl`, CLI flags, logs and adapter
 commands, see the [runtime reference](runtime.md).
@@ -733,7 +735,10 @@ and exit code 130.
 
 Real `dfl run` launches are resumable through an internal run journal (operational details in
 [dfl resume](runtime.md#dfl-resume)); `dfl exec` runs do not create a journal and are not
-resumable. `dfl resume <run_id>` replays the program from the start,
+resumable. In an interactive session, Esc cancels active work and Enter
+resumes it from the journal. `dfl resume` lists sessions. A completed run
+opens read-only; noninteractive `resume` requires an ID and rejects completed
+runs. For an unfinished run, `dfl resume <run_id>` replays the program from the start,
 skips completed top-level and nested operations, reuses recorded `if`/`until`
 decisions, and re-runs the operation that was in progress when execution
 stopped. `fail` is not a journaled step, so resuming a run that stopped at an

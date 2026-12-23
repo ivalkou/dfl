@@ -122,7 +122,7 @@ struct Winsize {
 }
 
 #[cfg(unix)]
-fn terminal_size_for_fd(fd: i32) -> Option<(usize, usize)> {
+pub fn terminal_size_for_fd(fd: i32) -> Option<(usize, usize)> {
     #[cfg(any(
         target_os = "macos",
         target_os = "freebsd",
@@ -174,7 +174,7 @@ fn terminal_size_for_fd(fd: i32) -> Option<(usize, usize)> {
 }
 
 #[cfg(not(unix))]
-fn terminal_size_for_fd(_fd: i32) -> Option<(usize, usize)> {
+pub fn terminal_size_for_fd(_fd: i32) -> Option<(usize, usize)> {
     None
 }
 
@@ -752,7 +752,7 @@ fn wrap_output_block(block: &str, width: usize) -> String {
     out
 }
 
-fn fit_output_line(line: &str) -> String {
+pub fn fit_output_line(line: &str) -> String {
     // Status-area lines are redrawn in place with cursor-up sequences, so they
     // must never wrap even in verbose mode. Leave one spare column so a
     // terminal that wraps eagerly at the last column cannot shift the cursor
@@ -900,6 +900,16 @@ pub fn final_response_block(text: &str, indent: &str, step: usize, agent: &str) 
     )
 }
 
+/// Saved leaves have an ordinal but no reliable agent or execution step ID.
+pub fn saved_output_block(text: &str, ordinal: usize) -> String {
+    let width = if VERBOSE.load(Ordering::Relaxed) {
+        None
+    } else {
+        terminal_width(1)
+    };
+    decorated_response_block(text, "", &format!("◆ Output {ordinal}"), color_out(), width)
+}
+
 fn final_response_block_with(
     text: &str,
     indent: &str,
@@ -920,9 +930,19 @@ fn final_response_block_with(
         }
         return block_lines.join("\n");
     }
-    let body_indent = format!("{indent}    ");
     let header_text = format!("◆ final  step {step}  {}", sanitize_decorated_line(agent));
-    let header = paint(colors, "1;36", &header_text);
+    decorated_response_block(text, indent, &header_text, colors, wrap_width)
+}
+
+fn decorated_response_block(
+    text: &str,
+    indent: &str,
+    header_text: &str,
+    colors: bool,
+    wrap_width: Option<usize>,
+) -> String {
+    let body_indent = format!("{indent}    ");
+    let header = paint(colors, "1;36", header_text);
     let mut out = String::with_capacity(text.len() + 64);
     out.push('\n');
     out.push_str(indent);
@@ -1872,7 +1892,11 @@ fn render_spinner_line(state: &StdoutState) -> String {
 
 fn render_footer_line(footer: &StatusFooter) -> String {
     let separator = format!("  {}  ", dim("·"));
-    let mut line = dim("Ctrl+C interrupt");
+    let mut line = dim(if crate::cancel::interactive() {
+        "Esc pause · Ctrl+C stop"
+    } else {
+        "Ctrl+C interrupt"
+    });
     let mut location = footer.workspace.clone();
     if let Some(branch) = footer.branch.as_deref().filter(|branch| !branch.is_empty()) {
         if !location.is_empty() {

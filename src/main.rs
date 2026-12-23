@@ -15,6 +15,12 @@ use dfl::report::OutputFormat;
 use dfl::runner::{DryRunRunner, SubprocessRunner};
 use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
 
+mod history;
+mod terminal;
+use dfl::cancel;
+use dfl::interp::AgentRunner;
+use terminal::{Key, Terminal};
+
 fn main() {
     if let Err(err) = run_cli() {
         console::stderr_line(&console::stderr_error_line(&err.to_string()));
@@ -138,13 +144,6 @@ fn run_cli() -> Result<()> {
     console::set_verbose(verbose_arg);
 
     if command == "resume" {
-        let run_id = file
-            .as_ref()
-            .ok_or_else(|| {
-                Error::parse("run id was not specified; usage: dfl resume <run_id>", None)
-            })?
-            .to_string_lossy()
-            .into_owned();
         if config_arg.is_some()
             || adapter_arg.is_some()
             || pi_command_arg.is_some()
@@ -160,7 +159,22 @@ fn run_cli() -> Result<()> {
                 None,
             ));
         }
-        return run_resume(&run_id, workspace_arg.as_deref(), output_arg, verbose_arg);
+        let base = workspace_arg.unwrap_or_else(|| PathBuf::from("."));
+        let mut terminal = Terminal::open(output_arg)?;
+        let id = match (file, terminal.as_mut()) {
+            (Some(id), _) => id.to_string_lossy().into_owned(),
+            (None, Some(tty)) => match history::pick(&base, tty)? {
+                Some(id) => id,
+                None => return Ok(()),
+            },
+            _ => {
+                return Err(Error::parse(
+                    "run id was not specified; usage: dfl resume <run_id>",
+                    None,
+                ))
+            }
+        };
+        return run_resume(&id, &base, output_arg, verbose_arg, terminal);
     }
 
     if command != "run" && file.is_none() {
@@ -487,115 +501,144 @@ fn run_cli() -> Result<()> {
                     agent_timeout: config_agent_timeout,
                     bash_timeout: config_bash_timeout,
                 };
-                interp::run_program_from_file_with_config_and_params_and_journal(
-                    &program,
-                    &effective_workspace,
-                    &mut runner,
-                    &run_params,
-                    &file,
-                    &config_models,
-                    &config_agent_vars,
-                    setup,
-                )
+                let mut terminal = Terminal::open(output_arg)?;
+                let run = || {
+                    interp::run_program_from_file_with_config_and_params_and_journal(
+                        &program,
+                        &effective_workspace,
+                        &mut runner,
+                        &run_params,
+                        &file,
+                        &config_models,
+                        &config_agent_vars,
+                        setup,
+                    )
+                };
+                let Some(tty) = terminal.as_mut() else {
+                    return run();
+                };
+                let result = tty.watch(run);
+                if wait_for_action(tty, &runner, result)? {
+                    run_resume(
+                        runner.run_id().unwrap(),
+                        &effective_workspace,
+                        output_arg,
+                        verbose_arg,
+                        terminal,
+                    )
+                } else {
+                    Ok(())
+                }
             }
         }
         _ => unreachable!(),
     }
 }
 
+// A retry always goes through normal journal validation, never a fresh run.
+fn wait_for_action(
+    tty: &mut Terminal,
+    runner: &SubprocessRunner,
+    result: Result<()>,
+) -> Result<bool> {
+    let paused = cancel::take_pause();
+    if !runner.started() {
+        return result.map(|_| false);
+    }
+    match &result {
+        Ok(()) => console::stdout_unlimited_line("Completed · Ctrl+C exit"),
+        Err(_) if cancel::stopping() => return Err(Error::interrupted("execution interrupted")),
+        Err(err) if paused && err.is_interrupted() => console::stdout_unlimited_line(
+            "Paused · Enter resume (restart unfinished steps) · Ctrl+C exit",
+        ),
+        Err(err) => {
+            console::stderr_line(&console::stderr_error_line(&err.to_string()));
+            console::stdout_unlimited_line("Failed · Enter retry · Ctrl+C exit");
+        }
+    }
+    loop {
+        match tty.key()? {
+            Key::Enter if result.is_err() => return Ok(true),
+            Key::Exit if result.is_ok() => return Ok(false),
+            Key::Exit => return Err(Error::interrupted("execution interrupted")),
+            _ => {}
+        }
+    }
+}
+
 fn run_resume(
     run_id: &str,
-    workspace_arg: Option<&Path>,
+    base: &Path,
     output: OutputFormat,
     verbose: bool,
+    mut terminal: Option<Terminal>,
 ) -> Result<()> {
-    journal::validate_run_id(run_id)?;
-    let launch_dir = env::current_dir().map_err(|err| {
-        Error::runtime(
-            format!("failed to determine current directory: {err}"),
-            None,
-        )
-    })?;
-    let base = match workspace_arg {
-        Some(path) => {
-            let absolute = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                launch_dir.join(path)
-            };
-            fs::canonicalize(&absolute).map_err(|err| {
-                Error::runtime(
-                    format!(
-                        "working directory '{}' does not exist or is not a directory: {err}",
-                        absolute.display()
-                    ),
-                    None,
-                )
-            })?
-        }
-        None => fs::canonicalize(&launch_dir).map_err(|err| {
-            Error::runtime(
+    loop {
+        let run_dir = journal::locate_run_dir(base, run_id)?;
+        let journal_path = run_dir.join(journal::JOURNAL_FILE);
+        let (journal, raw) = Journal::inspect_snapshot(&journal_path)?;
+        let meta = journal.meta().clone();
+        if meta.run_id != run_id {
+            return Err(Error::runtime(
                 format!(
-                    "failed to resolve current directory '{}': {err}",
-                    launch_dir.display()
+                    "run journal '{}' belongs to run '{}', not '{run_id}'",
+                    journal_path.display(),
+                    meta.run_id
                 ),
                 None,
+            ));
+        }
+        if journal.status() == "done" {
+            if let Some(tty) = terminal.as_mut() {
+                return history::view(&run_dir, &journal, &raw, tty);
+            }
+            return Err(Error::runtime(
+                format!("run '{run_id}' is already completed"),
+                None,
+            ));
+        }
+        drop(raw);
+        for warning in config::model_profile_warnings(&meta.models, &meta.agent_vars) {
+            emit_warning(&warning);
+        }
+        journal.verify_sources()?;
+        let source = fs::read_to_string(&meta.root).map_err(|err| {
+            Error::runtime(
+                format!("failed to read '{}': {err}", meta.root.display()),
+                None,
             )
-        })?,
-    };
-    let run_dir = journal::locate_run_dir(&base, run_id)?;
-    let journal_path = run_dir.join(journal::JOURNAL_FILE);
-    let journal = Journal::load(&journal_path)?;
-    let meta = journal.meta().clone();
-    for warning in config::model_profile_warnings(&meta.models, &meta.agent_vars) {
-        emit_warning(&warning);
+        })?;
+        let program = dfl::check_source_for_adapter(&source, meta.codex_tokens.is_some())?;
+        let mut runner = if let Some(tokens) = meta.codex_tokens.clone() {
+            SubprocessRunner::codex(tokens, meta.log_root.clone())?
+        } else if let Some(tokens) = meta.pi_tokens.clone() {
+            SubprocessRunner::pi(tokens, meta.log_root.clone())?
+        } else {
+            let command = meta
+                .agent_command
+                .clone()
+                .ok_or_else(|| Error::runtime("run journal has no adapter configuration", None))?;
+            SubprocessRunner::new(Some(command), meta.log_root.clone())
+        };
+        runner = runner
+            .for_resume(meta.run_id.clone())
+            .with_output_format(output)
+            .with_verbose(verbose)
+            .with_agent_timeout(meta.agent_timeout)
+            .with_bash_timeout(meta.bash_timeout);
+        if let Some(base) = meta.log_base.clone() {
+            runner = runner.confine_log_to(base);
+        }
+        dfl::cancel::install();
+        let run = || interp::resume_program_from_file(&program, &mut runner, journal);
+        let Some(tty) = terminal.as_mut() else {
+            return run();
+        };
+        let result = tty.watch(run);
+        if !wait_for_action(tty, &runner, result)? {
+            return Ok(());
+        }
     }
-    if meta.run_id != run_id {
-        return Err(Error::runtime(
-            format!(
-                "run journal '{}' belongs to run '{}', not '{run_id}'",
-                journal_path.display(),
-                meta.run_id
-            ),
-            None,
-        ));
-    }
-    if journal.status() == "done" {
-        return Err(Error::runtime(
-            format!("run '{run_id}' is already completed"),
-            None,
-        ));
-    }
-    journal.verify_sources()?;
-    let source = fs::read_to_string(&meta.root).map_err(|err| {
-        Error::runtime(
-            format!("failed to read '{}': {err}", meta.root.display()),
-            None,
-        )
-    })?;
-    let program = dfl::check_source_for_adapter(&source, meta.codex_tokens.is_some())?;
-    let mut runner = if let Some(tokens) = meta.codex_tokens.clone() {
-        SubprocessRunner::codex(tokens, meta.log_root.clone())?
-    } else if let Some(tokens) = meta.pi_tokens.clone() {
-        SubprocessRunner::pi(tokens, meta.log_root.clone())?
-    } else {
-        let command = meta
-            .agent_command
-            .clone()
-            .ok_or_else(|| Error::runtime("run journal has no adapter configuration", None))?;
-        SubprocessRunner::new(Some(command), meta.log_root.clone())
-    };
-    runner = runner
-        .for_resume(meta.run_id.clone())
-        .with_output_format(output)
-        .with_verbose(verbose)
-        .with_agent_timeout(meta.agent_timeout)
-        .with_bash_timeout(meta.bash_timeout);
-    if let Some(base) = meta.log_base.clone() {
-        runner = runner.confine_log_to(base);
-    }
-    dfl::cancel::install();
-    interp::resume_program_from_file(&program, &mut runner, journal)
 }
 
 fn emit_warning(message: &str) {
@@ -801,7 +844,7 @@ Usage:
                      [--pi-command <cmd>] [--codex-command <exe>]
                      [--agent-command <cmd>]
                      [--log-dir <dir>]
-  dfl resume <run_id> [--workspace <dir>] [--verbose]
+  dfl resume [<run_id>] [--workspace <dir>] [--verbose]
                      [--output <text|jsonl>]
 
 Commands:
@@ -810,8 +853,10 @@ Commands:
   resume resume an interrupted or failed run from its saved journal, reusing
          the stored workflow, parameters, workspaces, and adapter settings.
          Only --workspace (to locate the run directory), --verbose, and
-         --output are accepted; the run must not be completed and its source
-         files must be unchanged.
+         --output are accepted. Retrying requires unchanged sources.
+         Interactive text: omit the ID to browse sessions (/ search), or
+         open a completed run read-only. Esc pauses execution, Enter resumes
+         or retries, and Ctrl+C stops execution or closes the result.
   run    execute a DFL file; --prompt and --param expand {{{{name}}}} in agent
          :prompt, bash command/:env values, and run-file parameter values,
          and define values read by (param \"name\") in expressions.

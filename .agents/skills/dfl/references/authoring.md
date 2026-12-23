@@ -264,8 +264,15 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   defaults are 30 minutes for agents and 5 minutes for bash, with no CLI/env
   override. A `bash` statement may override the global bash timeout with
   `:timeout "<duration>"` (same syntax; `:timeout` is validated by `dfl
-  check`). Timed-out agent or bash steps fail the run (`failed`, exit 1) but
-  remain resumable; cancellation remains `interrupted` (exit 130).
+  check`). Unhandled timeouts fail the run. Outside interactive sessions,
+  failure exits with code 1 and interruption with code 130.
+- On supported macOS and Linux systems, foreground text `run` and `resume`
+  sessions are interactive when stdin
+  and stdout are terminals and `TERM` is not `dumb`. Esc cancels active work.
+  Enter retries paused or failed runs from the journal. Ctrl+C stops running
+  or paused sessions (exit 130). Ctrl+C dismisses successful results.
+  `dfl resume` opens a session picker; completed runs show a read-only summary
+  and saved outputs. Otherwise `resume` requires an ID and rejects completed runs.
 - `dfl resume <run_id>` resumes an interrupted/failed real run from
   `.dfl/runs/<run_id>/journal.jsonl` without taking workflow or parameter
   flags; completed statements (including branches, loop iterations, and

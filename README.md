@@ -151,6 +151,28 @@ those two directories, not in subdirectories. The local search starts where
 you launch `dfl`, not at `--workspace`. For scripts or CI, skip the picker
 and pass the path directly: `dfl run .dfl/workflows/feature.dfl`.
 
+## Pause, retry or inspect a run
+
+These controls work for foreground text `run` and `resume` commands on macOS
+and Linux (64-bit x86 and Arm, glibc or musl on Linux). Both stdin and stdout
+must be terminals and `TERM` must not be `dumb`.
+
+- Press **Esc** to stop active work and keep the session open. Press **Enter**
+  after a pause or failure to retry from the journal. The interrupted step
+  starts over, so check for partial changes before you retry.
+- Press **Ctrl+C** while running or paused to stop and exit with code 130.
+- After success, press **Ctrl+C** to close the result.
+
+Run `dfl resume` in the same workspace to find a session. Press **/** to search
+by workflow filename, input name or value, or run ID. Select with **↑** or **↓**,
+press **Enter** to open, or **Esc** to cancel. If you know the ID, use
+`dfl resume <run_id>`. Completed runs open read-only with a summary and saved
+outputs, not a transcript.
+
+For automation, use `--output jsonl`. Noninteractive [resume](docs/runtime.md#dfl-resume)
+requires an ID and rejects completed runs. Dry runs and `dfl exec` do not
+create resumable sessions.
+
 ## Requirements
 
 - Install and sign in to at least one supported agent CLI:

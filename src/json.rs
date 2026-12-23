@@ -68,13 +68,19 @@ pub fn parse_json_line(line: &str) -> Option<Json> {
         pos: 0,
     };
     parser.skip_ws();
-    let value = parser.value().ok()?;
+    let value = parser.value(0).ok()?;
     parser.skip_ws();
     if parser.pos == parser.bytes.len() {
         Some(value)
     } else {
         None
     }
+}
+
+#[test]
+fn rejects_excessive_nesting() {
+    let deep = format!("{}null{}", "[".repeat(10000), "]".repeat(10000));
+    assert!(parse_json_line(&deep).is_none());
 }
 
 struct JsonParser<'a> {
@@ -107,11 +113,14 @@ impl JsonParser<'_> {
         }
     }
 
-    fn value(&mut self) -> std::result::Result<Json, ()> {
+    fn value(&mut self, depth: usize) -> std::result::Result<Json, ()> {
+        if depth > 128 {
+            return Err(());
+        }
         self.skip_ws();
         match self.peek().ok_or(())? {
-            b'{' => self.object(),
-            b'[' => self.array(),
+            b'{' => self.object(depth + 1),
+            b'[' => self.array(depth + 1),
             b'"' => self.string().map(Json::String),
             b't' => {
                 self.literal("true")?;
@@ -192,7 +201,7 @@ impl JsonParser<'_> {
         text.parse::<f64>().map(Json::Number).map_err(|_| ())
     }
 
-    fn object(&mut self) -> std::result::Result<Json, ()> {
+    fn object(&mut self, depth: usize) -> std::result::Result<Json, ()> {
         self.expect(b'{')?;
         self.skip_ws();
         let mut entries = Vec::new();
@@ -205,7 +214,7 @@ impl JsonParser<'_> {
             let key = self.string()?;
             self.skip_ws();
             self.expect(b':')?;
-            let value = self.value()?;
+            let value = self.value(depth)?;
             entries.push((key, value));
             self.skip_ws();
             match self.next().ok_or(())? {
@@ -216,7 +225,7 @@ impl JsonParser<'_> {
         }
     }
 
-    fn array(&mut self) -> std::result::Result<Json, ()> {
+    fn array(&mut self, depth: usize) -> std::result::Result<Json, ()> {
         self.expect(b'[')?;
         self.skip_ws();
         let mut values = Vec::new();
@@ -225,7 +234,7 @@ impl JsonParser<'_> {
             return Ok(Json::Array(values));
         }
         loop {
-            values.push(self.value()?);
+            values.push(self.value(depth)?);
             self.skip_ws();
             match self.next().ok_or(())? {
                 b',' => continue,

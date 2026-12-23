@@ -5,7 +5,7 @@ resume a run. See the [language specification](language.md) for workflow
 syntax and semantics.
 
 - **Configure:** [init.dfl](#configuration-initdfl) · [Precedence](#config-lookup-and-precedence) · [Models](#model-profiles-and-defaults) · [Timeouts](#timeouts)
-- **Launch:** [CLI flags](#cli) · [Check](#dfl-check) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Resume](#dfl-resume) · [Picker](#interactive-workflow-picker)
+- **Launch:** [CLI flags](#cli) · [Check](#dfl-check) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Session controls](#interactive-sessions) · [Resume](#dfl-resume) · [Workflow picker](#interactive-workflow-picker)
 - **Inspect:** [Paths](#path-and-log-resolution) · [Logs](#logs-and-run-directories) · [Run events](#runjsonl-schema) · [Journal](#journaljsonl-schema) · [Agent environment](#agent-environment) · [Bash environment](#bash-environment)
 - **Read output:** [Console](#console-and-machine-readable-output) · [Tools](#tool-calls) · [Final response](#final-response-and-diagnostics) · [Dry-run preview](#dry-run-preview) · [JSONL events](#jsonl-events)
 - **Choose an adapter:** [Option comparison](#agent-options-by-adapter) · [Pi](#built-in-pi-adapter) · [Codex](#built-in-codex-adapter) · [External command](#external-command-adapter-agent-command)
@@ -17,9 +17,9 @@ include the phase, line and column when available.
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Success, including interactive cancellation. |
+| `0` | Success, including dismissal of a successful run or cancellation of a picker. |
 | `1` | Error, including an unhandled step timeout. |
-| `130` | Execution interrupted by SIGINT or SIGTERM. |
+| `130` | SIGINT or SIGTERM during execution, or Ctrl+C while running or paused. |
 
 ## Configuration (`init.dfl`)
 
@@ -101,7 +101,7 @@ process group is gone, and fails the step with the runtime error
 `after 30m`). A timed-out bash step fails with
 `bash '<name>' timed out after <duration>` when named and
 `bash timed out after <duration>` when unnamed. An unhandled timeout fails the
-run (exit `1`). A journaled run remains resumable. DFL keeps partial step
+run (exit `1` outside interactive sessions). A journaled run remains resumable. DFL keeps partial step
 logs and stderr logs. SIGINT/SIGTERM cancellation takes precedence and
 yields `interrupted` with exit code `130`. Dry-run does
 not execute agents or bash steps; it renders the effective bash timeout.
@@ -196,8 +196,9 @@ Commands:
   interactive workflow picker.
 - `dfl exec <file.dfl> ...` — execute a workflow and print only its root
   `return` value on stdout.
-- `dfl resume <run_id> ...` — resume an interrupted or failed run from its
-  journal without repeating completed steps.
+- `dfl resume [<run_id>] ...` — resume unfinished work from the journal.
+  In an [interactive session](#interactive-sessions), you can also browse
+  runs and view completed results.
 
 `dfl` with no arguments or with `-h`/`--help` prints usage and exits `0`.
 `-h`/`--help` encountered as a flag also prints usage and exits `0`. Unknown
@@ -228,8 +229,8 @@ Flag applicability:
 
 `info` accepts only the workflow file (plus help); any other flag is an error.
 `check`, `exec`, and `info` require a file argument; `run` requires one unless
-it starts the interactive picker; `resume` requires one positional `<run_id>`
-and accepts only `--workspace`, `--verbose`, and `--output` in addition to
+it starts the interactive workflow picker. `resume` requires a `<run_id>`
+unless it starts the session picker. It accepts only `--workspace`, `--verbose`, and `--output` in addition to
 help. `exec` accepts the same launch flags as `run` except `--dry-run`,
 `--verbose`, and `--output`, which are rejected. `--output`
 is supported by `run` and `resume`; its default is `text`, and `jsonl` selects
@@ -298,7 +299,7 @@ contract, and executes statements. Errors before a resumable journal/run setup
 exists (CLI/config/read/parse/validation/parameter errors) produce empty
 stdout, `error: ...` on stderr, and exit code `1`; a startup failure after the
 journal is created (for example log-file setup failure) prints the failed done
-summary and resume hint before exiting. Parameters follow the
+summary and resume hint. Parameters follow the
 language contract: with `:params`, missing required or unknown parameters fail
 before run directories are created; `:params ()` rejects any parameter;
 without `:params`, open mode applies. `run-file` applies the child's contract
@@ -353,7 +354,45 @@ as in `run`, but `exec` does not create a resumable journal, lock, or locator,
 so its runs cannot be resumed with `dfl resume`. `--dry-run`, `--verbose`, and
 `--output` are rejected by `exec`.
 
+### Interactive sessions
+
+On 64-bit x86 and Arm macOS and Linux (glibc or musl), foreground
+`dfl run` and `dfl resume` commands use session controls when
+output is text (the default), stdin and stdout are both TTYs, and `TERM` is
+not `dumb`. These controls do not apply to `--dry-run`, `--output jsonl` or
+`dfl exec`. Outside this mode, execution never waits for a session key.
+The [workflow picker](#interactive-workflow-picker) for `dfl run` without a
+filename has separate terminal requirements.
+
+| State | Action |
+| --- | --- |
+| Running | Press Esc to request cooperative cancellation immediately. DFL stops active work and keeps the session open. |
+| Paused or failed with a resumable journal | Press Enter to resume from the journal. DFL skips completed work and retries the interrupted or failed step. |
+| Running or paused | Press Ctrl+C to stop and exit with code 130. |
+| Successful or viewing a completed run | The result stays visible. Press Ctrl+C to close it with code 0. |
+
+Esc does not freeze a process. Cancellation can take time while child processes
+stop. Before you retry, check for partial changes: DFL does not undo them,
+and restarting the step can repeat its side effects.
+
 ### `dfl resume`
+
+In an interactive session, omit the ID to browse runs in the current directory
+or the base workspace selected by `--workspace`. The picker includes runs found
+through locators. It shows the workflow filename, saved input parameters, run ID,
+start time (UTC), status and active duration. Sessions are sorted by latest
+recorded activity. Press `/` to search by filename, parameter name or value,
+or run ID. The picker searches even the text that does not fit on screen. Use
+the Up and Down arrows to select a run, Enter to open it and Esc to cancel.
+
+Opening a completed run by ID or from the picker shows a **read-only** summary
+and saved outputs, not an exact terminal transcript. DFL renders Markdown
+and tables as it does for live responses. When consecutive outputs are
+identical (for example, an agent response followed by `return`), a reference
+replaces the repeated text. This works even if the
+workflow source has changed or is missing. DFL executes nothing and does not
+append to the journal or logs. Outside interactive sessions, omitting the ID
+or specifying a completed run is an error.
 
 `dfl resume <run_id>` resumes a run that was interrupted, failed, or was
 terminated by a crash. The command does not take a workflow file or any
@@ -371,8 +410,8 @@ workspace. `dfl resume` first checks
 set `:workspace` to a subdirectory, the run directory lives under that program
 workspace, and DFL writes a locator file
 `<base_workspace>/.dfl/runs/<run_id>.locator` pointing to it; `resume` follows
-that locator. A missing journal, invalid run id, journal version mismatch, or
-run whose stored status is `done` is an error.
+that locator. A missing journal, invalid run ID or journal version mismatch
+is an error. A `done` journal is for interactive viewing only.
 
 Before executing, `resume` verifies that every source file recorded in the
 journal (the root workflow and any loaded `run-file` children) still exists
@@ -539,7 +578,7 @@ prompts, instructions, commands and environment values.
 | `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"` or `"bash"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`). Bash steps also include `exit_code` (integer exit code, or `null` when no exit status was obtained, for example on spawn failure, timeout, or interruption). |
 
 `run_start` is written once when a fresh run starts (real runs only); each
-successful `dfl resume` appends a `run_resume` event. Each executed agent or
+resume that starts execution appends a `run_resume` event. Each executed agent or
 bash attempt writes `step_start` then `step_end`; a retried step keeps its
 logical step number across resumes, while its attempt logs receive a new `NNN`
 sequence number. `step_end` records the agent or bash process itself; for
@@ -851,8 +890,8 @@ While a Pi or Codex step runs in text mode on a decorated terminal, the
 status area has a spinner line `⠋ step <n>  <agent>  <model>  <elapsed>`
 (`<model>` is omitted when unresolved; for several parallel steps:
 `⠋ <n> <agent> <model> <elapsed> · ...`) and a separate footer line
-`Ctrl+C interrupt  ·  <workspace>  <branch>  ·  <elapsed>  ·  <tokens> tok  ·  <cost>`
-with a subdued `Ctrl+C interrupt` hint. `<workspace>` is the workflow
+`<controls>  ·  <workspace>  <branch>  ·  <elapsed>  ·  <tokens> tok  ·  <cost>`
+with a subdued keyboard hint. `<workspace>` is the workflow
 workspace shortened with `~` for the home directory and, when still longer
 than 24 characters, keeping the last path components with a leading `…/`.
 `<branch>` is the current Git branch of the workspace (walking up to the

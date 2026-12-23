@@ -432,6 +432,14 @@ impl SubprocessRunner {
         self
     }
 
+    pub fn started(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .started
+            .is_some()
+    }
+
     /// Reuses an existing run directory and appends to its logs.
     pub fn for_resume(mut self, run_id: impl Into<String>) -> Self {
         self.run_id = run_id.into();

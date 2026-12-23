@@ -1,0 +1,312 @@
+//! Single-key controls for interactive text sessions. Leave ISIG enabled so
+//! Ctrl+C follows the same cancellation path as an external SIGINT.
+use dfl::cancel;
+use dfl::error::{Error, Result};
+use dfl::report::OutputFormat;
+use std::io::{self, IsTerminal};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(PartialEq)]
+pub enum Key {
+    Enter,
+    Esc,
+    Up,
+    Down,
+    Backspace,
+    Char(char),
+    Exit,
+    Other,
+}
+
+pub struct Terminal {
+    saved: tty::Termios,
+    pending: Option<u8>,
+}
+
+fn input_error(err: io::Error) -> Error {
+    Error::runtime(format!("terminal input: {err}"), None)
+}
+
+impl Terminal {
+    pub fn open(output: OutputFormat) -> Result<Option<Self>> {
+        if !output.is_text()
+            || !io::stdin().is_terminal()
+            || !io::stdout().is_terminal()
+            || std::env::var_os("TERM").as_deref() == Some("dumb".as_ref())
+            || !tty::foreground()
+        {
+            return Ok(None);
+        }
+        cancel::install();
+        let terminal = Self {
+            saved: tty::enable().map_err(input_error)?,
+            pending: None,
+        };
+        cancel::set_interactive(true);
+        Ok(Some(terminal))
+    }
+
+    // Only the monitor reads input during execution. Join it before asking
+    // for the next action, even when execution fails or unwinds.
+    pub fn watch(&mut self, run: impl FnOnce() -> Result<()>) -> Result<()> {
+        let finished = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let monitor = scope.spawn(|| {
+                while !finished.load(Ordering::Acquire) && !cancel::stopping() {
+                    match self.poll_key() {
+                        Ok(Key::Esc) => cancel::request_pause(),
+                        Ok(Key::Exit) => cancel::request_stop(),
+                        Err(error) => {
+                            cancel::request_stop();
+                            return Err(error);
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            });
+            struct Done<'a>(&'a AtomicBool);
+            impl Drop for Done<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let guard = Done(&finished);
+            let result = run();
+            drop(guard);
+            monitor.join().expect("terminal monitor panicked")?;
+            result
+        })
+    }
+
+    pub fn key(&mut self) -> Result<Key> {
+        loop {
+            if cancel::stopping() {
+                return Ok(Key::Exit);
+            }
+            let key = self.poll_key()?;
+            if key != Key::Other {
+                return Ok(key);
+            }
+        }
+    }
+
+    fn poll_key(&mut self) -> Result<Key> {
+        let mut byte = || match self.pending.take() {
+            Some(b) => Ok(Some(b)),
+            None => tty::byte().map_err(input_error),
+        };
+        let Some(first) = byte()? else {
+            return Ok(Key::Other);
+        };
+        Ok(match first {
+            3 | 4 => Key::Exit,
+            b'\r' | b'\n' => Key::Enter,
+            8 | 127 => Key::Backspace,
+            27 => match byte()? {
+                None => Key::Esc,
+                Some(b'[' | b'O') => match byte()? {
+                    Some(b'A') => Key::Up,
+                    Some(b'B') => Key::Down,
+                    _ => Key::Other,
+                },
+                Some(b) => {
+                    self.pending = Some(b);
+                    Key::Esc
+                }
+            },
+            b if b.is_ascii() => Key::Char(b as char),
+            _ => {
+                let mut bytes = [first; 4];
+                for i in 1..4 {
+                    let Some(b) = byte()? else { break };
+                    bytes[i] = b;
+                    if let Ok(s) = std::str::from_utf8(&bytes[..=i]) {
+                        return Ok(Key::Char(s.chars().next().unwrap()));
+                    }
+                }
+                Key::Other
+            }
+        })
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        cancel::set_interactive(false);
+        let _ = tty::set(&self.saved);
+    }
+}
+
+#[cfg(not(all(
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(
+        target_os = "macos",
+        all(target_os = "linux", any(target_env = "gnu", target_env = "musl"))
+    )
+)))]
+mod tty {
+    use std::io;
+    pub struct Termios;
+    pub fn foreground() -> bool {
+        false
+    }
+    pub fn enable() -> io::Result<Termios> {
+        unreachable!()
+    }
+    pub fn set(_: &Termios) -> io::Result<()> {
+        unreachable!()
+    }
+    pub fn byte() -> io::Result<Option<u8>> {
+        unreachable!()
+    }
+}
+
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(
+        target_os = "macos",
+        all(target_os = "linux", any(target_env = "gnu", target_env = "musl"))
+    )
+))]
+mod tty {
+    use std::ffi::c_int;
+    use std::io;
+
+    // Native termios layouts. There is no portable termios binding in std.
+    #[cfg(target_os = "macos")]
+    type Flag = u64;
+    #[cfg(target_os = "linux")]
+    type Flag = u32;
+    const LINUX: bool = cfg!(target_os = "linux");
+    const ECHO: Flag = 8;
+    const ICANON: Flag = if LINUX { 2 } else { 0x100 };
+    const VMIN: usize = if LINUX { 6 } else { 16 };
+    const VTIME: usize = if LINUX { 5 } else { 17 };
+    const POLLIN: i16 = 1;
+    const POLLERR: i16 = 8;
+    const POLLHUP: i16 = 16;
+    const POLLNVAL: i16 = 32;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Termios {
+        input: Flag,
+        output: Flag,
+        control: Flag,
+        local: Flag,
+        #[cfg(target_os = "linux")]
+        line: u8,
+        cc: [u8; if LINUX { 32 } else { 20 }],
+        input_speed: Flag,
+        output_speed: Flag,
+    }
+    #[repr(C)]
+    struct PollFd {
+        fd: c_int,
+        events: i16,
+        returned: i16,
+    }
+    #[test]
+    fn native_layout_matches_headers() {
+        use std::mem::{size_of, zeroed};
+        let t: Termios = unsafe { zeroed() };
+        let base = &t as *const _ as usize;
+        let layout = (
+            size_of::<Termios>(),
+            &t.local as *const _ as usize - base,
+            t.cc.as_ptr() as usize - base,
+            &t.input_speed as *const _ as usize - base,
+            &t.output_speed as *const _ as usize - base,
+            size_of::<Count>(),
+        );
+        assert_eq!(
+            layout,
+            if LINUX {
+                (60, 12, 17, 52, 56, 8)
+            } else {
+                (72, 24, 32, 56, 64, 4)
+            }
+        );
+        let p: PollFd = unsafe { zeroed() };
+        assert_eq!(size_of::<PollFd>(), 8);
+        assert_eq!(
+            &p.returned as *const _ as usize - &p as *const _ as usize,
+            6
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    type Count = usize;
+    #[cfg(target_os = "macos")]
+    type Count = u32;
+    extern "C" {
+        fn tcgetpgrp(fd: c_int) -> c_int;
+        fn getpgrp() -> c_int;
+        fn tcgetattr(fd: c_int, attr: *mut Termios) -> c_int;
+        fn tcsetattr(fd: c_int, action: c_int, attr: *const Termios) -> c_int;
+        fn poll(fds: *mut PollFd, count: Count, timeout: c_int) -> c_int;
+        fn read(fd: c_int, buf: *mut u8, len: usize) -> isize;
+    }
+    pub fn foreground() -> bool {
+        let group = unsafe { tcgetpgrp(0) };
+        group > 0 && group == unsafe { getpgrp() }
+    }
+    pub fn enable() -> io::Result<Termios> {
+        let mut saved: Termios = unsafe { std::mem::zeroed() };
+        if unsafe { tcgetattr(0, &mut saved) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut keys = saved;
+        keys.local &= !(ECHO | ICANON);
+        // Another reader can consume the available byte between poll and read.
+        keys.cc[VMIN] = 0;
+        keys.cc[VTIME] = 0;
+        set(&keys)?;
+        Ok(saved)
+    }
+    pub fn set(attr: &Termios) -> io::Result<()> {
+        loop {
+            if unsafe { tcsetattr(0, 0, attr) } == 0 {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(err);
+            }
+        }
+    }
+    pub fn byte() -> io::Result<Option<u8>> {
+        let mut fd = PollFd {
+            fd: 0,
+            events: POLLIN,
+            returned: 0,
+        };
+        let mut b = 0;
+        match unsafe { poll(&mut fd, 1, 40) } {
+            0 => return Ok(None),
+            1 if fd.returned & POLLHUP != 0 => return Ok(Some(4)),
+            1 if fd.returned & (POLLERR | POLLNVAL) != 0 => {
+                return Err(io::Error::new(io::ErrorKind::Other, "terminal poll failed"));
+            }
+            1 if fd.returned & POLLIN == 0 => return Ok(None),
+            1 => match unsafe { read(0, &mut b, 1) } {
+                1 => return Ok(Some(b)),
+                0 => return Ok(None),
+                _ => {}
+            },
+            _ => {}
+        }
+        let err = io::Error::last_os_error();
+        if matches!(
+            err.kind(),
+            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+        ) {
+            Ok(None)
+        } else {
+            Err(err)
+        }
+    }
+}

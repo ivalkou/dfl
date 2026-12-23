@@ -192,6 +192,10 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --workspace
 - Report the path, adapter, profile mapping or fallback, checks and warnings.
   Use a **new** run to test changes. `dfl resume <run_id>` uses journaled
   settings, not the current config or adapter/log overrides. It accepts only
-  `--workspace`, `--verbose` and `--output`. `dfl exec <file.dfl>` prints only
+  `--workspace`, `--verbose` and `--output`. In an interactive text
+  session, `dfl resume` opens a picker and completed runs open read-only.
+  Use `--output jsonl` for unattended runs to avoid waiting for a key after
+  success or failure. Noninteractive `resume` requires an unfinished run ID.
+  `dfl exec <file.dfl>` prints only
   the root return value, creates no resumable journal and rejects `--output`,
   `--verbose` and `--dry-run`.

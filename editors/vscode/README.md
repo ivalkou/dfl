@@ -3,6 +3,10 @@
 Declarative VS Code extension that provides TextMate syntax highlighting and
 basic language configuration for `.dfl` files. No build step is required.
 
+Run `dfl resume` in the integrated terminal on macOS or Linux to browse sessions for
+the current workspace. The [session controls](../../docs/runtime.md#interactive-sessions)
+belong to the CLI, not the extension.
+
 ## Install
 
 From the repository root:

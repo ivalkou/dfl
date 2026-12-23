@@ -63,7 +63,10 @@ Example `summary.dfl` for either built-in adapter:
    Substitute `--adapter pi` for Pi. Inspect `codex argv` or `pi argv`,
    resolved skills, model and thinking. Dry-run creates directories but
    does not run agents or shell commands. Do not launch a real workflow
-   just to validate it.
+   just to validate it. For requested unattended runs, supply the file and
+   `--output jsonl` to avoid terminal prompts. Noninteractive `resume` needs
+   an unfinished run ID. See [interactive sessions](references/runtime.md#interactive-sessions)
+   for the session picker, retry controls and completed results.
 4. Report changed paths, which checks ran, their outcomes and any remaining
    warnings or runtime assumptions. Distinguish static checks from previews
    and real runs.

@@ -392,6 +392,34 @@ fn run_program_with_source(
             "run directory",
         )?;
     }
+    // Validate ownership before creating directories, repairing the tail or
+    // writing a PID into a different run's lock file.
+    if let CheckpointMode::Resume(journal) = &checkpoint {
+        let expected_journal = fs::canonicalize(run_dir.join(JOURNAL_FILE)).map_err(|err| {
+            Error::runtime(
+                format!(
+                    "failed to resolve run journal '{}': {err}",
+                    run_dir.join(JOURNAL_FILE).display()
+                ),
+                None,
+            )
+        })?;
+        let actual_journal = fs::canonicalize(journal.path()).map_err(|err| {
+            Error::runtime(
+                format!(
+                    "failed to resolve run journal '{}': {err}",
+                    journal.path().display()
+                ),
+                None,
+            )
+        })?;
+        if expected_journal != actual_journal {
+            return Err(Error::runtime(
+                "run journal is not located in the expected run directory",
+                None,
+            ));
+        }
+    }
     for dir in [&run_dir, &artifacts_dir, &tmp_dir] {
         fs::create_dir_all(dir).map_err(|err| {
             Error::runtime(
@@ -461,8 +489,15 @@ fn run_program_with_source(
             (Some(journal), Some(lock))
         }
         CheckpointMode::Resume(journal) => {
-            let journal = *journal;
             let lock = RunLock::acquire(&run_dir, &run_id)?;
+            // Another invocation may have advanced the journal since selection.
+            let journal = Journal::load(journal.path())?;
+            if journal.status() == "done" {
+                return Err(Error::runtime(
+                    format!("run '{run_id}' is already completed"),
+                    None,
+                ));
+            }
             let meta = journal.meta();
             if meta.run_id != run_id {
                 return Err(Error::runtime(
@@ -500,30 +535,6 @@ fn run_program_with_source(
             if meta.root.as_path() != canonical_source.as_ref().unwrap().as_path() {
                 return Err(Error::runtime(
                     "run journal root workflow does not match the restored source file",
-                    None,
-                ));
-            }
-            let expected_journal = fs::canonicalize(run_dir.join(JOURNAL_FILE)).map_err(|err| {
-                Error::runtime(
-                    format!(
-                        "failed to resolve run journal '{}': {err}",
-                        run_dir.join(JOURNAL_FILE).display()
-                    ),
-                    None,
-                )
-            })?;
-            let actual_journal = fs::canonicalize(journal.path()).map_err(|err| {
-                Error::runtime(
-                    format!(
-                        "failed to resolve run journal '{}': {err}",
-                        journal.path().display()
-                    ),
-                    None,
-                )
-            })?;
-            if expected_journal != actual_journal {
-                return Err(Error::runtime(
-                    "run journal is not located in the expected run directory",
                     None,
                 ));
             }

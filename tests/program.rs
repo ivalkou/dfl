@@ -22,7 +22,9 @@ impl TempDir {
         let path = std::env::temp_dir().join(format!("dfl-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
-        TempDir { path }
+        TempDir {
+            path: path.canonicalize().expect("resolve temporary workspace"),
+        }
     }
 }
 
@@ -5494,6 +5496,40 @@ printf '%s\n' '{{"type":"agent_settled","aborted":false}}'
     }
 }
 
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(
+        target_os = "macos",
+        all(target_os = "linux", any(target_env = "gnu", target_env = "musl"))
+    )
+))]
+#[test]
+fn cli_interactive_sessions_in_pty() {
+    let temp = TempDir::new("tty-sessions");
+    let result = Command::new("python3")
+        .arg("-I")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/tty_sessions.py"
+        ))
+        .arg(env!("CARGO_BIN_EXE_dfl"))
+        .current_dir(&temp.path)
+        .output();
+    let output = match result {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping PTY coverage: python3 not found");
+            return;
+        }
+        other => other.unwrap(),
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn cli_parallel_pi_tools_live_blocks_stay_grouped_in_pty() {
@@ -5519,7 +5555,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
 "#;
     write_executable(&stub, script);
     let command =
-        "stty cols 80 rows 24; exec \"$DFL_BIN\" run task.dfl --config init.dfl --pi-command ./fake-pi";
+        "stty cols 80 rows 24; exec </dev/null \"$DFL_BIN\" run task.dfl --config init.dfl --pi-command ./fake-pi";
     let output = Command::new("script")
         .arg("-qefc")
         .arg(command)
@@ -5589,7 +5625,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     .replace("@COMMAND@", &command);
     write_executable(&stub, &script);
     let script_command =
-        "stty cols 80 rows 24; exec \"$DFL_BIN\" run task.dfl --config init.dfl --pi-command ./fake-pi";
+        "stty cols 80 rows 24; exec </dev/null \"$DFL_BIN\" run task.dfl --config init.dfl --pi-command ./fake-pi";
     let output = Command::new("script")
         .arg("-qefc")
         .arg(script_command)
@@ -5635,7 +5671,7 @@ printf '%s\n' '{{"type":"agent_settled","aborted":false}}'
     );
     write_executable(&stub, &script);
     let script_command =
-        "stty cols 80 rows 24; exec \"$DFL_BIN\" run task.dfl --config init.dfl --pi-command ./fake-pi";
+        "stty cols 80 rows 24; exec </dev/null \"$DFL_BIN\" run task.dfl --config init.dfl --pi-command ./fake-pi";
     let output = Command::new("script")
         .arg("-qefc")
         .arg(script_command)
@@ -8364,6 +8400,37 @@ esac
 }
 
 #[cfg(unix)]
+#[test]
+fn cli_resume_rejects_misplaced_journal_before_repair_or_lock() {
+    let temp = TempDir::new("misplaced");
+    let config = temp.path.join("init.dfl");
+    let file = temp.path.join("workflow.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::write(&file, "(dfl 1)\n(fail \"stop\")\n").unwrap();
+    assert!(!cli_run(&file, &temp.path, None, &config)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let original = only_run_dir(&temp.path);
+    let id = original.file_name().unwrap().to_str().unwrap();
+    let other = temp.path.join("other");
+    let copy = other.join(".dfl/runs").join(id);
+    fs::create_dir_all(&copy).unwrap();
+    let mut bytes = fs::read(original.join("journal.jsonl")).unwrap();
+    bytes.push(b'{');
+    fs::write(copy.join("journal.jsonl"), &bytes).unwrap();
+    fs::write(original.join(".lock"), "unchanged").unwrap();
+    let result = cli_resume(id, &other).output().unwrap();
+    assert!(!result.status.success());
+    assert_eq!(fs::read(copy.join("journal.jsonl")).unwrap(), bytes);
+    assert!(!copy.join(".lock").exists());
+    assert_eq!(
+        fs::read_to_string(original.join(".lock")).unwrap(),
+        "unchanged"
+    );
+}
+
 #[test]
 fn cli_resume_skips_completed_steps_and_retries_failed_step() {
     let temp = TempDir::new("resume-failed-step");
