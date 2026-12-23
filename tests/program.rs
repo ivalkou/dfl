@@ -4590,6 +4590,74 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     assert!(!raw.contains("x…"), "long input was truncated: {raw:?}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_final_response_wraps_words_in_pty() {
+    if Command::new("script").arg("--version").output().is_err() {
+        return;
+    }
+    let temp = TempDir::new("pi-final-wrap");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(&program, "(dfl 1)\n(agent w :prompt \"x\")\n(run w)\n").unwrap();
+    let final_text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+    let stub = temp.path.join("fake-pi");
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' '{{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}}'
+printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","content":[{{"type":"text","text":"{final_text}"}}]}}}}'
+printf '%s\n' '{{"type":"agent_settled","aborted":false}}'
+"#
+    );
+    write_executable(&stub, &script);
+    let script_command =
+        "stty cols 80 rows 24; exec \"$DFL_BIN\" run task.dfl --config init.dfl --pi-command ./fake-pi";
+    let output = Command::new("script")
+        .arg("-qefc")
+        .arg(script_command)
+        .arg("/dev/null")
+        .current_dir(&temp.path)
+        .env("DFL_BIN", env!("CARGO_BIN_EXE_dfl"))
+        .env("TERM", "xterm-256color")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let raw = String::from_utf8_lossy(&output.stdout)
+        .replace("\r\n", "\n")
+        .replace('\r', "");
+    let header = "  ◆ final  step 1  w\n";
+    let start = raw
+        .find(header)
+        .map(|index| index + header.len())
+        .unwrap_or_else(|| panic!("missing decorated final header: {raw:?}"));
+    let rest = &raw[start..];
+    let end = rest
+        .find("  trace  ")
+        .unwrap_or_else(|| panic!("missing trace line: {raw:?}"));
+    let body: Vec<&str> = rest[..end]
+        .lines()
+        .filter(|line| line.starts_with("    "))
+        .collect();
+    assert!(body.len() >= 2, "final response was not wrapped: {raw:?}");
+    for line in &body {
+        assert!(!line.contains('\x1b'), "ansi in body: {line:?}");
+        assert!(line.chars().count() <= 80, "line too wide: {line:?}");
+        assert!(!line.contains('…'), "final text was truncated: {line:?}");
+    }
+    let joined = body
+        .iter()
+        .map(|line| line.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(joined, final_text, "words were split or lost: {raw:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn cli_resume_verbose_shows_full_tool_output() {

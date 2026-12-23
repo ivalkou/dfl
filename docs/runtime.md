@@ -495,7 +495,12 @@ TTY/`NO_COLOR`/`TERM` gating. Without
 terminal width with an ellipsis (`COLUMNS` is used as a fallback when the
 terminal size cannot be queried), except the `final:` agent response block and
 the final `resume` command line, which are never width-truncated; stderr
-diagnostics keep their full text.
+diagnostics keep their full text. Without `--verbose`, long body lines of the
+agent final response on a TTY are word-wrapped to the terminal width instead
+of being truncated (continuation lines keep the block indentation, and words
+longer than the available width are split by characters); the `final:` and
+`◆ final  step <n>  <agent>` header lines are not wrapped. Piped output,
+`--output jsonl`, and `--verbose` keep the original unwrapped lines.
 Real `run` and `resume` invocations in text mode on an interactive terminal
 (announced through OSC 2 with an ST terminator) set the terminal title to
 `dfl run <run_id>` or `dfl resume <run_id>`. While one agent step is active
@@ -598,9 +603,15 @@ Real runs print:
   control characters from model text are neutralized in the decorated block
   (`ESC` as `^[`, other controls as U+FFFD) while tabs are preserved. With
   `NO_COLOR` the same decorated structure and Unicode markers are emitted
-  without any SGR sequences. The final response is never width-truncated or
-  wrapped, `--verbose` does not change its rendering, and the block is written
-  atomically relative to the spinner status area and active tool lines. The
+  without any SGR sequences. The final response body is word-wrapped to the
+  terminal width on a TTY without `--verbose` (plain and decorated output),
+  with the original indentation kept on continuation lines and a hard
+  character split fallback for words wider than the line; the header lines
+  are not wrapped. Piped/non-TTY output, `--verbose`, and missing terminal
+  width keep the unwrapped lines. The full response is never truncated, and
+  the block is written atomically relative to the spinner status area and
+  active tool lines. JSONL `agent_final.text` always carries the original
+  unwrapped last assistant text. The
   last five lines of pi stderr (if the file is UTF-8 readable) are echoed to
   stderr as `stderr  step <n>  <agent>  <line>`; `--verbose` echoes all lines
   instead of the last five. These summaries are produced whenever the stream
@@ -641,9 +652,11 @@ output can be verbose). It switches tool rendering to the expanded view and
 disables console truncation: terminal-width line truncation/wrapping, tool
 result omission (all lines are printed, with untruncated details), pi stderr
 tail limiting (all lines are echoed), and dry-run prompt field truncation. The
-final agent response is always printed in full (never width-truncated or
-wrapped even without `--verbose`); its decorated Markdown rendering does not
-depend on `--verbose`. JSONL events and schema are unaffected by `--verbose`.
+final agent response body is word-wrapped on a TTY without `--verbose` (and
+kept unwrapped with `--verbose`, piped output, or JSONL); its decorated
+Markdown rendering does not depend on `--verbose`. JSONL events and schema are
+affected only in that `agent_final.text` keeps the raw unwrapped original
+text.
 
 Dry-run text output emits one block per executed agent statement:
 
@@ -716,8 +729,8 @@ stderr). `steps`/`ok`/`failed` and `stats` on a resume count attempts in the
 current invocation. `stats` is emitted before `done` in JSONL mode and
 only if at least one pi step ran; in text mode the stats line follows `done`.
 `agent_final.text` always carries the original last assistant text from pi;
-the Markdown renderer and control-character neutralization apply only to the
-decorated TTY text block and never affect JSONL. `tools`, `tool_errors`,
+the Markdown renderer, control-character neutralization, and TTY word-wrapping
+apply only to the text block and never affect JSONL. `tools`, `tool_errors`,
 `turns`, and token counts in `stats` are aggregated
 from the pi JSONL stream; `cost` is `null` unless the provider reported a
 cost, and `cost_reported` is true if any cost was reported. Errors before

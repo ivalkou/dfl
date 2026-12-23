@@ -461,6 +461,266 @@ fn wrap_visible_line(line: &str, width: usize) -> Vec<String> {
     lines
 }
 
+fn collect_escape_sequence(
+    first: char,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> String {
+    let mut sequence = String::new();
+    sequence.push(first);
+    match chars.next() {
+        Some('[') => {
+            sequence.push('[');
+            for escape_char in chars.by_ref() {
+                sequence.push(escape_char);
+                if ('@'..='~').contains(&escape_char) {
+                    break;
+                }
+            }
+        }
+        Some(']') => {
+            sequence.push(']');
+            let mut previous_escape = false;
+            for escape_char in chars.by_ref() {
+                sequence.push(escape_char);
+                if escape_char == '\x07' || (previous_escape && escape_char == '\\') {
+                    break;
+                }
+                previous_escape = escape_char == '\x1b';
+            }
+        }
+        Some(other) => sequence.push(other),
+        None => {}
+    }
+    sequence
+}
+
+fn update_active_sgr(sequence: &str, active_sgr: &mut String) {
+    if let Some(body) = sequence
+        .strip_prefix("\x1b[")
+        .and_then(|value| value.strip_suffix('m'))
+    {
+        let (resets, sets_style) = sgr_effects(body);
+        if resets {
+            active_sgr.clear();
+        }
+        if sets_style {
+            active_sgr.push_str(sequence);
+        }
+    }
+}
+
+fn append_text_updating_sgr(text: &str, current: &mut String, active_sgr: &mut String) {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            let sequence = collect_escape_sequence(ch, &mut chars);
+            update_active_sgr(&sequence, active_sgr);
+            current.push_str(&sequence);
+        } else {
+            current.push(ch);
+        }
+    }
+}
+
+fn whitespace_width(text: &str, column: usize) -> usize {
+    let mut current = column;
+    for ch in text.chars() {
+        current += next_width(ch, current);
+    }
+    current - column
+}
+
+struct WrapUnit {
+    sep: String,
+    text: String,
+    width: usize,
+}
+
+struct WordWrapState {
+    lines: Vec<String>,
+    prefix: String,
+    prefix_width: usize,
+    current: String,
+    active_sgr: String,
+    used: usize,
+    line_empty: bool,
+}
+
+fn place_wrapped_word(text: &str, width: usize, state: &mut WordWrapState) {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            let sequence = collect_escape_sequence(ch, &mut chars);
+            update_active_sgr(&sequence, &mut state.active_sgr);
+            state.current.push_str(&sequence);
+            continue;
+        }
+        let mut char_width = next_width(ch, state.used);
+        if char_width > 0 && state.used + char_width > width {
+            if !state.line_empty {
+                push_wrapped_chunk(
+                    &mut state.lines,
+                    &state.prefix,
+                    &mut state.current,
+                    &state.active_sgr,
+                );
+                state.used = state.prefix_width;
+                state.line_empty = true;
+                char_width = next_width(ch, state.used);
+            }
+            while state.line_empty
+                && state.used + char_width > width
+                && state.used == state.prefix_width
+                && state.prefix_width > 0
+            {
+                let overflow = (state.used + char_width - width).min(state.prefix_width);
+                for _ in 0..overflow {
+                    state.prefix.pop();
+                }
+                state.prefix_width -= overflow;
+                state.used = state.prefix_width;
+                char_width = next_width(ch, state.used);
+            }
+        }
+        state.current.push(ch);
+        state.used += char_width;
+        state.line_empty = false;
+    }
+}
+
+fn wrap_visible_words(line: &str, width: usize) -> Vec<String> {
+    if width == 0 || line.contains("\x1b]") || visible_width(line) <= width {
+        return vec![line.to_string()];
+    }
+    let mut prefix_end = 0usize;
+    for (index, ch) in line.char_indices() {
+        if ch == ' ' {
+            prefix_end = index + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let raw_prefix = &line[..prefix_end];
+    let mut prefix: String = raw_prefix.chars().take(width.saturating_sub(1)).collect();
+    let mut prefix_width = prefix.chars().count();
+    if prefix_width >= width {
+        prefix.clear();
+        prefix_width = 0;
+    }
+
+    let rest = &line[prefix_end..];
+    let mut units: Vec<WrapUnit> = Vec::new();
+    let mut sep = String::new();
+    let mut leading_escapes = String::new();
+    let mut unit_sep = String::new();
+    let mut unit_text = String::new();
+    let mut in_word = false;
+    let mut chars = rest.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            let sequence = collect_escape_sequence(ch, &mut chars);
+            if in_word {
+                unit_text.push_str(&sequence);
+            } else {
+                leading_escapes.push_str(&sequence);
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if in_word {
+                let width = visible_width(&unit_text);
+                units.push(WrapUnit {
+                    sep: std::mem::take(&mut unit_sep),
+                    text: std::mem::take(&mut unit_text),
+                    width,
+                });
+                in_word = false;
+            }
+            sep.push(ch);
+            continue;
+        }
+        if !in_word {
+            in_word = true;
+            unit_sep = std::mem::take(&mut sep);
+            unit_text = std::mem::take(&mut leading_escapes);
+        }
+        unit_text.push(ch);
+    }
+    if in_word {
+        let width = visible_width(&unit_text);
+        units.push(WrapUnit {
+            sep: std::mem::take(&mut unit_sep),
+            text: std::mem::take(&mut unit_text),
+            width,
+        });
+    }
+    if !leading_escapes.is_empty() {
+        if let Some(last) = units.last_mut() {
+            last.text.push_str(&leading_escapes);
+        }
+    }
+    let trailing_whitespace = sep;
+
+    let mut state = WordWrapState {
+        lines: Vec::new(),
+        prefix,
+        prefix_width,
+        current: String::new(),
+        active_sgr: String::new(),
+        used: prefix_width,
+        line_empty: true,
+    };
+
+    for unit in units {
+        let mut sep: Option<&str> = Some(&unit.sep);
+        if !state.line_empty {
+            let sep_w = whitespace_width(&unit.sep, state.used);
+            if state.used + sep_w + unit.width > width {
+                push_wrapped_chunk(
+                    &mut state.lines,
+                    &state.prefix,
+                    &mut state.current,
+                    &state.active_sgr,
+                );
+                state.used = state.prefix_width;
+                state.line_empty = true;
+                sep = None;
+            }
+        }
+        if let Some(sep_text) = sep {
+            if !sep_text.is_empty() {
+                let sep_w = whitespace_width(sep_text, state.used);
+                state.current.push_str(sep_text);
+                state.used += sep_w;
+                state.line_empty = false;
+            }
+        }
+        let remaining = width.saturating_sub(state.used);
+        if unit.width <= remaining {
+            append_text_updating_sgr(&unit.text, &mut state.current, &mut state.active_sgr);
+            state.used += unit.width;
+            state.line_empty = false;
+        } else {
+            place_wrapped_word(&unit.text, width, &mut state);
+        }
+    }
+    if !trailing_whitespace.is_empty() {
+        place_wrapped_word(&trailing_whitespace, width, &mut state);
+    }
+    if !state.line_empty {
+        push_wrapped_chunk(
+            &mut state.lines,
+            &state.prefix,
+            &mut state.current,
+            &state.active_sgr,
+        );
+    }
+    if state.lines.is_empty() {
+        state.lines.push(line.to_string());
+    }
+    state.lines
+}
+
 fn wrap_output_block(block: &str, width: usize) -> String {
     let mut out = String::with_capacity(block.len());
     for (line_index, line) in block.split('\n').enumerate() {
@@ -609,6 +869,11 @@ pub fn bold_yellow(text: &str) -> String {
 /// (TTY stdout with `TERM` not `dumb`) this returns a prominent Markdown-styled
 /// block; otherwise it preserves the legacy plain `final:` layout.
 pub fn final_response_block(text: &str, indent: &str, step: usize, agent: &str) -> String {
+    let wrap_width = if VERBOSE.load(Ordering::Relaxed) || !stdout_tty() {
+        None
+    } else {
+        terminal_width(1).map(|width| width.max(1))
+    };
     final_response_block_with(
         text,
         indent,
@@ -616,6 +881,7 @@ pub fn final_response_block(text: &str, indent: &str, step: usize, agent: &str) 
         agent,
         decorations_enabled(),
         color_out(),
+        wrap_width,
     )
 }
 
@@ -626,11 +892,16 @@ fn final_response_block_with(
     agent: &str,
     decorated: bool,
     colors: bool,
+    wrap_width: Option<usize>,
 ) -> String {
     if !decorated {
         let mut block_lines = vec![format!("{indent}  final:")];
         for line in text.lines() {
-            block_lines.push(format!("{indent}    {line}"));
+            let body = format!("{indent}    {line}");
+            match wrap_width {
+                Some(width) => block_lines.extend(wrap_visible_words(&body, width)),
+                None => block_lines.push(body),
+            }
         }
         return block_lines.join("\n");
     }
@@ -644,8 +915,18 @@ fn final_response_block_with(
     out.push_str(&header);
     out.push('\n');
     for line in render_decorated_lines(text, &body_indent, colors) {
-        out.push_str(&line);
-        out.push('\n');
+        match wrap_width {
+            Some(width) => {
+                for part in wrap_visible_words(&line, width) {
+                    out.push_str(&part);
+                    out.push('\n');
+                }
+            }
+            None => {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
     }
     out.push('\n');
     out
@@ -1680,6 +1961,24 @@ pub fn format_cost(cost: f64) -> String {
 mod tests {
     use super::*;
 
+    fn strip_sgr(text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                for escape_char in chars.by_ref() {
+                    if ('@'..='~').contains(&escape_char) {
+                        break;
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
     #[test]
     fn formats_durations_and_counts() {
         assert_eq!(format_duration(Duration::from_millis(12_345)), "12.345s");
@@ -1763,6 +2062,76 @@ mod tests {
         assert_eq!(tabbed.join("").replace(' ', ""), "a\tb");
         let block = wrap_output_block("a\n   0123456789\nb", 8);
         assert_eq!(block, "a\n   01234\n   56789\nb");
+    }
+
+    #[test]
+    fn wraps_visible_words_at_boundaries_preserving_indent() {
+        assert_eq!(wrap_visible_words("short", 10), vec!["short"]);
+        assert_eq!(wrap_visible_words("", 4), vec![""]);
+        assert_eq!(
+            wrap_visible_words("    alpha beta gamma", 12),
+            vec!["    alpha", "    beta", "    gamma"]
+        );
+        assert_eq!(
+            wrap_visible_words("    a  b c", 9),
+            vec!["    a  b", "    c"]
+        );
+        assert_eq!(wrap_visible_words("    a   b", 7), vec!["    a", "    b"]);
+        assert_eq!(
+            wrap_visible_words("    abcdefghij", 8),
+            vec!["    abcd", "    efgh", "    ij"]
+        );
+        assert_eq!(
+            wrap_visible_words("    a\tb cd", 11),
+            vec!["    a\tb", "    cd"]
+        );
+        assert_eq!(wrap_visible_words("abcdef", 0), vec!["abcdef"]);
+        let osc = "\x1b]8;;http://example.com\x1b\\link\x1b]8;;\x1b\\";
+        assert_eq!(wrap_visible_words(osc, 4), vec![osc]);
+    }
+
+    #[test]
+    fn wraps_visible_words_by_unicode_width() {
+        assert_eq!(
+            wrap_visible_words("    привет мир", 10),
+            vec!["    привет", "    мир"]
+        );
+        let wide = wrap_visible_words("    界界 界", 7);
+        assert_eq!(wide.len(), 3, "{wide:?}");
+        assert!(wide.iter().all(|part| visible_width(part) <= 7), "{wide:?}");
+        assert_eq!(
+            wide.join("").split_whitespace().collect::<String>(),
+            "界界界"
+        );
+        assert_eq!(
+            wrap_visible_words("    e\u{0301} ab", 8),
+            vec!["    e\u{0301} ab"]
+        );
+        let tiny = wrap_visible_words("    界", 5);
+        assert_eq!(tiny, vec!["   界"]);
+        assert!(tiny.iter().all(|part| visible_width(part) <= 5));
+    }
+
+    #[test]
+    fn wraps_visible_words_preserving_ansi() {
+        let styled = "    \x1b[1mabcdefghij\x1b[0m";
+        let wrapped = wrap_visible_words(styled, 8);
+        assert_eq!(
+            wrapped,
+            vec![
+                "    \x1b[1mabcd\x1b[0m",
+                "    \x1b[1mefgh\x1b[0m",
+                "    \x1b[1mij\x1b[0m"
+            ]
+        );
+        for part in &wrapped {
+            assert!(visible_width(part) <= 8, "{part:?}");
+            let resets = part.matches("\x1b[0m").count();
+            let opens = part.matches("\x1b[").count() - resets;
+            assert_eq!(opens, resets, "unbalanced SGR in {part:?}");
+            assert!(part.starts_with("    \x1b[1m"), "{part:?}");
+            assert!(part.ends_with("\x1b[0m"), "{part:?}");
+        }
     }
 
     #[test]
@@ -1967,10 +2336,10 @@ mod tests {
     #[test]
     fn final_block_legacy_layout_is_byte_identical() {
         let text = "# Title\n**bold** and `code`";
-        let block = final_response_block_with(text, "", 2, "writer", false, false);
+        let block = final_response_block_with(text, "", 2, "writer", false, false, None);
         assert_eq!(block, "  final:\n    # Title\n    **bold** and `code`");
         assert!(!block.contains('\x1b'));
-        let nested = final_response_block_with("line", "    ", 1, "a", false, false);
+        let nested = final_response_block_with("line", "    ", 1, "a", false, false, None);
         assert_eq!(nested, "      final:\n        line");
     }
 
@@ -1978,7 +2347,7 @@ mod tests {
     fn final_block_decorated_with_colors_renders_markdown() {
         let text =
             "# Heading\nThis is **bold** and *italic* and `code` and [link](https://x.test).";
-        let block = final_response_block_with(text, "", 2, "writer", true, true);
+        let block = final_response_block_with(text, "", 2, "writer", true, true, None);
         assert!(
             block.starts_with("\n  \x1b[1;36m◆ final  step 2  writer\x1b[0m\n"),
             "{block:?}"
@@ -2002,7 +2371,7 @@ mod tests {
     #[test]
     fn final_block_decorated_without_colors_has_structure_only() {
         let text = "# Heading\n**bold** *italic* `code` [link](https://x.test)\n- item\n> quote";
-        let block = final_response_block_with(text, "", 3, "worker", true, false);
+        let block = final_response_block_with(text, "", 3, "worker", true, false, None);
         assert!(!block.contains('\x1b'), "{block:?}");
         assert!(
             block.starts_with("\n  ◆ final  step 3  worker\n"),
@@ -2022,7 +2391,7 @@ mod tests {
     fn final_block_renders_fenced_code_without_inline_markdown() {
         let text =
             "```rust\nlet x = **not bold**;\n\n  indented\n```\nafter\n~~~\n# not heading\n~~~";
-        let block = final_response_block_with(text, "", 1, "a", true, true);
+        let block = final_response_block_with(text, "", 1, "a", true, true, None);
         assert!(!block.contains("```"), "{block:?}");
         assert!(!block.contains("~~~"), "{block:?}");
         assert!(!block.contains("rust"), "{block:?}");
@@ -2032,7 +2401,8 @@ mod tests {
         assert!(block.contains("      # not heading"), "{block:?}");
         assert!(!block.contains("\x1b[1mnot bold"), "{block:?}");
 
-        let unclosed = final_response_block_with("```\nline **x**\nmore", "", 1, "a", true, false);
+        let unclosed =
+            final_response_block_with("```\nline **x**\nmore", "", 1, "a", true, false, None);
         assert!(unclosed.contains("      line **x**"), "{unclosed:?}");
         assert!(unclosed.contains("      more"), "{unclosed:?}");
     }
@@ -2040,21 +2410,21 @@ mod tests {
     #[test]
     fn final_block_renders_lists_quotes_and_blank_lines() {
         let text = "- item\n  * nested\n1. **ordered**\n> quote **b**\nplain\n\nend";
-        let block = final_response_block_with(text, "", 1, "a", true, false);
+        let block = final_response_block_with(text, "", 1, "a", true, false, None);
         assert!(block.contains("    • item\n"), "{block:?}");
         assert!(block.contains("      • nested\n"), "{block:?}");
         assert!(block.contains("    1. ordered\n"), "{block:?}");
         assert!(block.contains("    › quote b\n"), "{block:?}");
         assert!(block.contains("    plain\n\n    end\n"), "{block:?}");
 
-        let single = final_response_block_with("single", "", 1, "a", true, false);
+        let single = final_response_block_with("single", "", 1, "a", true, false, None);
         assert_eq!(single, "\n  ◆ final  step 1  a\n    single\n\n");
     }
 
     #[test]
     fn final_block_falls_back_to_literal_unsupported_markdown() {
         let text = "| a | b |\n|---|---|\n<b>x</b>\n---\n#not-a-heading\nunclosed **bold and `code and [label](url";
-        let block = final_response_block_with(text, "", 1, "a", true, false);
+        let block = final_response_block_with(text, "", 1, "a", true, false, None);
         for expected in [
             "| a | b |",
             "|---|---|",
@@ -2071,10 +2441,10 @@ mod tests {
     }
 
     #[test]
-    fn final_block_keeps_long_and_unicode_lines_unwrapped() {
+    fn final_block_without_width_keeps_long_and_unicode_lines_unwrapped() {
         let long = "x".repeat(500);
         let text = format!("{long}\nпривет 界 e\u{0301}");
-        let block = final_response_block_with(&text, "", 1, "a", true, false);
+        let block = final_response_block_with(&text, "", 1, "a", true, false, None);
         assert_eq!(block.matches(&long).count(), 1, "{block:?}");
         assert!(block.contains("привет 界 e\u{0301}"), "{block:?}");
         let body_lines: Vec<&str> = block.lines().collect();
@@ -2082,9 +2452,88 @@ mod tests {
     }
 
     #[test]
+    fn final_block_plain_with_width_wraps_words_and_keeps_prefix() {
+        let text = "alpha beta gamma delta";
+        let block = final_response_block_with(text, "", 1, "a", false, false, Some(14));
+        assert_eq!(block, "  final:\n    alpha beta\n    gamma\n    delta");
+        assert!(!block.contains('\x1b'));
+    }
+
+    #[test]
+    fn final_block_decorated_with_width_wraps_body_and_structure() {
+        let text = "one two three four five six\n- item with several words here\n> quoted words that should wrap\n```\nlet value = alpha beta gamma delta;\n```";
+        let width = 24;
+        let block = final_response_block_with(text, "", 1, "a", true, false, Some(width));
+        assert!(block.starts_with("\n  ◆ final  step 1  a\n"), "{block:?}");
+        assert!(block.ends_with("\n\n"), "{block:?}");
+        let lines: Vec<&str> = block.lines().collect();
+        for line in &lines[2..lines.len() - 1] {
+            assert!(visible_width(line) <= width, "{line:?}");
+            if !line.is_empty() {
+                assert!(line.starts_with("    "), "{line:?}");
+            }
+        }
+        for word in [
+            "one", "six", "item", "here", "quoted", "wrap", "value", "delta;",
+        ] {
+            assert!(block.contains(word), "missing {word:?} in {block:?}");
+        }
+        assert!(block.contains('•'), "{block:?}");
+        assert!(block.contains('›'), "{block:?}");
+        assert!(!block.contains("```"), "{block:?}");
+        assert_eq!(block.matches("one two three").count(), 1, "{block:?}");
+    }
+
+    #[test]
+    fn final_block_decorated_with_colors_wraps_styled_text_balanced() {
+        let text = "plain **verylongboldword** end";
+        let width = 18;
+        let block = final_response_block_with(text, "", 1, "a", true, true, Some(width));
+        let body: Vec<&str> = block
+            .lines()
+            .skip(2)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert!(body.len() >= 3, "{block:?}");
+        let mut styled_lines = 0;
+        for line in &body {
+            assert!(visible_width(line) <= width, "{line:?}");
+            assert!(line.starts_with("    "), "{line:?}");
+            let resets = line.matches("\x1b[0m").count();
+            let opens = line.matches("\x1b[").count() - resets;
+            assert_eq!(opens, resets, "unbalanced SGR in {line:?}");
+            if line.starts_with("    \x1b[1m") {
+                styled_lines += 1;
+            }
+        }
+        assert!(styled_lines >= 2, "{block:?}");
+        let compact: String = strip_sgr(&block)
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        assert!(compact.ends_with("plainverylongboldwordend"), "{block:?}");
+
+        let plain = final_response_block_with(text, "", 1, "a", true, false, Some(width));
+        assert_eq!(strip_sgr(&block), plain);
+    }
+
+    #[test]
+    fn final_block_header_is_not_wrapped() {
+        let agent = "a".repeat(100);
+        let block = final_response_block_with("short", "", 1, &agent, true, false, Some(20));
+        assert!(
+            block.contains(&format!("  ◆ final  step 1  {agent}\n")),
+            "{block:?}"
+        );
+        let line = block.lines().nth(1).unwrap();
+        assert!(visible_width(line) > 20);
+        assert!(block.lines().last().unwrap().is_empty());
+    }
+
+    #[test]
     fn final_block_neutralizes_control_sequences_only_in_decorated_mode() {
         let text = "safe\x1b[31mred\x1b]2;evil\x07 \u{009b}end\nplain\u{0001}tail";
-        let block = final_response_block_with(text, "", 1, "a", true, true);
+        let block = final_response_block_with(text, "", 1, "a", true, true, None);
         assert!(!block.contains("\x1b[31m"), "{block:?}");
         assert!(!block.contains("\x1b]2;"), "{block:?}");
         assert!(!block.contains('\x07'), "{block:?}");
@@ -2096,7 +2545,7 @@ mod tests {
         let opens = block.matches("\x1b[").count() - resets;
         assert_eq!(opens, resets, "unbalanced SGR in {block:?}");
 
-        let legacy = final_response_block_with(text, "", 1, "a", false, false);
+        let legacy = final_response_block_with(text, "", 1, "a", false, false, None);
         assert!(legacy.contains("\x1b[31m"), "{legacy:?}");
         assert!(legacy.contains('\x07'), "{legacy:?}");
     }
@@ -2106,11 +2555,21 @@ mod tests {
         let unit = "привет **жирный** `код` ";
         let text = unit.repeat(15_000);
         assert!(text.len() >= 512 * 1024);
-        let block = final_response_block_with(&text, "", 1, "a", true, true);
+        let block = final_response_block_with(&text, "", 1, "a", true, true, None);
         assert!(block.len() > text.len());
         assert_eq!(block.matches("жирный").count(), 15_000);
         assert!(!block.contains("**"));
         assert!(!block.contains('`'));
         assert!(block.starts_with("\n  \x1b[1;36m◆ final  step 1  a\x1b[0m\n"));
+
+        let wrapped = final_response_block_with(&text, "", 1, "a", true, true, Some(70));
+        assert!(wrapped.len() > text.len());
+        assert_eq!(wrapped.matches("жирный").count(), 15_000);
+        assert!(!wrapped.contains("**"));
+        assert!(!wrapped.contains('`'));
+        assert!(wrapped.len() > block.len());
+        for line in wrapped.lines() {
+            assert!(visible_width(line) <= 70, "{line:?}");
+        }
     }
 }
