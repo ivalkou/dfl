@@ -188,6 +188,13 @@ impl ModelProfile {
 /// Model profiles configured in `init.dfl`: abstract name -> model + thinking.
 pub type ModelProfiles = BTreeMap<String, ModelProfile>;
 
+/// Warning emitted when a profile is referenced but no `:models` is configured.
+pub fn fallback_model_warning(owner: &str, profile: &str) -> String {
+    format!(
+        "{owner}: unknown model profile '{profile}'; no :models configured, falling back to pi's default model"
+    )
+}
+
 /// Profiles every model configuration must define so workflows stay portable.
 pub const REQUIRED_MODEL_PROFILES: [&str; 3] = ["fast", "default", "smart"];
 

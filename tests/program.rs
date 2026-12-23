@@ -1552,14 +1552,14 @@ fn unknown_model_profile_is_rejected() {
 
 #[cfg(unix)]
 #[test]
-fn model_reference_requires_configured_profile() {
+fn model_reference_without_models_warns_and_falls_back() {
     let temp = TempDir::new("model-without-config");
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("program.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(agent a :prompt \"x\" :model \"fast\")\n(run a)\n",
+        "(dfl 1)\n(agent a :prompt \"x\" :model (\"fast\" \"high\"))\n(run a)\n",
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
@@ -1572,10 +1572,143 @@ fn model_reference_requires_configured_profile() {
         .arg("--dry-run")
         .output()
         .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("--model"), "stdout: {stdout}");
+    assert!(stdout.contains("--thinking high"), "stdout: {stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("warning: agent 'a': unknown model profile 'fast'; no :models configured"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("pi's default model"), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_vars_model_without_models_warns_and_falls_back() {
+    let temp = TempDir::new("agent-vars-without-config");
+    let config = temp.path.join("init.dfl");
+    fs::write(
+        &config,
+        "(dfl 1)\n(set :agent-vars (model \"default\" thinking \"high\"))\n",
+    )
+    .unwrap();
+    let program = temp.path.join("program.dfl");
+    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("run")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .arg("--workspace")
+        .arg(&temp.path)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("--model"), "stdout: {stdout}");
+    assert!(stdout.contains("--thinking high"), "stdout: {stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "warning: :agent-vars: unknown model profile 'default'; no :models configured"
+        ),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_check_reports_model_profile_warnings_and_errors() {
+    let temp = TempDir::new("check-model-profiles");
+    let empty_config = temp.path.join("empty.dfl");
+    fs::write(&empty_config, "(dfl 1)\n").unwrap();
+    let open_program = temp.path.join("open.dfl");
+    fs::write(
+        &open_program,
+        "(dfl 1)\n(agent a :prompt \"x\" :model \"missing\")\n(run a)\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("check")
+        .arg(&open_program)
+        .arg("--config")
+        .arg(&empty_config)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("agents 1  statements 1"),
+        "stdout: {stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr
+            .contains("warning: agent 'a': unknown model profile 'missing'; no :models configured"),
+        "stderr: {stderr}"
+    );
+
+    let open_cfg = temp.path.join("open-init.dfl");
+    fs::write(
+        &open_cfg,
+        "(dfl 1)\n(set :agent-vars (model \"default\"))\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("check")
+        .arg(&open_cfg)
+        .arg("--config")
+        .arg(&empty_config)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("config  forms 1"), "stdout: {stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "warning: :agent-vars: unknown model profile 'default'; no :models configured"
+        ),
+        "stderr: {stderr}"
+    );
+
+    let strict_config = temp.path.join("strict.dfl");
+    fs::write(
+        &strict_config,
+        "(dfl 1)\n(set :models ((fast \"f\") (default \"d\") (smart \"s\")))\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("check")
+        .arg(&open_program)
+        .arg("--config")
+        .arg(&strict_config)
+        .output()
+        .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("unknown model profile 'fast'") && stderr.contains("no :models"),
+        stderr.contains("agent 'a': unknown model profile 'missing'")
+            && stderr.contains("available profiles: default, fast, smart"),
         "stderr: {stderr}"
     );
 }

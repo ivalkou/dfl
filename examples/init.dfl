@@ -1,33 +1,32 @@
 (dfl 1)
 
 ;; Пример ~/.config/dfl/init.dfl
-;; Файл исполняется при старте dfl. Все настройки опциональны, но если
-;; используется :models, то профили fast, default и smart обязательны.
+;; Файл исполняется при старте dfl. Все настройки опциональны.
 ;;
 ;; Рабочая директория здесь не задаётся: по умолчанию это cwd, из которой
 ;; запущен dfl; для конкретного файла используется (dfl 1 :workspace "sub").
 ;; Dry-run включается только флагом --dry-run при запуске.
 
-;; Профили моделей задаются ОДНИМ set :models со списком.
-;; Формат записи: (имя "provider/model" ["thinking"]).
-;; fast, default и smart обязательны; thinking опционален.
-;; Значения provider/... ниже — заглушки для dfl check и --dry-run.
-;; Перед реальным запуском замените их на доступные вам модели pi
-;; (список моделей: pi --list-models).
-(set :models
-  ((fast    "provider/fast-model"    "low")
-   (default "provider/default-model" "medium")
-   (smart   "provider/smart-model"   "high")
-   ;; Свои профили можно добавить в этот же список, например:
-   ;; (review "provider/reviewer" "high")
-   ))
+;; Профили моделей опциональны. Если :models не задан, workflow с :model
+;; работает с предупреждением и использует модель pi по умолчанию; thinking
+;; из :model / :agent-vars при этом сохраняется. Чтобы включить профили,
+;; раскомментируйте ОДИН set :models и замените модели на доступные в вашем
+;; pi (pi --list-models). Формат записи: (имя "provider/model" ["thinking"]).
+;; fast, default и smart обязательны, когда :models задан; thinking опционален,
+;; дополнительные профили можно добавить в тот же список.
+;; (set :models
+;;   ((fast    "provider/fast-model"    "low")
+;;    (default "provider/default-model" "medium")
+;;    (smart   "provider/smart-model"   "high")
+;;    ;; (review "provider/reviewer" "high")
+;;    ))
 
 ;; Значения по умолчанию для всех агентов (имя профиля и thinking).
 ;; Агентский :model переопределяет их:
 ;; (set :agent-vars (model "default" thinking "medium"))
 
 ;; Явный выбор встроенного адаптера pi (он же используется по умолчанию).
-;; (set :adapter "pi")
+(set :adapter "pi")
 
 ;; Директория логов по умолчанию — <workspace>/.dfl/runs/<run_id>/logs.
 ;; (set :log-dir "~/.local/state/dfl/logs")

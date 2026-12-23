@@ -115,11 +115,13 @@ a DFL file, loaded from `--config`, `$DFL_CONFIG`,
 
 All workflow examples are safe to run in an isolated workspace such as
 `--workspace /tmp/dfl-example`; files are then written only under `/tmp`.
-Some examples require configured `:models` (marked below): use a real
-`--config` or `examples/init.dfl` for dry-run checks after replacing its
-placeholder model IDs. In dry-run, producer/consumer examples that read an
-artifact created by an earlier agent can stop on the missing producer file;
-that is a dry-run limitation, not a workflow error.
+They also run without configured `:models`: a `:model` profile reference then
+emits a warning and falls back to pi's default model with the explicit
+thinking kept. To select concrete models, configure `:models` in `init.dfl`
+(`examples/init.dfl` shows a commented template and contains no placeholder
+model IDs). In dry-run, producer/consumer examples that read an artifact
+created by an earlier agent can stop on the missing producer file; that is a
+dry-run limitation, not a workflow error.
 
 ### Basics
 
@@ -142,15 +144,15 @@ that is a dry-run limitation, not a workflow error.
 
 | File | Demonstrates |
 | --- | --- |
-| [feature-with-review.dfl](examples/feature-with-review.dfl) | Metadata, `:params` default, artifacts, `optional` reads, `until`, `approved?`, `:on-limit`; requires configured `:models` (`smart`). |
-| [agent-output.dfl](examples/agent-output.dfl) | `:model` with thinking override, `{{output:...}}`, `{{output?:...}}`, `(output "...")`, `:tools ()`; requires configured `:models` (`default`, `smart`) and the built-in pi adapter. |
+| [feature-with-review.dfl](examples/feature-with-review.dfl) | Metadata, `:params` default, artifacts, `optional` reads, `until`, `approved?`, `:on-limit`, `:model` profile reference. |
+| [agent-output.dfl](examples/agent-output.dfl) | `:model` with thinking override, `{{output:...}}`, `{{output?:...}}`, `(output "...")`, `:tools ()`; built-in pi adapter. |
 | [agent-context.dfl](examples/agent-context.dfl) | `:system-prompt`, `:instructions`, `:tools` allowlist, `:exclude-tools`, `:mcp`, `:skills`, `:pi-flags`. |
 
 ### Configuration
 
 | File | Demonstrates |
 | --- | --- |
-| [init.dfl](examples/init.dfl) | Config template (not a workflow): `:models` profiles and commented options. |
+| [init.dfl](examples/init.dfl) | Config template (not a workflow): optional `:models` example and commented options. |
 
 ## Repository layout
 

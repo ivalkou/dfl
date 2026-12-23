@@ -301,12 +301,8 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
         }
     }
     if let Some(model) = &config.agent_vars.model {
-        if !config.models.contains_key(model) {
-            let available = if config.models.is_empty() {
-                "none (no :models configured)".to_string()
-            } else {
-                config.models.keys().cloned().collect::<Vec<_>>().join(", ")
-            };
+        if !config.models.is_empty() && !config.models.contains_key(model) {
+            let available = config.models.keys().cloned().collect::<Vec<_>>().join(", ");
             return Err(Error::config(
                 format!(
                     "key :agent-vars references unknown model profile '{model}'; available profiles: {available}"
@@ -316,6 +312,19 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
         }
     }
     Ok(config)
+}
+
+/// Warnings for `:agent-vars` model references that resolve to pi's default
+/// model because no `:models` profiles are configured.
+pub fn model_profile_warnings(models: &ModelProfiles, agent_vars: &AgentVars) -> Vec<String> {
+    if !models.is_empty() {
+        return Vec::new();
+    }
+    agent_vars
+        .model
+        .as_deref()
+        .map(|profile| vec![crate::ast::fallback_model_warning(":agent-vars", profile)])
+        .unwrap_or_default()
 }
 
 fn config_key_name(key: ConfigKey) -> &'static str {
@@ -528,13 +537,17 @@ mod tests {
     }
 
     #[test]
-    fn agent_vars_requires_configured_profile() {
+    fn agent_vars_profile_requires_models_only_when_configured() {
         let actions = parse_config("(dfl 1)\n(set :agent-vars (model \"default\"))\n").unwrap();
-        let err = evaluate(&actions).unwrap_err();
+        let config = evaluate(&actions).unwrap();
+        assert_eq!(config.agent_vars.model.as_deref(), Some("default"));
+        let warnings = model_profile_warnings(&config.models, &config.agent_vars);
+        assert_eq!(warnings.len(), 1);
         assert!(
-            err.message.contains("unknown model profile 'default'"),
+            warnings[0].contains(":agent-vars: unknown model profile 'default'")
+                && warnings[0].contains("no :models configured"),
             "{}",
-            err.message
+            warnings[0]
         );
         let actions = parse_config(
             "(dfl 1)\n(set :models ((fast \"f\") (default \"d\") (smart \"s\")))\n(set :agent-vars (model \"missing\"))\n",

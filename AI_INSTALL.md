@@ -56,13 +56,17 @@ and `docs/runtime.md`.
   mandatory lowercase suffix `s`, `m`, or `h` (for example `"45s"`, `"30m"`,
   `"2h"`). Default is `30m`; repeated `set` keeps the last value. There is no
   CLI, environment, or per-agent override.
-- Model profiles are defined by exactly one `set :models` whose value is a
-  list of profile declarations:
+- `:models` is optional. When present, model profiles are defined by exactly
+  one `set :models` whose value is a list of profile declarations:
   `(set :models ((fast "provider/fast" "low") (default "provider/default" "medium") (smart "provider/smart" "high")))`.
 - When `:models` is present, the profiles `fast`, `default`, and `smart` are
   mandatory. Additional profiles (for example `review`) are allowed only in
   the same list. A second `set :models` or duplicate profile names are
   errors.
+- Without `:models`, a config is valid. Workflow `:model` references and an
+  `:agent-vars (model "profile" ...)` setting emit warnings and fall back to
+  pi's default model (no `--model`; explicit thinking still applies). When
+  `:models` is present, a reference to an unknown profile is an error.
 - The model string inside a profile is the concrete pi model identifier.
   DFL validates only that it is a non-empty string; the `provider/model`
   form is a convention, not a DFL validation rule. Time/token thinking is
@@ -71,7 +75,8 @@ and `docs/runtime.md`.
 - Workflows may reference `:model` only by profile name. Raw concrete model
   IDs inside `.dfl` workflows are not supported. Portable workflows should
   use only `fast`, `default`, and `smart`; custom profiles are portable only
-  to machines whose config defines the same profile name.
+  to machines whose config defines the same profile name. Without configured
+  profiles the reference warns and uses pi's default model.
 - Never invent provider/model IDs. If the mapping is not obvious, ask the
   user or inspect pi's available models first.
 - Do not put secrets, API keys, or tokens in `init.dfl`.
@@ -94,7 +99,11 @@ and `docs/runtime.md`.
    local pi extension, not by standard pi; you may use it as a hint, but do
    not assume every pi installation has it.
 
-2. Choose concrete models for the three required profiles:
+2. Optional: if the user wants named model profiles (or the setup checklist
+   requires concrete model selection), choose concrete models for the three
+   required profiles. Otherwise a config without `:models` is valid and
+   workflows run on pi's default model; skip to step 3 and omit `:models` from
+   the config template:
    - `fast` — cheapest/fastest suitable model, usually `low` or `medium`
      thinking;
    - `default` — balanced everyday model, usually `medium` thinking;
@@ -142,8 +151,10 @@ and `docs/runtime.md`.
    reports `ok <file>  config  forms <N>` (or `✓ <file>  config  forms <N>` on
    a decorated terminal). Static checking validates config structure,
    keys/types, `:agent-timeout` duration syntax/value, one `:models` with
-   required profiles, thinking values, and `:agent-vars` profile references. It does not parse or validate the
-   config's `:pi-command`, verify the `:adapter` value against supported
-   adapters in the target file, or enforce the `--provider` requires-model
-   rule; those are checked by `dfl run`/dry-run. Report the
-   path changed, the profile mapping, and the validation result.
+   required profiles when present, thinking values, and `:agent-vars` profile
+   references when `:models` is present (without `:models` such references are
+   warnings). It does not parse or validate the config's `:pi-command`, verify
+   the `:adapter` value against supported adapters in the target file, or
+   enforce the `--provider` requires-model rule; those are checked by
+   `dfl run`/dry-run. Report the path changed, the profile mapping (or default
+   warning fallback), and the validation result.

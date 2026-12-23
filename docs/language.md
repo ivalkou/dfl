@@ -445,10 +445,19 @@ in `init.dfl`), never to a raw provider/model ID in a workflow file. Accepted
 forms are a profile name as symbol or string, or `(profile "thinking")` where
 the first element is a symbol or string and the second is the thinking level.
 The profile name must be non-empty; thinking must be one of `off`, `minimal`,
-`low`, `medium`, `high`, `xhigh`, `max`. Missing profile definitions or an
-unknown profile are runtime errors. The built-in adapter receives the resolved
-concrete profile model as `DFL_AGENT_MODEL` and `--model`, and resolved thinking
-as `DFL_AGENT_THINKING` and `--thinking`.
+`low`, `medium`, `high`, `xhigh`, `max`. The built-in adapter receives the
+resolved concrete profile model as `DFL_AGENT_MODEL` and `--model`, and
+resolved thinking as `DFL_AGENT_THINKING` and `--thinking`.
+
+Profile resolution depends on whether `:models` is configured:
+
+- If `:models` is present, every referenced profile must exist; an unknown
+  profile is a runtime error and `dfl check` reports it as an error.
+- If `:models` is absent (no profiles configured), the reference emits a
+  `warning: ...` line on stderr and falls back to pi's default model: no
+  `--model` is passed (`DFL_AGENT_MODEL` is unset), while explicit thinking
+  still applies. `dfl check` prints the same warning. This lets portable
+  examples and workflows run without a model configuration.
 
 Global defaults come from `(set :agent-vars (model "profile" thinking "level"))`
 in the configuration and apply to all agents, including agents entered through
@@ -456,7 +465,10 @@ in the configuration and apply to all agents, including agents entered through
 `:model ("profile" "level")` tuple, then the profile's configured thinking,
 then `:agent-vars` thinking. When an agent omits `:model`, `:agent-vars` model
 is used if configured; when `:agent-vars` has no model, no model is passed and
-pi's default applies. An agent `:model` overrides the default model/profile.
+pi's default applies. Without `:models`, an `:agent-vars` model reference is
+accepted with a warning and the same pi-default fallback (thinking still
+applies); config load, `dfl check`, and `dfl resume` print that warning. An
+agent `:model` overrides the default model/profile.
 See `docs/runtime.md` for profile configuration and CLI/env precedence.
 
 Agent context controls map to the built-in pi adapter as follows:

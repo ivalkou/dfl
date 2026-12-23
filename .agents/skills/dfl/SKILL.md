@@ -57,8 +57,10 @@ has no runtime meta-agent or `generate` form.
    safe to re-run from the interrupted step. See
    `../../../docs/runtime.md` for the journal and resume contract.
 5. Report which files changed and confirm that `dfl check` passed. Static
-   check success is not proof of runtime readiness when workflows reference
-   configured models, skills, or `run-file` children; `dfl check` also does
+   check success is not proof of runtime readiness for skills or `run-file`
+   children; `dfl check` resolves workflow `:model` references against the
+   startup config (warnings with pi-default fallback when no `:models` are
+   configured, errors for unknown profiles when `:models` is present) but does
    not perform every run-time config check (`:pi-command` parsing/tail flags,
    supported `:adapter` value in a checked target config, or `--provider`
    requiring a model).

@@ -34,13 +34,14 @@ Forms are executed top to bottom. Repeating a `set` key overrides its earlier
 value, except `:models`, which must occur in exactly one `set :models` across
 the whole file (a second occurrence anywhere is an error). Unknown keys,
 wrong value types, and empty strings for string-valued keys are errors.
-During evaluation, `:models` and `:agent-vars` references are checked against
-the final configuration.
+During evaluation, when `:models` is present an `:agent-vars` model reference
+must name a configured profile; without `:models` it is accepted and falls
+back to pi's default model with a warning (see below).
 
 | Key | Value type | Rules |
 | --- | --- | --- |
 | `:models` | list of profiles | Exactly one `set :models`. Each entry is `(name "model" ["thinking"])`; `name` is a symbol or string, non-empty after trimming, unique; `"model"` is a non-empty string; optional `"thinking"` is one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. If `:models` is present, profiles `fast`, `default`, and `smart` are mandatory; additional profiles (for example `review`) are allowed in the same list. |
-| `:agent-vars` | flat list of alternating keys and values | Empty list or a subset of the flat pairs `(model "profile" thinking "level")` (for example `(set :agent-vars (model "default" thinking "medium"))`). Duplicate or unknown pair names and odd lists are parse errors. `model` must name a profile configured in `:models`; `thinking` must be in the allowed enum. Defaults apply to all agents, including agents from `run-file`; an agent `:model` overrides them. |
+| `:agent-vars` | flat list of alternating keys and values | Empty list or a subset of the flat pairs `(model "profile" thinking "level")` (for example `(set :agent-vars (model "default" thinking "medium"))`). Duplicate or unknown pair names and odd lists are parse errors. When `:models` is present, `model` must name a configured profile (unknown is an error); without `:models`, a `model` reference is accepted with a warning and falls back to pi's default model. `thinking` must be in the allowed enum. Defaults apply to all agents, including agents from `run-file`; an agent `:model` overrides them. |
 | `:adapter` | string | Built-in adapter name. Currently only `pi` is supported; `pi` is also the default when no adapter and no external command are selected. The selected adapter (CLI > environment > config) is validated at CLI startup for `check` and `run`; an unknown name is an error. |
 | `:pi-command` | string | Command line for the built-in pi adapter, parsed without a shell at run/dry-run time. Supports whitespace-separated arguments, single/double quotes, and backslash escapes; quotes must be balanced and the line non-empty. The tail after the executable is validated by the pi-flag allowlist. See precedence below. |
 | `:pi-flags` | list of strings | Global rare pi flags in the same narrow allowlist as agent `:pi-flags` (see [language.md](language.md)). Entries are validated when the config is parsed. The `--provider` model requirement is checked only when building a pi argv at run/dry-run time. |
@@ -63,12 +64,16 @@ validates the timeout setting.
 The model string inside a `:models` profile is the concrete model identifier
 passed to pi. DFL validates only that it is non-empty; the `provider/model`
 form is a convention, not a DFL validation rule. Workflows may reference only
-profile names, never concrete model IDs. Without `:models`, a config is valid
-only if `:agent-vars` does not name a model profile; an `:agent-vars` model
-reference is checked during config evaluation/load, while a workflow `:model`
-reference or absent profile is checked during workflow execution. If `:models`
-is defined, it must include the required `fast`, `default`, and `smart`
-profiles even if the workflow uses only one of them.
+profile names, never concrete model IDs. `:models` is optional: without it, a
+config is valid even if `:agent-vars` names a model profile, and workflow
+`:model` references are allowed. Each such reference emits a
+`warning: ...` line on stderr and falls back to pi's default model (no
+`--model` is passed; `DFL_AGENT_MODEL` is unset) while explicit thinking still
+applies. Config load/`run` and `dfl resume` print the `:agent-vars` warning;
+runtime agent execution and `dfl check` print workflow `:model` warnings.
+When `:models` is defined, it must include the required `fast`, `default`, and
+`smart` profiles even if the workflow uses only one of them, and a reference to
+a profile not in that map is an error (at runtime and in `dfl check`).
 
 ### Config lookup and precedence
 
@@ -167,20 +172,25 @@ it treats the target as a workflow.
 
 - Workflow: parse and validate it and print one success line
   `ok <file>  agents <A>  statements <S>` (a decorated terminal shows `✓`
-  instead of `ok`).
+  instead of `ok`). Startup config and workflow `:model` profile references
+  are resolved against the config: without `:models`, missing profiles print
+  `warning: ...` lines on stderr and `check` still succeeds; when `:models` is
+  configured, a workflow `:model` referencing an unknown profile is an error.
 - Config: parse and evaluate it and print
   `ok <file>  config  forms <N>`, where `N` is the number of key/value actions
-  across all `set` forms.
-- Static checking covers workflow syntax/validation and target config structure
+  across all `set` forms. A target config whose `:agent-vars` names a model
+  profile without `:models` prints a warning and still succeeds.
+- Static checking covers workflow syntax/validation, workflow `:model` profile
+  references against the startup config, and target config structure
   (keys/types, one `:models`, required profiles, profile model/thinking
-  validity, `:agent-vars` profile reference, `:pi-flags` allowlist). It does
-  not resolve workflow `:model` profiles against the config, check workflow
-  `:skills` existence or `run-file` children, or exercise runtime adapters.
-  Checking a target config does not validate that its `:adapter` names a
-  supported adapter, does not parse or validate its `:pi-command` (including
-  command-tail allowlist), and does not enforce the `--provider` requires-model
-  rule; those run-time checks happen in `run`/dry-run. (The startup config's
-  selected adapter name is still validated at CLI startup.)
+  validity, `:agent-vars` profile reference when `:models` is present,
+  `:pi-flags` allowlist). It does not check workflow `:skills` existence or
+  `run-file` children, or exercise runtime adapters. Checking a target config
+  does not validate that its `:adapter` names a supported adapter, does not
+  parse or validate its `:pi-command` (including command-tail allowlist), and
+  does not enforce the `--provider` requires-model rule; those run-time checks
+  happen in `run`/dry-run. (The startup config's selected adapter name is still
+  validated at CLI startup.)
 - Edge case: a file containing only `(dfl 1)` has no `set`, so `check` treats
   it as a workflow and fails validation with “the file must contain at least
   one statement”, even though startup accepts `(dfl 1)` as a valid empty

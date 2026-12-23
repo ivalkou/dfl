@@ -593,6 +593,7 @@ struct ExecCtx<'a> {
     runner: &'a dyn AgentRunner,
     journal: Option<&'a Journal>,
 }
+#[allow(clippy::too_many_arguments)]
 fn resolve_vars(
     owner: &str,
     requested_model: Option<&str>,
@@ -600,17 +601,21 @@ fn resolve_vars(
     default_thinking: Option<&str>,
     profiles: &ModelProfiles,
     span: Span,
-) -> Result<AgentVars> {
+    warn_missing: bool,
+) -> Result<(AgentVars, Option<String>)> {
+    let mut warning = None;
     let (model, profile_thinking) = match requested_model {
         None => (None, None),
         Some(name) => match profiles.get(name) {
             Some(profile) => (Some(profile.model.clone()), profile.thinking.as_deref()),
+            None if profiles.is_empty() => {
+                if warn_missing {
+                    warning = Some(crate::ast::fallback_model_warning(owner, name));
+                }
+                (None, None)
+            }
             None => {
-                let available = if profiles.is_empty() {
-                    "none (no :models configured)".to_string()
-                } else {
-                    profiles.keys().cloned().collect::<Vec<_>>().join(", ")
-                };
+                let available = profiles.keys().cloned().collect::<Vec<_>>().join(", ");
                 return Err(Error::runtime(
                     format!(
                         "{owner}: unknown model profile '{name}'; available profiles: {available}"
@@ -629,7 +634,7 @@ fn resolve_vars(
     let vars = AgentVars { model, thinking };
     vars.validate()
         .map_err(|message| Error::runtime(format!("{owner}: {message}"), Some(span)))?;
-    Ok(vars)
+    Ok((vars, warning))
 }
 
 fn expand_template(
@@ -1070,19 +1075,22 @@ fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<Option<Str
             )
         })?;
     let owner = format!("agent '{}'", spec.name);
-    spec.vars = resolve_vars(
+    let explicit_model = spec.model.as_ref();
+    let (vars, warning) = resolve_vars(
         &owner,
-        spec.model
-            .as_ref()
+        explicit_model
             .map(|model| model.name.as_str())
             .or(ctx.default_vars.model.as_deref()),
-        spec.model
-            .as_ref()
-            .and_then(|model| model.thinking.as_deref()),
+        explicit_model.and_then(|model| model.thinking.as_deref()),
         ctx.default_vars.thinking.as_deref(),
         ctx.models,
         span,
+        explicit_model.is_some(),
     )?;
+    if let Some(warning) = warning {
+        console::stderr_line(&console::stderr_warning_line(&warning));
+    }
+    spec.vars = vars;
     spec.prompt = expand_template(
         &spec.prompt,
         ctx.params,

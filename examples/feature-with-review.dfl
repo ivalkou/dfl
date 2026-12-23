@@ -12,8 +12,10 @@
 ;; ещё нет, а начиная со второй reviewer создаёт его в artifacts/, и coder
 ;; получает его как обычный вход.
 ;;
-;; Prerequisite: configured :models with the smart profile (for example
-;; examples/init.dfl, replacing its placeholder models for a real run).
+;; :model "smart" works without configured models: when :models is absent,
+;; the unknown profile emits a warning and falls back to pi's default model.
+;; To select concrete models, configure :models in init.dfl (see the
+;; commented template in examples/init.dfl).
 ;; Задача по умолчанию — экспорт отчёта в CSV; её можно переопределить
 ;; через --param task=...
 ;;

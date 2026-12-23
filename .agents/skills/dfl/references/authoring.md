@@ -61,7 +61,11 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   `:model` only when the user explicitly names a profile configured in
   `init.dfl`; never invent profile names or concrete model ids. Portable
   workflows should use the required `fast`, `default`, or `smart` profiles;
-  custom profiles are allowed when the target `init.dfl` defines them.
+  custom profiles are allowed when the target `init.dfl` defines them. If no
+  `:models` are configured, `:model` and `:agent-vars model` references emit a
+  warning and fall back to pi's default model (explicit thinking still
+  applies), so such workflows still run; when `:models` is configured, an
+  unknown profile is an error.
 - Include `:name` and `:description` in the header when they help identify the
   workflow; `dfl info` prints them with declared parameters, and `dfl run`
   without a file shows them in the interactive picker, so give every declared
@@ -95,13 +99,14 @@ repository-relative paths may not exist if the skill is copied elsewhere.
 - Fix every reported static error and rerun until `dfl check` reports success
   (an `ok`/`✓` line).
 - Use `dfl info path/to/file.dfl` to inspect metadata and parameters.
-- Static check limits: `dfl check` does not resolve workflow `:model` profiles
-  against the config, check `:skills` existence or `run-file` children, and
-  for a target config does not validate the supported `:adapter` value or
-  parse/check `:pi-command`/tail flags or the `--provider` model rule. A file
-  containing only `(dfl 1)` is accepted as a startup config but `dfl check`
-  treats it as a workflow and fails; include at least one `set` when checking
-  a config file.
+- `dfl check` resolves workflow `:model` profiles against the startup config:
+  without `:models`, missing profiles print warnings and still succeed; with
+  `:models`, an unknown profile is an error. Static check limits: it does not
+  check `:skills` existence or `run-file` children, and for a target config
+  does not validate the supported `:adapter` value or parse/check
+  `:pi-command`/tail flags or the `--provider` model rule. A file containing
+  only `(dfl 1)` is accepted as a startup config but `dfl check` treats it as a
+  workflow and fails; include at least one `set` when checking a config file.
 - `dfl resume <run_id>` resumes an interrupted/failed real run from
   `.dfl/runs/<run_id>/journal.jsonl` without taking workflow or parameter
   flags; completed statements (including branches, loop iterations, and

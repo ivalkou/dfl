@@ -5,7 +5,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use dfl::adapters::pi::{parse_command_line, validate_pi_command};
-use dfl::ast::Program;
+use dfl::ast::{ModelProfiles, Program};
 use dfl::config::{self, Config};
 use dfl::console;
 use dfl::error::{Error, Result};
@@ -233,6 +233,7 @@ fn run_cli() -> Result<()> {
     let use_pi = selected_adapter.is_some() || effective_agent_command.is_none();
     let config_models = config.models.clone();
     let config_agent_vars = config.agent_vars.clone();
+    let config_model_warnings = config::model_profile_warnings(&config_models, &config_agent_vars);
     let config_pi_flags = config.pi_flags.clone();
     let config_log_dir = config.log_dir;
     let config_agent_timeout = config.agent_timeout;
@@ -270,10 +271,15 @@ fn run_cli() -> Result<()> {
                     err.message = format!("{}: {}", file.display(), err.message);
                     err
                 })?;
-                dfl::config::evaluate(&actions).map_err(|mut err| {
+                let evaluated = dfl::config::evaluate(&actions).map_err(|mut err| {
                     err.message = format!("{}: {}", file.display(), err.message);
                     err
                 })?;
+                for warning in
+                    config::model_profile_warnings(&evaluated.models, &evaluated.agent_vars)
+                {
+                    emit_warning(&warning);
+                }
                 console::stdout_line(&format!(
                     "{} {}  config  forms {}",
                     console::green(console::marker_ok()),
@@ -282,6 +288,12 @@ fn run_cli() -> Result<()> {
                 ));
             } else {
                 let program = dfl::check_source(&source)?;
+                for warning in &config_model_warnings {
+                    emit_warning(warning);
+                }
+                for warning in workflow_model_warnings(&program, &config_models)? {
+                    emit_warning(&warning);
+                }
                 console::stdout_line(&format!(
                     "{} {}  agents {}  statements {}",
                     console::green(console::marker_ok()),
@@ -293,6 +305,9 @@ fn run_cli() -> Result<()> {
             Ok(())
         }
         "run" => {
+            for warning in &config_model_warnings {
+                emit_warning(warning);
+            }
             let (file, program, run_params, source_fingerprint) = match file {
                 Some(file) => {
                     let source = fs::read_to_string(&file).map_err(|err| {
@@ -460,6 +475,9 @@ fn run_resume(
     let journal_path = run_dir.join(journal::JOURNAL_FILE);
     let journal = Journal::load(&journal_path)?;
     let meta = journal.meta().clone();
+    for warning in config::model_profile_warnings(&meta.models, &meta.agent_vars) {
+        emit_warning(&warning);
+    }
     if meta.run_id != run_id {
         return Err(Error::runtime(
             format!(
@@ -509,6 +527,36 @@ fn run_resume(
     }
     dfl::cancel::install();
     interp::resume_program_from_file(&program, &mut runner, journal)
+}
+
+fn emit_warning(message: &str) {
+    console::stderr_line(&console::stderr_warning_line(message));
+}
+
+fn workflow_model_warnings(program: &Program, models: &ModelProfiles) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    for agent in &program.agents {
+        let Some(model) = &agent.model else {
+            continue;
+        };
+        if models.contains_key(&model.name) {
+            continue;
+        }
+        let owner = format!("agent '{}'", agent.name);
+        if models.is_empty() {
+            warnings.push(dfl::ast::fallback_model_warning(&owner, &model.name));
+        } else {
+            let available = models.keys().cloned().collect::<Vec<_>>().join(", ");
+            return Err(Error::validate(
+                format!(
+                    "{owner}: unknown model profile '{}'; available profiles: {available}",
+                    model.name
+                ),
+                Some(agent.span),
+            ));
+        }
+    }
+    Ok(warnings)
 }
 
 fn looks_like_config(source: &str) -> bool {
