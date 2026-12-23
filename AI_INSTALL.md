@@ -89,6 +89,10 @@ and `docs/runtime.md`.
   settings stored in its journal; it does not read `init.dfl` or environment
   adapter/log overrides and accepts only `--workspace`, `--verbose`, and
   `--output`.
+- `dfl exec <file.dfl> ...` runs a workflow as a script: stdout contains only
+  the root `return` value (or nothing when no value is returned), ordinary
+  console output is suppressed, and no resumable journal is created; it
+  rejects `--output`, `--verbose`, and `--dry-run`.
 
 ## Setup procedure
 

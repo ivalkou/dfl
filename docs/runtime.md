@@ -42,7 +42,7 @@ back to pi's default model with a warning (see below).
 | --- | --- | --- |
 | `:models` | list of profiles | Exactly one `set :models`. Each entry is `(name "model" ["thinking"])`; `name` is a symbol or string, non-empty after trimming, unique; `"model"` is a non-empty string; optional `"thinking"` is one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. If `:models` is present, profiles `fast`, `default`, and `smart` are mandatory; additional profiles (for example `review`) are allowed in the same list. |
 | `:agent-vars` | flat list of alternating keys and values | Empty list or a subset of the flat pairs `(model "profile" thinking "level")` (for example `(set :agent-vars (model "default" thinking "medium"))`). Duplicate or unknown pair names and odd lists are parse errors. When `:models` is present, `model` must name a configured profile (unknown is an error); without `:models`, a `model` reference is accepted with a warning and falls back to pi's default model. `thinking` must be in the allowed enum. Defaults apply to all agents, including agents from `run-file`; an agent `:model` overrides them. |
-| `:adapter` | string | Built-in adapter name. Currently only `pi` is supported; `pi` is also the default when no adapter and no external command are selected. The selected adapter (CLI > environment > config) is validated at CLI startup for `check` and `run`; an unknown name is an error. |
+| `:adapter` | string | Built-in adapter name. Currently only `pi` is supported; `pi` is also the default when no adapter and no external command are selected. The selected adapter (CLI > environment > config) is validated at CLI startup for `check`, `run`, and `exec`; an unknown name is an error. |
 | `:pi-command` | string | Command line for the built-in pi adapter, parsed without a shell at run/dry-run time. Supports whitespace-separated arguments, single/double quotes, and backslash escapes; quotes must be balanced and the line non-empty. The tail after the executable is validated by the pi-flag allowlist. See precedence below. |
 | `:pi-flags` | list of strings | Global rare pi flags in the same narrow allowlist as agent `:pi-flags` (see [language.md](language.md)). Entries are validated when the config is parsed. The `--provider` model requirement is checked only when building a pi argv at run/dry-run time. |
 | `:agent-command` | string | External command run through `sh -c` when no adapter is selected explicitly. Not parsed by DFL; non-empty string required. |
@@ -73,7 +73,7 @@ config is valid even if `:agent-vars` names a model profile, and workflow
 `:model` references are allowed. Each such reference emits a
 `warning: ...` line on stderr and falls back to pi's default model (no
 `--model` is passed; `DFL_AGENT_MODEL` is unset) while explicit thinking still
-applies. Config load/`run` and `dfl resume` print the `:agent-vars` warning;
+applies. Config load, `run`/`exec`, and `dfl resume` print the `:agent-vars` warning;
 runtime agent execution and `dfl check` print workflow `:model` warnings.
 When `:models` is defined, it must include the required `fast`, `default`, and
 `smart` profiles even if the workflow uses only one of them, and a reference to
@@ -89,7 +89,7 @@ Configuration path:
 4. `$HOME/.config/dfl/init.dfl` when `HOME` is set;
 5. no config file (built-in defaults).
 
-`check` and `run` load and execute the startup config before doing their
+`check`, `run`, and `exec` load and execute the startup config before doing their
 command work. If an explicit `--config` or `$DFL_CONFIG` path is missing,
 loading fails with an error. If the default path is missing, built-in defaults
 are used. A config parse/evaluation error aborts the command. `info` and
@@ -130,6 +130,8 @@ Commands:
 - `dfl info <file.dfl>` — print workflow metadata and declared parameters.
 - `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the
   interactive workflow picker.
+- `dfl exec <file.dfl> ...` — execute a workflow and print only its root
+  `return` value on stdout.
 - `dfl resume <run_id> ...` — resume an interrupted or failed run from its
   journal without repeating completed steps.
 
@@ -145,27 +147,30 @@ together with `--param prompt=...` is a duplicate-parameter error. `--workspace`
 
 Flag applicability:
 
-| Flag / value | `check` | `run` | `info` | `resume` |
-| --- | --- | --- | --- | --- |
-| `--workspace <dir>` | Accepted, ignored | Base workspace | Rejected | Base directory used to locate the run |
-| `--config <path>` | Startup config path | Startup config path | Rejected | Rejected |
-| `--adapter <name>` | Startup adapter validation | Adapter selection | Rejected | Rejected |
-| `--pi-command <cmd>` | Accepted, ignored | Pi command override | Rejected | Rejected |
-| `--agent-command <cmd>` | Accepted, ignored | External command override | Rejected | Rejected |
-| `--log-dir <dir>` | Accepted, ignored | Log root override | Rejected | Rejected |
-| `--prompt <text>` | Accepted/validated, ignored | Sets `prompt` param | Rejected | Rejected |
-| `--param <name=value>` | Accepted/validated, ignored | Repeatable param | Rejected | Rejected |
-| `--dry-run` | Accepted, ignored | Dry-run mode | Rejected | Rejected |
-| `--verbose` | Rejected | Full text-mode console output | Rejected | Full text-mode console output |
-| `--output <text\|jsonl>` | Rejected | Output format | Rejected | Output format |
+| Flag / value | `check` | `run` | `exec` | `info` | `resume` |
+| --- | --- | --- | --- | --- | --- |
+| `--workspace <dir>` | Accepted, ignored | Base workspace | Base workspace | Rejected | Base directory used to locate the run |
+| `--config <path>` | Startup config path | Startup config path | Startup config path | Rejected | Rejected |
+| `--adapter <name>` | Startup adapter validation | Adapter selection | Adapter selection | Rejected | Rejected |
+| `--pi-command <cmd>` | Accepted, ignored | Pi command override | Pi command override | Rejected | Rejected |
+| `--agent-command <cmd>` | Accepted, ignored | External command override | External command override | Rejected | Rejected |
+| `--log-dir <dir>` | Accepted, ignored | Log root override | Log root override | Rejected | Rejected |
+| `--prompt <text>` | Accepted/validated, ignored | Sets `prompt` param | Sets `prompt` param | Rejected | Rejected |
+| `--param <name=value>` | Accepted/validated, ignored | Repeatable param | Repeatable param | Rejected | Rejected |
+| `--dry-run` | Accepted, ignored | Dry-run mode | Rejected | Rejected | Rejected |
+| `--verbose` | Rejected | Full text-mode console output | Rejected | Rejected | Full text-mode console output |
+| `--output <text\|jsonl>` | Rejected | Output format | Rejected | Rejected | Output format |
 
 `info` accepts only the workflow file (plus help); any other flag is an error.
-`check` and `info` require a file argument; `run` requires one unless it starts
-the interactive picker; `resume` requires one positional `<run_id>` and accepts
-only `--workspace`, `--verbose`, and `--output` in addition to help. `--output`
+`check`, `exec`, and `info` require a file argument; `run` requires one unless
+it starts the interactive picker; `resume` requires one positional `<run_id>`
+and accepts only `--workspace`, `--verbose`, and `--output` in addition to
+help. `exec` accepts the same launch flags as `run` except `--dry-run`,
+`--verbose`, and `--output`, which are rejected. `--output`
 is supported by `run` and `resume`; its default is `text`, and `jsonl` selects
 NDJSON stdout output. `--verbose` is supported by `run` (including `--dry-run`)
-and `resume`; it affects only text mode and is rejected by `check` and `info`.
+and `resume`; it affects only text mode and is rejected by `check`, `exec`, and
+`info`.
 
 ### `dfl check`
 
@@ -259,6 +264,27 @@ effective pi argv (including models, MCP conflicts, and `--provider`), and
 shows it in text/JSONL dry-run output. For an external `:agent-command` no
 argv is constructed or validated and JSONL `argv` is `null`.
 
+### `dfl exec`
+
+`exec` loads the startup config, validates the workflow, requires the
+effective workspace to be an existing directory, applies the parameter
+contract, and executes the workflow from an explicit file argument (no
+interactive picker). Its stdout is reserved for the root program's `return`
+value: it prints the returned text as-is and appends one trailing newline when
+the text does not already end with one. `(return)`, an empty or
+whitespace-only return value, or a run that finishes without executing
+`return` prints nothing and exits `0`.
+
+All ordinary console output is suppressed in `exec` mode: no run header, step
+lines, tool previews, spinner, terminal title, `return` event, or final `done`
+summary is written to stdout. Errors and warnings still go to stderr as usual,
+with the same exit codes (`0`, `1`, and `130` for interrupted runs). External
+`:agent-command` stdout is routed to stderr so it cannot leak into the returned
+value. Logs, `artifacts/`, and `tmp/` are still created under the run directory
+as in `run`, but `exec` does not create a resumable journal, lock, or locator,
+so its runs cannot be resumed with `dfl resume`. `--dry-run`, `--verbose`, and
+`--output` are rejected by `exec`.
+
 ### `dfl resume`
 
 `dfl resume <run_id>` resumes a run that was interrupted, failed, or was
@@ -333,10 +359,12 @@ Logs continue in the same per-run log directory:
 
 On SIGINT or SIGTERM, DFL requests cooperative cancellation: no new statement
 starts, active adapter process groups receive SIGTERM, remaining group members
-receive SIGKILL after a two-second grace period, the journal status becomes
-`interrupted`, the advisory lock is released, and the command exits with code
-`130`. On `SIGKILL` the last complete journal record remains consistent, the OS
-releases the advisory lock, and a later `resume` treats the run as interrupted.
+receive SIGKILL after a two-second grace period, and the command exits with
+code `130`. For resumable `run` invocations the journal status becomes
+`interrupted` and the advisory lock is released; `exec` runs have no journal
+or lock to update. On `SIGKILL` the last complete `run` journal record remains
+consistent, the OS releases the advisory lock, and a later `resume` treats
+the run as interrupted.
 
 ## Path and log resolution
 
@@ -369,13 +397,17 @@ Each run creates a unique run directory under the program workspace:
   artifacts/     # per-run handoff directory, initially empty
   tmp/           # scratch files, not validated
   logs/          # default log directory for this run
-  journal.jsonl  # append-only resume journal (real runs)
-  .lock          # advisory lock file (flock; PID stored for diagnostics)
+  journal.jsonl  # append-only resume journal (resumable `run` only)
+  .lock          # advisory lock file (flock; PID for diagnostics; `run` only)
 ```
 
-When the workflow header sets a different program workspace, a locator file
-`<base_workspace>/.dfl/runs/<run_id>.locator` stores the absolute path to the
-run directory so `dfl resume <run_id>` can find it from the base workspace.
+`exec` creates the run directory with `artifacts/`, `tmp/`, and `logs/`, but
+writes no `journal.jsonl`, `.lock`, or locator file.
+
+When a resumable `run` workflow header sets a different program workspace, a
+locator file `<base_workspace>/.dfl/runs/<run_id>.locator` stores the absolute
+path to the run directory so `dfl resume <run_id>` can find it from the base
+workspace.
 
 Log root precedence:
 
@@ -393,11 +425,12 @@ For an explicit root from 1, 2, 3, or 4, logs are written to
 CLI, environment, and config log roots may be absolute, use `~`, contain
 `..`, or point outside the workspace, and are not confinement-checked; the
 workflow header `:log-dir` is confined to the base workspace. `artifacts/`,
-`tmp/`, `journal.jsonl`, and `.lock` remain under
+`tmp/`, and (for resumable `run`) `journal.jsonl` and `.lock` remain under
 `<program_workspace>/.dfl/runs/<run_id>/` even when the log root is overridden.
-Real runs create the run/log directories and write logs and a resume journal;
-dry-runs create only `artifacts/` and `tmp/` under the run directory, write no
-logs, and do not create a journal.
+Resumable `run` invocations create the run/log directories and write logs and a
+resume journal; `exec` creates the directories, artifacts, and logs but no
+journal, lock, or locator; dry-runs create only `artifacts/` and `tmp/` under
+the run directory, write no logs, and do not create a journal.
 
 Log files in the effective per-run log directory:
 
@@ -464,8 +497,9 @@ omits `agent_timeout_secs` (or stores `null`) resumes with the default
 errors. `resume` uses the stored timeouts instead of the current `init.dfl`;
 a bash statement's `:timeout` from the replayed workflow still overrides the
 stored global bash timeout. The journal is created
-for every fresh real run produced by the CLI; library-embedded interpreter
-calls without journal setup and dry-runs do not create one.
+for every fresh resumable `run` invocation produced by the CLI; `exec`,
+library-embedded interpreter calls without journal setup, and dry-runs do not
+create one.
 
 ## Agent environment
 
@@ -539,6 +573,10 @@ cancellation and timeout supervision as agents; timeout errors use the
 effective per-step or global bash timeout and remain resumable.
 
 ## Console and machine-readable output
+
+`dfl exec` uses an internal output mode that suppresses every ordinary console
+event and writes only the root `return` value to stdout; the modes below apply
+to `run`, `resume`, and dry-run.
 
 ### Text mode (`--output text`, default)
 

@@ -12,6 +12,9 @@ pub enum OutputFormat {
     #[default]
     Text,
     Jsonl,
+    /// Internal mode for `dfl exec`: console events are suppressed and only
+    /// the root `return` value is written to stdout by the CLI.
+    Exec,
 }
 
 impl OutputFormat {
@@ -29,6 +32,10 @@ impl OutputFormat {
     pub fn is_jsonl(self) -> bool {
         matches!(self, Self::Jsonl)
     }
+
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::Text)
+    }
 }
 
 /// Emits a single console line: `text` in text mode, or the JSON object
@@ -37,6 +44,7 @@ pub fn emit_line(format: OutputFormat, text: &str, event: impl FnOnce() -> Strin
     match format {
         OutputFormat::Text => console::stdout_line(text),
         OutputFormat::Jsonl => console::stdout_jsonl(&event()),
+        OutputFormat::Exec => {}
     }
 }
 
@@ -46,6 +54,7 @@ pub fn emit_block(format: OutputFormat, text: &str, event: impl FnOnce() -> Stri
     match format {
         OutputFormat::Text => console::stdout_block(text),
         OutputFormat::Jsonl => console::stdout_jsonl(&event()),
+        OutputFormat::Exec => {}
     }
 }
 
@@ -55,6 +64,7 @@ pub fn emit_wrapped_block(format: OutputFormat, text: &str, event: impl FnOnce()
     match format {
         OutputFormat::Text => console::stdout_wrapped_block(text),
         OutputFormat::Jsonl => console::stdout_jsonl(&event()),
+        OutputFormat::Exec => {}
     }
 }
 
@@ -64,6 +74,7 @@ pub fn emit_unlimited_block(format: OutputFormat, text: &str, event: impl FnOnce
     match format {
         OutputFormat::Text => console::stdout_unlimited_block(text),
         OutputFormat::Jsonl => console::stdout_jsonl(&event()),
+        OutputFormat::Exec => {}
     }
 }
 
@@ -128,6 +139,10 @@ mod tests {
         assert!(err.message.contains("unknown output format 'bogus'"));
         assert!(err.message.contains("text, jsonl"));
         assert!(OutputFormat::parse("").is_err());
+        assert!(OutputFormat::parse("exec").is_err());
+        assert!(OutputFormat::Text.is_text() && !OutputFormat::Text.is_jsonl());
+        assert!(OutputFormat::Jsonl.is_jsonl() && !OutputFormat::Jsonl.is_text());
+        assert!(!OutputFormat::Exec.is_text() && !OutputFormat::Exec.is_jsonl());
     }
 
     #[test]

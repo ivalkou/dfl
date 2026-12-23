@@ -212,7 +212,8 @@ missing values, and malformed special forms are parse errors.
   `(return "literal")`); `(return)` returns no output. It immediately finishes
   the current program (the nearest `.dfl`): a child program returns the value
   to its parent `run-file`, while the root program stops successfully and its
-  value is not published. Template placeholders (`{{...}}`) are not expanded
+  value is not published to any parent (`dfl exec` prints that root value to
+  stdout). Template placeholders (`{{...}}`) are not expanded
   in `return`; recognized placeholders in any string literal inside the
   `return` expression are validation errors, use expressions such as
   `(output "name")` instead. The
@@ -360,7 +361,8 @@ exit/timeout, and child `run-file` errors); an error in the fallback is fatal. I
 `130`. There is no `ask-human` form and no interactive confirmation step.
 
 CLI runs are resumable through an internal run journal (operational details in
-`docs/runtime.md`). `dfl resume <run_id>` replays the program from the start,
+`docs/runtime.md`); `dfl exec` runs do not create a journal and are not
+resumable. `dfl resume <run_id>` replays the program from the start,
 skips completed top-level and nested operations, reuses recorded `if`/`until`
 decisions, and re-runs the operation that was in progress when execution
 stopped. `fail` is not a journaled step, so resuming a run that stopped at an

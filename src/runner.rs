@@ -604,7 +604,7 @@ impl SubprocessRunner {
                 workspace,
             )
         });
-        if !self.output_format.is_jsonl() {
+        if self.output_format.is_text() {
             let workspace = run_dirs
                 .as_ref()
                 .map(|dirs| shorten_workspace(&dirs.workspace))
@@ -864,9 +864,10 @@ impl SubprocessRunner {
     ) -> Result<()> {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(command).current_dir(workspace);
-        if output_format.is_jsonl() {
-            // Keep stdout reserved for NDJSON events: route the external
-            // agent's stdout to stderr instead of inheriting our stdout.
+        if !output_format.is_text() {
+            // Keep stdout reserved for NDJSON events or the `exec` return
+            // value: route the external agent's stdout to stderr instead of
+            // inheriting our stdout.
             cmd.stdout(Stdio::from(std::io::stderr()));
         }
         for (key, value) in envs {
@@ -1023,7 +1024,7 @@ impl AgentRunner for SubprocessRunner {
             state.started.get_or_insert_with(Instant::now);
         }
         self.prepare_run()?;
-        let title_enabled = console::title_enabled(!self.output_format.is_jsonl());
+        let title_enabled = console::title_enabled(self.output_format.is_text());
         let title_guard = console::begin_run_title(title_enabled, self.resume, &self.run_id);
         *self
             .title_guard
@@ -1108,7 +1109,7 @@ impl AgentRunner for SubprocessRunner {
                 error,
             );
             console::stdout_jsonl(&done_event);
-        } else {
+        } else if self.output_format.is_text() {
             let (symbol, status_text) = match status {
                 "ok" => (Some(console::marker_ok()), console::green(status)),
                 "interrupted" => (Some(console::marker_interrupted()), console::yellow(status)),
@@ -1209,7 +1210,7 @@ impl AgentRunner for SubprocessRunner {
         })?;
         let log_dir = self.run_dir()?;
         let (step, run_log, stdout_log, stderr_log) = self.prepare_bash_step()?;
-        let title_enabled = console::title_enabled(!self.output_format.is_jsonl());
+        let title_enabled = console::title_enabled(self.output_format.is_text());
         let _title_step = console::begin_step_title(title_enabled, step, &what);
         let mut envs = self.log_environment(&log_dir, &run_log, step, &stdout_log);
         envs.extend([
@@ -1404,7 +1405,7 @@ impl AgentRunner for SubprocessRunner {
         let reads = Self::resolve_paths(&agent.reads, workspace, &run_dirs)?;
         let writes = Self::resolve_paths(&agent.writes, workspace, &run_dirs)?;
         let (step, run_log, step_log) = self.prepare_step("agent")?;
-        let title_enabled = console::title_enabled(!self.output_format.is_jsonl());
+        let title_enabled = console::title_enabled(self.output_format.is_text());
         let _title_step = console::begin_step_title(title_enabled, step, &agent.name);
         let run_dir = self.run_dir()?;
         let step_log_text = step_log.display().to_string();
@@ -1548,14 +1549,14 @@ impl AgentRunner for SubprocessRunner {
                     state.live_stats.insert(step, PiStats::default());
                 }
                 let result = {
-                    let _activity = if self.output_format.is_jsonl() {
-                        None
-                    } else {
+                    let _activity = if self.output_format.is_text() {
                         Some(console::start_activity(
                             step,
                             &agent.name,
                             agent.vars.model.as_deref(),
                         ))
+                    } else {
+                        None
                     };
                     let on_stats = |stats: &PiStats| {
                         let usage = {
@@ -1566,7 +1567,7 @@ impl AgentRunner for SubprocessRunner {
                             state.live_stats.insert(step, stats.clone());
                             Self::status_usage_from(&state)
                         };
-                        if !self.output_format.is_jsonl() {
+                        if self.output_format.is_text() {
                             console::set_status_usage(usage);
                         }
                     };
@@ -1619,7 +1620,7 @@ impl AgentRunner for SubprocessRunner {
             }
             let usage = Self::status_usage_from(&state);
             drop(state);
-            if !self.output_format.is_jsonl() {
+            if self.output_format.is_text() {
                 console::set_status_usage(usage);
             }
         }

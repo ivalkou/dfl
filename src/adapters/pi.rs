@@ -857,7 +857,7 @@ impl PiStreamSummary {
             run_id: run_id.to_string(),
             workspace: workspace.to_path_buf(),
             output_format,
-            verbose: verbose && !output_format.is_jsonl(),
+            verbose: verbose && output_format.is_text(),
             live_output: false,
             line_number: 0,
             saw_event: false,
@@ -869,7 +869,7 @@ impl PiStreamSummary {
     }
 
     fn with_live_output(mut self, enabled: bool) -> Self {
-        self.live_output = enabled && !self.output_format.is_jsonl();
+        self.live_output = enabled && self.output_format.is_text();
         self
     }
 
@@ -932,7 +932,7 @@ impl PiStreamSummary {
                     let call =
                         build_tool_call(tool, args, &self.workspace, &self.run_id, self.verbose);
                     let mut live_key = None;
-                    if !self.output_format.is_jsonl() {
+                    if self.output_format.is_text() {
                         let rendered =
                             render_active_tool_line(self.step, &self.agent, Some(&call), tool);
                         if self.live_output {
@@ -1077,10 +1077,10 @@ impl PiStreamSummary {
         }
         let indent = console::line_indent();
         if !self.last_text.is_empty() {
-            let block = if self.output_format.is_jsonl() {
-                String::new()
-            } else {
+            let block = if self.output_format.is_text() {
                 console::final_response_block(&self.last_text, &indent, self.step, &self.agent)
+            } else {
+                String::new()
             };
             report::emit_unlimited_block(self.output_format, &block, || {
                 format!(

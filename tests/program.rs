@@ -8893,3 +8893,244 @@ fn fail_in_parallel_and_in_on_fail_fallback_is_fatal() {
     let err = run_program(&fallback, &temp.path, &mut runner).unwrap_err();
     assert_eq!(err.message, "fallback stop");
 }
+
+#[cfg(unix)]
+fn cli_exec(program: &Path, workspace: &Path, config: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
+    command
+        .arg("exec")
+        .arg(program)
+        .arg("--workspace")
+        .arg(workspace)
+        .arg("--config")
+        .arg(config);
+    for key in [
+        "DFL_ADAPTER",
+        "DFL_PI_CMD",
+        "DFL_AGENT_CMD",
+        "DFL_LOG_DIR",
+        "PI_BIN",
+    ] {
+        command.env_remove(key);
+    }
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_exec_prints_only_return_value() {
+    let temp = TempDir::new("exec-return");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(log \"noise\")\n(bash \"echo bash-noise\")\n(return \"script-result\")\n",
+    )
+    .unwrap();
+    let output = cli_exec(&program, &temp.path, &config).output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "script-result\n");
+    assert!(
+        output.stderr.is_empty(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let runs = temp.path.join(".dfl/runs");
+    let run_dirs: Vec<PathBuf> = fs::read_dir(&runs)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    assert_eq!(run_dirs.len(), 1, "{run_dirs:?}");
+    assert!(
+        !run_dirs[0].join("journal.jsonl").exists(),
+        "exec must not create a resumable journal"
+    );
+    assert!(!run_dirs[0].join(".lock").exists());
+    assert!(
+        run_dirs[0].join("logs/run.jsonl").exists(),
+        "exec must still write run logs"
+    );
+
+    let multiline = temp.path.join("multiline.dfl");
+    fs::write(&multiline, "(dfl 1)\n(return \"line1\\nline2\\n\")\n").unwrap();
+    let output = cli_exec(&multiline, &temp.path, &config).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "line1\nline2\n");
+
+    for (name, source) in [
+        ("empty-return.dfl", "(dfl 1)\n(return)\n"),
+        ("blank-return.dfl", "(dfl 1)\n(return \"   \")\n"),
+        ("no-return.dfl", "(dfl 1)\n(log \"only log\")\n"),
+    ] {
+        let path = temp.path.join(name);
+        fs::write(&path, source).unwrap();
+        let output = cli_exec(&path, &temp.path, &config).output().unwrap();
+        assert!(output.status.success(), "{name}");
+        assert!(output.stdout.is_empty(), "{name}: {:?}", output.stdout);
+    }
+
+    let child = temp.path.join("child.dfl");
+    fs::write(&child, "(dfl 1)\n(return \"child\")\n").unwrap();
+    let parent = temp.path.join("parent.dfl");
+    fs::write(&parent, "(dfl 1)\n(run-file \"child.dfl\")\n").unwrap();
+    let output = cli_exec(&parent, &temp.path, &config).output().unwrap();
+    assert!(output.status.success());
+    assert!(
+        output.stdout.is_empty(),
+        "child return must not leak: {:?}",
+        output.stdout
+    );
+
+    let sub = temp.path.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let nested = temp.path.join("nested.dfl");
+    fs::write(&nested, "(dfl 1 :workspace \"sub\")\n(return \"in-sub\")\n").unwrap();
+    let output = cli_exec(&nested, &temp.path, &config).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "in-sub\n");
+    let base_runs = temp.path.join(".dfl/runs");
+    let has_locator = base_runs.exists()
+        && fs::read_dir(&base_runs).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .to_string_lossy()
+                .ends_with(".locator")
+        });
+    assert!(!has_locator, "exec must not write a run locator");
+    let sub_runs: Vec<PathBuf> = fs::read_dir(sub.join(".dfl/runs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    assert_eq!(sub_runs.len(), 1, "{sub_runs:?}");
+    assert!(!sub_runs[0].join("journal.jsonl").exists());
+    assert!(!sub_runs[0].join(".lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_exec_keeps_stdout_clean_for_agents_and_errors() {
+    let temp = TempDir::new("exec-agent");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n(return \"done\")\n",
+    )
+    .unwrap();
+    let output = cli_exec(&program, &temp.path, &config)
+        .arg("--agent-command")
+        .arg("printf 'agent-noise\\n'")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("agent-noise"),
+        "external agent stdout should be routed to stderr"
+    );
+
+    let failing = temp.path.join("fail.dfl");
+    fs::write(&failing, "(dfl 1)\n(log \"noise\")\n(fail \"boom\")\n").unwrap();
+    let output = cli_exec(&failing, &temp.path, &config).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("runtime: boom"), "{stderr}");
+
+    for (args, expected) in [
+        (
+            vec!["--dry-run"],
+            "--dry-run is not supported by the exec command",
+        ),
+        (
+            vec!["--output", "jsonl"],
+            "--output is only supported by the run command, not 'exec'",
+        ),
+        (
+            vec!["--verbose"],
+            "--verbose is only supported by run and resume, not 'exec'",
+        ),
+    ] {
+        let mut command = cli_exec(&program, &temp.path, &config);
+        command.args(args);
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("exec")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("DFL file (.dfl) was not specified"),
+        "{stderr}"
+    );
+
+    let help = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(stdout.contains("dfl exec <file.dfl>"), "{stdout}");
+    assert!(stdout.contains("no resumable journal"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_exec_suppresses_pi_console_output() {
+    let temp = TempDir::new("exec-pi");
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n(return (concat \"pi:\" (output \"worker\")))\n",
+    )
+    .unwrap();
+    let stub = temp.path.join("fake-pi");
+    let script = r#"#!/bin/sh
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"c1","toolName":"read","args":{"path":"in.txt"}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c1","toolName":"read","isError":false,"result":{"content":[{"type":"text","text":"data"}]}}'
+printf '%s\n' '{"type":"turn_end","message":{"role":"assistant","usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":15}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#;
+    write_executable(&stub, script);
+    let output = cli_exec(&program, &temp.path, &config)
+        .arg("--pi-command")
+        .arg(stub.display().to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "pi:done\n");
+    assert!(
+        output.stderr.is_empty(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

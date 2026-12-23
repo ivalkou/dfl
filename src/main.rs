@@ -30,10 +30,15 @@ fn run_cli() -> Result<()> {
     }
 
     let command = args[0].as_str();
-    if command != "check" && command != "run" && command != "info" && command != "resume" {
+    if command != "check"
+        && command != "run"
+        && command != "exec"
+        && command != "info"
+        && command != "resume"
+    {
         return Err(Error::parse(
             format!(
-                "unknown command '{command}'; available commands: check, run, info, and resume"
+                "unknown command '{command}'; available commands: check, run, exec, info, and resume"
             ),
             None,
         ));
@@ -177,6 +182,12 @@ fn run_cli() -> Result<()> {
             None,
         ));
     }
+    if command == "exec" && dry_run_arg {
+        return Err(Error::parse(
+            "--dry-run is not supported by the exec command",
+            None,
+        ));
+    }
 
     if command == "info" {
         let file = file
@@ -305,7 +316,8 @@ fn run_cli() -> Result<()> {
             }
             Ok(())
         }
-        "run" => {
+        "run" | "exec" => {
+            let is_exec = command == "exec";
             for warning in &config_model_warnings {
                 emit_warning(warning);
             }
@@ -390,6 +402,40 @@ fn run_cli() -> Result<()> {
                         None,
                     )
                 };
+                if is_exec {
+                    let agent_snapshot = if use_pi {
+                        None
+                    } else {
+                        effective_agent_command.clone()
+                    };
+                    let mut runner = if let Some(tokens) = pi_tokens {
+                        SubprocessRunner::pi(tokens, effective_log_dir)?
+                    } else {
+                        SubprocessRunner::new(agent_snapshot, effective_log_dir)
+                    };
+                    runner = runner
+                        .with_output_format(OutputFormat::Exec)
+                        .with_verbose(false)
+                        .with_agent_timeout(config_agent_timeout)
+                        .with_bash_timeout(config_bash_timeout);
+                    if let Some(base) = effective_log_base {
+                        runner = runner.confine_log_to(base);
+                    }
+                    dfl::cancel::install();
+                    let output = interp::run_program_from_file_with_config_and_params_captured(
+                        &program,
+                        &effective_workspace,
+                        &mut runner,
+                        &run_params,
+                        &file,
+                        &config_models,
+                        &config_agent_vars,
+                    )?;
+                    if let Some(text) = output {
+                        console::stdout_unlimited_block(&text);
+                    }
+                    return Ok(());
+                }
                 let pi_snapshot = pi_tokens.clone();
                 let agent_snapshot = if use_pi {
                     None
@@ -711,6 +757,11 @@ Usage:
                      [--pi-command <cmd>] [--agent-command <cmd>]
                      [--log-dir <dir>] [--dry-run] [--verbose]
                      [--output <text|jsonl>]
+  dfl exec <file.dfl> [--workspace <dir>] [--prompt <text>]
+                     [--param <name=value>]...
+                     [--config <path>] [--adapter pi]
+                     [--pi-command <cmd>] [--agent-command <cmd>]
+                     [--log-dir <dir>]
   dfl resume <run_id> [--workspace <dir>] [--verbose]
                      [--output <text|jsonl>]
 
@@ -730,6 +781,11 @@ Commands:
          and prompt for a number (requires TTY stdin and stderr; empty line,
          q, quit, or EOF cancels with exit code 0). Missing declared :params
          are asked in declaration order; already passed values are skipped.
+  exec   execute a DFL file like run, but suppress all console output on
+         stdout and print only the root program's return value (or nothing
+         when no value is returned). Logs and artifacts are still written to
+         the run directory, but no resumable journal is created.
+         --output, --verbose, and --dry-run are not accepted.
   --adapter selects a built-in adapter (pi, the default); --pi-command
   overrides the pi invocation command; --agent-command is the external
   command used when no adapter is selected explicitly.
@@ -739,7 +795,8 @@ Commands:
   0 (ok), 1 (error), or 130 (interrupted by SIGINT/SIGTERM).
   --verbose disables console truncation in text mode (terminal-width line
   limit, tool output omission, pi stderr tail, dry-run prompt fields); jsonl
-  output is unchanged. --output and --verbose are not accepted by check or info.
+  output is unchanged. --output and --verbose are not accepted by check, info,
+  or exec; --dry-run is not accepted by exec.
 
 Working directory:
   defaults to the cwd where dfl was launched;

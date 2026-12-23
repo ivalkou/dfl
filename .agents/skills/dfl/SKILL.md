@@ -47,6 +47,11 @@ has no runtime meta-agent or `generate` form.
    (`q`/EOF cancels; see `../../../docs/runtime.md` when available). For
    scripts or pipelines, `dfl run <file.dfl> --output jsonl` emits one JSON
    event per stdout line; the schema is in `../../../docs/runtime.md`.
+   To run a workflow as a script and capture only its root `return` value,
+   use `dfl exec <file.dfl> [launch flags]`: ordinary console output is
+   suppressed, stdout contains only the returned text (nothing when no value
+   is returned), logs and artifacts are still written, and no journal is
+   created; `--output`, `--verbose`, and `--dry-run` are rejected.
    Agents with `:tools ()` and no `:writes` can still hand off their final
    text via `{{output:<agent>}}` and `(output "<agent>")` in later steps.
    Inline `(bash [name] "command" [:timeout "..."] [:env (...)] [:on-fail ...])`

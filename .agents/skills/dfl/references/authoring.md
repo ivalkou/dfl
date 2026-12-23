@@ -166,6 +166,12 @@ repository-relative paths may not exist if the skill is copied elsewhere.
   should tolerate being re-run because workspace/artifacts files are not
   rolled back. Dry-runs are not resumable. Full CLI/journal details are in
   `../../../docs/runtime.md`.
+- `dfl exec <file.dfl> [launch flags]` runs a workflow as a script: stdout
+  contains only the root `return` value (or nothing when no value is
+  returned), ordinary console output is suppressed, logs and artifacts are
+  still written, and no resumable journal is created. `--output`,
+  `--verbose`, and `--dry-run` are rejected; external `:agent-command` stdout
+  is routed to stderr.
 - For runtime readiness (configured model profiles, skills, `run-file`
   children), use an isolated workspace and:
   `dfl run path/to/file.dfl --dry-run --workspace DIR [--prompt TEXT] [--param name=value]...`

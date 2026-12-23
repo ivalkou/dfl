@@ -107,6 +107,13 @@ same standard colors and clear prompts for selection and declared parameters.
 Recovery is at-least-once at statement granularity: workspace files are not
 rolled back, so re-run steps should be idempotent.
 
+`dfl exec <file.dfl> [launch flags]` runs a workflow for scripts: ordinary
+console output is suppressed and stdout contains only the root `return` value
+(or nothing when no value is returned). Logs and `artifacts/` are still
+written, but no resumable journal is created; `--output`, `--verbose`, and
+`--dry-run` are rejected. External `:agent-command` stdout is routed to
+stderr.
+
 The default built-in adapter is `pi`; an external command can be used through
 `:agent-command`, `$DFL_AGENT_CMD`, or `--agent-command` when no adapter is
 selected explicitly. Each agent invocation has a 30-minute wall-clock timeout
@@ -119,7 +126,8 @@ workflow parameter (with defaults applied) inside expressions, and
 `(fail "message")` intentionally aborts the current program with an explicit
 error. A child workflow can return a
 string expression with `return`; `(run-file name "child.dfl" ...)` captures
-that value into the parent's output namespace. Configuration (`init.dfl`) is itself
+that value into the parent's output namespace, and `dfl exec` prints the root
+program's `return` value to stdout. Configuration (`init.dfl`) is itself
 a DFL file, loaded from `--config`, `$DFL_CONFIG`,
 `$XDG_CONFIG_HOME/dfl/init.dfl`, or `~/.config/dfl/init.dfl`.
 

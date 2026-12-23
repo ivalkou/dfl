@@ -152,6 +152,7 @@ pub fn run_program_with_params(
         &defaults,
         CheckpointMode::None,
     )
+    .map(|_| ())
 }
 
 /// Runs a program loaded from `source_file`; the source file is included in
@@ -225,6 +226,31 @@ pub fn run_program_from_file_with_config_and_params(
         default_vars,
         CheckpointMode::None,
     )
+    .map(|_| ())
+}
+
+/// Like [`run_program_from_file_with_config_and_params`], returning the root
+/// program's `return` value, or `None` when no value was returned.
+#[allow(clippy::too_many_arguments)]
+pub fn run_program_from_file_with_config_and_params_captured(
+    program: &Program,
+    workspace: &Path,
+    runner: &mut dyn AgentRunner,
+    params: &Params,
+    source_file: &Path,
+    models: &ModelProfiles,
+    default_vars: &AgentVars,
+) -> Result<Option<String>> {
+    run_program_with_source(
+        program,
+        workspace,
+        runner,
+        params,
+        Some(source_file),
+        models,
+        default_vars,
+        CheckpointMode::None,
+    )
 }
 
 /// Like [`run_program_from_file_with_config_and_params`], but creates a
@@ -250,6 +276,7 @@ pub fn run_program_from_file_with_config_and_params_and_journal(
         default_vars,
         CheckpointMode::Fresh(setup),
     )
+    .map(|_| ())
 }
 
 /// Resumes a previously interrupted run using the launch context stored in
@@ -276,6 +303,7 @@ pub fn resume_program_from_file(
         &meta.agent_vars,
         CheckpointMode::Resume(Box::new(journal)),
     )
+    .map(|_| ())
 }
 
 enum CheckpointMode {
@@ -328,7 +356,7 @@ fn run_program_with_source(
     models: &ModelProfiles,
     default_vars: &AgentVars,
     checkpoint: CheckpointMode,
-) -> Result<()> {
+) -> Result<Option<String>> {
     validate(program)?;
     for key in params.keys() {
         if !is_valid_param_name(key) {
@@ -515,7 +543,7 @@ fn run_program_with_source(
         return Err(err);
     }
     let stack = canonical_source.into_iter().collect::<Vec<_>>();
-    let result = exec_program(
+    let flow_result = exec_program(
         program,
         &program_workspace,
         runner,
@@ -529,9 +557,8 @@ fn run_program_with_source(
         &run_id,
         journal.as_ref(),
         "root",
-    )
-    .map(|_| ());
-    let mut result = result;
+    );
+    let mut result = flow_result.as_ref().map(|_| ()).map_err(Clone::clone);
     if let Some(journal) = &journal {
         let status = match &result {
             Ok(()) => "done",
@@ -543,7 +570,11 @@ fn run_program_with_source(
         }
     }
     runner.finish_run(&result);
-    result
+    result?;
+    Ok(match flow_result {
+        Ok(Flow::Return(output)) => output,
+        Ok(Flow::Continue) | Err(_) => None,
+    })
 }
 fn resolve_program_workspace(program: &Program, base: &Path) -> Result<PathBuf> {
     let program_workspace = match program.workspace.as_deref() {
