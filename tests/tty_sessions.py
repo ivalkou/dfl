@@ -98,6 +98,17 @@ class Session:
             pid, status = os.waitpid(self.pid, os.WNOHANG)
             if pid:
                 self.pid = None
+                # The last OSC title reset may still be queued after process exit.
+                while select.select([self.fd], [], [], 0)[0]:
+                    try:
+                        chunk = os.read(self.fd, 65536)
+                    except OSError as exc:
+                        if exc.errno == errno.EIO:
+                            break
+                        raise
+                    if not chunk:
+                        break
+                    self.output += chunk
                 assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == code, status
                 return
             # Darwin can wait for the PTY output queue to drain on close.
@@ -114,6 +125,10 @@ class Session:
         if pid:
             self.pid = None
             raise AssertionError(f"session exited before keypress: {status}")
+
+
+def titles(tty):
+    return [s.decode() for s in re.findall(rb"\x1b\]2;(.*?)\x1b\\", tty.output)]
 
 
 def statuses(run):
@@ -143,27 +158,35 @@ source.write_text('''(dfl 1 :workspace "sub" :params ((question) (topic)))
 with Session("run", source.name, "--config", "init.dfl", "--param", "question=findme by input",
              "--param", "topic=another term") as tty:
     tty.wait((work / "first").exists, "active Bash step")
+    tty.wait(lambda: "▶ history · findme by input · bash" in titles(tty), "running title")
+    assert all("another term" not in title for title in titles(tty))
     tty.send(b"\x1b")
     tty.expect("Paused", "Enter")
+    assert titles(tty)[-1] == "⏸ history · findme by input"
     run, = (work / ".dfl/runs").iterdir()
     assert statuses(run)[-1] == "interrupted"
     tty.send(b"\r")
+    tty.wait(lambda: "▶ history · findme by input · analyst" in titles(tty), "named Bash title")
     tty.finish()
+    assert titles(tty)[-1] == ""
 assert statuses(run)[-1] == "done"
 assert (work / "trace").read_text().splitlines() == ["once", "attempt", "attempt"]
 
-Path("retry.dfl").write_text('''(dfl 1)
+Path("retry.dfl").write_text('''(dfl 1 :params ((task :default "Review API")))
 (bash "echo once >> trace")
 (bash "echo attempt >> trace; if mkdir first; then exit 7; fi")
 ''')
 with Session("run", "retry.dfl", "--config", "init.dfl") as tty:
     tty.expect("failed", "dfl resume")
     tty.finish(1)
+    assert "▶ retry · Review API · bash" in titles(tty)
     assert b"Enter retry" not in tty.output
+    assert titles(tty)[-1] == ""
 failed, = (p for p in Path(".dfl/runs").iterdir() if p.is_dir())
 assert statuses(failed)[-1] == "failed"
 with Session("resume", failed.name) as tty:
     tty.finish()
+    assert "▶ retry · Review API · bash" in titles(tty)
 assert statuses(failed)[-1] == "done"
 assert Path("trace").read_text().splitlines() == ["once", "attempt", "attempt"]
 
@@ -195,6 +218,7 @@ for stop in ("running", "paused", "signal"):
 # A completed selection cannot become permission to restart unfinished work.
 with Session("resume") as tty:
     tty.expect("Resume", "history.dfl")
+    assert titles(tty)[-1] == "DFL · Resume"
     tty.send(b"/findme")
     tty.expect("Search: findme", "done", run.name)
     journal = run / "journal.jsonl"
@@ -248,6 +272,7 @@ stub.chmod(0o700)
 args = ("run", "parallel.dfl", "--config", "init.dfl", "--adapter", "pi", "--pi-command", "./fake-pi")
 with Session(*args, colors=True) as tty:
     tty.expect("done", "ERROR[E01]", "location:", "5 lines", "3 more lines")
+    assert any(t in ("▶ parallel · left + right", "▶ parallel · right + left") for t in titles(tty))
     assert b"extra detail" not in tty.output and b"x" * 160 not in tty.output
     assert re.search(rb"\x1b\[1;3[56]m\[step [12] (left|right)\]", tty.output)
     assert b"\x1b[1;36m1 " in tty.output and b"\x1b[1;35m2 " in tty.output
@@ -286,6 +311,7 @@ before = snapshot()
 with Session("resume", run.name) as tty:
     tty.expect("Read only", "Ctrl+C exit", "archived-result", "question: findme by input",
                "topic: another term", "same as output", "┌", "┘")
+    assert titles(tty)[-1] == "✓ history · findme by input"
     assert tty.output.count(b"archived-result") == 1
     assert b"**archived-result**" not in tty.output
     tty.exit()
@@ -294,5 +320,7 @@ with Session("resume") as tty:
     tty.expect("Resume sessions", "cancel.dfl")
     tty.send(b"/another term\r")
     tty.expect("Read only", "Ctrl+C exit", "archived-result")
+    assert titles(tty)[-1] == "✓ history · findme by input"
     tty.exit()
+    assert titles(tty)[-1] == ""
 assert snapshot() == before

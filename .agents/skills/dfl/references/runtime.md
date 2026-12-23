@@ -453,7 +453,7 @@ Logs continue in the same per-run log directory:
   partial `NNN-agent.jsonl` log is preserved for inspection.
 - A retried step keeps its logical step number: step numbering counts
   completed steps and ignores failed or interrupted attempts that are retried,
-  so the console, terminal title, and `step_start`/`step_end` events show the
+  so the console and `step_start`/`step_end` events show the
   same number as the original attempt.
 - Log-file sequence numbers continue after the highest existing numbered log
   in the log directory, so a retried step gets a new `NNN-agent.jsonl` and its
@@ -722,20 +722,28 @@ longer than the available width are split by characters); the `final:` and
 
 #### Terminal title
 
-Real `run` and `resume` invocations in text mode on an interactive terminal
-(announced through OSC 2 with an ST terminator) set the terminal title to
-`dfl run <run_id>` or `dfl resume <run_id>`. While one step is active
-the title becomes `<base> - step <n> <label>` (agent or bash); when several parallel steps are
-active it becomes `<base> - <K> agents`. Control characters in the title are
-replaced with spaces and the result is capped at 120 characters; prompts,
-parameters, paths, and models are never included. On completion, including
-cooperative failure and SIGINT/SIGTERM interruption, DFL sends an empty OSC 2
+DFL uses OSC 2 with an ST terminator to show `▶ workflow · task · activity`
+for both execution and resumption. The workflow is the filename without its
+extension, shortened to 35 characters. The optional task is the first
+nonempty effective value (including defaults) of `prompt`,
+`question` or `task`, in that order. DFL collapses whitespace and limits the
+preview to 50 characters including the ellipsis. **Do not put secrets in
+these inputs:** the terminal may expose them outside the session. Other
+parameters, model names, run IDs and shell commands are not used as labels.
+
+Each active step adds its agent or Bash step name (`bash` if unnamed).
+Up to three names share the available space in step order, joined by ` + `.
+Four or more show
+`N parallel` instead. Paused runs show `⏸ workflow · task`. The session picker
+shows `DFL · Resume` and read-only views show `✓ workflow · task`. Control
+characters become spaces. The entire title is limited to 120 characters.
+On completion, failure or handled interruption, DFL sends an empty OSC 2
 to clear the title. The previous title is not read or restored, tmux/screen
 passthrough is not added, and cleanup cannot run on SIGKILL or abort. Title
 updates share the stdout lock but do not clear the spinner status area, move
 the cursor, or emit newlines. Title control uses the same gating as
 decorations (`--output text`, TTY stdout, `TERM` not `dumb`); `NO_COLOR` does
-not affect it, and piped output, `--output jsonl`, `check`, `info`, picker,
+not affect it, and piped output, `--output jsonl`, `check`, `info`, the workflow picker,
 and `--dry-run` do not touch the title.
 `--output jsonl` never emits colors, markers, the spinner, or width
 truncation.

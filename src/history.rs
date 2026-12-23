@@ -288,6 +288,7 @@ fn sessions(base: &Path) -> Result<Vec<Session>> {
 }
 
 pub fn pick(base: &Path, terminal: &mut Terminal) -> Result<Option<String>> {
+    let _title = console::begin_run_title(console::title_enabled(true), "DFL · Resume");
     let mut items = sessions(base)?;
     if items.is_empty() {
         console::stdout_line("No sessions found in this workspace.");
@@ -459,6 +460,9 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<String> {
 }
 
 pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -> Result<()> {
+    let meta = journal.meta();
+    let title = console::workflow_title(&meta.root, &meta.params, &[]);
+    let _title = console::begin_run_title(console::title_enabled(true), &format!("✓ {title}"));
     let session = Session::new(dir, journal, raw, false);
     console::stdout_unlimited_line(&format!(
         "Read only — completed session: {}\n{}\n{}",

@@ -514,11 +514,14 @@ fn run_cli() -> Result<()> {
                         setup,
                     )
                 };
-                let Some(tty) = terminal.as_mut() else {
-                    return run();
-                };
-                let result = tty.watch(run);
-                if resume_after_pause(tty, result)? {
+                if run_attempt(
+                    terminal.as_mut(),
+                    output_arg,
+                    &file,
+                    &run_params,
+                    &program,
+                    run,
+                )? {
                     run_resume(
                         runner.run_id().unwrap(),
                         &effective_workspace,
@@ -536,7 +539,25 @@ fn run_cli() -> Result<()> {
 }
 
 // Only an explicit Esc pause keeps the executing session open.
-fn resume_after_pause(tty: &mut Terminal, result: Result<()>) -> Result<bool> {
+fn run_attempt(
+    terminal: Option<&mut Terminal>,
+    output: OutputFormat,
+    file: &Path,
+    params: &dfl::ast::Params,
+    program: &Program,
+    run: impl FnOnce() -> Result<()>,
+) -> Result<bool> {
+    let enabled = console::title_enabled(output.is_text());
+    let title = if enabled {
+        console::workflow_title(file, params, program.params.as_deref().unwrap_or_default())
+    } else {
+        String::new()
+    };
+    let _running = console::begin_run_title(enabled, &format!("▶ {title}"));
+    let Some(tty) = terminal else {
+        return run().map(|_| false);
+    };
+    let result = tty.watch(run);
     let paused = cancel::take_pause();
     let Err(err) = result else { return Ok(false) };
     if cancel::stopping() {
@@ -545,6 +566,7 @@ fn resume_after_pause(tty: &mut Terminal, result: Result<()>) -> Result<bool> {
     if !paused || !err.is_interrupted() {
         return Err(console::compact_run_error(err));
     }
+    let _paused = console::begin_run_title(enabled, &format!("⏸ {title}"));
     console::stdout_unlimited_line(
         "Paused · Enter resume (restart unfinished steps) · Ctrl+C exit",
     );
@@ -622,11 +644,14 @@ fn run_resume(
         }
         dfl::cancel::install();
         let run = || interp::resume_program_from_file(&program, &mut runner, journal);
-        let Some(tty) = terminal.as_mut() else {
-            return run();
-        };
-        let result = tty.watch(run);
-        if !resume_after_pause(tty, result)? {
+        if !run_attempt(
+            terminal.as_mut(),
+            output,
+            &meta.root,
+            &meta.params,
+            &program,
+            run,
+        )? {
             return Ok(());
         }
     }

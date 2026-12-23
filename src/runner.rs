@@ -391,7 +391,6 @@ pub struct SubprocessRunner {
     bash_timeout: Duration,
     state: Mutex<RunnerState>,
     write_lock: Mutex<()>,
-    title_guard: Mutex<Option<console::RunTitleGuard>>,
 }
 
 impl SubprocessRunner {
@@ -408,7 +407,6 @@ impl SubprocessRunner {
             bash_timeout: config::DEFAULT_BASH_TIMEOUT,
             state: Mutex::new(RunnerState::default()),
             write_lock: Mutex::new(()),
-            title_guard: Mutex::new(None),
         }
     }
 
@@ -1060,14 +1058,7 @@ impl AgentRunner for SubprocessRunner {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.started.get_or_insert_with(Instant::now);
         }
-        self.prepare_run()?;
-        let title_enabled = console::title_enabled(self.output_format.is_text());
-        let title_guard = console::begin_run_title(title_enabled, self.resume, &self.run_id);
-        *self
-            .title_guard
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(title_guard);
-        Ok(())
+        self.prepare_run()
     }
 
     fn finish_run(&self, result: &Result<()>) {
@@ -1216,12 +1207,6 @@ impl AgentRunner for SubprocessRunner {
                 console::stdout_unlimited_line(&line);
             }
         }
-        let title_guard = self
-            .title_guard
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        drop(title_guard);
     }
 
     fn run_bash(&self, bash: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
@@ -1248,7 +1233,8 @@ impl AgentRunner for SubprocessRunner {
         let log_dir = self.run_dir()?;
         let (step, run_log, stdout_log, stderr_log) = self.prepare_bash_step()?;
         let title_enabled = console::title_enabled(self.output_format.is_text());
-        let _title_step = console::begin_step_title(title_enabled, step, &what);
+        let _title_step =
+            console::begin_step_title(title_enabled, step, bash.name.unwrap_or("bash"));
         let mut envs = self.log_environment(&log_dir, &run_log, step, &stdout_log);
         envs.extend([
             ("DFL_WORKSPACE".into(), bash.workspace.display().to_string()),

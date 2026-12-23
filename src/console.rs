@@ -1813,15 +1813,68 @@ pub fn discard_tool_line(key: &str) {
     draw_status(&mut state);
 }
 
-fn format_base_title(resume: bool, run_id: &str) -> String {
-    format!("dfl {} {run_id}", if resume { "resume" } else { "run" })
+fn title_part(text: &str, limit: usize) -> String {
+    let mut result = String::new();
+    let mut space = false;
+    let mut remaining = limit;
+    for ch in text.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            space = !result.is_empty();
+            continue;
+        }
+        let needed = 1 + usize::from(space);
+        if remaining < needed {
+            if remaining == 0 {
+                result.pop();
+            }
+            result.push('…');
+            break;
+        }
+        if space {
+            result.push(' ');
+            space = false;
+        }
+        result.push(ch);
+        remaining -= needed;
+    }
+    result
+}
+
+/// Only use task-like inputs, never arbitrary parameter values.
+pub fn workflow_title(
+    file: &std::path::Path,
+    params: &crate::ast::Params,
+    declared: &[crate::ast::ParamSpec],
+) -> String {
+    // Leave room for the task, status and at least 27 activity characters.
+    let mut title = title_part(&file.file_stem().unwrap_or_default().to_string_lossy(), 35);
+    for key in ["prompt", "question", "task"] {
+        let value = params
+            .get(key)
+            .or_else(|| declared.iter().find(|p| p.name == key)?.default.as_ref());
+        let Some(value) = value else { continue };
+        let preview = title_part(value, 50);
+        if !preview.is_empty() {
+            title.push_str(" · ");
+            title.push_str(&preview);
+            break;
+        }
+    }
+    title
 }
 
 fn format_step_title(base: &str, steps: &[(usize, &str)]) -> String {
-    match steps {
-        [] => base.to_string(),
-        [(step, agent)] => format!("{base} - step {step} {agent}"),
-        steps => format!("{base} - {} agents", steps.len()),
+    match steps.len() {
+        0 => base.to_string(),
+        n @ 1..=3 => {
+            let budget = TITLE_MAX_CHARS.saturating_sub(base.chars().count() + 3 * n);
+            let labels = steps
+                .iter()
+                .map(|(_, label)| title_part(label, budget / n))
+                .collect::<Vec<_>>();
+            format!("{base} · {}", labels.join(" + "))
+        }
+        n => format!("{base} · {n} parallel"),
     }
 }
 
@@ -1839,11 +1892,12 @@ fn encode_title_osc(title: &str) -> String {
 
 fn current_run_title(state: &StdoutState) -> Option<String> {
     let base = state.title_base.as_ref()?;
-    let steps: Vec<(usize, &str)> = state
+    let mut steps: Vec<(usize, &str)> = state
         .title_steps
         .iter()
         .map(|step| (step.step, step.agent.as_str()))
         .collect();
+    steps.sort_unstable_by_key(|(step, _)| *step);
     Some(format_step_title(base, &steps))
 }
 
@@ -1863,14 +1917,14 @@ fn write_state_title(state: &StdoutState) {
 
 /// Starts maintaining the terminal title for a real run. The title is cleared
 /// on drop; disabled guards are no-ops.
-pub fn begin_run_title(enabled: bool, resume: bool, run_id: &str) -> RunTitleGuard {
+pub fn begin_run_title(enabled: bool, title: &str) -> RunTitleGuard {
     if !enabled {
         return RunTitleGuard { id: None };
     }
     let id = NEXT_TITLE_RUN.fetch_add(1, Ordering::Relaxed);
     let mut state = lock_stdout_state();
     state.title_run_id = Some(id);
-    state.title_base = Some(format_base_title(resume, run_id));
+    state.title_base = Some(title.to_owned());
     state.title_steps.clear();
     write_state_title(&state);
     RunTitleGuard { id: Some(id) }
@@ -2560,19 +2614,42 @@ mod tests {
     }
 
     #[test]
-    fn title_formats_run_resume_single_and_parallel_steps() {
-        let run = format_base_title(false, "r1");
-        let resume = format_base_title(true, "r1");
-        assert_eq!(run, "dfl run r1");
-        assert_eq!(resume, "dfl resume r1");
-        assert_eq!(format_step_title(&run, &[]), "dfl run r1");
+    fn title_uses_task_inputs_and_compact_parallel_labels() {
+        let path = std::path::Path::new("/repo/research.dfl");
+        let mut params = crate::ast::Params::new();
+        params.insert("token".into(), "private".into());
+        assert_eq!(workflow_title(path, &params, &[]), "research");
+        params.insert("task".into(), "other".into());
+        params.insert("question".into(), "  How\n  does it work?  ".into());
+        params.insert("prompt".into(), " ".into());
         assert_eq!(
-            format_step_title(&run, &[(1, "writer")]),
-            "dfl run r1 - step 1 writer"
+            workflow_title(path, &params, &[]),
+            "research · How does it work?"
+        );
+        for n in [49, 50, 51] {
+            params.insert("prompt".into(), "界".repeat(n));
+            let title = workflow_title(path, &params, &[]);
+            assert_eq!(
+                title.strip_prefix("research · ").unwrap().chars().count(),
+                n.min(50)
+            );
+            assert_eq!(title.ends_with('…'), n > 50);
+        }
+        let long = format!(
+            "▶ {}",
+            workflow_title(std::path::Path::new(&"a".repeat(125)), &params, &[])
+        );
+        let active = format_step_title(&long, &[(1, "analyst")]);
+        assert!(active.ends_with(" · analyst"));
+        assert!(active.chars().count() <= TITLE_MAX_CHARS);
+        let steps = [(1, "a"), (2, "b"), (3, "c"), (4, "d")];
+        assert_eq!(
+            format_step_title("▶ research", &steps[..3]),
+            "▶ research · a + b + c"
         );
         assert_eq!(
-            format_step_title(&resume, &[(1, "writer"), (2, "reviewer")]),
-            "dfl resume r1 - 2 agents"
+            format_step_title("▶ research", &steps),
+            "▶ research · 4 parallel"
         );
     }
 
@@ -2617,27 +2694,21 @@ mod tests {
     fn title_tracks_parallel_steps_deterministically() {
         let _lock = lock_title_tests();
         reset_title_state();
-        let run = begin_run_title(true, false, "r1");
-        assert_eq!(current_title_snapshot().as_deref(), Some("dfl run r1"));
+        let run = begin_run_title(true, "▶ r1");
+        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r1"));
 
         let first = begin_step_title(true, 1, "alpha");
-        assert_eq!(
-            current_title_snapshot().as_deref(),
-            Some("dfl run r1 - step 1 alpha")
-        );
+        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r1 · alpha"));
         let second = begin_step_title(true, 2, "beta");
         assert_eq!(
             current_title_snapshot().as_deref(),
-            Some("dfl run r1 - 2 agents")
+            Some("▶ r1 · alpha + beta")
         );
 
         drop(first);
-        assert_eq!(
-            current_title_snapshot().as_deref(),
-            Some("dfl run r1 - step 2 beta")
-        );
+        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r1 · beta"));
         drop(second);
-        assert_eq!(current_title_snapshot().as_deref(), Some("dfl run r1"));
+        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r1"));
 
         drop(run);
         assert_eq!(current_title_snapshot(), None);
@@ -2653,14 +2724,14 @@ mod tests {
     fn title_stale_guards_are_noops_after_run_changes() {
         let _lock = lock_title_tests();
         reset_title_state();
-        let old_run = begin_run_title(true, false, "r1");
+        let old_run = begin_run_title(true, "▶ r1");
         let old_step = begin_step_title(true, 1, "old");
-        let new_run = begin_run_title(true, true, "r2");
+        let new_run = begin_run_title(true, "▶ r2");
 
         drop(old_run);
-        assert_eq!(current_title_snapshot().as_deref(), Some("dfl resume r2"));
+        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r2"));
         drop(old_step);
-        assert_eq!(current_title_snapshot().as_deref(), Some("dfl resume r2"));
+        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r2"));
 
         drop(new_run);
         assert_eq!(current_title_snapshot(), None);
@@ -2670,18 +2741,18 @@ mod tests {
     fn title_disabled_guards_do_not_change_state() {
         let _lock = lock_title_tests();
         reset_title_state();
-        let disabled_run = begin_run_title(false, false, "ignored");
+        let disabled_run = begin_run_title(false, "▶ ignored");
         let disabled_step = begin_step_title(false, 1, "ignored");
         assert_eq!(current_title_snapshot(), None);
         drop(disabled_step);
         drop(disabled_run);
         assert_eq!(current_title_snapshot(), None);
 
-        let run = begin_run_title(true, false, "r3");
+        let run = begin_run_title(true, "▶ r3");
         let disabled_step = begin_step_title(false, 1, "ignored");
-        assert_eq!(current_title_snapshot().as_deref(), Some("dfl run r3"));
+        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r3"));
         drop(disabled_step);
-        assert_eq!(current_title_snapshot().as_deref(), Some("dfl run r3"));
+        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r3"));
         drop(run);
         assert_eq!(current_title_snapshot(), None);
     }
