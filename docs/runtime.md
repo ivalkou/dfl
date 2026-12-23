@@ -884,8 +884,7 @@ Search locations and ordering:
 
 1. `<launch_cwd>/.dfl/workflows` (the cwd from which `dfl` was launched, not
    `--workspace`);
-2. global `$XDG_CONFIG_HOME/dfl/workflows` if `XDG_CONFIG_HOME` is non-empty,
-   otherwise `~/.config/dfl/workflows` if `HOME` is set.
+2. global `$HOME/.dfl/workflows` if `HOME` is set.
 
 Missing directories, unavailable `HOME`, and paths that are not directories
 are ignored; missing directories are not created. The scan is non-recursive,

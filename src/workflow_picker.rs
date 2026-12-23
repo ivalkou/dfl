@@ -54,19 +54,12 @@ pub fn default_workflow_dirs(cwd: &Path) -> Vec<PathBuf> {
 }
 
 fn global_workflows_dir() -> Option<PathBuf> {
-    global_workflows_dir_from(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"))
+    global_workflows_dir_from(env::var_os("HOME"))
 }
 
-fn global_workflows_dir_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    if let Some(xdg) = xdg.filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(xdg).join("dfl").join("workflows"));
-    }
-    home.filter(|value| !value.is_empty()).map(|home| {
-        PathBuf::from(home)
-            .join(".config")
-            .join("dfl")
-            .join("workflows")
-    })
+fn global_workflows_dir_from(home: Option<OsString>) -> Option<PathBuf> {
+    home.filter(|value| !value.is_empty())
+        .map(|home| PathBuf::from(home).join(".dfl").join("workflows"))
 }
 
 /// Scans the given directories for regular `*.dfl` files without recursion
@@ -557,19 +550,12 @@ mod tests {
         let dirs = default_workflow_dirs(cwd);
         assert_eq!(dirs[0], cwd.join(".dfl").join("workflows"));
 
-        assert_eq!(global_workflows_dir_from(None, None), None);
+        assert_eq!(global_workflows_dir_from(None), None);
         assert_eq!(
-            global_workflows_dir_from(None, Some("/home/user".into())),
-            Some(PathBuf::from("/home/user/.config/dfl/workflows"))
+            global_workflows_dir_from(Some("/home/user".into())),
+            Some(PathBuf::from("/home/user/.dfl/workflows"))
         );
-        assert_eq!(
-            global_workflows_dir_from(Some("/xdg".into()), Some("/home/user".into())),
-            Some(PathBuf::from("/xdg/dfl/workflows"))
-        );
-        assert_eq!(
-            global_workflows_dir_from(Some("".into()), Some("/home/user".into())),
-            Some(PathBuf::from("/home/user/.config/dfl/workflows"))
-        );
+        assert_eq!(global_workflows_dir_from(Some("".into())), None);
     }
 
     #[test]

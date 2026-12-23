@@ -41,8 +41,8 @@ has no runtime meta-agent or `generate` form.
    and check runtime readiness with `dfl run <file.dfl> --dry-run` in an
    isolated workspace; read `references/authoring.md` for dry-run caveats.
    The file argument can be omitted only for an interactive `dfl run`: it
-   lists `.dfl` files from `<cwd>/.dfl/workflows` and the global
-   `$XDG_CONFIG_HOME/dfl/workflows` (or `~/.config/dfl/workflows`) on stderr,
+   lists `.dfl` files from `<cwd>/.dfl/workflows` and `~/.dfl/workflows` on
+   stderr,
    prompts for a number and missing `:params`, and requires TTY stdin/stderr
    (`q`/EOF cancels; see `../../../docs/runtime.md` when available). For
    scripts or pipelines, `dfl run <file.dfl> --output jsonl` emits one JSON

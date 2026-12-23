@@ -672,7 +672,7 @@ Commands:
   run    execute a DFL file; --prompt and --param expand {{{{name}}}} in agent
          :prompt and run-file parameter values.
          Without a file, list workflows from <cwd>/.dfl/workflows and
-         $XDG_CONFIG_HOME/dfl/workflows (~/.config/dfl/workflows) on stderr
+         ~/.dfl/workflows on stderr
          and prompt for a number (requires TTY stdin and stderr; empty line,
          q, quit, or EOF cancels with exit code 0). Missing declared :params
          are asked in declaration order; already passed values are skipped.
