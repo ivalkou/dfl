@@ -6329,8 +6329,12 @@ fn cli_final_response_wraps_words_in_pty() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent w)\n(run w \"x\")\n").unwrap();
-    let final_text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent w)\n(run w \"x\")\n(return (concat \"**Result**\\n\" (output \"w\")))\n",
+    )
+    .unwrap();
+    let final_text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four";
     let stub = temp.path.join("fake-pi");
     let script = format!(
         r#"#!/bin/sh
@@ -6385,6 +6389,22 @@ printf '%s\n' '{{"type":"agent_settled","aborted":false}}'
         .collect::<Vec<_>>()
         .join(" ");
     assert_eq!(joined, final_text, "words were split or lost: {raw:?}");
+    let (_, returned) = raw
+        .split_once("  ↩ return\n    Result\n")
+        .unwrap_or_else(|| panic!("missing Markdown return: {raw:?}"));
+    let lines: Vec<_> = returned
+        .lines()
+        .take_while(|line| line.starts_with("    "))
+        .collect();
+    assert!(lines.iter().all(|line| line.chars().count() <= 80));
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| line.trim())
+            .collect::<Vec<_>>()
+            .join(" "),
+        final_text
+    );
 }
 
 #[cfg(unix)]
@@ -9905,6 +9925,22 @@ fn cli_return_console_and_jsonl_output() {
     let returns = events_of(&events, "return");
     assert_eq!(returns.len(), 1);
     assert_eq!(returns[0].str_field("text"), "hello world");
+
+    let long = "é".repeat(200);
+    fs::write(
+        temp.path.join("child.dfl"),
+        format!("(dfl 1)\n(return \"{long}\\n**end**\\t\\0\")\n"),
+    )
+    .unwrap();
+    let plain = cli_run(&parent, &temp.path, Some(&logs), &config)
+        .output()
+        .unwrap();
+    assert!(plain.status.success());
+    let stdout = String::from_utf8_lossy(&plain.stdout);
+    assert!(
+        stdout.contains(&format!("  <- return {long}\\n**end**\\t\\u{{0}}\n")),
+        "{stdout}"
+    );
 
     fs::write(temp.path.join("child.dfl"), "(dfl 1)\n(return)\n").unwrap();
     let empty = cli_run(&parent, &temp.path, Some(&logs), &config)

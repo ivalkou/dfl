@@ -705,6 +705,8 @@ The parent receives `Hello, Ada`. No agent is needed.
 Ends the nearest workflow successfully. A named [run-file](#run-file) receives
 the child's string. For the root file, [dfl exec](runtime.md#dfl-exec) prints
 that string on stdout. `(return)` and blank strings produce no output.
+On a decorated terminal, `dfl run` displays the full return value as Markdown,
+just like an agent’s final response. This does not change the returned string.
 
 Use expressions rather than placeholders: `(return (output "writer"))` is
 valid; `(return "{{output:writer}}")` is not. Recognized placeholders in any

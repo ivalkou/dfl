@@ -883,33 +883,6 @@ fn exec_body(body: &[Stmt], prefix: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow>
     Ok(Flow::Continue)
 }
 
-fn return_preview_text(text: &str) -> String {
-    const MAX_CHARS: usize = 160;
-    let mut out = String::new();
-    let mut count = 0usize;
-    let mut truncated = false;
-    for ch in text.chars() {
-        let piece = match ch {
-            '\n' => "\\n".to_string(),
-            '\r' => "\\r".to_string(),
-            '\t' => "\\t".to_string(),
-            c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
-            c => c.to_string(),
-        };
-        let piece_len = piece.chars().count();
-        if count + piece_len > MAX_CHARS {
-            truncated = true;
-            break;
-        }
-        out.push_str(&piece);
-        count += piece_len;
-    }
-    if truncated {
-        out.push_str(console::ellipsis());
-    }
-    out
-}
-
 fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
     check_cancel()?;
     match &stmt.kind {
@@ -1132,22 +1105,12 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                 None => None,
             };
             let format = ctx.runner.output_format();
-            let indent = "  ".repeat(ctx.indent);
-            let text = match &output {
-                Some(text) => format!(
-                    "{indent}{} {} {}",
-                    console::cyan(console::marker_return()),
-                    console::bold("return"),
-                    return_preview_text(text)
-                ),
-                None => format!(
-                    "{indent}{} {} {}",
-                    console::cyan(console::marker_return()),
-                    console::bold("return"),
-                    console::dim("(no output)")
-                ),
+            let text = if format == OutputFormat::Text {
+                console::return_block(output.as_deref(), &"  ".repeat(ctx.indent))
+            } else {
+                String::new()
             };
-            report::emit_line(format, &text, || {
+            report::emit_unlimited_block(format, &text, || {
                 format!(
                     "{{\"type\":\"return\",\"run_id\":{},\"text\":{}}}",
                     json_string(ctx.run_id),
@@ -2467,28 +2430,5 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(events[0].contains("\"phase\":\"read\""));
         assert!(events[0].contains("\"line\":null"));
-    }
-
-    #[test]
-    fn return_preview_escapes_and_caps_values() {
-        assert_eq!(return_preview_text("line1\nline2\t"), "line1\\nline2\\t");
-        assert_eq!(return_preview_text("a\u{1}b"), "a\\u{1}b");
-
-        let exactly = "x".repeat(160);
-        assert_eq!(return_preview_text(&exactly), exactly);
-
-        let longer = "x".repeat(161);
-        let preview = return_preview_text(&longer);
-        assert!(preview.starts_with(&"x".repeat(160)), "{preview}");
-        assert!(preview.ends_with(console::ellipsis()), "{preview}");
-        assert_eq!(
-            preview.chars().count(),
-            160 + console::ellipsis().chars().count()
-        );
-
-        let unicode = "é".repeat(161);
-        let preview = return_preview_text(&unicode);
-        assert!(preview.starts_with(&"é".repeat(160)), "{preview}");
-        assert!(preview.ends_with(console::ellipsis()), "{preview}");
     }
 }

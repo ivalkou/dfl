@@ -1,0 +1,24 @@
+;; Run in a Git repository with failing Rust tests. The developer can edit files.
+(dfl 1
+  :name "Fix and review"
+  :description "Revise the fix until approved, up to three rounds.")
+
+(agent developer
+  :model smart
+  :instructions "Run cargo test after each fix."
+  :restrictions "Do not edit tests.")
+
+(agent reviewer
+  :model fast
+  :instructions "Reply with APPROVED alone or explain what to fix."
+  :restrictions "Do not edit files.")
+
+(until
+  (equal? (output "reviewer") "APPROVED")
+  :max 3
+
+  (run developer "Fix the code. Summarize in one line. {{output?:reviewer}}")
+
+  (run reviewer "Review the git diff for bugs."))
+
+(return (output "developer"))

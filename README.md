@@ -4,6 +4,44 @@ DFL lets you put a development workflow in a file and run it from the terminal.
 Agents edit and review code. Shell commands run your checks. You decide which
 results count as success, what to retry and when to stop.
 
+**One agent writes code. Another reviews it. DFL decides when they're done.**
+
+[![fix.dfl: the developer addresses review feedback until approval or a limit of three rounds.](docs/assets/fix.png)](examples/fix.dfl)
+
+<details>
+<summary>Copy the workflow</summary>
+
+```scheme
+(dfl 1)
+
+(agent developer
+  :model smart
+  :instructions "Run cargo test after each fix."
+  :restrictions "Do not edit tests.")
+
+(agent reviewer
+  :model fast
+  :instructions "Reply with APPROVED alone or explain what to fix."
+  :restrictions "Do not edit files.")
+
+(until (equal? (output "reviewer") "APPROVED")
+  :max 3
+  (run developer "Fix the code. Summarize in one line. {{output?:reviewer}}")
+  (run reviewer "Review the git diff for bugs."))
+
+(return (output "developer"))
+```
+
+</details>
+
+![The developer fixes a price calculation and runs the tests. The reviewer replies APPROVED. DFL returns the developer’s summary.](docs/assets/fix.gif)
+
+[View the workflow](examples/fix.dfl) · [Install DFL](#installation)
+
+*Two Pi agents, shown at 4× speed. The reviewer approved the first fix.
+If the reviewer requests changes, DFL passes that feedback to the developer
+for the next round.*
+
 See the [changelog](CHANGELOG.md) for release notes and the
 [versioning policy](CHANGELOG.md#versioning-policy).
 

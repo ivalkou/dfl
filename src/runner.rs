@@ -1209,10 +1209,10 @@ impl AgentRunner for SubprocessRunner {
                 ));
             }
             if pi_steps > 0 {
-                text.push_str(&format!(
-                    "\n  {} {}",
-                    console::bold(&format!("{:<10}", "stats")),
-                    format_pi_stats_line(&pi_stats)
+                text.push('\n');
+                text.push_str(&format_pi_stats_line(
+                    &pi_stats,
+                    console::output_wrap_width(),
                 ));
             }
             let mut resume_line = None;
@@ -1875,15 +1875,19 @@ fn read_git_head(git_dir: &Path) -> Option<String> {
     None
 }
 
-fn format_pi_stats_line(stats: &PiStats) -> String {
-    let mut line = format!(
-        "{} {}  {} {}  {} {}  {} {} (in {}, out {}, cache {})",
+fn format_pi_stats_line(stats: &PiStats, width: Option<usize>) -> String {
+    let counts = format!(
+        "  {} {} {}  {} {}  {} {}",
+        console::bold(&format!("{:<10}", "stats")),
         console::dim("tools"),
         stats.tools,
         console::dim("errors"),
         stats.tool_errors,
         console::dim("turns"),
         stats.turns,
+    );
+    let mut usage = format!(
+        "{} {} (in {}, out {}, cache {})",
         console::dim("tokens"),
         console::format_count(stats.total_tokens),
         console::format_count(stats.input_tokens),
@@ -1891,11 +1895,23 @@ fn format_pi_stats_line(stats: &PiStats) -> String {
         console::format_count(stats.cache_read_tokens)
     );
     if stats.cost_reported {
-        line.push_str(&format!(
+        usage.push_str(&format!(
             "  {} {}",
             console::dim("cost"),
             console::format_cost(stats.cost_total)
         ));
+    }
+    let line = format!("{counts}  {usage}");
+    if let Some(width) = width {
+        if console::visible_width(&line) > width {
+            let mut rows = console::wrap_visible_words(&counts, width);
+            let padding = if width >= 32 { "             " } else { "  " };
+            rows.extend(console::wrap_visible_words(
+                &format!("{padding}{usage}"),
+                width,
+            ));
+            return rows.join("\n");
+        }
     }
     line
 }
@@ -2039,6 +2055,26 @@ fn unix_millis() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_wrap_without_losing_usage_or_cost() {
+        let stats = PiStats {
+            tools: 11,
+            turns: 10,
+            total_tokens: 63600,
+            cost_reported: true,
+            cost_total: 0.123,
+            ..Default::default()
+        };
+        let plain = format_pi_stats_line(&stats, None);
+        assert_eq!(format_pi_stats_line(&stats, Some(120)), plain);
+        for width in [24, 80] {
+            let wrapped = format_pi_stats_line(&stats, Some(width));
+            assert!(wrapped.lines().all(|l| l.chars().count() <= width));
+            assert!(wrapped.split_whitespace().eq(plain.split_whitespace()));
+            assert!(wrapped.ends_with("$0.123"));
+        }
+    }
 
     #[test]
     fn external_retries_are_rejected_before_launch_and_in_preview() {

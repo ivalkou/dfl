@@ -4,6 +4,18 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+### Added
+
+- The README now shows `examples/fix.dfl` passing review feedback to the
+  developer for up to three rounds and returning the approved fix summary.
+
+### Fixed
+
+- The final `stats` line wraps on narrow terminals so token counts and cost
+  remain visible.
+- `dfl run` now shows the full `return` value. On a decorated terminal, it
+  renders Markdown and wraps long lines just like an agent’s final response.
+
 ## 0.3.0 — 2026-12-24
 
 ### Added

@@ -81,6 +81,7 @@ The examples below use Pi or Codex. Instructions describe expected behavior; the
 | [file-options.dfl](file-options.dfl) | Audit the starter descriptions. The workflow enters `examples/` and the agent enters `workflows/`. |
 | [params.dfl](params.dfl) | Provide `--param service=api` and optionally `--param env=prod` for a deployment handoff based on repository evidence, not live service data. |
 | [parallel.dfl](parallel.dfl) | Get separate recovery and privacy checklists from `docs/runtime.md`. |
+| [fix.dfl](fix.dfl) | Run in a Rust Git repository with failing tests. The developer gets the reviewer’s feedback on each retry. On `APPROVED`, the workflow returns the developer’s latest summary. It fails after three rounds without approval. |
 | [feature-with-review.dfl](feature-with-review.dfl) | Get a Python function and tests after at most three static review attempts. Inspect the result before running it. |
 | [dynamic-workflow.dfl](dynamic-workflow.dfl) | Generate and validate a draft with `skill:dfl` and `dfl` on PATH. The result is a path. Review the file before any execution. |
 | [init.dfl](init.dfl) | Sample configuration, not a workflow. Try `dfl check examples/hello.dfl --config examples/init.dfl`. |

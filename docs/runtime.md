@@ -929,14 +929,15 @@ while dropping all SGR styling. Diagnostics on stderr use the same
 TTY/`NO_COLOR`/`TERM` gating. Without
 `--verbose`, each stdout console line on a TTY is truncated to the current
 terminal width with an ellipsis (`COLUMNS` is used as a fallback when the
-terminal size cannot be queried), except the `final:` agent response block and
-the final `resume` command line, which are never width-truncated. On a
+terminal size cannot be queried), except for agent responses, `return`,
+`stats`, and the final `resume` command line. On a
 decorated terminal, DFL limits child stderr lines to the terminal width.
 Interactive run failures show up to five nonempty lines of the error and
 list the paths of nonempty step logs.
 Redirected diagnostics retain their previous layout. Without `--verbose`, long body lines of the
-agent final response on a TTY are word-wrapped to the terminal width instead
-of being truncated (continuation lines keep the block indentation, and words
+agent final response and decorated `return` blocks are word-wrapped to the
+terminal width instead of being truncated (continuation lines keep the
+block indentation, and words
 longer than the available width are split by characters); the `final:` and
 `◆ final  step <n>  <agent>` header lines are not wrapped. Piped output,
 `--output jsonl`, and `--verbose` keep the original unwrapped lines.
@@ -1088,13 +1089,14 @@ unwrapped final text.
   five stderr-log lines are echoed to stderr as
   `stderr  step <n>  bash [<name>]  <line>` (all lines with `--verbose`).
 - Control flow and statements: `~ until <i>/<max>`,
-  `-> run-file [<name> ]<target>  depth <n>`, `<- return <preview>` for
+  `-> run-file [<name> ]<target>  depth <n>`, `<- return <value>` for
   `return` statements (`<- return (no output)` when the value is empty or
   absent), `* <message>` for `log` statements, and nested step/statement lines
-  indented by two spaces per `until`/`run-file` level. The return preview is
-  single-line: control characters and newlines are escaped, and the escaped
-  preview is capped at 160 characters with an ellipsis (also under
-  `--verbose`). `return` is not a step and does not consume a step number.
+  indented by two spaces per `until`/`run-file` level. On a decorated terminal, `↩ return`
+  introduces the full value. DFL renders Markdown and wraps the body just as
+  it does for a [final response](#final-response-and-diagnostics). In pipes
+  and with `TERM=dumb`, DFL prints the full value on one line and escapes
+  control characters, including newlines. `return` is not a step and does not consume a step number.
 - Done summary:
   `done ok  run <run_id>  steps <n>  ok <n>  failed <n>  <duration>` (status
   may be `ok`, `failed`, or `interrupted`; a decorated terminal prefixes the
@@ -1102,7 +1104,10 @@ unwrapped final text.
   `logs       <log_dir>`, `artifacts  <artifacts_dir>`, and, if any Pi or Codex steps
   ran, `stats      tools <n>  errors <n>  turns <n>  tokens <n> (in <n>,
   out <n>, cache <n>)` with `  cost <formatted>` only when the provider
-  reported a cost. External adapters do not produce a stats line. On a resume,
+  reported a cost. If the line is too wide for the terminal, DFL wraps the
+  statistics instead of dropping fields. `errors` counts failed tool calls,
+  including failures that the agent later fixed. External adapters do not
+  produce a stats line. On a resume,
   `steps`/`ok`/`failed` count agent and bash attempts performed by this
   invocation, while `stats` counts only built-in agent attempts. Token counts and
   cost use compact human formatting; durations
@@ -1140,8 +1145,7 @@ drawn in plain output or in `jsonl` mode.
 
 `--verbose` expands tool calls and removes terminal-width truncation,
 wrapping, result preview limits, stderr tail limits and dry-run field
-truncation. It also works in pipes. It does not change Markdown rendering,
-the return preview limit or the JSONL event schema.
+truncation. It also works in pipes. It does not change Markdown rendering or the JSONL event schema.
 
 ### Dry-run preview
 

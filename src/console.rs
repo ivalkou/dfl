@@ -223,7 +223,7 @@ fn next_width(ch: char, column: usize) -> usize {
     }
 }
 
-fn visible_width(text: &str) -> usize {
+pub(crate) fn visible_width(text: &str) -> usize {
     let mut width = 0usize;
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -879,15 +879,45 @@ pub fn bold_yellow(text: &str) -> String {
     paint(color_out(), "1;33", text)
 }
 
+pub(crate) fn output_wrap_width() -> Option<usize> {
+    if VERBOSE.load(Ordering::Relaxed) || !stdout_tty() {
+        None
+    } else {
+        terminal_width(1).map(|width| width.max(1))
+    }
+}
+
+/// Use the final response renderer on terminals, and keep plain logs on one line.
+pub fn return_block(text: Option<&str>, indent: &str) -> String {
+    let Some(text) = text else {
+        return format!(
+            "{indent}{} {} {}",
+            cyan(marker_return()),
+            bold("return"),
+            dim("(no output)")
+        );
+    };
+    let header = format!("{} return", marker_return());
+    if decorations_enabled() {
+        return decorated_response_block(text, indent, &header, color_out(), output_wrap_width());
+    }
+    let mut line = format!("{indent}{header} ");
+    for ch in text.chars() {
+        match ch {
+            '\n' => line.push_str("\\n"),
+            '\r' => line.push_str("\\r"),
+            '\t' => line.push_str("\\t"),
+            ch if ch.is_control() => line.extend(ch.escape_unicode()),
+            ch => line.push(ch),
+        }
+    }
+    line
+}
+
 /// Renders the final agent response block for text mode. On decorated TTYs
 /// (TTY stdout with `TERM` not `dumb`) this returns a prominent Markdown-styled
 /// block; otherwise it preserves the legacy plain `final:` layout.
 pub fn final_response_block(text: &str, indent: &str, step: usize, agent: &str) -> String {
-    let wrap_width = if VERBOSE.load(Ordering::Relaxed) || !stdout_tty() {
-        None
-    } else {
-        terminal_width(1).map(|width| width.max(1))
-    };
     final_response_block_with(
         text,
         indent,
@@ -895,7 +925,7 @@ pub fn final_response_block(text: &str, indent: &str, step: usize, agent: &str) 
         agent,
         decorations_enabled(),
         color_out(),
-        wrap_width,
+        output_wrap_width(),
     )
 }
 
