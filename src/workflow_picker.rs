@@ -53,7 +53,7 @@ pub fn default_workflow_dirs(cwd: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn global_workflows_dir() -> Option<PathBuf> {
+pub(crate) fn global_workflows_dir() -> Option<PathBuf> {
     global_workflows_dir_from(env::var_os("HOME"))
 }
 
@@ -147,6 +147,9 @@ pub fn scan_workflow_dirs_for_adapter(dirs: &[PathBuf], codex: bool) -> ScanResu
                     continue;
                 }
             };
+            if crate::suite::is_suite(&source) {
+                continue;
+            }
             match check_source_at(&source, &path, codex) {
                 Ok(program) if program.library || program.hidden => continue,
                 Ok(program) => {

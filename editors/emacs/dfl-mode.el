@@ -15,6 +15,7 @@
 (defconst dfl-keywords
   '("dfl" "agent" "include" "spec" "section" "file" "validate" "run" "run-file" "bash" "return" "until" "seq" "parallel" "if"
     "log" "fail" "set" "adapter" "optional"
+    "test" "fixture" "mock" "mock-bash" "expect"
     "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
     "and" "or" "concat" "resource" "artifact" "output" "param"))
 
@@ -26,7 +27,8 @@
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
     ":on-limit" ":workspace" ":log-dir" ":format-width" ":models" ":agent-vars"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout"
-    ":type" ":hidden" ":name" ":description" ":author" ":params" ":default"))
+    ":type" ":hidden" ":name" ":description" ":author" ":params" ":default"
+    ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"))
 
 (defun dfl--match-keyword-args (limit)
   (re-search-forward

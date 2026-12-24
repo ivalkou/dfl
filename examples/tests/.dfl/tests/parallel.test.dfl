@@ -1,0 +1,18 @@
+;; dfl test .dfl/tests/parallel.test.dfl
+(dfl 1 :type test)
+
+;; Tests visit branches in source order. Both named runs use the same agent.
+(test
+  "Combine independent answers"
+  :workflow "parallel.dfl"
+  (mock critic :outputs ("Fewer requests." "Results may be stale."))
+  (expect :calls critic 2)
+  (expect :return "Speed: Fewer requests. | Accuracy: Results may be stale."))
+
+;; :error on a mock simulates failure. :error on expect checks the message.
+(test
+  "Propagate a review failure"
+  :workflow "parallel.dfl"
+  (mock critic :error "Review unavailable")
+  (expect :status failure)
+  (expect :error "Review unavailable"))

@@ -1,0 +1,27 @@
+;; dfl test .dfl/tests/patch.test.dfl
+(dfl 1 :type test)
+
+;; Mock the whole Bash step, including its conversion of empty output to CLEAN.
+(test
+  "Skip an empty diff"
+  :workflow "patch.dfl"
+  (mock-bash changes :output "CLEAN")
+  (expect :calls reviewer 0)
+  (expect :return "No unstaged changes."))
+
+;; Prefix a named Bash step with bash: when checking the call order.
+(test
+  "Pass a nonempty diff to review"
+  :workflow "patch.dfl"
+  (mock-bash changes :output "README.md | 2 ++")
+  (mock reviewer :output "Documentation only.")
+  (expect :order ("bash:changes" reviewer))
+  (expect :return "Documentation only."))
+
+;; The handler replaces the shell error with a workflow-specific message.
+(test
+  "Report a Git failure"
+  :workflow "patch.dfl"
+  (mock-bash changes :error "Not a Git repository")
+  (expect :calls reviewer 0)
+  (expect :error "Cannot inspect the working tree"))

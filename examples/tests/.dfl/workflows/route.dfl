@@ -1,0 +1,24 @@
+;; dfl exec .dfl/workflows/route.dfl --param kind=bug
+(dfl 1
+  :name "Route an issue"
+  :description "Choose a specialist by issue type."
+  :params ((kind :default "question")
+           (issue :default "Export produces an empty file.")))
+
+(agent support :tools ())
+
+(agent investigator :tools ())
+
+;; Returning here ends the workflow, so a question never reaches the investigator.
+(if
+  (equal? (param "kind") "question")
+  (seq
+    (run support "Answer this question: {{issue}}")
+
+    (return (output "support"))))
+
+(if (not (equal? (param "kind") "bug")) (fail "Expected question or bug."))
+
+(run investigator "Suggest a reproduction for this bug: {{issue}}")
+
+(return (output "investigator"))

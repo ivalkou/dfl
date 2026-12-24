@@ -10,7 +10,7 @@ logs, JSONL, adapters, and the picker.
 
 ## Core invariants
 
-- **One source file = one workflow or one library.** No `(process ...)`
+- **One source file = one workflow, library or test suite.** No `(process ...)`
   form. Do not restore it without an explicit request. There is no `--process`
   option or `:process` configuration key.
 - **Minimalism.** Do not add forms, keys, functions, dependencies, or layers of
@@ -64,6 +64,13 @@ Each file starts with `(dfl 1)`. The header can include options:
 - A workflow (default or `:type workflow`) requires a step. `:hidden #t` omits it
   from the launch picker only. A `:type library` file requires at least one
   `agent`, `spec` or `include`, no steps and no workflow-only options. Libraries cannot run.
+- [Test suites](docs/language.md#test-suites) start with `(dfl 1 :type test)`.
+  `dfl test` discovers project suites in `.dfl/tests/` by default. Scope
+  `user` selects `~/.dfl/tests/` and `all` selects both. No suites is success.
+  Resolve targets beside the suite, then in project and user workflow roots.
+  User suites skip project workflows.
+  Use `dfl test FILE` for isolated cases without config, adapters or shell
+  processes. Missing or exhausted mocks must fail the case unconditionally.
 - [include](docs/language.md#libraries-and-include) imports agents and specs at top level
   before execution: `(include "lib/common.dfl" (qa "lib/review.dfl"))`.
   Libraries re-export imports. Prefixes stack outermost first and form part
@@ -319,7 +326,7 @@ Each file starts with `(dfl 1)`. The header can include options:
   new adapters as modules in `src/adapters/`, not as Bash scripts.
 - Route all errors through `src/error.rs` (`Error` with a phase and `Span`).
   Write new messages in English and give clear context.
-- After changing workflows, libraries or configuration, run `dfl fmt FILE...`, then
+- After changing workflows, libraries, test suites or configuration, run `dfl fmt FILE...`, then
   `dfl check FILE` for each file. For read-only reviews use `dfl fmt --check`.
   The [formatter](docs/runtime.md#dfl-fmt) checks input syntax without running
   steps. Preserve comments, form order and parsed values. Sort items within

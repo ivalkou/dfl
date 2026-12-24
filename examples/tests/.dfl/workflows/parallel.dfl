@@ -1,0 +1,16 @@
+;; dfl exec .dfl/workflows/parallel.dfl
+(dfl 1
+  :name "Compare two reviews"
+  :description "Review a proposal from two angles and combine the results."
+  :params ((proposal :default "Cache search results for one hour.")))
+
+(agent critic :tools ())
+
+;; Name each call so that the two replies have distinct output keys.
+(parallel
+  (run speed critic "Assess the performance impact: {{proposal}}")
+
+  (run accuracy critic "Assess the risk of stale data: {{proposal}}"))
+
+;; Read both results only after the branches finish.
+(return (concat "Speed: " (output "speed") " | Accuracy: " (output "accuracy")))

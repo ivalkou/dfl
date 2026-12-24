@@ -1,0 +1,29 @@
+;; dfl test .dfl/tests/review.test.dfl
+(dfl 1 :type test)
+
+(test
+  "Accept the first draft"
+  :workflow "review.dfl"
+  (mock writer :output "Export preserves leading zeros.")
+  (mock reviewer :output "APPROVED")
+  (expect :calls writer 1)
+  (expect :return "Export preserves leading zeros."))
+
+;; A finite response list detects an unexpected extra call.
+(test
+  "Return the revision, not the rejected draft"
+  :workflow "review.dfl"
+  (mock writer :outputs ("Export improved." "Export preserves leading zeros."))
+  (mock reviewer :outputs ("Specify what changed." "APPROVED"))
+  (expect :order (writer reviewer writer reviewer))
+  (expect :return "Export preserves leading zeros."))
+
+;; :output repeats indefinitely. The workflow must enforce the three-call limit.
+(test
+  "Stop after three rejections"
+  :workflow "review.dfl"
+  (mock writer :output "Export improved.")
+  (mock reviewer :output "Specify what changed.")
+  (expect :calls writer 3)
+  (expect :calls reviewer 3)
+  (expect :error "still needs revision"))

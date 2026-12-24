@@ -1,6 +1,6 @@
 # DFL v1 language reference
 
-A UTF-8 `.dfl` source defines one workflow or one library. Start a
+A UTF-8 `.dfl` source defines one workflow, library or test suite. Start a
 workflow with `(dfl 1)`. Declare agents with `agent` or import them with
 `include`. Invoke them with `run`. Statements execute in file order unless
 a control-flow form specifies otherwise. Workflow statements do not prompt for input.
@@ -24,7 +24,7 @@ to check the local setup and `dfl check` to validate a source file.
 | Control execution | [seq](#seq) · [parallel](#parallel) · [if](#if) · [until and :on-limit](#until) |
 | Report or handle a failure | [log](#log) · [fail](#fail) · [:on-fail](#on-fail) |
 | Compute a value | [Functions and types](#expressions) · [Output availability](#output-availability) |
-| Check behavior | [Execution and recovery](#execution-model) · [Review loop](#example-review-loop) · [Grammar](#grammar) |
+| Check behavior | [Test suites](#test-suites) · [Execution and recovery](#execution-model) · [Review loop](#example-review-loop) · [Grammar](#grammar) |
 
 ## First workflow
 
@@ -81,7 +81,7 @@ Unknown keys, duplicate keys and missing values are parse errors.
 
 | Header key | Value and effect |
 | --- | --- |
-| `:type` | Symbol `workflow` (default) or `library`. The header determines the type, not the file name or location. |
+| `:type` | Symbol `workflow` (default), `library` or `test`. The header determines the type, not the file name or location. |
 | `:hidden` | Boolean `#t` or `#f` (default). `#t` hides a workflow from the launch picker only. |
 | `:name`, `:description`, `:author` | Nonblank strings shown by `dfl info` and the picker. No expansion or effect on execution. |
 | `:params` | A list of `(name [:default "value"] [:description "text"])` declarations. Omit for open mode. |
@@ -97,6 +97,9 @@ restrict access or hide sessions.
 A library starts with `(dfl 1 :type library)`. Only `:name`, `:description` and
 `:author` may accompany `:type`. This metadata stays in the library. Supply
 at least one `agent`, `spec` or `include` and no statements. A library of just includes is valid. You cannot run a library, even in a dry run.
+
+A [test suite](#test-suites) starts with `(dfl 1 :type test)`. Put test cases
+in this file, not in the workflow under test.
 
 ## Libraries and include
 
@@ -1072,6 +1075,89 @@ the workflow instead of publishing an unapproved draft.
 In a dry-run, the placeholder verdict is not `APPROVED`, so this example reaches
 `:on-limit`. Use `dfl check` for a static check.
 
+## Test suites
+
+Save this as `brief.test.dfl` beside the [first workflow](#first-workflow).
+Run it with [`dfl test brief.test.dfl`](runtime.md#dfl-test). To include it in
+`dfl test` without arguments, put the suite under `.dfl/tests/` and the
+workflow under `.dfl/workflows/`.
+
+```scheme
+(dfl 1 :type test)
+
+(test "return the edited draft"
+  :workflow "brief.dfl"
+  :params ((topic "SQLite"))
+  (mock writer :output "SQLite stores the database in a file.")
+  (mock editor :output "SQLite uses a file.")
+  (expect :order (writer editor))
+  (expect :return "SQLite uses a file."))
+```
+
+Supply one or more `test` forms with unique names. Each case needs a
+`:workflow` path and at least one `expect`. Use `:params` to pass string values
+to the workflow, not to declare parameters.
+
+For `:workflow "brief.dfl"`, both `dfl check` and `dfl test` look for the file
+in this order:
+
+1. Beside the suite.
+2. For a suite under `.dfl/tests/`, in the sibling `.dfl/workflows/` directory.
+   For other suites, in `.dfl/workflows/` under the current directory.
+   User suites under `~/.dfl/tests/` skip this step.
+3. In `~/.dfl/workflows/`.
+
+The first match wins. The same rules apply to explicit suite files.
+Subdirectories such as `docs/brief.dfl` are valid. Do not use absolute paths,
+`..`, `~` or symlinks that escape a search directory.
+
+Each case starts with an empty temporary base workspace. Use
+`(fixture "inputs/task.txt" "Review this.")` to create a file there before
+execution. The workflow's `:workspace` is relative to this base. Use relative
+paths without `..` or `~` for fixtures, writes and artifacts.
+
+### Mock calls
+
+Define one mock per call key. Use `(mock writer ...)` for calls to agent
+`writer`, including named runs such as `(run draft writer "...")`. Use
+`(mock-bash check ...)` for `(bash check "...")` and `(mock-bash ...)` for
+unnamed shell commands. Choose one response:
+
+- `:output "text"` returns the same text on every call.
+- `:outputs ("REVISE" "APPROVED")` returns one item per call, in order.
+- `:error "message"` simulates a failed call. The workflow can handle it
+  with `:on-fail`.
+
+A successful mock can also write files on each call:
+
+```scheme
+(mock writer
+  :output "done"
+  :writes (((artifact "draft.txt") "Draft") ("result.txt" "Result")))
+```
+
+Use `artifact` for a path in the run's artifact directory and a string for a
+path in the call's working directory. A missing mock or an exhausted response
+list always fails the test, even with `:on-fail` or an expected failure.
+
+### Expectations
+
+Each `expect` checks one condition. Use the agent identity, not the output
+alias, for counts and order. The call key for Bash is `bash` for an unnamed
+command or `"bash:check"` for a command named `check`. In expectations, prefix
+an agent named `bash` or starting with `bash:` or `agent:` with `agent:`.
+For example, `(mock bash :output "ok")` matches the agent, and
+`(expect :calls "agent:bash" 1)` checks its call count.
+
+| Example | Check |
+| --- | --- |
+| `(expect :status success)` | Workflow succeeds (the default). Use `failure` for an unhandled failure. |
+| `(expect :calls reviewer 2)` | Exactly two calls. Use `0` to check that a branch skipped a call. |
+| `(expect :order (writer "bash:check" reviewer))` | Complete sequence of calls, including repetitions. |
+| `(expect :return "done")` | Exact workflow return value. |
+| `(expect :error "rejected")` | Workflow fails and its error contains this substring. Implies `:status failure`. |
+| `(expect :artifact "draft.txt" "Draft")` | Exact artifact contents, including any final newline. |
+
 ## Lexical syntax
 
 Input is UTF-8 text. Whitespace separates tokens. A `;` outside a string starts
@@ -1150,6 +1236,19 @@ also apply. In particular a workflow needs a statement, a `run` needs a
 prompt and an `until` loop needs a positive limit.
 
 ```ebnf
+suite        = "(dfl" "1" ":type" "test" ")" case+ ;
+case         = "(test" string ":workflow" string case-params? case-clause* ")" ;
+case-params  = ":params" "(" ("(" symbol string ")")* ")" ;
+case-clause  = "(fixture" string string ")" | mock | expect ;
+mock         = ("(mock" symbol | "(mock-bash" symbol?) response writes? ")" ;
+response     = ":output" string | ":outputs" "(" string+ ")" | ":error" string ;
+writes       = ":writes" "(" ("(" (string | "(artifact" string ")") string ")")* ")" ;
+expect       = "(expect" assertion ")" ;
+assertion    = ":status" ("success" | "failure") | ":calls" call-key integer
+             | ":order" "(" call-key* ")" | ":return" string | ":error" string
+             | ":artifact" string string ;
+call-key     = symbol | string ;
+
 program      = "(dfl" "1" header-opt* ")" top* ;
 header-opt   = ":type" ("workflow" | "library")
              | ":hidden" ("#t" | "#f")

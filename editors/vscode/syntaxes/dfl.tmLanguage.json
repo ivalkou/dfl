@@ -107,7 +107,7 @@
     },
     "form": {
       "name": "keyword.other.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|include|spec|section|file|validate|run-file|run|bash|return|until|seq|parallel|if|log|fail|set|adapter|optional)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|include|spec|section|file|validate|run-file|run|bash|return|until|seq|parallel|if|log|fail|set|adapter|optional|test|fixture|mock-bash|mock|expect)(?![A-Za-z0-9_?!+*/<>=.-])"
     },
     "symbol": {
       "name": "variable.other.symbol.dfl",

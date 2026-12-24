@@ -88,6 +88,13 @@ set a positive integer in `init.dfl`, for example `(set :format-width 100)`.
 For a single invocation, `dfl fmt --width 100 FILE` skips settings entirely,
 even with `--config`. Editor rulers do not set the formatter width.
 
+To check the installed CLI without an AI provider, run the example suite
+from the repository root with `dfl test examples/feature.test.dfl`. The command
+uses mocks, not the configured adapters. It does not read `init.dfl`. Use the
+explicit path for this check: bare `dfl test` searches `.dfl/tests/` and
+succeeds even if no suites exist. Use `dfl test --scope user` to run suites
+in `~/.dfl/tests/` against user workflows, or `--scope all` for both scopes.
+
 ## Install the starter workflows
 
 Only install the [four workflows](examples/workflows/) when requested.

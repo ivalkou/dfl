@@ -1,0 +1,27 @@
+;; dfl exec .dfl/workflows/review.dfl
+(dfl 1
+  :name "Review a release note"
+  :description "Revise a short release note until approved."
+  :params ((change :default "Export now preserves leading zeros.")))
+
+(agent writer :tools ())
+
+(agent reviewer :tools ())
+
+;; The first draft has no history. Optional outputs expand to empty text.
+;; On later attempts the writer sees the previous draft and the correction.
+(until
+  (equal? (output "reviewer") "APPROVED")
+  :max 3
+  :on-limit (fail "Release note still needs revision.")
+
+  (run writer
+    "Write one sentence about {{change}} Previous draft: {{output?:writer}} \
+     Feedback: {{output?:reviewer}}")
+
+  (run reviewer
+    "Check this draft against {{change}} Reply APPROVED or give a correction. \
+     Draft: {{output:writer}}"))
+
+;; Return the approved draft rather than the approval message.
+(return (output "writer"))

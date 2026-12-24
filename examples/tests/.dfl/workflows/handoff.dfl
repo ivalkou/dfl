@@ -1,0 +1,22 @@
+;; dfl exec .dfl/workflows/handoff.dfl --workspace /path/with/brief
+;; The workspace must contain brief.md.
+(dfl 1
+  :name "Review a draft file"
+  :description "Pass a draft from a writer to a reviewer through an artifact.")
+
+(agent writer)
+
+(agent reviewer)
+
+;; DFL checks the input before the call and the artifact after the call.
+(run writer
+  "Summarize brief.md in $DFL_ARTIFACTS_DIR/draft.md."
+  :reads ("brief.md")
+  :writes ((artifact "draft.md")))
+
+;; The reviewer reads the same run-scoped file, not the writer’s reply.
+(run reviewer
+  "Compare draft.md in $DFL_ARTIFACTS_DIR with brief.md. Return your verdict."
+  :reads ("brief.md" (artifact "draft.md")))
+
+(return (output "reviewer"))

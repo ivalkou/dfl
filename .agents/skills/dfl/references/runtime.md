@@ -5,7 +5,7 @@ resume a run. See the [language specification](language.md) for workflow
 syntax and semantics.
 
 - **Configure:** [init.dfl](#configuration-initdfl) · [Precedence](#config-lookup-and-precedence) · [Models](#model-profiles-and-defaults) · [Timeouts](#timeouts)
-- **Launch:** [CLI flags](#cli) · [Format](#dfl-fmt) · [Doctor](#dfl-doctor) · [Check](#dfl-check) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Session controls](#interactive-sessions) · [Resume](#dfl-resume) · [Workflow picker](#interactive-workflow-picker)
+- **Launch:** [CLI flags](#cli) · [Format](#dfl-fmt) · [Doctor](#dfl-doctor) · [Check](#dfl-check) · [Test](#dfl-test) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Session controls](#interactive-sessions) · [Resume](#dfl-resume) · [Workflow picker](#interactive-workflow-picker)
 - **Inspect:** [Paths](#path-and-log-resolution) · [Logs](#logs-and-run-directories) · [Run events](#runjsonl-schema) · [Journal](#journaljsonl-schema) · [Agent environment](#agent-environment) · [Bash environment](#bash-environment)
 - **Read output:** [Console](#console-and-machine-readable-output) · [Tools](#tool-calls) · [Final response](#final-response-and-diagnostics) · [Dry-run preview](#dry-run-preview) · [JSONL events](#jsonl-events)
 - **Choose an adapter:** [Option comparison](#agent-options-by-adapter) · [Pi](#built-in-pi-adapter) · [Codex](#built-in-codex-adapter) · [External command](#external-command-adapter-agent-command)
@@ -194,11 +194,12 @@ dfl run brief.dfl --adapter codex --dry-run --output jsonl
 
 Commands:
 
-- [`dfl fmt`](#dfl-fmt) — format workflows, libraries or configuration files.
+- [`dfl fmt`](#dfl-fmt) — format workflows, libraries, test suites or configs.
 - `dfl version` — print `dfl <package-version>` to stdout and exit with status 0.
   This command takes no arguments and does not load configuration.
 - [`dfl doctor`](#dfl-doctor) — check the local setup without a workflow.
-- `dfl check <file.dfl> ...` — validate a workflow, library or config.
+- `dfl check <file.dfl> ...` — validate a workflow, library, test suite or config.
+- [`dfl test [<file.dfl> | --scope project|user|all]`](#dfl-test) — run a workflow test suite with mocks.
 - `dfl info <file.dfl>` — show source type, metadata and workflow visibility and parameters.
 - `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the
   interactive workflow picker.
@@ -344,13 +345,16 @@ are numbers. Exit status is `1` if any check reports an error, otherwise `0`.
 
 DFL validates the startup configuration first. It treats the target as a
 config if any top-level list after the first form starts with `set` or
-`adapter`. Otherwise it checks a workflow or library. A decorated terminal replaces
+`adapter`. Otherwise it checks a workflow, library or test suite. A decorated terminal replaces
 `ok` with `✓` in these success lines:
 
 | Target | Output |
 | --- | --- |
 | Workflow | `ok <file>  agents <A>  statements <S>` |
 | Config | `ok <file>  config  forms <N>` |
+
+**Test suite.** DFL validates the test syntax and loads the referenced workflows.
+It does not execute cases or evaluate expectations.
 
 **Workflow or library.** DFL loads all transitive [includes and resources](language.md#libraries-and-include),
 even for agents that never run. It validates all spec declarations and references
@@ -374,6 +378,58 @@ but has no config forms, so `check` rejects it as a workflow with no statements.
 adapters or build launch arguments. Use a [dry run](#dry-run) to check the
 flat `:pi-command` tail, Pi's `--provider` model requirement or conflicts
 between global and agent Codex flags for reached steps.
+
+### `dfl test`
+
+```sh
+dfl test
+dfl test --scope project
+dfl test --scope user
+dfl test --scope all
+dfl test brief.test.dfl
+```
+
+Without a file, DFL searches recursively in sorted path order. Choose one scope:
+
+| Scope | Suite directories |
+| --- | --- |
+| `project` (default) | `.dfl/tests/` under the current directory |
+| `user` | `~/.dfl/tests/` |
+| `all` | Project first, then user. DFL visits an identical root only once. |
+
+Scope selects suites, not workflow dependencies. See [workflow lookup](language.md#test-suites).
+DFL skips symbolic links inside the test directories. The roots themselves
+must not be symbolic links. Each `*.test.dfl` must be a suite.
+Other `.dfl` files run only if they start with `(dfl 1 :type test)`. DFL reports
+read and syntax errors instead of silently skipping files. It prints each suite
+path, continues after failed cases or invalid suites and prints one summary.
+If no suites exist in the selected scope, DFL reports this and exits with
+status `0`. Do not combine `--scope` with a file.
+
+Specify a file to run one [test suite](language.md#test-suites). A missing
+explicit file is an error. The command takes no
+configuration, adapter or workspace flags. It does not load `init.dfl`.
+The suite supplies the workflow path, parameters, inputs and mock responses
+for each case.
+
+Unlike a dry run, `test` executes workflow logic against the mock results.
+It evaluates conditions, follows loops and failure handlers, and checks
+return values and files. Each case gets a fresh temporary base workspace,
+not a copy of the current directory. DFL starts no agents or shell commands.
+Tests check how the workflow responds to the supplied results, not whether
+an adapter or command would produce them. Tests skip adapter skill resolution.
+They execute parallel branches in source order with separate output maps so
+that call order and mock sequences are repeatable. They do not test concurrency.
+
+DFL prints each case result and a summary to stdout. For example:
+
+```text
+PASS  return the edited draft
+1 passed, 0 failed
+```
+
+DFL exits with status `0` if no tests fail and no errors occur. Invalid suites and failed
+cases give a nonzero exit status.
 
 ### `dfl info`
 

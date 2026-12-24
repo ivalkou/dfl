@@ -1,0 +1,33 @@
+;; dfl test .dfl/tests/review-staged.test.dfl
+;; Mock the complete Bash step, not the Git subprocess it would invoke.
+(dfl 1 :type test)
+
+(test
+  "Skip an empty index"
+  :workflow "review-staged.dfl"
+  (mock-bash patch :output "EMPTY")
+  (expect :calls reviewer 0)
+  (expect :return "No staged changes."))
+
+(test
+  "Return the review for a staged patch"
+  :workflow "review-staged.dfl"
+  (mock-bash patch :output "diff --git a/src/main.rs b/src/main.rs")
+  (mock reviewer :output "Add a CLI regression test.")
+  (expect :order ("bash:patch" reviewer))
+  (expect :return "Add a CLI regression test."))
+
+;; Only Git failures should use the repository-specific diagnostic.
+(test
+  "Stop when Git fails"
+  :workflow "review-staged.dfl"
+  (mock-bash patch :error "Not a Git repository")
+  (expect :calls reviewer 0)
+  (expect :error "Cannot read staged changes"))
+
+(test
+  "Report reviewer failures separately"
+  :workflow "review-staged.dfl"
+  (mock-bash patch :output "diff --git a/src/main.rs b/src/main.rs")
+  (mock reviewer :error "Reviewer unavailable")
+  (expect :error "Reviewer unavailable"))

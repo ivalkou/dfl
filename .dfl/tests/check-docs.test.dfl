@@ -1,0 +1,30 @@
+;; dfl test .dfl/tests/check-docs.test.dfl
+;; Each case builds a tiny documentation tree, not a copy of the checkout.
+(dfl 1 :type test)
+
+(test
+  "Both references match"
+  :workflow "check-docs.dfl"
+  (fixture "docs/language.md" "Language")
+  (fixture ".agents/skills/dfl/references/language.md" "Language")
+  (fixture "docs/runtime.md" "Runtime")
+  (fixture ".agents/skills/dfl/references/runtime.md" "Runtime")
+  (expect :order ())
+  (expect :return "Both skill references match docs/."))
+
+;; No runtime fixtures: the first mismatch must stop the workflow.
+(test
+  "Report an independent language edit"
+  :workflow "check-docs.dfl"
+  (fixture "docs/language.md" "Language")
+  (fixture ".agents/skills/dfl/references/language.md" "Local edit")
+  (expect :error "language.md differs"))
+
+(test
+  "Check runtime after language matches"
+  :workflow "check-docs.dfl"
+  (fixture "docs/language.md" "Language")
+  (fixture ".agents/skills/dfl/references/language.md" "Language")
+  (fixture "docs/runtime.md" "Updated")
+  (fixture ".agents/skills/dfl/references/runtime.md" "Outdated")
+  (expect :error "runtime.md differs"))

@@ -292,6 +292,23 @@ catalog or `:skills ("skill:dfl" "skills/writer")` to specify entries.
   Skill selection does not enforce reading or restrict tools or file access.
   Inspect resolved paths in dry-run output or `step_start` logs.
 
+## Test workflow behavior
+
+- Save a [test suite](language.md#test-suites) beside the workflow or in the
+  corresponding `.dfl/tests/` directory. Start with
+  `(dfl 1 :type test)`. Give each case a unique name and a relative `:workflow`.
+- Prepare inputs with `fixture`. Mock every agent and Bash call on the expected
+  path. Use agent names, not output aliases. Use `:outputs` to drive a loop and
+  `:writes` to supply files that later steps need.
+- Include at least one `expect` per case. Check zero calls for a skipped branch
+  or an error substring for an expected failure. A missing mock always fails.
+- Bare `dfl test` runs project suites. Use `--scope user` or `--scope all` for
+  user suites or both. DFL looks beside the suite, then in project and user
+  workflow directories. User suites skip the project directory. Check counts:
+  no suites also gives exit status zero.
+- Format and check the suite, then run `dfl test FILE`. Report case failures
+  separately from syntax errors. Mocks do not verify adapter behavior.
+
 ## Validate changes
 
 After creating or editing files, run [`dfl fmt`](runtime.md#dfl-fmt) on the

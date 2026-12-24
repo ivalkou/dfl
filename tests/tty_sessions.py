@@ -144,6 +144,23 @@ if len(sys.argv) != 2 or any(Path.cwd().iterdir()):
     sys.exit("Expected a dfl binary argument and an empty test directory")
 
 Path("init.dfl").write_text("(dfl 1)\n")
+Path("answer.dfl").write_text('(dfl 1) (return "yes")')
+Path("answer.test.dfl").write_text('''(dfl 1 :type test)
+(test "right" :workflow "answer.dfl" (expect :return "yes"))
+(test "wrong" :workflow "answer.dfl" (expect :return "no"))
+''')
+with Session("test", "answer.test.dfl", colors=True) as tty:
+    tty.finish(1)
+    assert b"\x1b[1;32mPASS\x1b[0m  right" in tty.output
+    assert b"\x1b[1;31mFAIL\x1b[0m  wrong" in tty.output
+    assert b"\x1b[32m1 passed\x1b[0m, \x1b[1;31m1 failed\x1b[0m" in tty.output
+for options in ({}, {"term": "dumb", "colors": True}):
+    with Session("test", "answer.test.dfl", **options) as tty:
+        tty.finish(1)
+        assert b"\x1b" not in tty.output and b"1 passed, 1 failed" in tty.output
+Path("answer.dfl").unlink()
+Path("answer.test.dfl").unlink()
+
 work = Path("sub")
 work.mkdir()
 source = Path("history.dfl")

@@ -46,6 +46,9 @@ fn run_cli() -> Result<()> {
         println!("dfl {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    if command == "test" {
+        return dfl::suite::run(&args[1..]);
+    }
     if command == "fmt" {
         return fmt_cli::run(&args[1..]);
     }
@@ -58,7 +61,7 @@ fn run_cli() -> Result<()> {
     {
         return Err(Error::parse(
             format!(
-                "unknown command '{command}'; available commands: check, doctor, fmt, run, exec, info, resume, and version"
+                "unknown command '{command}'; available commands: check, test, doctor, fmt, run, exec, info, resume, and version"
             ),
             None,
         ));
@@ -326,7 +329,14 @@ fn run_cli() -> Result<()> {
             let source = fs::read_to_string(file).map_err(|err| {
                 Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
             })?;
-            if looks_like_config(&source) {
+            if dfl::suite::is_suite(&source) {
+                let count = dfl::suite::check(&source, file)?;
+                console::stdout_line(&format!(
+                    "{} {}  tests {count}",
+                    console::green(console::marker_ok()),
+                    file.display()
+                ));
+            } else if looks_like_config(&source) {
                 let actions = dfl::config::parse_config(&source).map_err(|mut err| {
                     err.message = format!("{}: {}", file.display(), err.message);
                     err
@@ -919,6 +929,7 @@ Usage:
   dfl doctor [--workspace <dir>] [--config <path>] [--adapter pi|codex]
              [--output <text|jsonl>]
   dfl check <file.dfl> [--config <path>] [--adapter pi|codex]
+  dfl test [<file.dfl> | --scope project|user|all]  (default: project)
   dfl fmt [--width N] [--config <path>] [--check] <file.dfl>...
   dfl fmt [--width N] [--config <path>] --stdout <file.dfl>
   dfl fmt [--width N] [--config <path>] --stdin

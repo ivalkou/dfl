@@ -50,7 +50,7 @@ See the [changelog](CHANGELOG.md) for release notes and the
 - **Get started:** [Philosophy](#philosophy) · [Requirements](#requirements) · [Installation](#installation) · [Authoring skill](#install-the-authoring-skill) · [Editor support](#editor-support) · [Update DFL](#update-dfl)
 - **Run workflows:** [Starter workflows](#ready-to-run-developer-workflows) · [Save workflows](#save-workflows-for-reuse) · [Pause, retry or inspect a run](#pause-retry-or-inspect-a-run)
 - **Write workflows:** [Worked example](#example-add-a-cli-command-test-it-and-review-the-diff) · [Reuse an agent](#reuse-an-agent) · [Share agents](#share-agents-between-workflows) · [Check a Markdown handoff](#check-a-markdown-handoff)
-- **Authoring tools:** [Format files](#format-workflows-libraries-and-configuration-files) · [Ask an agent to write DFL](#you-dont-have-to-write-dfl-yourself)
+- **Authoring tools:** [Test workflows](#test-workflows-without-agents) · [Format files](#format-workflows-libraries-and-configuration-files) · [Ask an agent to write DFL](#you-dont-have-to-write-dfl-yourself)
 - **Explore:** [More examples](#what-to-try-next) · [Development](#development) · [Guides and references](#guides-and-references)
 
 ## Philosophy
@@ -424,6 +424,33 @@ Use `--adapter codex` instead for Codex. **Only Pi enforces the tool lists.**
 The `default` and `smart` profiles come from [your configuration](examples/init.dfl).
 Without a model list, DFL warns and uses the CLI's default model.
 
+## Test workflows without agents
+
+Run `dfl test` to find all suites under `.dfl/tests/` in the current directory.
+Use `dfl test --scope user` for `~/.dfl/tests/` or `dfl test --scope all` for both.
+If there are no suites, DFL reports this and exits successfully.
+
+For example, `.dfl/tests/review.test.dfl` can use `:workflow "review.dfl"`
+without copying `.dfl/workflows/review.dfl`. DFL looks beside the suite first,
+then in project and user workflow directories. User suites skip the project
+workflow directory.
+
+To run just the [example suite](examples/feature.test.dfl) from the repository root:
+
+```sh
+dfl check examples/feature.test.dfl
+dfl test examples/feature.test.dfl
+```
+
+`check` validates the suite and loads its workflows. `test` runs their control
+flow in a fresh temporary workspace per case. It uses mock replies instead of
+starting agents or shell commands. For example, give a reviewer two replies
+with `(mock reviewer :outputs ("REVISE" "APPROVED"))` and verify the loop with
+`(expect :calls reviewer 2)`. See [Test suites](docs/language.md#test-suites).
+
+See [five commented workflow and test pairs](examples/tests/) for branching,
+review loops, Bash errors, file handoffs and parallel calls.
+
 ## Reuse an agent
 
 Use `agent` to describe **how the agent works**. For rules that apply to every
@@ -618,6 +645,12 @@ commands and agents can change files. A separate workspace is not a sandbox.
 
 ## Development
 
+Run `dfl test` from this checkout to test both project workflows with mocks
+and fixtures. Run `(cd examples/tests && dfl test)` for the example project.
+
+- [Check documentation copies](.dfl/workflows/check-docs.dfl): `dfl exec .dfl/workflows/check-docs.dfl` compares both skill references with `docs/` without an agent.
+- [Review staged changes](.dfl/workflows/review-staged.dfl): `dfl exec .dfl/workflows/review-staged.dfl` sends the staged Git diff to an agent. Check the patch for secrets first.
+
 Run `make` at the repository root to list the targets. Use `make verify` to check
 formatting, run Clippy and run the test suite. The tests check that the CLI,
 authoring skill and VS Code extension share the version in `Cargo.toml`.
@@ -625,6 +658,35 @@ After editing the language or runtime reference in `docs/`, run `make sync-docs`
 before verification. It
 overwrites the two bundled skill copies. See [AGENTS.md](AGENTS.md#development-rules)
 for installation overrides and the equivalent Cargo commands.
+
+### Test the feature workflow without an LLM
+
+From the repository root, run:
+
+```bash
+cargo test feature_workflow
+```
+
+`feature_workflow` filters Rust tests by name. Look for `2 passed; 0 failed`
+in the `tests/program.rs` results. You need Cargo and Bash, but not Pi, Codex
+or an API key.
+
+The tests run the actual [feature workflow](examples/workflows/implement-feature.dfl)
+with `dfl exec` in a temporary workspace. A local script replaces the agents
+through `--agent-command`. The workflow runs its Bash steps with a test command
+that returns a preset exit status.
+
+- **Success and retries:** The check must pass and the reviewer must return
+  `APPROVED` on the same attempt. The tests cover immediate success, success
+  on the third attempt and failure after three `REVISE` verdicts.
+- **Review errors:** `BLOCKED`, an unknown verdict or a missing `review.md`
+  stops the workflow. An earlier approval cannot replace a missing review.
+
+Both tests check the order of calls and the number of attempts. To add a case,
+pass one `(check_exit_code, review_verdict)` pair per attempt to
+`run_feature_workflow` in [tests/program.rs](tests/program.rs). For example,
+`&[(1, "APPROVED"), (0, "APPROVED")]` expects a retry because the first check
+failed. Use `"MISSING"` to make the script skip writing `review.md`.
 
 ## Guides and references
 

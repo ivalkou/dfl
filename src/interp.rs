@@ -70,6 +70,11 @@ pub trait AgentRunner: Send + Sync {
         false
     }
 
+    /// Mock tests omit adapter skills and schedule parallel branches in source order.
+    fn is_mock(&self) -> bool {
+        false
+    }
+
     /// In dry-run mode the interpreter does not verify output files.
     fn is_dry_run(&self) -> bool {
         false
@@ -1164,7 +1169,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                         journal,
                     };
                     let branch_addr = extend_addr(addr, &format!("branch:{index}"));
-                    handles.push(scope.spawn(move || {
+                    let execute = move || {
                         let result = match exec_stmt(child, &branch_addr, &mut branch) {
                             Ok(Flow::Continue) => Ok(()),
                             Ok(Flow::Return(_)) => Err(Error::runtime(
@@ -1174,7 +1179,12 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                             Err(err) => Err(err),
                         };
                         result.map(|()| (branch.updated_outputs, branch.outputs))
-                    }));
+                    };
+                    if runner.is_mock() {
+                        results.push(execute());
+                    } else {
+                        handles.push(scope.spawn(execute));
+                    }
                 }
                 for handle in handles {
                     results.push(match handle.join() {
@@ -1445,6 +1455,7 @@ fn exec_run(
         ));
     }
     spec.resolved_skills = match &spec.skills {
+        _ if ctx.runner.is_mock() => Vec::new(),
         Some(skills) => {
             let mut resolved = Vec::with_capacity(skills.len());
             for skill in skills {

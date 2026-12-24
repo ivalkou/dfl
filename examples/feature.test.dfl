@@ -1,0 +1,26 @@
+;; From the repository root: dfl test examples/feature.test.dfl
+;; Exercise the review loop without starting agents or executing Python.
+(dfl 1 :type test)
+
+(test
+  "return the revised code after approval"
+  :workflow "feature-with-review.dfl"
+  :params ((task "Implement double(n)."))
+  (mock planner :output "Double positive and negative numbers.")
+  (mock
+    coder
+    :outputs ("def double(n): return n" "def double(n): return 2 * n"))
+  (mock reviewer :outputs ("REVISE" "APPROVED"))
+  (expect :status success)
+  (expect :order (planner coder reviewer coder reviewer))
+  (expect :calls reviewer 2)
+  (expect :return "def double(n): return 2 * n"))
+
+(test
+  "stop after three rejected attempts"
+  :workflow "feature-with-review.dfl"
+  (mock planner :output "Preserve the order of the lines.")
+  (mock coder :output "def unique_lines(text): return set(text.splitlines())")
+  (mock reviewer :output "REVISE")
+  (expect :calls reviewer 3)
+  (expect :error "No implementation passed static review"))

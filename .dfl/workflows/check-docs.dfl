@@ -1,0 +1,24 @@
+;; dfl exec .dfl/workflows/check-docs.dfl
+;; Compare the originals with the references shipped in the authoring skill.
+;; This check uses no agent or shell and never overwrites a reference.
+(dfl 1
+  :name "Check DFL documentation copies"
+  :description
+    "Find a language or runtime reference that differs from its original.")
+
+;; Stop at the first mismatch so the error identifies the pair to inspect.
+(if
+  (not
+    (equal?
+      (read-file "docs/language.md")
+      (read-file ".agents/skills/dfl/references/language.md")))
+  (fail "language.md differs. Compare both copies before make sync-docs."))
+
+(if
+  (not
+    (equal?
+      (read-file "docs/runtime.md")
+      (read-file ".agents/skills/dfl/references/runtime.md")))
+  (fail "runtime.md differs. Compare both copies before make sync-docs."))
+
+(return "Both skill references match docs/.")

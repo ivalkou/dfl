@@ -4,7 +4,8 @@
 ((symbol) @keyword
   (#any-of? @keyword
     "dfl" "agent" "include" "spec" "section" "file" "validate" "run" "run-file" "bash" "return" "until" "seq"
-    "parallel" "if" "log" "fail" "set" "adapter" "optional"))
+    "parallel" "if" "log" "fail" "set" "adapter" "optional"
+    "test" "fixture" "mock" "mock-bash" "expect"))
 
 ; Built-in pure predicates and functions.
 ((symbol) @function.builtin
@@ -21,7 +22,8 @@
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
     ":on-limit" ":timeout" ":env" ":workspace" ":log-dir" ":format-width" ":models" ":agent-vars"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
-    ":type" ":hidden" ":name" ":description" ":author" ":params" ":default"))
+    ":type" ":hidden" ":name" ":description" ":author" ":params" ":default"
+    ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"))
 
 ; Named run-file parameters and other keyword-like options.
 ((symbol) @property

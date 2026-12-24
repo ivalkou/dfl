@@ -4,6 +4,22 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-24
+
+### Added
+
+- `dfl test` runs project suites by default. Select `--scope project|user|all`
+  to choose test directories. No suites is a successful result. Suites can
+  reference files in the corresponding `.dfl/workflows/` without copying them.
+  `dfl test FILE` runs one suite with mock agents and shell commands.
+  Check call counts, order, errors, return values and artifacts without an AI
+  provider. Use `dfl check` to validate a suite without running its cases.
+  In a terminal, DFL highlights passing and failing cases and the summary.
+  See [five commented workflow and test pairs](examples/tests/).
+- Project workflows and suites for checking documentation copies and reviewing
+  staged changes. Git ignores `.dfl/runs/` but tracks workflow and test sources.
+- Test suite highlighting for Emacs, Neovim and VS Code.
+
 ## 0.3.1 — 2026-12-24
 
 ### Changed

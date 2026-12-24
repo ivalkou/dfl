@@ -3,7 +3,7 @@ name: dfl
 description: "Write, edit, validate, and review DFL (Dark Factory Language) workflow files and init.dfl configs using the dfl CLI. Use when creating, changing, debugging, or reviewing .dfl files or turning a plain-language process description into a DFL workflow."
 compatibility: "Requires the dfl CLI (an installed dfl binary or `cargo run --` in the DFL repository) for formatting and validation."
 metadata:
-  version: "0.3.1"
+  version: "0.4.0"
 ---
 
 # Author and check DFL files
@@ -27,6 +27,11 @@ logs, adapter behavior and recovery. No repository checkout is required.
   Use `(resource "rules.md")` for static agent text. Resolve both paths
   from the declaring file. Use `:hidden #t` only to omit a workflow from
   the launch picker.
+- **Test a workflow:** Write a separate [test suite](references/language.md#test-suites).
+  Use `dfl test` for project suites, `--scope user` for user suites or
+  `--scope all` for both. No suites is not an error.
+  After `fmt` and `check`, run `dfl test FILE` to exercise the workflow with
+  mock agents and shell commands. No adapter or startup config is required.
 - **Configure DFL:** Read the existing `init.dfl` first. Preserve unrelated
   settings and comments. Use `(set :adapter "pi")` or `(set :adapter "codex")`
   to select a built-in adapter. Put commands, flags and model profiles in
@@ -73,8 +78,8 @@ Use `dfl version` to identify the installed CLI. For setup issues, run
 
 Use `dfl` or substitute `cargo run --` from the DFL repository root.
 
-1. **After writing or editing**, run `dfl fmt FILE...` on all changed workflows
-   and configs, including child files and libraries. **For review only**, use
+1. **After writing or editing**, run `dfl fmt FILE...` on all changed workflows,
+   test suites and configs, including child files and libraries. **For review only**, use
    `dfl fmt --check FILE...` instead. Do not rewrite files during review.
    All modes use the startup config (`:format-width`, default 80). To skip
    settings even with `--config`, specify a positive integer with `--width`.

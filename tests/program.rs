@@ -375,13 +375,21 @@ fn version_rejects_extra_arguments() {
 
 #[test]
 fn bundled_examples_are_formatted_valid_and_documented() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    let mut dirs = vec![root.clone()];
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = repo.join("examples");
+    let mut dirs = vec![
+        root.clone(),
+        repo.join(".dfl/tests"),
+        repo.join(".dfl/workflows"),
+    ];
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
             if entry.file_type().unwrap().is_dir() {
+                if path.ends_with(".dfl/runs") {
+                    continue;
+                }
                 dirs.push(path);
                 continue;
             }
@@ -400,6 +408,14 @@ fn bundled_examples_are_formatted_valid_and_documented() {
             if path == root.join("init.dfl") {
                 continue;
             }
+            if label.ends_with(".test.dfl") {
+                let temp = TempDir::new("bundled-suite");
+                for action in ["check", "test"] {
+                    let output = suite_cli(&temp).arg(action).arg(&path).output().unwrap();
+                    assert!(output.status.success(), "{action} {label}: {output:?}");
+                }
+                continue;
+            }
             for codex in [false, true] {
                 let program = dfl::check_source_at(&source, &path, codex)
                     .unwrap_or_else(|err| panic!("{label}: {err}"));
@@ -407,6 +423,406 @@ fn bundled_examples_are_formatted_valid_and_documented() {
                     assert_described(&program, &label);
                 }
             }
+        }
+    }
+}
+
+fn suite_cli(temp: &TempDir) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
+    command
+        .current_dir(&temp.path)
+        .env_clear()
+        .env("HOME", &temp.path);
+    command
+}
+
+#[test]
+fn cli_test_runs_isolated_cases_without_config_agents_or_shell() {
+    let temp = TempDir::new("suite-isolation");
+    let dir = temp.path.join("cases");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("seed"), "not a fixture").unwrap();
+    fs::write(
+        dir.join("flow.dfl"),
+        r#"(dfl 1 :params ((topic :default "default")))
+(agent writer)
+(if (exists? "result") (fail "leaked result"))
+(if (not (exists? "seed")) (return (param "topic")))
+(run draft writer "Write {{topic}}" :reads ("seed") :writes ("result" (artifact "note")))
+(bash check "touch $MARKER")
+(bash "touch $MARKER")
+(return (concat (param "topic") (read-file "seed") (read-file "result")
+                (output "draft") (output "check")))"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("suite.dfl"),
+        r#"(dfl 1 :type test)
+(test "write" :workflow "flow.dfl" :params ((topic "A"))
+  (fixture "seed" "B")
+  (mock writer :output "D" :writes (("result" "C") ((artifact "note") "draft\n")))
+  (mock-bash check :output "E" :writes (((artifact "report") "ok")))
+  (mock-bash :output "")
+  (expect :calls writer 1)
+  (expect :order (writer "bash:check" bash))
+  (expect :return "ABCDE")
+  (expect :artifact "note" "draft\n")
+  (expect :artifact "report" "ok"))
+(test "clean" :workflow "flow.dfl"
+  (expect :calls writer 0)
+  (expect :return "default"))"#,
+    )
+    .unwrap();
+    fs::write(temp.path.join("broken.dfl"), "(").unwrap();
+    let marker = temp.path.join("spawned");
+    let output = suite_cli(&temp)
+        .args(["test", "cases/suite.dfl"])
+        .env("DFL_CONFIG", temp.path.join("broken.dfl"))
+        .env("MARKER", &marker)
+        .env("DFL_AGENT_CMD", "touch $MARKER")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for line in ["PASS  write", "PASS  clean", "2 passed, 0 failed"] {
+        assert!(stdout.lines().any(|s| s == line), "{stdout}");
+    }
+    assert!(!marker.exists());
+    assert_eq!(
+        fs::read_to_string(dir.join("seed")).unwrap(),
+        "not a fixture"
+    );
+    for base in [&dir, &temp.path] {
+        for path in ["result", ".dfl"] {
+            assert!(!base.join(path).exists());
+        }
+    }
+}
+
+#[test]
+fn cli_test_distinguishes_mock_errors_from_missing_or_exhausted_mocks() {
+    let temp = TempDir::new("suite-errors");
+    fs::write(
+        temp.path.join("flow.dfl"),
+        r#"(dfl 1)
+(agent worker)
+(run worker "first" :on-fail (return "caught"))
+(run worker "again" :on-fail (return "caught"))
+(bash gate "exit 1" :on-fail (return "caught"))
+(return "ok")"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("suite.dfl"),
+        r#"(dfl 1 :type test)
+(test "missing agent" :workflow "flow.dfl" (expect :return "caught"))
+(test "exhausted" :workflow "flow.dfl"
+  (mock worker :outputs ("once")) (expect :return "caught"))
+(test "missing bash" :workflow "flow.dfl"
+  (mock worker :output "repeat") (expect :return "caught"))
+(test "wrong return" :workflow "flow.dfl"
+  (mock worker :error "unavailable") (expect :return "ok"))
+(test "agent error" :workflow "flow.dfl"
+  (mock worker :error "unavailable") (expect :return "caught") (expect :calls worker 1))
+(test "bash error" :workflow "flow.dfl"
+  (mock worker :output "repeat") (mock-bash gate :error "rejected")
+  (expect :order (worker worker "bash:gate")) (expect :return "caught"))"#,
+    )
+    .unwrap();
+    let output = suite_cli(&temp)
+        .args(["test", "suite.dfl"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for line in [
+        "FAIL  missing agent",
+        "FAIL  exhausted",
+        "FAIL  missing bash",
+        "FAIL  wrong return",
+        "PASS  agent error",
+        "PASS  bash error",
+        "2 passed, 4 failed",
+    ] {
+        assert!(stdout.contains(line), "{stdout}");
+    }
+}
+
+#[test]
+fn cli_test_keeps_agents_and_bash_separate_and_orders_parallel_mocks() {
+    let temp = TempDir::new("suite-keys");
+    fs::write(
+        temp.path.join("flow.dfl"),
+        r#"(dfl 1)
+(agent bash :skills ("skill:absent"))
+(parallel (run first bash "one") (run second bash "two"))
+(bash "exit 1")
+(return (concat (output "first") (output "second")))"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("suite.dfl"),
+        r#"(dfl 1 :type test)
+(test "missing shell" :workflow "flow.dfl"
+  (mock bash :output "a") (expect :status success))
+(test "missing agent" :workflow "flow.dfl"
+  (mock-bash :output "b") (expect :status success))
+(test "both" :workflow "flow.dfl"
+  (mock bash :outputs ("a" "b")) (mock-bash :output "")
+  (expect :order ("agent:bash" "agent:bash" bash)) (expect :return "ab"))"#,
+    )
+    .unwrap();
+    let output = suite_cli(&temp)
+        .args(["test", "suite.dfl"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("PASS  both"), "{stdout}");
+    assert!(stdout.contains("1 passed, 2 failed"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("missing mock for 'bash'"), "{stderr}");
+    assert!(stderr.contains("missing mock for 'agent:bash'"), "{stderr}");
+}
+
+#[test]
+fn cli_test_checks_each_expectation_and_continues_after_failures() {
+    let temp = TempDir::new("suite-expect");
+    fs::write(
+        temp.path.join("flow.dfl"),
+        "(dfl 1) (agent a) (run a \"go\") (fail \"bad input\")",
+    )
+    .unwrap();
+    let mut suite = String::from("(dfl 1 :type test)\n");
+    for (name, expectations) in [
+        ("status", "(expect :status success)"),
+        ("default", "(expect :calls a 1)"),
+        ("message", "(expect :error \"different\")"),
+        ("count", "(expect :status failure) (expect :calls a 2)"),
+        ("order", "(expect :status failure) (expect :order (a a))"),
+        (
+            "artifact",
+            "(expect :status failure) (expect :artifact \"x\" \"wrong\")",
+        ),
+        ("expected", "(expect :error \"bad inp\")"),
+    ] {
+        suite.push_str(&format!(
+            r#"(test "{name}" :workflow "flow.dfl"
+  (mock a :output "ok" :writes (((artifact "x") "text")))
+  {expectations})
+"#
+        ));
+    }
+    fs::write(temp.path.join("suite.dfl"), suite).unwrap();
+    let check = suite_cli(&temp)
+        .args(["check", "suite.dfl"])
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    let output = suite_cli(&temp)
+        .args(["test", "suite.dfl"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("PASS  expected"), "{stdout}");
+    assert!(stdout.contains("1 passed, 6 failed"), "{stdout}");
+}
+
+#[test]
+fn cli_test_discovers_project_suites_in_path_order_and_combines_results() {
+    let temp = TempDir::new("project-tests");
+    let root = temp.path.join(".dfl/tests");
+    let nested = root.join("z");
+    let run = || suite_cli(&temp).arg("test").output().unwrap();
+    let assert_empty = || {
+        let output = run();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"No test suites found in .dfl/tests/\n");
+        assert!(output.stderr.is_empty());
+    };
+    assert_empty();
+    fs::create_dir_all(&nested).unwrap();
+    assert_empty();
+    let flow = r#"(dfl 1) (return "ok")"#;
+    for dir in [&root, &nested] {
+        fs::write(dir.join("flow.dfl"), flow).unwrap();
+    }
+    let suite = r#"(dfl 1 :type test) (test "answer" :workflow "flow.dfl" (expect :return "ok"))"#;
+    fs::write(temp.path.join("ignored.test.dfl"), "(").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&root, nested.join("cycle")).unwrap();
+        std::os::unix::fs::symlink(
+            temp.path.join("ignored.test.dfl"),
+            root.join("link.test.dfl"),
+        )
+        .unwrap();
+    }
+    assert_empty();
+    fs::write(nested.join("cases.dfl"), suite).unwrap();
+    fs::write(root.join("a.test.dfl"), suite).unwrap();
+    let output = run();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(),
+        ".dfl/tests/a.test.dfl\nPASS  answer\n.dfl/tests/z/cases.dfl\nPASS  answer\n2 passed, 0 failed\n");
+    fs::write(root.join("a.test.dfl"), suite.replace("ok", "wrong")).unwrap();
+    fs::write(root.join("bad.test.dfl"), flow).unwrap();
+    let output = run();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("1 passed, 1 failed, 1 invalid"), "{stdout}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("bad.test.dfl"));
+}
+
+#[test]
+fn cli_test_scopes_select_suites_and_resolve_workflows_by_origin() {
+    let temp = TempDir::new("suite-scopes");
+    let home = temp.path.join("home");
+    let run = |args: &[&str]| {
+        suite_cli(&temp)
+            .env("HOME", &home)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for (base, origin) in [(&temp.path, "project"), (&home, "user")] {
+        let tests = base.join(".dfl/tests/nested");
+        let workflows = base.join(".dfl/workflows/lib");
+        fs::create_dir_all(&tests).unwrap();
+        fs::create_dir_all(&workflows).unwrap();
+        fs::write(
+            workflows.join("same.dfl"),
+            format!(r#"(dfl 1) (return "{origin}")"#),
+        )
+        .unwrap();
+        fs::write(
+            tests.join("same.test.dfl"),
+            format!(
+                r#"(dfl 1 :type test)
+(test "{origin}" :workflow "lib/same.dfl" (expect :return "{origin}"))"#
+            ),
+        )
+        .unwrap();
+    }
+    let project = temp.path.join(".dfl");
+    fs::write(
+        home.join(".dfl/workflows/shared.dfl"),
+        r#"(dfl 1) (return "shared")"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join("workflows/local.dfl"),
+        r#"(dfl 1) (return "shadow")"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join("tests/local.dfl"),
+        r#"(dfl 1) (return "local")"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join("tests/extra.test.dfl"),
+        r#"(dfl 1 :type test)
+(test "fallback" :workflow "shared.dfl" (expect :return "shared"))
+(test "local" :workflow "local.dfl" (expect :return "local"))"#,
+    )
+    .unwrap();
+    for (args, count) in [
+        (&["test"][..], 3),
+        (&["test", "--scope", "project"], 3),
+        (&["test", "--scope", "user"], 1),
+        (&["test", "--scope", "all"], 4),
+        (&["test", "home/.dfl/tests/nested/same.test.dfl"], 1),
+    ] {
+        let output = run(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.contains(&format!("{count} passed, 0 failed")),
+            "{text}"
+        );
+        assert_eq!(text.contains("PASS  user"), count != 3);
+    }
+    let user_file = "home/.dfl/tests/nested/same.test.dfl";
+    assert!(run(&["check", user_file]).status.success());
+    fs::remove_file(home.join(".dfl/workflows/lib/same.dfl")).unwrap();
+    for action in ["check", "test"] {
+        assert!(
+            !run(&[action, user_file]).status.success(),
+            "must not use project workflow"
+        );
+    }
+    #[cfg(unix)]
+    {
+        let target = project.join("workflows/lib/same.dfl");
+        fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(project.join("tests/local.dfl"), target).unwrap();
+        let out = run(&["check", ".dfl/tests/nested/same.test.dfl"]);
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("outside"),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn cli_test_rejects_bad_arguments_invalid_suites_and_unsafe_paths() {
+    let temp = TempDir::new("suite-validation");
+    let dir = temp.path.join("cases");
+    fs::create_dir(&dir).unwrap();
+    let workflow = "(dfl 1) (agent a) (return \"ok\")";
+    fs::write(dir.join("flow.dfl"), workflow).unwrap();
+    fs::write(temp.path.join("outside.dfl"), workflow).unwrap();
+    let suite = dir.join("suite.dfl");
+    let valid = r#"(test "one" :workflow "flow.dfl" (expect :status success))"#;
+    fs::write(&suite, format!("(dfl 1 :type test) {valid}")).unwrap();
+    for args in [
+        &["test", "cases/flow.dfl"][..],
+        &["test", "missing.test.dfl"],
+        &["test", "--scope"],
+        &["test", "--scope", "global"],
+        &["test", "--scope", "all", "cases/suite.dfl"],
+        &["test", "cases/suite.dfl", "extra"],
+        &["test", "cases/suite.dfl", "--dry-run"],
+        &["run", "cases/suite.dfl", "--dry-run"],
+    ] {
+        let output = suite_cli(&temp).args(args).output().unwrap();
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+    }
+    let mut invalid = vec![
+        String::new(),
+        format!("{valid} {valid}"),
+        valid.replace("flow.dfl", "../outside.dfl"),
+        valid.replace("flow.dfl", &dir.join("flow.dfl").to_string_lossy()),
+        valid.replace("(expect :status success)", ""),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../outside.dfl", dir.join("link.dfl")).unwrap();
+        invalid.push(valid.replace("flow.dfl", "link.dfl"));
+    }
+    for form in [
+        r#"(mock a :output "a" :error "b")"#,
+        r#"(mock a :output "a") (mock a :output "b")"#,
+        r#"(mock-bash :outputs ())"#,
+        r#"(mock-bash on-fail :output "ok")"#,
+        r#"(fixture "../escape" "bad")"#,
+        r#"(mock a :output "ok" :writes (("../escape" "bad")))"#,
+        r#"(expect :artifact "../escape" "bad")"#,
+        "(expect :calls a -1)",
+        "(expect :unknown a)",
+    ] {
+        invalid.push(format!(
+            r#"(test "bad" :workflow "flow.dfl" {form} (expect :status success))"#
+        ));
+    }
+    for body in invalid {
+        fs::write(&suite, format!("(dfl 1 :type test) {body}")).unwrap();
+        for action in ["check", "test"] {
+            let output = suite_cli(&temp).arg(action).arg(&suite).output().unwrap();
+            assert!(!output.status.success(), "{action} {body}: {output:?}");
         }
     }
 }
@@ -10407,6 +10823,99 @@ fn cli_exec(program: &Path, workspace: &Path, config: &Path) -> Command {
 }
 
 #[cfg(unix)]
+// Run the shipped workflow, including its Bash gates. Each row supplies the
+// check exit status and the independent review for one complete attempt.
+fn run_feature_workflow(name: &str, attempts: &[(i32, &str)], expected_error: Option<&str>) {
+    let temp = TempDir::new(&format!("feature-{name}"));
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let workflow =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/workflows/implement-feature.dfl");
+    for (i, (status, verdict)) in attempts.iter().enumerate() {
+        fs::write(
+            temp.path.join(format!("attempt-{i}")),
+            format!("{status} {verdict}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(temp.path.join("attempt"), "0\n").unwrap();
+    fs::write(
+        temp.path.join("check.sh"),
+        r#"set -eu
+read -r n < attempt
+echo check >> calls
+read -r status verdict < "attempt-$n"
+echo "$verdict" > verdict
+echo "$((n + 1))" > attempt
+exit "$status"
+"#,
+    )
+    .unwrap();
+    let agent = r#"set -eu
+echo "$DFL_AGENT_NAME" >> calls
+case "$DFL_AGENT_NAME" in
+    researcher|planner|developer) echo "$DFL_AGENT_NAME" > "$DFL_AGENT_WRITES" ;;
+    reviewer)
+        read -r verdict < verdict
+        if [ "$verdict" != MISSING ]; then
+            printf '%s\n' "$verdict" > "$DFL_AGENT_WRITES"
+        fi ;;
+    *) exit 1 ;;
+esac"#;
+    let output = cli_exec(&workflow, &temp.path, &config)
+        .args([
+            "--param",
+            "task=Test the workflow",
+            "--param",
+            "check=sh check.sh",
+        ])
+        .arg("--agent-command")
+        .arg(agent)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if let Some(message) = expected_error {
+        assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+        assert!(stderr.contains(message), "{name}: {stderr}");
+        assert!(output.stdout.is_empty(), "{name}: {:?}", output.stdout);
+    } else {
+        assert!(output.status.success(), "{name}: {stderr}");
+        assert_eq!(output.stdout, b"APPROVED\n", "{name}");
+    }
+    assert_eq!(
+        fs::read_to_string(temp.path.join("calls")).unwrap(),
+        "researcher\nplanner\ndeveloper\ncheck\nreviewer\n".repeat(attempts.len()),
+        "{name}: {stderr}"
+    );
+}
+
+#[test]
+fn feature_workflow_requires_both_gates_on_the_same_attempt() {
+    run_feature_workflow("first", &[(0, "APPROVED")], None);
+    run_feature_workflow(
+        "retry",
+        &[(1, "APPROVED"), (0, "REVISE"), (0, "APPROVED")],
+        None,
+    );
+    run_feature_workflow(
+        "limit",
+        &[(0, "REVISE"); 3],
+        Some("Three attempts exhausted"),
+    );
+}
+
+#[test]
+fn feature_workflow_stops_on_blocked_invalid_or_missing_review() {
+    run_feature_workflow("blocked", &[(0, "BLOCKED")], Some("Verification blocked"));
+    run_feature_workflow("invalid", &[(0, "UNKNOWN")], Some("Invalid review verdict"));
+    // The previous approval must not survive a missing review on the retry.
+    run_feature_workflow(
+        "missing",
+        &[(1, "APPROVED"), (0, "MISSING")],
+        Some("did not create declared output"),
+    );
+}
+
 #[test]
 fn cli_exec_prints_only_return_value() {
     let temp = TempDir::new("exec-return");

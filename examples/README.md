@@ -2,6 +2,11 @@
 
 Start in the DFL checkout. Each file has a command and comments explaining the important steps. `dfl exec` prints the returned value. Use `dfl run` instead for progress, logs and resumable runs. Pass `--workspace /path/to/project` to work on another checkout. DFL creates a run directory even for examples that do not edit project files.
 
+## Test workflows with mocks
+
+Run `(cd examples/tests && dfl test)`. The [test examples](tests/)
+pair each workflow with a commented suite. No agents or shell commands run.
+
 ## Try without a model
 
 ```sh

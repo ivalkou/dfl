@@ -1,0 +1,30 @@
+;; dfl test .dfl/tests/handoff.test.dfl
+(dfl 1 :type test)
+
+;; fixture creates the input. :writes creates the mock output.
+;; :artifact checks the exact contents, including the final newline.
+(test
+  "Review the file, not the writer's reply"
+  :workflow "handoff.dfl"
+  (fixture "brief.md" "Allow CSV export.")
+  (mock writer :output "Done" :writes (((artifact "draft.md") "Export CSV.\n")))
+  (mock reviewer :output "APPROVED")
+  (expect :artifact "draft.md" "Export CSV.\n")
+  (expect :order (writer reviewer))
+  (expect :return "APPROVED"))
+
+;; Each case starts empty. The brief from the previous case is gone.
+(test
+  "Reject a missing brief before starting the writer"
+  :workflow "handoff.dfl"
+  (expect :calls writer 0)
+  (expect :error "brief.md"))
+
+;; Omit :writes to simulate a writer that reports success but saves nothing.
+(test
+  "A successful reply does not replace a missing file"
+  :workflow "handoff.dfl"
+  (fixture "brief.md" "Allow CSV export.")
+  (mock writer :output "Done")
+  (expect :calls reviewer 0)
+  (expect :error "did not create declared output"))

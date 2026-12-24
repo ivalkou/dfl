@@ -1,0 +1,21 @@
+;; dfl exec .dfl/workflows/patch.dfl
+;; A real run reads the unstaged Git diff. The test substitutes its own text.
+(dfl 1
+  :name "Summarize a patch"
+  :description "Skip review when there are no unstaged changes.")
+
+(agent reviewer :tools ())
+
+;; Give an empty diff an explicit value. An empty reply cannot be read with output.
+(bash changes
+  """
+  stat=$(git diff --no-ext-diff --stat) || exit 1
+  printf '%s\n' "${stat:-CLEAN}"
+  """
+  :on-fail (fail "Cannot inspect the working tree."))
+
+(if (equal? (output "changes") "CLEAN") (return "No unstaged changes."))
+
+(run reviewer "Summarize the scope of these changes: {{output:changes}}")
+
+(return (output "reviewer"))

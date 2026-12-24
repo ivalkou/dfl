@@ -1,0 +1,28 @@
+;; dfl test .dfl/tests/route.test.dfl
+;; DFL resolves route.dfl in the sibling workflows directory.
+(dfl 1 :type test)
+
+;; Omit :params to exercise the default. A zero count checks the skipped branch.
+(test
+  "Questions go to support by default"
+  :workflow "route.dfl"
+  (mock support :output "Check the export filter.")
+  (expect :calls investigator 0)
+  (expect :return "Check the export filter."))
+
+;; :order lists every call, not just the calls that must occur first.
+(test
+  "Bugs skip support"
+  :workflow "route.dfl"
+  :params ((kind "bug"))
+  (mock investigator :output "Export a single row.")
+  (expect :order (investigator))
+  (expect :return "Export a single row."))
+
+;; No mock is needed for an unreachable call.
+(test
+  "Reject unknown types before calling an agent"
+  :workflow "route.dfl"
+  :params ((kind "idea"))
+  (expect :order ())
+  (expect :error "Expected question or bug"))

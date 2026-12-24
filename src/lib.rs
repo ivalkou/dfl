@@ -15,6 +15,7 @@ pub mod parser;
 pub mod report;
 pub mod runner;
 pub mod sexp;
+pub mod suite;
 pub mod validate;
 pub mod workflow_picker;
 
