@@ -58,10 +58,14 @@ the `[dfl]` settings below instead of replacing the file:
   "[dfl]": {
     "editor.defaultFormatter": "dfl.dfl",
     "editor.formatOnSave": true,
-    "editor.formatOnSaveMode": "file"
+    "editor.formatOnSaveMode": "file",
+    "editor.rulers": [80]
   }
 }
 ```
+
+The ruler is only a visual guide. To change the formatter target from 80 to
+100 columns, add `(set :format-width 100)` to the DFL startup config.
 
 The formatter returns no edits if the command fails, you cancel formatting,
 or the document changes while the command runs.

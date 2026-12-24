@@ -2,6 +2,7 @@
   "[dfl]": {
     "editor.defaultFormatter": "dfl.dfl",
     "editor.formatOnSave": true,
-    "editor.formatOnSaveMode": "file"
+    "editor.formatOnSaveMode": "file",
+    "editor.rulers": [80]
   }
 }

@@ -245,7 +245,11 @@ catalog or `:skills ("skill:dfl" "skills/writer")` to specify entries.
 After creating or editing files, run [`dfl fmt`](runtime.md#dfl-fmt) on the
 changed files first, for example `dfl fmt brief.dfl init.dfl`. For review only,
 use `dfl fmt --check brief.dfl init.dfl` instead. Do not edit files in a review.
-Formatting reads syntax only. It does not load the config or execute steps.
+Formatting checks input syntax without executing steps. All modes use the
+startup config (`--config`, then `$DFL_CONFIG`, then the standard path).
+Use `(set :format-width 100)` in `init.dfl` to change the 80-column target.
+Use a positive integer. The last setting wins. `dfl fmt --width 100 brief.dfl`
+skips settings entirely, even if you also pass `--config`.
 
 Then run `dfl check` for each file. After each fix, repeat formatting and
 validation. Report changed paths, checks and issues. From the repository root,

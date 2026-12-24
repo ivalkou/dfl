@@ -63,6 +63,8 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
 1. **After writing or editing**, run `dfl fmt FILE...` on all changed workflows
    and configs, including child files. **For review only**, use
    `dfl fmt --check FILE...` instead. Do not rewrite files during review.
+   All modes use the startup config (`:format-width`, default 80). To skip
+   settings even with `--config`, specify a positive integer with `--width`.
 2. **Then run `dfl check` for each file.** Formatting does not validate it.
    Check the intended adapter and config. For a portable workflow, check
    both selections. Replace the example paths with actual files.

@@ -1,12 +1,11 @@
 (dfl 1
   :name "Implement a feature"
   :description
-    "Repeat the full research, planning, implementation, testing and review cycle up \
-     to three times."
+    "Repeat the full research, planning, implementation, testing and review \
+     cycle up to three times."
   :params ((task :description "Feature and acceptance criteria")
            (check
-             :description
-               "Trusted Bash verification command, e.g. cargo test or npm test")))
+             :description "Trusted Bash check, e.g. cargo test or npm test")))
 
 (agent researcher
   :instructions
@@ -54,7 +53,8 @@
   :max 3
   :on-limit
     (fail
-      "Three attempts exhausted. Inspect review.md and check.log in the run artifacts.")
+      "Three attempts exhausted. Inspect review.md and check.log in the run \
+       artifacts.")
 
   ;; Revisit both the evidence and the plan before changing the code again.
   (run researcher
@@ -72,8 +72,10 @@
     """
     Plan this feature: {{task}}
     Verification command: {{check}}
-    Use research.md in $DFL_ARTIFACTS_DIR. On retries, compare the previous plan.md
-    with changes.md, review.md and check.log there. Replace only $DFL_ARTIFACTS_DIR/plan.md.
+    Use research.md in $DFL_ARTIFACTS_DIR.
+    On retries, compare the previous plan.md with changes.md, review.md
+    and check.log in the same directory.
+    Replace only $DFL_ARTIFACTS_DIR/plan.md.
     """
     :reads ((artifact "research.md")
             (optional (artifact "review.md"))
@@ -84,8 +86,9 @@
   (run developer
     """
     Implement this feature: {{task}}
-    Use plan.md in $DFL_ARTIFACTS_DIR. On retries, address findings from review.md
-    and check.log there. DFL runs the check. Replace $DFL_ARTIFACTS_DIR/changes.md with your report.
+    Use plan.md in $DFL_ARTIFACTS_DIR.
+    On retries, address findings from review.md and check.log there.
+    DFL runs the check. Replace $DFL_ARTIFACTS_DIR/changes.md with your report.
     """
     :reads ((artifact "plan.md")
             (optional (artifact "review.md"))
@@ -111,8 +114,9 @@
     Check: {{check}}
     Result: {{output:check}}
     Read plan.md, changes.md and check.log in $DFL_ARTIFACTS_DIR.
-    Write only $DFL_ARTIFACTS_DIR/review.md. Use APPROVED as the first line only if
-    the check passed and no blocking issues remain. Otherwise use REVISE.
+    Write only $DFL_ARTIFACTS_DIR/review.md.
+    Use APPROVED as the first line only if the check passed and no blocking
+    issues remain. Otherwise use REVISE.
     """
     :reads ((artifact "plan.md") (artifact "changes.md") (artifact "check.log"))
     :writes ((artifact "review.md"))))

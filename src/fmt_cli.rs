@@ -4,17 +4,35 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-use dfl::format::format_source;
+use dfl::format::format_with_width;
 use dfl::{Error, Result};
 
 pub fn run(args: &[String]) -> Result<()> {
     let mut mode = None;
     let mut files = Vec::new();
-    for arg in args {
+    let mut width = None;
+    let mut config = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 crate::print_usage();
                 return Ok(());
+            }
+            "--width" => {
+                let value = args
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| Error::parse("--width requires a positive integer", None))?;
+                width = Some(value);
+            }
+            "--config" => {
+                let path = args
+                    .next()
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    .ok_or_else(|| Error::parse("--config requires a path", None))?;
+                config = Some(Path::new(path));
             }
             flag @ ("--stdin" | "--stdout" | "--check") => {
                 if mode.replace(flag).is_some() {
@@ -28,19 +46,23 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
 
+    let width = match width {
+        Some(width) => width,
+        None => crate::load_startup_config(config)?.format_width,
+    };
     match (mode, files.as_slice()) {
         (Some("--stdin"), []) => {
             let mut source = String::new();
             io::stdin()
                 .read_to_string(&mut source)
                 .map_err(|err| Error::runtime(format!("failed to read stdin: {err}"), None))?;
-            return print_source(&format_source(&source)?);
+            return print_source(&format_with_width(&source, width)?);
         }
-        (Some("--stdout"), [file]) => return print_source(&read_formatted(file, false)?.1),
+        (Some("--stdout"), [file]) => return print_source(&read_formatted(file, false, width)?.1),
         (Some("--check") | None, [_, ..]) => {}
         _ => {
             return Err(Error::parse(
-                "usage: dfl fmt [--check] FILE... | --stdout FILE | --stdin",
+                "usage: dfl fmt [--width N] [--config PATH] [--check] FILE... | --stdout FILE | --stdin",
                 None,
             ))
         }
@@ -49,7 +71,7 @@ pub fn run(args: &[String]) -> Result<()> {
     // Parse every input before making the first change.
     let mut changes = Vec::new();
     for file in files {
-        let (source, formatted) = read_formatted(file, mode.is_none())?;
+        let (source, formatted) = read_formatted(file, mode.is_none(), width)?;
         if source != formatted {
             changes.push((file, source, formatted));
         }
@@ -82,7 +104,7 @@ fn print_source(formatted: &str) -> Result<()> {
         .map_err(|err| Error::runtime(format!("failed to write stdout: {err}"), None))
 }
 
-fn read_formatted(path: &Path, in_place: bool) -> Result<(String, String)> {
+fn read_formatted(path: &Path, in_place: bool, width: usize) -> Result<(String, String)> {
     let read_error =
         |err| Error::runtime(format!("failed to read '{}': {err}", path.display()), None);
     let meta = if in_place {
@@ -98,7 +120,7 @@ fn read_formatted(path: &Path, in_place: bool) -> Result<(String, String)> {
         ));
     }
     let source = fs::read_to_string(path).map_err(read_error)?;
-    let formatted = format_source(&source).map_err(|mut err| {
+    let formatted = format_with_width(&source, width).map_err(|mut err| {
         err.message = format!("{}: {}", path.display(), err.message);
         err
     })?;

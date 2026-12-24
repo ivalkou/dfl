@@ -3,15 +3,15 @@
   :log-dir ".dfl/file-logs"
   :name "file-options-demo"
   :description
-    "Write hello.txt in app/sub and store logs under .dfl/file-logs in the base \
-     workspace.")
+    "Write hello.txt in app/sub and store logs under .dfl/file-logs in the \
+     base workspace.")
 
 ;; File options and the three workspace levels:
 ;;   base workspace    — --workspace /tmp/dfl-file-options;
 ;;   program workspace — header :workspace "app", relative to the base;
 ;;   agent workspace   — agent :workspace "sub", relative to the program.
 ;;
-;; The agent workspace must exist before launch. Create /tmp/dfl-file-options/app/sub.
+;; Before launch, create the agent workspace: /tmp/dfl-file-options/app/sub.
 ;; The agent writes hello.txt in that directory:
 ;;   /tmp/dfl-file-options/app/sub/hello.txt
 ;;

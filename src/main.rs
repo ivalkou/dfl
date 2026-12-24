@@ -850,9 +850,9 @@ DFL — Dark Factory Language
 
 Usage:
   dfl check <file.dfl> [--config <path>] [--adapter pi|codex]
-  dfl fmt [--check] <file.dfl>...
-  dfl fmt --stdout <file.dfl>
-  dfl fmt --stdin
+  dfl fmt [--width N] [--config <path>] [--check] <file.dfl>...
+  dfl fmt [--width N] [--config <path>] --stdout <file.dfl>
+  dfl fmt [--width N] [--config <path>] --stdin
   dfl info <file.dfl>
   dfl run [<file.dfl>] [--workspace <dir>] [--prompt <text>]
                      [--param <name=value>]...
@@ -872,7 +872,8 @@ Usage:
 
 Commands:
   check  parse and validate a DFL workflow or config file
-  fmt    format workflows or configs in place without loading configuration.
+  fmt    format workflows or configs in place.
+         --width N skips config and overrides :format-width (default 80).
          --check reports unformatted files and exits 1 without writing.
          --stdout formats one file to stdout; --stdin reads stdin instead.
   info   print workflow metadata and declared parameters
@@ -927,7 +928,7 @@ Prompt and parameters:
 Config:
   --config <path> or $DFL_CONFIG, otherwise
   $XDG_CONFIG_HOME/dfl/init.dfl or ~/.config/dfl/init.dfl.
-  check, run, and exec load the DFL config file at startup.
+  check, run, exec and fmt without --width load the DFL config at startup.
 
 Environment:
   DFL_ADAPTER         overrides :adapter from the config

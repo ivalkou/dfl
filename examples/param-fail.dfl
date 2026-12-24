@@ -1,8 +1,8 @@
 (dfl 1
   :name "param-fail-demo"
   :description
-    "Branches on an input parameter with (param ...) and aborts explicitly with (fail \
-     ...) outside the supported mode."
+    "Branches on an input parameter with (param ...) and aborts explicitly \
+     with (fail ...) outside the supported mode."
   :params ((mode :default "ok" :description "Run mode; only ok is accepted.")))
 
 ;; (param "mode") reads the effective parameter value in expressions, so

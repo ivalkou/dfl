@@ -75,6 +75,7 @@ wrong value types, and empty strings for string-valued keys are errors.
 | `:pi-command` | string | Pi command line. DFL parses it without a shell at launch or during a dry run. |
 | `:pi-flags` | list of strings | Global Pi flags. DFL checks the [agent flag allowlist](language.md) when it parses the config. |
 | `:agent-command` | string | External command run through `sh -c` when no adapter is selected explicitly. Not parsed by DFL; non-empty string required. |
+| `:format-width` | positive integer | Target columns for [`dfl fmt`](#dfl-fmt). Default: `80`. The last value wins. |
 | `:agent-timeout` | duration string | Wall-clock limit per Pi, Codex or external invocation. Default: `30m` (1800 seconds). |
 | `:bash-timeout` | duration string | Wall-clock limit per `bash` step. Default: `5m` (300 seconds). |
 | `:log-dir` | string | Default [log root](#path-and-log-resolution), relative to the base workspace unless absolute. |
@@ -143,11 +144,12 @@ Configuration path:
 4. `$HOME/.config/dfl/init.dfl` when `HOME` is set;
 5. no config file (built-in defaults).
 
-`check`, `run`, and `exec` load and execute the startup config before doing their
-command work. If an explicit `--config` or `$DFL_CONFIG` path is missing,
-loading fails with an error. If the default path is missing, built-in defaults
-are used. A config parse/evaluation error aborts the command. `fmt`, `info` and
-`resume` never load configuration: `resume` restores the effective adapter,
+`check`, `run` and `exec` load the startup config first. `fmt` does the same
+unless you supply `--width`. A missing file selected by `--config` or
+`$DFL_CONFIG` is an error. If the default file is missing, DFL uses built-in
+defaults. A config parse or evaluation error aborts the command.
+
+`info` and `resume` never load configuration. `resume` restores the effective adapter,
 model profiles, agent defaults, agent and bash timeouts, log directory, and
 parameters recorded in the run journal when the run started.
 
@@ -211,7 +213,7 @@ For single-value flags, a repeated flag keeps the last value; duplicate
 value. `--prompt <text>` sets the special `prompt` parameter; using it
 together with `--param prompt=...` is a duplicate-parameter error. `--workspace` and `--log-dir` expand a leading `~`/`~/` using `HOME`.
 
-Flag applicability (`fmt` accepts none of these flags):
+Flag applicability ([`fmt`](#dfl-fmt) accepts only `--config` from this table):
 
 | Flag / value | `check` | `run` | `exec` | `info` | `resume` |
 | --- | --- | --- | --- | --- | --- |
@@ -250,11 +252,20 @@ Choose one mode:
 | `dfl fmt --stdout FILE` | Print one formatted file to stdout without changing it. |
 | `dfl fmt --stdin` | Read source from stdin and write formatted source to stdout. Do not supply a file name. |
 
-For example, preview a workflow, format it with its config, then validate it:
+All four modes accept `--width N` and `--config PATH`. Use a positive integer
+for the width in columns.
+
+- With `--width N`, DFL uses that width and skips startup settings entirely,
+  even if you also specify `--config PATH`. The path need not exist.
+- Otherwise, DFL uses the [startup config](#config-lookup-and-precedence).
+  Add `(set :format-width 100)` to `init.dfl` to target 100 columns. Without
+  this setting, the target is 80. Editor rulers do not affect the target.
+
+For example, preview at 100 columns, then format and validate with a local config:
 
 ```sh
-dfl fmt --stdout brief.dfl
-dfl fmt brief.dfl init.dfl
+dfl fmt --width 100 --stdout brief.dfl
+dfl fmt --config init.dfl brief.dfl init.dfl
 dfl check brief.dfl --config init.dfl
 ```
 
@@ -267,16 +278,17 @@ parses all inputs before writing any file. It refuses to replace read-only
 files or, on Unix, files with multiple hard links. A write failure does not
 roll back earlier replacements.
 
-The formatter uses two spaces per indentation level and targets 88 columns.
+The formatter uses two spaces per indentation level. Width is not a hard limit.
 It preserves comments, order and parsed values. It can change string notation,
 using escapes when a [block string](language.md#block-strings) cannot represent
-the value. It does not reflow prompt text to meet the width target. A second
-pass produces identical bytes.
+the value. It wraps long ordinary strings at spaces with a trailing `\` so the
+value stays the same. It does not wrap text inside block strings or split long
+words. A second pass at the same width produces identical bytes.
 
-`fmt` reads S-expressions only. A syntax error, such as an unclosed string,
-prevents formatting that input. DFL does not load startup settings, apply
-configuration forms or execute steps. Formatting can succeed even for an
-unknown form. Run `dfl check` separately for validation.
+`fmt` checks only the syntax of formatting inputs. An unclosed string prevents
+formatting, but an unknown form can still format successfully. Listing a config
+as an input does not select it as the startup config. DFL does not run workflow
+steps. Run `dfl check` separately for validation.
 
 ### `dfl check`
 

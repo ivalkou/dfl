@@ -203,7 +203,7 @@ Each file starts with `(dfl 1)`. The header can include options:
 ## Configuration and adapters
 
 - The configuration is also a DFL file: `(dfl 1)` followed by `set` and
-  `adapter` forms. The `set` keys are `:log-dir`, `:models`, `:agent-vars`,
+  `adapter` forms. The `set` keys are `:format-width`, `:log-dir`, `:models`, `:agent-vars`,
   `:adapter`, `:pi-command`, `:pi-flags`, and `:agent-command`. The configuration
   does not support `:workspace` or `:dry-run`. Set the workspace with
   `--workspace`, the header, or the agent. Dry runs are CLI-only.
@@ -245,7 +245,8 @@ Each file starts with `(dfl 1)`. The header can include options:
   `:pi-command` → `$PI_BIN` → `"pi"`. DFL parses the command string into
   arguments without a shell and checks all arguments after the executable
   against the `:pi-flags` allowlist.
-- `check`, `run` and `exec` execute the configuration at startup. Path precedence: `--config` →
+- `check`, `run`, `exec` and `fmt` (unless `--width` is set) load the
+  configuration at startup. Path precedence: `--config` →
   `$DFL_CONFIG` → `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
 - Settings precedence: CLI → environment variables (`DFL_ADAPTER`,
   `DFL_PI_CMD`, `DFL_AGENT_CMD`, `DFL_LOG_DIR`) → configuration file.
@@ -272,9 +273,11 @@ Each file starts with `(dfl 1)`. The header can include options:
   Write new messages in English and give clear context.
 - After changing workflows or configuration, run `dfl fmt FILE...`, then
   `dfl check FILE` for each file. For read-only reviews use `dfl fmt --check`.
-  The [formatter](docs/runtime.md#dfl-fmt) reads syntax only, never loads config
-  or executes steps, and preserves comments, order and parsed values. Keep it
-  idempotent, with two-space indentation and an 88-column target.
+  The [formatter](docs/runtime.md#dfl-fmt) checks input syntax without running
+  steps. Preserve comments, order and parsed values. Keep it idempotent with
+  two-space indentation. All modes target 80 columns by default. In `init.dfl`,
+  `(set :format-width 100)` sets a positive integer target (last value wins).
+  `--width N` skips all settings, even with `--config`.
 - After making changes, always run:
   ```sh
   cargo fmt

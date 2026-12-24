@@ -1,16 +1,18 @@
 (dfl 1
   :name "agent-output"
   :description
-    "Pass one agent's final answer to another agent without files using Pi or Codex."
-  :params ((topic :default "Rust" :description "Topic for the writer and critic.")))
+    "Pass one agent's final answer to another agent without files using Pi or \
+     Codex."
+  :params ((topic
+             :default "Rust"
+             :description "Topic for the writer and critic.")))
 
 ;; Use Pi or Codex because an external :agent-command
 ;; does not capture final text output.
 ;;
-;; Works out of the box without configured models: when :models is absent,
-;; the :model profile names below emit warnings and fall back to the adapter's default
-;; model (explicit thinking is kept). To use concrete profiles, configure
-;; :models in init.dfl (see the commented template in examples/init.dfl).
+;; Without :models, DFL warns and uses the adapter's default model.
+;; Explicit thinking levels still apply. To use specific profiles, set
+;; :models in init.dfl (see the template in examples/init.dfl).
 ;;
 ;; Run from the repository root:
 ;;   mkdir -p /tmp/dfl-agent-output
@@ -30,8 +32,8 @@
 (agent critic :model ("smart" "high") :tools ())
 
 (run writer
-  "Write a short two-sentence explanation of {{topic}}. Previous writer output, if \
-   any: {{output?:writer}}. Return only the explanation.")
+  "Write a short two-sentence explanation of {{topic}}. Previous writer \
+   output, if any: {{output?:writer}}. Return only the explanation.")
 
 (if
   (not (equal? (output "writer") ""))

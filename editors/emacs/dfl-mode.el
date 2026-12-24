@@ -21,7 +21,7 @@
   '(":reads" ":writes" ":on-fail"
     ":system-prompt" ":instructions" ":restrictions" ":model"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
-    ":on-limit" ":workspace" ":log-dir" ":models" ":agent-vars"
+    ":on-limit" ":workspace" ":log-dir" ":format-width" ":models" ":agent-vars"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout"
     ":name" ":description" ":author" ":params" ":default"))
 

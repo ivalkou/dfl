@@ -1,8 +1,8 @@
 (dfl 1
   :name "external-prompt-demo"
   :description
-    "Plan and implement a task from a prompt. Keep handoff files in artifacts/ and \
-     source files in the workspace."
+    "Plan and implement a task from a prompt. Keep handoff files in artifacts/ \
+     and source files in the workspace."
   :params ((prompt :description "Task for the workflow.")))
 
 ;; Reusable workflow with an external prompt.
@@ -41,7 +41,9 @@
   """
   Task: {{prompt}}
 
-  Read the plan.md artifact at the absolute path in DFL_AGENT_READS. Its directory is also available as DFL_ARTIFACTS_DIR. Implement the plan in src/ and write task.md.
+  Read plan.md at the absolute path in DFL_AGENT_READS.
+  Its directory is also available as DFL_ARTIFACTS_DIR.
+  Implement the plan in src/ and write task.md.
   """
   :reads ((artifact "plan.md"))
   :writes ((artifact "task.md") "src/"))

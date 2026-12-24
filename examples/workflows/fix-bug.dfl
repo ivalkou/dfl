@@ -1,23 +1,24 @@
 (dfl 1
   :name "Investigate and fix a bug"
   :description
-    "Start from symptoms, identify the cause, then fix and independently verify the \
-     behavior."
+    "Start from symptoms, identify the cause, then fix and independently \
+     verify the behavior."
   :params ((bug
              :description
-               "What went wrong? Include expected behavior and any steps, logs or file \
-                paths.")
+               "What went wrong? Include expected behavior and any steps, logs \
+                or file paths.")
            (check
              :default ""
-             :description "Optional extra Bash check after each fix (Enter to skip)")))
+             :description
+               "Optional extra Bash check after each fix (Enter to skip)")))
 
 (agent investigator
   :instructions
     """
     Trace the relevant data or state.
-    Use logs, stack traces, UI steps, fixtures, tests or a safe local reproduction.
+    Use logs, traces, UI steps, fixtures, tests or a safe local reproduction.
     Separate observations from source-level reasoning.
-    Explain the cause, affected paths, expected behavior and how to verify a fix.
+    Explain the cause, affected paths, expected behavior and how to verify it.
     If blocked, identify the smallest missing piece of evidence.
     Summarize your findings.
     """
@@ -30,16 +31,16 @@
     Preserve unrelated changes.
     Add a regression test when practical.
     Otherwise document exact manual verification steps.
-    Report the cumulative changes, affected paths, checks actually performed, results
-    and remaining uncertainty.
+    Report the cumulative changes, affected paths and remaining uncertainty.
+    List the checks you ran and their results.
     """
   :restrictions "Do not commit, push or weaken checks.")
 
 (agent reviewer
   :instructions
     """
-    Inspect the patch and independently verify the original scenario with a test, local
-    interaction or other concrete evidence.
+    Inspect the patch and verify the original scenario independently.
+    Use a test, local interaction or other concrete evidence.
     Check nearby cases for regressions.
     Explain the evidence, what you could not verify and the next steps.
     Summarize the verdict in your response.
@@ -50,28 +51,32 @@
 (run investigator
   """
   Diagnose this bug: {{bug}}
-  Write only $DFL_ARTIFACTS_DIR/diagnosis.md. Use CONFIRMED as the first line if concrete
-  evidence explains the reported behavior. Otherwise use BLOCKED.
+  Write only $DFL_ARTIFACTS_DIR/diagnosis.md.
+  Start with CONFIRMED if concrete evidence explains the reported behavior.
+  Otherwise start with BLOCKED. Put the verdict on its own line.
   """
   :writes ((artifact "diagnosis.md")))
 
 (if
   (not (starts-with? (read-file (artifact "diagnosis.md")) "CONFIRMED\n"))
   (fail
-    "Cause not established. See diagnosis.md for missing evidence. No fix attempted."))
+    "Cause not established. See diagnosis.md for missing evidence. No fix \
+     attempted."))
 
 (until
   (and
     (or (equal? (output "check") "PASS") (equal? (output "check") "SKIPPED"))
     (starts-with? (read-file (artifact "review.md")) "APPROVED\n"))
   :max 3
-  :on-limit (fail "Three attempts exhausted. See review.md for outstanding issues.")
+  :on-limit
+    (fail "Three attempts exhausted. See review.md for outstanding issues.")
 
   (run developer
     """
     Fix this bug: {{bug}}
-    Use diagnosis.md in $DFL_ARTIFACTS_DIR. On retries, address the findings in review.md
-    and any check.log there. Replace $DFL_ARTIFACTS_DIR/changes.md with your report.
+    Use diagnosis.md in $DFL_ARTIFACTS_DIR.
+    On retries, address findings from review.md and any check.log there.
+    Replace $DFL_ARTIFACTS_DIR/changes.md with your report.
     """
     :reads ((artifact "diagnosis.md")
             (optional (artifact "review.md"))
@@ -84,7 +89,8 @@
     rm -f -- "$DFL_ARTIFACTS_DIR/review.md" || exit 1
     if [ -z "$CHECK" ]; then
       echo SKIPPED
-    elif bash -o pipefail -c "$CHECK" > "$DFL_ARTIFACTS_DIR/check.log" 2>&1; then
+    elif bash -o pipefail -c "$CHECK" \
+      > "$DFL_ARTIFACTS_DIR/check.log" 2>&1; then
       echo PASS
     else
       echo FAIL
@@ -98,11 +104,11 @@
     Verify the fix for this bug: {{bug}}
     Extra check: {{output:check}}
     Read diagnosis.md, changes.md and any check.log in $DFL_ARTIFACTS_DIR.
-    SKIPPED means no extra command was supplied. It does not count as verification.
+    SKIPPED means no extra check was supplied. It is not verification.
     Write only $DFL_ARTIFACTS_DIR/review.md. Put one verdict on the first line:
-    APPROVED if the fix is verified, no blocking issues remain and no check failed.
+    APPROVED if verified, no blocking issues remain and no check failed.
     REVISE for a failed check or an actionable defect. Give specific fixes.
-    BLOCKED if verification requires unavailable access, data or manual intervention.
+    BLOCKED if verification needs missing access, data or manual action.
     """
     :reads ((artifact "diagnosis.md")
             (artifact "changes.md")

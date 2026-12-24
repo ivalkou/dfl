@@ -49,6 +49,7 @@ pub struct Config {
     pub pi_command: Option<String>,
     pub agent_command: Option<String>,
     pub log_dir: Option<PathBuf>,
+    pub format_width: usize,
     pub pi_flags: Vec<String>,
     pub agent_timeout: Duration,
     pub bash_timeout: Duration,
@@ -65,6 +66,7 @@ impl Default for Config {
             pi_command: None,
             agent_command: None,
             log_dir: None,
+            format_width: crate::format::DEFAULT_WIDTH,
             pi_flags: Vec::new(),
             agent_timeout: DEFAULT_AGENT_TIMEOUT,
             bash_timeout: DEFAULT_BASH_TIMEOUT,
@@ -83,6 +85,7 @@ pub enum ConfigKey {
     PiCommand,
     AgentCommand,
     LogDir,
+    FormatWidth,
     AgentTimeout,
     BashTimeout,
 }
@@ -97,6 +100,7 @@ impl ConfigKey {
             "pi-command" => Some(ConfigKey::PiCommand),
             "agent-command" => Some(ConfigKey::AgentCommand),
             "log-dir" => Some(ConfigKey::LogDir),
+            "format-width" => Some(ConfigKey::FormatWidth),
             "agent-timeout" => Some(ConfigKey::AgentTimeout),
             "bash-timeout" => Some(ConfigKey::BashTimeout),
             _ => None,
@@ -106,6 +110,7 @@ impl ConfigKey {
     pub fn expected_type(self) -> &'static str {
         match self {
             ConfigKey::PiSection | ConfigKey::CodexSection => "adapter section",
+            ConfigKey::FormatWidth => "a positive integer",
             ConfigKey::PiFlags => "list of strings",
             ConfigKey::Models => "list of profiles ((name \"model\" [\"thinking\"]) ...)",
             ConfigKey::AgentVars => "list (model \"profile\" thinking \"level\")",
@@ -128,6 +133,7 @@ pub enum ConfigValue {
     Vars(AgentVars),
     Profiles(ModelProfiles),
     Timeout(Duration),
+    Width(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,7 +341,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :log-dir, :agent-timeout, :bash-timeout"
+                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :log-dir, :format-width, :agent-timeout, :bash-timeout"
                 ),
                 Some(kw_sexp.span),
             )
@@ -349,6 +355,11 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         }
         let value_sexp = &items[i + 1];
         let value = match (key, &value_sexp.kind) {
+            (ConfigKey::FormatWidth, SexpKind::Int(n)) if *n > 0 => {
+                ConfigValue::Width(usize::try_from(*n).map_err(|_| {
+                    Error::config("key :format-width is too large", Some(value_sexp.span))
+                })?)
+            }
             (ConfigKey::PiFlags, SexpKind::List(_)) => {
                 let flags = crate::parser::parse_string_list(value_sexp, "set :pi-flags")?;
                 validate_pi_flags(&flags)
@@ -436,6 +447,7 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
                 config.agent_command = Some(s.clone())
             }
             (ConfigKey::LogDir, ConfigValue::Str(s)) => config.log_dir = Some(expand_tilde(s)),
+            (ConfigKey::FormatWidth, ConfigValue::Width(width)) => config.format_width = *width,
             (ConfigKey::PiFlags, ConfigValue::Strings(flags)) => {
                 config.pi.flags = Some(flags.clone())
             }
@@ -553,6 +565,7 @@ fn config_key_name(key: ConfigKey) -> &'static str {
         ConfigKey::PiCommand => "pi-command",
         ConfigKey::AgentCommand => "agent-command",
         ConfigKey::LogDir => "log-dir",
+        ConfigKey::FormatWidth => "format-width",
         ConfigKey::AgentTimeout => "agent-timeout",
         ConfigKey::BashTimeout => "bash-timeout",
     }

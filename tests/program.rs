@@ -4456,7 +4456,9 @@ fn fmt_command(dir: &TempDir) -> Command {
     command
         .arg("fmt")
         .current_dir(&dir.path)
-        .env("DFL_CONFIG", dir.path.join("missing-config.dfl"))
+        .env_remove("DFL_CONFIG")
+        .env_remove("XDG_CONFIG_HOME")
+        .env("HOME", &dir.path)
         .env("DFL_ADAPTER", "invalid");
     command
 }
@@ -4530,6 +4532,142 @@ fn cli_fmt_streams_only_formatted_source() {
         assert_eq!(output.stdout, expected.as_bytes());
     }
     assert_eq!(fs::read_to_string(path).unwrap(), source);
+}
+
+#[test]
+fn cli_fmt_width_agrees_across_modes_and_skips_config_when_explicit() {
+    let dir = TempDir::new("fmt-width");
+    let path = dir.path.join("job");
+    let block = format!(
+        "(log\n  \"\"\"\n  {}end\n    next\n  \"\"\")",
+        "word ".repeat(25)
+    );
+    let wide = format!(
+        "(dfl 1)\n\n(log \"{}end\")\n\n{block}\n",
+        "word ".repeat(15)
+    );
+    let narrow = dfl::format::format_source(&wide).unwrap();
+    assert!(narrow.contains(" \\\n"));
+    assert!(narrow.contains(&block));
+    fs::write(dir.path.join("init"), "(dfl 1)(set :format-width 100)").unwrap();
+    fs::write(dir.path.join("bad"), "(dfl 1)(set :format-width 0)").unwrap();
+    for (args, input, expected) in [
+        (&["--config", "init"][..], &narrow, &wide),
+        (&["--width", "100"], &narrow, &wide),
+        (&["--width", "80", "--width", "100"], &narrow, &wide),
+        (&["--config", "bad", "--config", "init"], &narrow, &wide),
+        (&["--config", "bad", "--width", "80"], &wide, &narrow),
+        (&["--width", "100", "--config", "missing"], &narrow, &wide),
+    ] {
+        fs::write(&path, input).unwrap();
+        let command = || {
+            let mut cmd = fmt_command(&dir);
+            cmd.env("DFL_CONFIG", "bad").args(args);
+            cmd
+        };
+        let check = || command().args(["--check", "job"]).output().unwrap();
+        assert_eq!(check().status.code(), Some(1));
+        for output in [
+            command().args(["--stdout", "job"]).output().unwrap(),
+            command()
+                .arg("--stdin")
+                .stdin(fs::File::open(&path).unwrap())
+                .output()
+                .unwrap(),
+        ] {
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            assert_eq!(output.stdout, expected.as_bytes());
+        }
+        assert_eq!(&fs::read_to_string(&path).unwrap(), input);
+        for _ in 0..2 {
+            let output = command().arg("job").output().unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            assert_eq!(&fs::read_to_string(&path).unwrap(), expected);
+            assert!(check().status.success());
+        }
+    }
+}
+
+#[test]
+fn cli_fmt_width_settings_precedence_and_default() {
+    let dir = TempDir::new("fmt-settings");
+    let wide = format!("(log \"{}end\")\n", "word ".repeat(15));
+    let narrow = dfl::format::format_source(&wide).unwrap();
+    assert_ne!(wide, narrow);
+    fs::write(dir.path.join("job"), &wide).unwrap();
+    let verify = |cmd: &mut Command, expected: &str| {
+        let output = cmd.args(["--stdout", "job"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+    };
+    verify(&mut fmt_command(&dir), &narrow);
+    let tiny = fmt_command(&dir)
+        .args(["--width", "1", "--stdout", "job"])
+        .output()
+        .unwrap();
+    assert!(tiny.status.success(), "{tiny:?}");
+    assert_ne!(tiny.stdout, narrow.as_bytes());
+    for (name, width) in [
+        (".config/dfl/init.dfl", 100),
+        ("xdg/dfl/init.dfl", 80),
+        ("env", 100),
+        ("explicit", 80),
+    ] {
+        let path = dir.path.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!("(dfl 1)(set :format-width 40)(set :format-width {width})"),
+        )
+        .unwrap();
+    }
+    verify(&mut fmt_command(&dir), &wide);
+    let mut cmd = fmt_command(&dir);
+    cmd.env("XDG_CONFIG_HOME", dir.path.join("xdg"));
+    verify(&mut cmd, &narrow);
+    verify(
+        fmt_command(&dir)
+            .env("XDG_CONFIG_HOME", dir.path.join("xdg"))
+            .env("DFL_CONFIG", "env"),
+        &wide,
+    );
+    verify(
+        fmt_command(&dir)
+            .env("DFL_CONFIG", "env")
+            .args(["--config", "explicit"]),
+        &narrow,
+    );
+}
+
+#[test]
+fn cli_fmt_rejects_width_and_settings_errors_before_writing() {
+    let dir = TempDir::new("fmt-width-errors");
+    let source = "(dfl   1)";
+    let path = dir.path.join("job");
+    fs::write(&path, source).unwrap();
+    let reject = |cmd: &mut Command| {
+        let output = cmd.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{cmd:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    };
+    for option in ["--config", "--width"] {
+        reject(fmt_command(&dir).args(["job", option]));
+    }
+    reject(fmt_command(&dir).args(["--config", "missing", "job"]));
+    reject(fmt_command(&dir).env("DFL_CONFIG", "missing").arg("job"));
+    for value in ["0", "-1", "1.5", "abc", "18446744073709551616"] {
+        reject(fmt_command(&dir).args(["--width", value, "job"]));
+    }
+    for value in ["0", "-1", "\"100\"", "#t"] {
+        fs::write(
+            dir.path.join("bad"),
+            format!("(dfl 1)(set :format-width {value})"),
+        )
+        .unwrap();
+        reject(fmt_command(&dir).args(["--config", "bad", "job"]));
+    }
 }
 
 #[test]

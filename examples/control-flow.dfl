@@ -1,6 +1,7 @@
 (dfl 1
   :name "control-flow-demo"
-  :description "Create note.md, check its status and add STATUS: approved if needed.")
+  :description
+    "Create note.md, check its status and add STATUS: approved if needed.")
 
 ;; Control flow and expressions: seq, if, exists?, read-file, contains?,
 ;; not, and, or, equal?, concat and log.
@@ -22,9 +23,12 @@
     :writes ("note.md"))
 
   (if
-    (and (exists? "note.md") (not (contains? (read-file "note.md") "STATUS: approved")))
+    (and
+      (exists? "note.md")
+      (not (contains? (read-file "note.md") "STATUS: approved")))
     (run reviser
-      "The approval status is missing from note.md. Add the line STATUS: approved."
+      "The approval status is missing from note.md. Add the line STATUS: \
+       approved."
       :reads ("note.md")
       :writes ("note.md")))
 
@@ -36,6 +40,8 @@
     (log "string expressions did not match"))
 
   (if
-    (and (exists? "note.md") (contains? (read-file "note.md") "STATUS: approved"))
+    (and
+      (exists? "note.md")
+      (contains? (read-file "note.md") "STATUS: approved"))
     (log "note.md approved")
     (log "note.md is not approved")))

@@ -35,9 +35,14 @@ for prompts that need line breaks. After approved edits, run `dfl fmt FILE...`,
 then `dfl check FILE` for each changed workflow, including children.
 
 [`dfl fmt`](docs/runtime.md#dfl-fmt) also formats `init.dfl`. It does not
-load settings, validate workflows or run steps. Use `dfl fmt --check FILE...`
+validate workflows or run steps. Use `dfl fmt --check FILE...`
 for read-only checks or `dfl fmt --stdout FILE` to preview a change. For editor
 integration, `dfl fmt --stdin` reads the buffer and writes formatted text to stdout.
+
+All modes use the startup config. To change the default 80-column target,
+set a positive integer in `init.dfl`, for example `(set :format-width 100)`.
+For a single invocation, `dfl fmt --width 100 FILE` skips settings entirely,
+even with `--config`. Editor rulers do not set the formatter width.
 
 ## Install the starter workflows
 

@@ -2,13 +2,23 @@
 use crate::error::{Error, Result};
 use crate::sexp::{parse, Sexp, SexpKind};
 
-const WIDTH: usize = 88;
+pub const DEFAULT_WIDTH: usize = 80;
 
 pub fn format_source(source: &str) -> Result<String> {
+    format_with_width(source, DEFAULT_WIDTH)
+}
+
+pub fn format_with_width(source: &str, width: usize) -> Result<String> {
+    if width == 0 {
+        return Err(Error::parse("format width must be positive", None));
+    }
     let forms = parse(source)?;
     // The reader reports character offsets, not byte offsets. Only gaps between
     // siblings can contain comments; never scan string contents for semicolons.
-    let printer = Printer(source.chars().collect());
+    let printer = Printer {
+        source: source.chars().collect(),
+        width,
+    };
     let mut result = String::new();
     let mut end = 0;
     for form in &forms {
@@ -16,7 +26,7 @@ pub fn format_source(source: &str) -> Result<String> {
         result.push_str(&printer.render(form, 0));
         end = form.span.end;
     }
-    printer.gap(&mut result, end, printer.0.len(), 0, true);
+    printer.gap(&mut result, end, printer.source.len(), 0, true);
     result.truncate(result.trim_end().len());
     if !result.is_empty() {
         result.push('\n');
@@ -60,7 +70,7 @@ fn block(value: &str) -> bool {
             .any(|line| line.trim_start_matches([' ', '\t']).starts_with("\"\"\""))
 }
 
-fn string(value: &str, col: usize) -> String {
+fn string(value: &str, col: usize, target: usize) -> String {
     if block(value) {
         let pad = " ".repeat(col);
         let mut text = String::from("\"\"\"\n");
@@ -80,7 +90,7 @@ fn string(value: &str, col: usize) -> String {
     let mut width = col;
     for chunk in escaped.split_inclusive(' ') {
         let len = chunk.chars().count();
-        if chunk != " " && width > col && width + len >= WIDTH {
+        if chunk != " " && width > col && width + len >= target {
             out.push_str("\\\n");
             out.push_str(&" ".repeat(col + 1));
             width = col + 1;
@@ -91,12 +101,15 @@ fn string(value: &str, col: usize) -> String {
     out
 }
 
-struct Printer(Vec<char>);
+struct Printer {
+    source: Vec<char>,
+    width: usize,
+}
 
 impl Printer {
     fn gap(&self, out: &mut String, start: usize, end: usize, indent: usize, blank: bool) {
         let pad = " ".repeat(indent);
-        let gap: String = self.0[start..end].iter().collect();
+        let gap: String = self.source[start..end].iter().collect();
         let follows_form = !out.is_empty();
         let mut previous = None;
         for (i, line) in gap.split('\n').enumerate() {
@@ -136,7 +149,7 @@ impl Printer {
                 let mut out = String::from("(");
                 let mut end = form.span.start + 1;
                 for (i, item) in items.iter().enumerate() {
-                    if self.0[end..item.span.start].contains(&';') {
+                    if self.source[end..item.span.start].contains(&';') {
                         return None;
                     }
                     if i != 0 {
@@ -148,7 +161,7 @@ impl Printer {
                     out.push_str(&child);
                     end = item.span.end;
                 }
-                if self.0[end..form.span.end - 1].contains(&';') {
+                if self.source[end..form.span.end - 1].contains(&';') {
                     return None;
                 }
                 out.push(')');
@@ -156,19 +169,19 @@ impl Printer {
             }
             SexpKind::String(s) if block(s) => return None,
             SexpKind::String(s) => quoted(s),
-            _ => self.0[form.span.start..form.span.end].iter().collect(),
+            _ => self.source[form.span.start..form.span.end].iter().collect(),
         };
         (text.chars().count() <= room).then_some(text)
     }
 
     fn render(&self, form: &Sexp, col: usize) -> String {
-        if let Some(flat) = self.flat(form, WIDTH.saturating_sub(col)) {
+        if let Some(flat) = self.flat(form, self.width.saturating_sub(col)) {
             return flat;
         }
         match &form.kind {
-            SexpKind::String(value) => string(value, col),
+            SexpKind::String(value) => string(value, col, self.width),
             SexpKind::List(items) => self.list(form, items, col),
-            _ => self.0[form.span.start..form.span.end].iter().collect(),
+            _ => self.source[form.span.start..form.span.end].iter().collect(),
         }
     }
 
@@ -180,7 +193,7 @@ impl Printer {
         for (i, item) in items.iter().enumerate() {
             let key = i.checked_sub(1).and_then(|j| items[j].keyword());
             let keyword = item.keyword();
-            let has_comment = self.0[end..item.span.start].contains(&';');
+            let has_comment = self.source[end..item.span.start].contains(&';');
             let header = match head {
                 Some("agent" | "adapter" | "dfl" | "set") => i == 1,
                 Some("run" | "bash" | "run-file") => i <= 2 && item.symbol().is_some(),
@@ -195,9 +208,11 @@ impl Printer {
                     2
                 };
             let inline_value = key.is_some()
-                && (self.flat(item, WIDTH.saturating_sub(column + 1)).is_some()
+                && (self
+                    .flat(item, self.width.saturating_sub(column + 1))
+                    .is_some()
                     || (matches!(&item.kind, SexpKind::List(xs) if xs.first().and_then(Sexp::symbol).is_none())
-                        && column + 1 < WIDTH / 2));
+                        && column + 1 < self.width / 2));
             let inline = !has_comment && (i == 0 || header || inline_value);
             if inline {
                 if i > 0 {
@@ -221,7 +236,7 @@ impl Printer {
             out.push_str(&rendered);
             end = item.span.end;
         }
-        if self.0[end..form.span.end - 1].contains(&';') {
+        if self.source[end..form.span.end - 1].contains(&';') {
             self.gap(&mut out, end, form.span.end - 1, col + 2, false);
             out.truncate(out.len() - 2);
         }
@@ -276,6 +291,19 @@ mod tests {
         assert_eq!(stable(" ; only\n\n ; more"), "; only\n\n; more\n");
         assert_eq!(stable("  \n"), "");
         stable("(; comment before the head\nrun a ; prompt\n\"x\")");
+    }
+
+    #[test]
+    fn wraps_at_eighty_columns_but_keeps_block_lines_intact() {
+        let line = "word ".repeat(15) + "end";
+        let ordinary = stable(&format!("(log {})", quoted(&line)));
+        assert!(ordinary.contains(" \\\n"));
+        assert!(ordinary.lines().all(|s| s.chars().count() <= 80));
+        let block = stable(&format!(
+            "(log {})",
+            quoted(&format!("{line} more text\nend"))
+        ));
+        assert!(block.contains(&format!("  {line} more text\n  end")));
     }
 
     #[test]

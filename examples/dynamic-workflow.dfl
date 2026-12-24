@@ -1,8 +1,8 @@
 (dfl 1
   :name "dynamic-workflow-demo"
   :description
-    "Generate a workflow artifact with the dfl skill, run it with run-file and save \
-     the result."
+    "Generate a workflow artifact with the dfl skill, run it with run-file and \
+     save the result."
   :params ((topic
              :default "Designing reliable CLIs in Rust"
              :description "Topic for the generated child workflow.")))
@@ -15,7 +15,7 @@
 ;;   dfl run examples/dynamic-workflow.dfl --workspace /tmp/dfl-dynamic
 ;;   cat /tmp/dfl-dynamic/dynamic-result.md
 ;;
-;; The skill:dfl name resolves first in the agent workspace under .agents/skills,
+;; DFL looks for skill:dfl first in the agent workspace under .agents/skills,
 ;; then in ~/.agents/skills. Pi loads only the selected skill. Codex receives
 ;; the SKILL.md path in its prompt instead of an automatic catalog.
 ;; Copy .agents into the temporary workspace as shown above, or install
@@ -43,9 +43,12 @@
   - Start with (dfl 1 :name "generated-briefing" :description "...").
   - Declare topic as a required string parameter in :params.
   - Define two agents, researcher and writer, each with :tools ().
-  - Have researcher outline the topic and writer turn the outline into a short, structured answer.
-  - Use the topic placeholder in double braces in both run prompts (see the dfl skill for template syntax).
-  - Use (run researcher "..."), then (run writer "...") with the researcher output, then (return (output "writer")).
+  - Ask the researcher for an outline and the writer for a short,
+    structured answer based on that outline.
+  - Use the topic placeholder in double braces in both prompts.
+    See the dfl skill for the template syntax.
+  - Call (run researcher "...") and pass its output to (run writer "...").
+    Finish with (return (output "writer")).
   - Run dfl check on the file and fix any errors before finishing.
 
   Reply only with a short confirmation that the file is ready.

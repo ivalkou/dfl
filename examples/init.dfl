@@ -9,7 +9,8 @@
 
 ;; Default adapter. Override it for one run with --adapter:
 ;; dfl run examples/hello.dfl --config examples/init.dfl --adapter pi --dry-run
-;; dfl run examples/hello.dfl --config examples/init.dfl --adapter codex --dry-run
+;; dfl run examples/hello.dfl --config examples/init.dfl \
+;;   --adapter codex --dry-run
 (set :adapter "pi")
 
 ;; Uncomment the sections you need and select models available to you.
@@ -24,7 +25,8 @@
 ;;    (smart   "provider/gpt-6.3-astra" "high")))
 
 ;; Do not repeat these flags in an agent’s :codex-flags.
-;; WARNING: --yolo disables approvals and sandboxing. Use only in an isolated environment.
+;; WARNING: --yolo disables approvals and sandboxing.
+;; Use it only in an isolated environment.
 ;; (adapter codex
 ;;   :command "codex"
 ;;   :flags ("--yolo" "--no-subagents")
@@ -35,6 +37,10 @@
 
 ;; Use the selected adapter’s default profile for agents without :model.
 ;; (set :agent-vars (model "default"))
+
+;; Formatter target in columns (positive integer, default: 80).
+;; dfl fmt --width N skips this config for one invocation.
+;; (set :format-width 100)
 
 ;; Default log directory: <workspace>/.dfl/runs/<run_id>/logs.
 ;; (set :log-dir "~/.local/state/dfl/logs")

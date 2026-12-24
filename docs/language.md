@@ -53,6 +53,8 @@ The language is closed: DFL rejects unknown forms, keys, functions and
 literals. There are no variables, user functions, macros, `define`, `lambda`,
 `eval`, `ask-human` or `process` wrappers. Configuration forms `set` and
 `adapter` belong in [init.dfl](runtime.md#configuration-initdfl), not workflows.
+For example, `(set :format-width 100)` changes the formatter target from 80
+to 100 columns. It does not change the meaning of workflow strings.
 
 ## Program and header
 

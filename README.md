@@ -97,7 +97,7 @@ Without a model list, DFL warns and uses the CLI's default model.
 ## Format workflows and configuration files
 
 [`dfl fmt`](docs/runtime.md#dfl-fmt) formats files in place without running
-steps or loading settings. It uses two spaces per level and targets 88 columns.
+steps. It uses two spaces per level and targets 80 columns by default.
 It preserves comments, order and string values. Use `dfl check` separately to
 validate each file.
 
@@ -107,6 +107,11 @@ dfl fmt --check feature.dfl init.dfl  # Fail if either needs formatting
 dfl fmt --stdout feature.dfl          # Preview one file
 dfl fmt --stdin < feature.dfl         # Read stdin and write stdout
 ```
+
+To target 100 columns, add `(set :format-width 100)` to `init.dfl`. All modes
+use the startup config unless you specify a positive integer with `--width`.
+For example, `dfl fmt --width 100 feature.dfl` skips settings even if you
+supply `--config`. Editor rulers are independent.
 
 ## Reuse an agent
 

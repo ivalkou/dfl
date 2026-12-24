@@ -19,14 +19,14 @@
 
 (parallel
   (run security auditor
-    "Review project security and write the report to security.md. Start with STATUS: \
-     approved or STATUS: rejected. Reply with the main finding."
+    "Review project security and write the report to security.md. Start with \
+     STATUS: approved or STATUS: rejected. Reply with the main finding."
     :writes ((artifact "security.md"))
     :on-fail (log "security audit failed"))
 
   (run performance auditor
-    "Assess performance and write the report to performance.md. Reply with the main \
-     finding."
+    "Assess performance and write the report to performance.md. Reply with the \
+     main finding."
     :writes ((artifact "performance.md"))
     :on-fail (log "performance audit failed")))
 

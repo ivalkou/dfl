@@ -32,14 +32,14 @@
 
 (agent coder
   :instructions
-    "Implement the plan in src/ and record your steps in task.md. Address the feedback \
-     in review.md if it exists.")
+    "Implement the plan in src/ and record your steps in task.md. Address the \
+     feedback in review.md if it exists.")
 
 (agent reviewer
   :instructions
-    "Review the code against plan.md and task.md. Start review.md with exactly STATUS: \
-     approved or STATUS: changes-requested on the first line. Put your findings on the \
-     following lines."
+    "Review the code against plan.md and task.md. Start review.md with exactly \
+     STATUS: approved or STATUS: changes-requested on the first line. Put your \
+     findings on the following lines."
   :model "smart")
 
 (run planner

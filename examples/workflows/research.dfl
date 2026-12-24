@@ -1,9 +1,10 @@
 (dfl 1
   :name "Research a codebase"
   :description
-    "Trace a behavior, cross-check it against tests and report evidence without \
-     editing code."
-  :params ((question :description "What do you want to understand about this project?")))
+    "Trace a behavior, cross-check it against tests and report evidence \
+     without editing code."
+  :params ((question
+             :description "What do you want to know about this project?")))
 
 (agent investigator
   :instructions
@@ -43,7 +44,8 @@
 
   (run contract auditor
     """
-    What behavior do tests and documentation establish for this question: {{question}}
+    Question: {{question}}
+    What behavior do the tests and documentation establish?
     Write only $DFL_ARTIFACTS_DIR/contract.md.
     """
     :writes ((artifact "contract.md"))))
