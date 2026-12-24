@@ -114,19 +114,37 @@ impl Terminal {
 
     // Only the monitor reads input during execution. Join it before asking
     // for the next action, even when execution fails or unwinds.
-    pub fn watch(&mut self, run: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub fn watch(
+        &mut self,
+        mut screen: Option<&mut crate::dashboard::Dashboard>,
+        run: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let finished = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let monitor = scope.spawn(|| {
+                let mut next = std::time::Instant::now();
                 while !finished.load(Ordering::Acquire) && !cancel::stopping() {
+                    if let Some(view) = screen
+                        .as_deref_mut()
+                        .filter(|_| std::time::Instant::now() >= next)
+                    {
+                        view.draw();
+                        next = std::time::Instant::now() + std::time::Duration::from_millis(100);
+                    }
                     match self.poll_key() {
-                        Ok(Key::Esc) => cancel::request_pause(),
+                        Ok(Key::Char('p')) => cancel::request_pause(),
                         Ok(Key::Exit) => cancel::request_stop(),
                         Err(error) => {
                             cancel::request_stop();
                             return Err(error);
                         }
-                        _ => {}
+                        Ok(Key::Other) => {}
+                        Ok(key) => {
+                            next = std::time::Instant::now();
+                            if let Some(view) = screen.as_deref_mut() {
+                                view.key(&key)
+                            }
+                        }
                     }
                 }
                 Ok(())

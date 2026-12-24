@@ -157,6 +157,13 @@ Use / to search, arrows to select, Enter to confirm and Esc to clear or cancel.
 Simple terminals use a numbered prompt instead.
 The picker asks for declared parameters that you did not supply.
 
+Live: Tab cycles views. 1 Tree, 2 Graph, 3 Result. A dot marks an unread result.
+Arrows select, Enter details, Space fold, f follow.
+In Tree and Graph, press a to focus Activity and use the arrows to scroll.
+Esc goes back. Press p to pause. Ctrl+C interrupts. Press r to resume when
+paused or edit inputs for a new run after execution. Press q to exit after
+execution. Use --verbose for streaming text.
+
   --dry-run               Preview steps without starting agents or shell commands."
         }
         "exec" => {
@@ -172,7 +179,12 @@ This command does not accept --dry-run, --output or --verbose."
 Continue an interrupted or failed run with its saved settings and unchanged
 sources. DFL skips completed steps and retries interrupted steps. In an
 interactive text session, omit the ID to browse runs or open a completed run
-read-only. Use / to search, Esc to pause, Enter to continue and Ctrl+C to stop.
+read-only. Tab cycles through Tree, Graph and Result, including in read-only
+mode. Press 1, 2 or 3 for direct access. Use / to search. Enter opens step
+details. In Tree and Graph, press a to scroll Activity.
+Esc goes back. Press p to pause.
+Press r to resume when paused or rerun after execution with confirmation.
+Press q to exit after execution.
 
   --workspace <dir>       Locate the saved run relative to this directory."
         }

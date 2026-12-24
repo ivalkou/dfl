@@ -649,15 +649,60 @@ not `dumb`. These controls do not apply to `--dry-run`, `--output jsonl` or
 The [workflow picker](#interactive-workflow-picker) for `dfl run` without a
 filename has separate terminal requirements.
 
+The default live screen fits the terminal. Follow highlights the newest running
+step in Tree and Graph. With color disabled, look for the ▶ marker.
+Tab cycles through Tree, Graph and Result during execution, on pause, after
+execution and in read-only sessions. Press `1` for Tree, `2` for Graph or `3`
+for Result. Result shows available output while work continues.
+Use ↑/↓ to scroll Result or select a step, ←/→ to pan, Space to
+fold and Enter to inspect the selected step from Tree, Graph or Result.
+Pausing, finishing or interrupting a run preserves the view, selection and
+scroll position. Esc returns from Details or undoes one Tab switch. If there
+is no previous view, Esc does nothing. Direct switches also support Esc. It never pauses or exits the dashboard. Press `f` to follow again.
+
+Result uses the full content area for output. It has no Activity panel.
+In Tree and Graph, press `a` to focus Activity and ↑/↓ to scroll events without
+moving the selected step. Esc returns focus to the main view. While Activity
+has focus, Follow waits and the answer preview gives way to the event log.
+Tree and Graph show events for the selected step
+and a preview of its answer. Activity shows the selected branch for `if`,
+the iteration number, limit and condition result for `until`, and progress
+for sequences and parallel branches. Unvisited steps show `Not visited`.
+Details shows step activity before the full answer with Markdown formatting. A spinner marks each
+running step and active tool. The tree is a static preview with live status:
+○ not visited, ✓ completed, ✗ failed,
+Ⅱ interrupted. A loop shows the latest visit to each step. Children generated
+during execution may not appear in the preview.
+
 | State | Action |
 | --- | --- |
-| Running | Press Esc to request cooperative cancellation immediately. DFL stops active work and keeps the session open. |
-| Paused | Press Enter to resume from the journal. DFL skips completed work and restarts the interrupted step. |
-| Running or paused | Press Ctrl+C to stop and exit with code 130. |
-| Execution finished | DFL prints the summary and exits without waiting for input: `0` on success or `1` on failure. Use `dfl resume <run_id>` to retry a failed run. |
-| Viewing a completed run | The result stays visible. Press Ctrl+C to close it with code 0. |
+| Running in any view, including Details | Press p to request cooperative cancellation immediately. DFL stops active work and keeps the session open. |
+| Paused | Press r in any view to resume from the journal. DFL skips completed work and restarts the interrupted step. |
+| Running | Ctrl+C stops active work and sets the status to Interrupted. SIGTERM exits without waiting. |
+| Paused | Ctrl+C exits with code 130. |
+| Completed, Failed or Interrupted | Scroll with ↑/↓. Tab cycles through Result, Tree and Graph. Press q or Ctrl+C to exit with code 0, 1 or 130 respectively for success, failure or interruption. |
+| Completed, Failed or Interrupted | Press r to review the previous inputs. Use ←/→ and Backspace to edit, Ctrl+U to clear, Enter to advance, ↑ to go back and Esc to cancel. Press Ctrl+R to confirm a new run from the beginning with a new run ID. |
+| Viewing a completed run | Result opens first. Press q or Ctrl+C to close with code 0. Rerun is disabled. |
 
-Esc does not freeze a process. Cancellation can take time while child processes
+After completion, failure or interruption, a persistent status line replaces
+the running step above the statistics. A green dot next to Result and a hint
+to press `3` appear until you view the final result. If Result is already open,
+it updates without an unread marker. There is no sound or desktop notification.
+
+The new run uses the same workflow and settings. If the root source or its
+libraries or resources changed, launch the workflow again from the CLI. To skip completed steps instead,
+exit and use `dfl resume <run_id>`. Statistics stay above the keyboard hints
+while you scroll or switch views. Above the statistics, the activity line shows
+running step numbers, agent names or Bash labels, models when available,
+step times and active tools. Selecting another step does not change this line.
+During execution the footer shows elapsed time and available usage. After execution it shows duration and step counts,
+plus tokens, reported cost, tool calls and turns for built-in agents.
+Successful results omit failed attempts and tool diagnostics. Inspect Activity,
+step details or logs for diagnostics. Short terminals show the first statistics that fit. The normal terminal retains the summary after you close the screen.
+`--verbose` streams text and exits without a result screen. Ctrl+C during
+verbose execution exits with code 130.
+
+Pausing does not freeze a process. Cancellation can take time while child processes
 stop. Before you retry, check for partial changes: DFL does not undo them,
 and restarting the step can repeat its side effects.
 
@@ -672,7 +717,12 @@ or run ID. The picker searches even the text that does not fit on screen. Use
 the Up and Down arrows to select a run, Enter to open it and Esc to cancel.
 
 Opening a completed run by ID or from the picker shows a **read-only** summary
-and saved outputs, not an exact terminal transcript. DFL renders Markdown
+and saved outputs, not an exact terminal transcript. Tree and Graph show
+recorded steps and condition checks in journal order, including repeated
+visits. Saved checks show the Boolean result and, for loops, the iteration
+number. They do not reconstruct the loop limit, the current
+source or skipped branches. Enter opens a recorded step and its saved output.
+DFL renders Markdown
 and tables as it does for live responses. When consecutive outputs are
 identical (for example, an agent response followed by `return`), a reference
 replaces the repeated text. This works even if the
@@ -867,7 +917,7 @@ prompts, instructions, commands and environment values.
 | --- | --- |
 | `run_start` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
 | `run_resume` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
-| `step_start` | Agent step: `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `name` (result name, defaults to `agent`), `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` ([effective instructions](#agent-environment), `""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if absent, `[]` if explicitly empty, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path). Bash step: `ts`, `run_id`, `step`, `kind` (`"bash"`), `name` (output name string or `null`), `command` (template-expanded command), `workspace`, `timeout_secs` (effective positive integer seconds), `env` (JSON object of the effective environment additions/overrides, including `DFL_*` and `:env` values), `step_log` (absolute stdout log path). |
+| `step_start` | Agent step: `ts`, `run_id`, `step`, `step_id`, `kind` (`"agent"`), `agent`, `name` (result name, defaults to `agent`), `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` ([effective instructions](#agent-environment), `""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if absent, `[]` if explicitly empty, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path). Bash step: `ts`, `run_id`, `step`, `step_id`, `kind` (`"bash"`), `name` (output name string or `null`), `command` (template-expanded command), `workspace`, `timeout_secs` (effective positive integer seconds), `env` (JSON object of the effective environment additions/overrides, including `DFL_*` and `:env` values), `step_log` (absolute stdout log path). |
 | `contract_error` | `ts`, `run_id`, `phase` (`read`, `write` or `validate`), `source`, `source_line`, `path` (declared path if resolution failed), `spec`, `rule`, `message`, `line` (document line or `null`). |
 | `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"` or `"bash"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`). Bash steps also include `exit_code` (integer exit code, or `null` when no exit status was obtained, for example on spawn failure, timeout, or interruption). |
 
@@ -1111,10 +1161,12 @@ longer than the available width are split by characters); the `final:` and
 
 DFL uses OSC 2 with an ST terminator to show `dfl - workflow` during execution,
 resumption and read-only viewing. The name is the workflow filename without
-its extension, shortened to 35 characters. Pausing adds ` [paused]`. Steps
+its extension, shortened to 35 characters. Pausing adds ` [paused]`. The
+dashboard adds ` [completed]`, ` [failed]` or ` [interrupted]` while you
+inspect the outcome. A new attempt restores the running title. Steps
 and input values never appear in the title. The session picker shows
 `DFL · Resume`. Control characters become spaces.
-On completion, failure or handled interruption, DFL sends an empty OSC 2
+When leaving the dashboard or finishing a streaming run, DFL sends an empty OSC 2
 to clear the title. The previous title is not read or restored, tmux/screen
 passthrough is not added, and cleanup cannot run on SIGKILL or abort. Title
 updates share the stdout lock but do not clear the spinner status area, move
@@ -1280,13 +1332,17 @@ unwrapped final text.
   When the run status is `failed` or `interrupted` and a resumable journal
   exists, a final `resume     dfl resume <run_id>` column is printed; it adds
   ` --workspace <dir>` (shell-quoted when needed) only when the current working
-  directory is not the run's base workspace. Successful runs, dry-runs, and
-  failures before journal creation do not print a resume line. The resume
+  directory is not the run's base workspace. After a successful interactive run,
+  the terminal retains the same command with a `read only` label. Successful
+  streaming runs, dry-runs and failures before journal creation omit it. The resume
   command line is never width-truncated so it remains copy-pasteable.
 
 #### Live status
 
-While a Pi or Codex step runs in text mode on a decorated terminal, the
+The [live screen](#interactive-sessions) replaces the streaming status area
+for foreground interactive runs without `--verbose`. `--verbose` streams
+without a spinner or in-place tool previews. For other decorated text output
+while a Pi or Codex step runs, the
 status area has a spinner line `⠋ step <n>  <agent>  <model>  <elapsed>`
 (`<model>` is omitted when unresolved; for several parallel steps:
 `⠋ <n> <agent> <model> <elapsed> · ...`) and a separate footer line
@@ -1689,7 +1745,8 @@ and flags. Failure to start or a non-zero exit is a runtime error. The same
 attempt logs and does not capture external stdout as an agent output.
 
 In text mode the external command's stdout and stderr are inherited (DFL adds
-only its step start/end lines). In `jsonl` mode the command's stdout is
+only its step start/end lines). The live screen temporarily yields the terminal
+to external commands. The pause key (`p`) and Ctrl+C still work. In `jsonl` mode the command's stdout is
 redirected to stderr so stdout remains a clean NDJSON event stream. `exec`
 also routes command stdout to stderr. Stderr stays on stderr in both modes.
 Dry-run does not execute the command and sets JSONL `dry_run.argv` to `null`.

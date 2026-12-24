@@ -18,7 +18,7 @@ fn draw(frame: &mut crate::terminal::Frame, lines: &[String]) -> Result<()> {
         .draw(&mut io::stdout().lock(), &lines, size)
         .map_err(io_error)
 }
-fn details(node: &Node, w: usize) -> Vec<String> {
+pub(super) fn details(node: &Node, w: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for line in console::wrap_visible_words(&node.title, w) {
         lines.push(node.kind.paint(&line, true));

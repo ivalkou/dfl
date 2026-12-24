@@ -92,6 +92,16 @@ class Session:
         self.send(key)
         self.finish(code)
 
+    def close_result(self, code=0):
+        self.expect("r rerun", "q exit")
+        self.assert_running()
+        os.write(self.fd, b"q")
+        self.finish(code)
+        assert b"\x1b[?1049l" in self.output
+        tail = self.output.rsplit(b"\x1b[?1049l", 1)[1]
+        assert re.search(rb"dfl resume [0-9-]+", tail)
+        assert (b"read only" in tail) == (code == 0)
+
     def finish(self, code=0):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
@@ -165,6 +175,7 @@ work = Path("sub")
 work.mkdir()
 source = Path("history.dfl")
 source.write_text('''(dfl 1 :workspace "sub" :params ((question) (topic)))
+(log "First result")
 (bash "echo once >> trace")
 (bash "echo attempt >> trace; if mkdir first; then sleep 30; fi")
 (bash analyst "printf '%s' '| Name | Value |
@@ -176,14 +187,48 @@ with Session("run", source.name, "--config", "init.dfl", "--param", "question=fi
              "--param", "topic=another term") as tty:
     tty.wait((work / "first").exists, "active Bash step")
     tty.wait(lambda: titles(tty) == ["dfl - history"], "running title")
+    tty.expect("Tree", "f follow", "echo attempt", "step 2  bash")
+    tty.send(b"\t")
+    tty.expect("Graph", "Tab result")
+    tty.send(b"\r")
+    tty.expect("Details", "command:", "Esc back")
     tty.send(b"\x1b")
-    tty.expect("Paused", "Enter")
+    tty.expect("Graph", "p pause")
+    assert b"Paused" not in tty.output
+    tty.send(b"\t")
+    tty.expect("Result", "Partial", "First result", "Tab tree", "step 2  bash")
+    assert b"activity" not in tty.output.lower()
+    tty.send(b"\r")
+    tty.expect("Details", "Esc back", "echo attempt")
+    tty.send(b"\x1b")
+    tty.expect("Result", "Partial")
+    tty.send(b"\t")
+    tty.expect("Tree", "Tab graph")
+    tty.send(b"\t")
+    tty.expect("Graph", "Tab result")
+    fcntl.ioctl(tty.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 44, 0, 0))
+    tty.send(b"f")
+    tty.expect("Graph", "f follow")
+    fcntl.ioctl(tty.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+    tty.send(b"p")
+    tty.expect("Paused", "Graph", "r resume")
     assert titles(tty)[-1] == "dfl - history [paused]"
     run, = (work / ".dfl/runs").iterdir()
     assert statuses(run)[-1] == "interrupted"
-    tty.send(b"\r")
+    tty.send(b"\t")
+    tty.expect("Result", "r resume")
+    tty.send(b"p\r")
+    tty.expect("Details", "Esc back", "r resume")
+    tty.send(b"\x1b")
+    tty.expect("Result", "Tab tree")
+    tty.send(b"\x1b")
+    tty.expect("Graph", "Tab result")
+    tty.send(b"r")
     tty.wait(lambda: "dfl - history" in titles(tty), "resumed title")
-    tty.finish()
+    tty.expect("Completed", "Graph", "Activity")
+    assert b"\x1b[?1049l" not in tty.output
+    tty.close_result()
+    assert f"dfl resume {run.name}".encode() in tty.output.rsplit(b"\x1b[?1049l", 1)[1]
     assert titles(tty)[-1] == ""
 assert statuses(run)[-1] == "done"
 assert (work / "trace").read_text().splitlines() == ["once", "attempt", "attempt"]
@@ -193,15 +238,18 @@ Path("retry.dfl").write_text('''(dfl 1 :params ((task :default "Review API")))
 (bash "echo attempt >> trace; if mkdir first; then exit 7; fi")
 ''')
 with Session("run", "retry.dfl", "--config", "init.dfl") as tty:
-    tty.expect("failed", "dfl resume")
-    tty.finish(1)
-    assert "dfl - retry" in titles(tty)
+    tty.expect("Failed", "Tree", "stats")
+    tty.expect("Workflow failed", "Press 3 to view result", "● Result")
+    assert titles(tty)[-1] == "dfl - retry [failed]"
+    tty.send(b"3")
+    tty.expect("Result", "dfl resume")
+    tty.close_result(1)
     assert b"Enter retry" not in tty.output
     assert titles(tty)[-1] == ""
 failed, = (p for p in Path(".dfl/runs").iterdir() if p.is_dir())
 assert statuses(failed)[-1] == "failed"
 with Session("resume", failed.name) as tty:
-    tty.finish()
+    tty.close_result()
     assert "dfl - retry" in titles(tty)
 assert statuses(failed)[-1] == "done"
 assert Path("trace").read_text().splitlines() == ["once", "attempt", "attempt"]
@@ -215,21 +263,145 @@ for stop in ("running", "paused", "signal"):
         started.unlink()
         if stop == "signal":
             for _ in range(2):
-                tty.send(b"ordinary input\x1b")
-                tty.expect("Paused", "Enter")
-                tty.send(b"\r")
+                tty.send(b"ordinary keys\r")
+                tty.expect("Details", "p pause")
+                tty.send(b"p")
+                tty.expect("Paused", "Details", "r resume")
+                tty.send(b"r")
+                tty.expect("Details", "p pause")
+                tty.send(b"\x1b")
+                tty.expect("Tree", "p pause")
                 tty.wait(started.exists, "resumed Bash step")
                 started.unlink()
-            tty.send(b"ordinary input")
+            tty.send(b"ordinary keys")
             os.killpg(tty.pid, signal.SIGTERM)
             tty.finish(130)
         else:
             if stop == "paused":
                 tty.send(b"\x1b")
-                tty.expect("Paused", "Enter")
+                tty.send(b"p")
+                tty.expect("Paused", "r resume")
+            if stop == "running":
+                tty.send(b"\x03")
+                tty.expect("Interrupted", "Workflow interrupted", "r rerun", "● Result")
+                assert titles(tty)[-1] == "dfl - cancel [interrupted]"
+                assert b"error:" not in tty.output
             tty.exit(b"\x03", 130)
+            if stop == "running":
+                assert b"dfl resume " in tty.output.rsplit(b"\x1b[?1049l", 1)[1]
     cancelled, = set(Path(".dfl/runs").iterdir()) - previous
     assert statuses(cancelled)[-1] == "interrupted"
+
+# Completion must not reinterpret a pending Enter, Esc or pause key.
+Path("stable.dfl").write_text('(dfl 1) (bash "touch pending; while ! test -f release; do sleep 0.05; done")')
+with Session("run", "stable.dfl", "--config", "init.dfl") as tty:
+    tty.wait(Path("pending").exists, "step awaiting release")
+    tty.send(b"\t\t\r")
+    tty.expect("Details", "p pause", "touch pending")
+    Path("release").touch()
+    tty.expect("Completed", "r rerun")
+    assert b"Details" in tty.output.split(b"Completed")[-1]
+    tty.send(b"p\r\x1b")
+    tty.expect("Completed", "Result", "Tab tree")
+    tty.send(b"\x1b")
+    tty.expect("Graph", "Tab result")
+    tty.send(b"\x1b")
+    tty.expect("Tree", "Tab graph")
+    tty.send(b"\x1b\r")
+    tty.expect("Details", "Esc back")
+    tty.close_result()
+
+# The selected control step reports actual decisions, not the last child's log.
+Path("choices.dfl").write_text('''(dfl 1)
+(if #f (log "unused") (log "chosen"))
+(until #f :max 2 :on-limit (log "limit") (log "tick"))
+''')
+prior = set(Path(".dfl/runs").iterdir())
+with Session("run", "choices.dfl", "--config", "init.dfl") as tty:
+    tty.expect("Completed", "Tree")
+    tty.send(b"\x1b[A" * 8 + b"\r")
+    tty.expect("Details", "Activity", "if #f → else")
+    tty.send(b"\x1b")
+    tty.expect("Tree", "if #f → else")
+    tty.send(b"\x1b[B" * 3)
+    tty.expect("Iteration 1/2: #f → repeat", "Iteration 2/2: #f → on-limit")
+    tty.send(b"3")
+    tty.expect("Result", "Tab tree", "artifacts")
+    assert b"activity" not in tty.output.lower() and b"Iteration 2/2" not in tty.output
+    tty.close_result()
+choice_run, = set(Path(".dfl/runs").iterdir()) - prior
+with Session("resume", choice_run.name) as tty:
+    tty.expect("Read only")
+    tty.send(b"\t\r")
+    tty.expect("Details", "Activity", "if #f")
+    tty.send(b"\x1b")
+    tty.expect("Tree")
+    tty.send(b"\x1b[B" * 3)
+    tty.expect("Iteration 1: #f")
+    tty.exit()
+
+# An interrupt ends the attempt, not the dashboard. Rerun never resumes it.
+Path("stop.dfl").write_text('(dfl 1) (bash "echo before >> count") (bash "if mkdir stopping; then sleep 30; fi")')
+prior = set(Path(".dfl/runs").iterdir())
+with Session("run", "stop.dfl", "--config", "init.dfl") as tty:
+    tty.wait(Path("stopping").exists, "interruptible step")
+    tty.send(b"\x03")
+    tty.expect("Interrupted", "r rerun")
+    tty.send(b"r")
+    tty.expect("Start a new run?")
+    tty.send(b"\x12")
+    tty.expect("Completed")
+    tty.close_result()
+assert Path("count").read_text().splitlines() == ["before", "before"]
+assert sorted(statuses(p)[-1] for p in set(Path(".dfl/runs").iterdir()) - prior) == ["done", "interrupted"]
+
+# A repeat starts over in a fresh run; editing never changes the old journal.
+Path("again.dfl").write_text('(dfl 1 :params ((task)))\n(bash "echo {{task}} >> attempts")\n')
+previous = set(Path(".dfl/runs").iterdir())
+with Session("run", "again.dfl", "--config", "init.dfl", "--param", "task=first") as tty:
+    tty.expect("Completed", "Tree", "r rerun", "Activity", "bash", "● Result")
+    assert b"1 steps" not in tty.output
+    tty.send(b"3")
+    tty.expect("Result", "Tab tree", "Workflow completed")
+    assert "● Result".encode() not in tty.output
+    tty.send(b"2")
+    tty.expect("Tab result", "╭")
+    assert "● Result".encode() not in tty.output
+    tty.send(b"\x1b")
+    tty.expect("Tab tree")
+    tty.send(b"1")
+    tty.expect("Tab graph")
+    tty.send(b"\r")
+    tty.expect("Details", "Esc back")
+    tty.send(b"\x1b")
+    tty.expect("Tree", "r rerun", "Activity", "echo {{task}}")
+    tty.send(b"r")
+    tty.expect("Rerun workflow", "again", "Parameters", "Edit", "▶ task", "first", "╭", "Ctrl+U clear")
+    tty.send(b"\x15second\r")
+    tty.expect("Start a new run?", "Confirm", "second", "Ctrl+R start", "new run ID")
+    assert Path("attempts").read_text() == "first\n"
+    tty.send(b"\x12")
+    tty.expect("Completed", "r rerun", "● Result")
+    assert [t for t in titles(tty) if t] == ["dfl - again", "dfl - again [completed]"]
+    tty.send(b"r")
+    tty.expect("second")
+    tty.send(b"\x1b")
+    tty.close_result()
+assert Path("attempts").read_text().splitlines() == ["first", "second"]
+assert len(set(Path(".dfl/runs").iterdir()) - previous) == 2
+
+with Session("run", "again.dfl", "--config", "init.dfl") as tty:
+    tty.finish(1)
+    assert b"missing required" in tty.output and b"r rerun" not in tty.output
+with Session("run", "again.dfl", "--config", "init.dfl", "--param", "task=last") as tty:
+    tty.expect("Completed", "r rerun")
+    Path("again.dfl").write_text('(dfl 1) (log "changed")')
+    tty.send(b"r\r")
+    tty.expect("Start a new run?")
+    tty.send(b"\x12")
+    tty.finish(1)
+    assert b"workflow or dependencies changed" in tty.output
+assert Path("attempts").read_text().splitlines() == ["first", "second", "last"]
 
 # A completed selection cannot become permission to restart unfinished work.
 with Session("resume") as tty:
@@ -248,6 +420,35 @@ with Session("resume") as tty:
     assert snapshot() == before
     journal.write_bytes(original)
 
+# Activity owns the arrows only while focused. Esc must not change the view.
+Path("scroll.dfl").write_text('(dfl 1) (until #f :max 12 :on-limit (log "limit") (log "tick"))')
+prior = set(Path(".dfl/runs").iterdir())
+with Session("run", "scroll.dfl", "--config", "init.dfl") as tty:
+    tty.expect("Completed", "Tree")
+    tty.send(b"\x1b[A" * 4 + b"\t")
+    tty.expect("Graph", "Iteration 12/12: #f → on-limit")
+    tty.send(b"a")
+    tty.expect("▶ Activity", "24/24", "Esc back")
+    tty.send(b"\x1b[A")
+    tty.expect("23/24")
+    tty.send(b"\x1b[B")
+    tty.expect("24/24")
+    tty.send(b"\x1b")
+    tty.expect("Activity  [a]", "Tab result")
+    tty.send(b"\t")
+    tty.expect("Result", "Tab tree")
+    assert b"activity" not in tty.output.lower()
+    tty.send(b"a\x1b")
+    tty.expect("Graph", "Tab result", "Activity  [a]")
+    tty.close_result()
+scroll_run, = set(Path(".dfl/runs").iterdir()) - prior
+with Session("resume", scroll_run.name) as tty:
+    tty.expect("Read only", "Tab tree")
+    assert b"activity" not in tty.output.lower()
+    tty.send(b"a\t")
+    tty.expect("Tree", "Activity  [a]")
+    tty.exit()
+
 # A nested run in the adapter's background process group must finish without
 # reading the foreground session's keys.
 Path("inner.dfl").write_text('(dfl 1)\n(log "inner-result")\n')
@@ -255,7 +456,8 @@ Path("outer.dfl").write_text('(dfl 1)\n(agent nested)\n(run nested "test")\n')
 command = f"{shlex.quote(sys.argv[1])} run inner.dfl --config init.dfl && touch returned"
 with Session("run", "outer.dfl", "--config", "init.dfl", "--agent-command", command) as tty:
     tty.wait(Path("returned").exists, "nested run to exit without input")
-    tty.finish()
+    tty.expect("inner-result")
+    tty.close_result()
 
 with Session("run", "inner.dfl", "--config", "init.dfl", term="dumb") as tty:
     tty.expect("inner-result")
@@ -283,37 +485,78 @@ events = [
 ]
 Path("events").write_text("".join(json.dumps(event) + "\n" for event in events))
 stub = Path("fake-pi")
-stub.write_text("#!/bin/sh\nsleep 0.2\ncat events\n")
+stub.write_text("#!/bin/sh\nsleep 0.5\ncat events\n")
 stub.chmod(0o700)
 args = ("run", "parallel.dfl", "--config", "init.dfl", "--adapter", "pi", "--pi-command", "./fake-pi")
 with Session(*args, colors=True) as tty:
-    tty.expect("done", "ERROR[E01]", "location:", "5 lines", "3 more lines")
-    assert [t for t in titles(tty) if t] == ["dfl - parallel"]
+    tty.expect("Tree", "left", "right")
+    # Use the same subdued selection as dfl view, including on running steps.
+    tty.wait(lambda: re.search(rb"\x1b\[48;5;236m\x1b\[1;36m[^\x1b]*(left|right)", tty.output), "active tree selection")
+    assert b"\x1b[1;7;36m" not in tty.output
+    tree = tty.output
+    tty.send(b"\t")
+    tty.expect("Graph", "Tab result", "▶")
+    assert b"\x1b[1;7;36m" not in tty.output
+    bg = b"\x1b[48;5;236m"
+    assert bg + b"\x1b[32m" + "╭".encode() in tty.output
+    # The running title is cyan, while both vertical rails retain the step color.
+    rail = b"\x1b[32m" + "│".encode() + b"\x1b[0m"
+    reset = b"\x1b[0m"
+    assert re.search(re.escape(bg + rail + reset + bg + b"\x1b[1;36m" + "▶".encode())
+                     + rb"[^\x1b]*(left|right)[^\x1b]*" + re.escape(reset + reset + bg + rail), tty.output)
+    tty.output = tree + tty.output
+    tty.expect("Completed", "Graph", "stats", "tokens")
+    # At 40 rows, the running footer is on row 39; the result reserves
+    # rows 37–39 for stats, just above the controls.
+    assert re.search(rb"\x1b\[39;1H[^\r\n]*?stats", tree)
+    completed = tty.output.split(b"Completed")[-1]
+    assert b"Graph" in completed and b"Activity" in completed
+    assert re.search(rb"\x1b\[37;1H [^ ]*stats", completed)
+    assert [t for t in titles(tty) if t] == ["dfl - parallel", "dfl - parallel [completed]"]
+    assert re.search(rb"\x1b\[36;1H[^\r\n]*?Workflow completed", completed)
+    assert b"\x1b[1;32m" + "●".encode() in completed
+    assert b"Press 3 to view result" in completed
     assert b"extra detail" not in tty.output and b"x" * 160 not in tty.output
-    assert re.search(rb"\x1b\[1;3[56]m\[step [12] (left|right)\]", tty.output)
-    assert b"\x1b[1;36m1 " in tty.output and b"\x1b[1;35m2 " in tty.output
-    tty.finish()
+    tty.send(b"\t")
+    tty.expect("Result", "done", "artifacts", "Tab tree")
+    result = tty.output
+    assert b"Workflow completed" in result and b"Press 3" not in result
+    assert "●".encode() not in result
+    assert b"ERROR[E01]" not in result and b"failed" not in result and b"errors" not in result
+    tty.send(b"\t")
+    tty.expect("Tree", "left", "right")
+    tty.send(b"\r")
+    tty.expect("Details", "ERROR[E01]", "location:", "5 lines", "3 more lines")
+    tty.send(b"\x1b")
+    tty.expect("Tree")
+    tty.close_result()
 assert any(b"extra detail" in p.read_bytes() for p in Path(".dfl/runs").glob("*/logs/*-agent.jsonl"))
 with Session(*args, "--verbose") as tty:
     tty.expect("done", "building", "extra detail", "last detail")
     assert b"3 more lines" not in tty.output
+    assert b"\x1b[?1049h" not in tty.output and b"r rerun" not in tty.output
     tty.finish()
 
 # Even an invalid adapter stream must show stderr once, with a usable path.
 stub.write_text("#!/bin/sh\nprintf '%s\\n' one two three four five six seven >&2\nexit 1\n")
 with Session("run", "outer.dfl", "--config", "init.dfl", "--pi-command", "./fake-pi") as tty:
+    tty.expect("Failed", "Tree")
+    tty.send(b"\t\t")
     tty.expect("dfl resume", "2 more lines", "001-agent.stderr.log")
     assert tty.output.count(b"stderr  step 1  nested  ") == 5
     assert b"nested  two" not in tty.output
     assert str(Path.cwd()).encode() + b"/.dfl/runs/" in tty.output
-    tty.finish(1)
+    tty.close_result(1)
 
 Path("failure.dfl").write_text('(dfl 1)\n(fail "intro\nFatal: problem\nA1\nA2\nA3\nA4\nA5\nA6")\n')
 with Session("run", "failure.dfl", "--config", "init.dfl") as tty:
+    tty.expect("Failed", "Tree")
+    tty.send(b"\t\t")
     tty.expect("Fatal: problem", "A4", "3 more lines")
-    tty.finish(1)
-    assert b"A5" not in tty.output and b"intro" not in tty.output
-    assert tty.output.count(b"Fatal: problem") == 1
+    tty.close_result(1)
+    summary = tty.output.split(b"\x1b[?1049l")[-1]
+    assert b"A5" not in summary and b"intro" not in summary
+    assert summary.count(b"Fatal: problem") == 1
     failure_id = re.search(rb"dfl resume ([0-9-]+)", tty.output)[1].decode()
 with Session("resume", failure_id, "--verbose") as tty:
     tty.expect("Fatal: problem", "intro", "A6")
@@ -329,11 +572,29 @@ with Session("resume", run.name) as tty:
                "topic: another term", "same as output", "┌", "┘")
     assert titles(tty)[-1] == "dfl - history"
     assert tty.output.count(b"archived-result") == 1
+    assert "● Result".encode() not in tty.output and b"Press 3" not in tty.output
     assert b"**archived-result**" not in tty.output
+    assert b"  ok  " not in tty.output and b"activity" not in tty.output.lower()
+    assert b"failed" not in tty.output
+    tty.send(b"r\r")
+    tty.expect("Read only", "Details", "Esc back")
+    tty.send(b"\x1b")
+    tty.expect("Result", "Tab tree")
+    tty.send(b"r\t")
+    tty.expect("Tree", "Tab graph", "Recorded steps")
+    assert b"rerun" not in tty.output.lower()
+    tty.send(b"\t")
+    tty.expect("Graph", "Tab result", "╭")
+    tty.send(b"\r")
+    tty.expect("Details", "Esc back")
+    tty.send(b"\x1b")
+    tty.expect("Graph", "Tab result")
+    tty.send(b"\t")
+    tty.expect("Result", "archived-result", "Tab tree")
     tty.exit()
 assert snapshot() == before
 with Session("resume") as tty:
-    tty.expect("Resume sessions", "cancel.dfl")
+    tty.expect("Resume sessions", "failure.dfl")
     tty.send(b"/another term\r")
     tty.expect("Read only", "Ctrl+C exit", "archived-result")
     assert titles(tty)[-1] == "dfl - history"

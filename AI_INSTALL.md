@@ -324,7 +324,10 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   settings, not the current config or adapter/log overrides. It accepts only
   `--workspace`, `--verbose` and `--output`. In an interactive text
   session, `dfl resume` opens a picker and completed runs open read-only.
-  Execution exits automatically on success or failure. Use `--output jsonl`
+  Press `1`, `2` or `3` for Tree, Graph or Result. A dot marks unread results.
+  Enter opens details. Esc goes back. Press `p` to pause and `r` to resume. After execution,
+  press `q` to close the dashboard or `r` to edit inputs for a new run.
+  Use `--verbose` for streaming text or `--output jsonl`
   for machine-readable events. Noninteractive `resume` requires an unfinished run ID.
   `dfl exec <file.dfl>` prints only
   the root return value, creates no resumable journal and rejects `--output`,

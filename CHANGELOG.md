@@ -4,7 +4,37 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+## 0.5.0 — 2026-12-24
+
 ### Added
+
+- Interactive `run` and `resume` show live Tree, Graph and step details.
+  Tab cycles through Tree, Graph and Result, including during execution and
+  in read-only sessions. Press `1`, `2` or `3` to open a view directly.
+  The title and footer show the final status without switching views. A green
+  dot marks an unread Result. Result shows available output as work progresses.
+  `step_start` in `run.jsonl` includes `step_id` to match saved steps to logs.
+  Activity stays visible in Tree and Graph after completion. Result uses
+  the full content area for output.
+  Details shows activity before the selected step's output. Activity reports
+  branch choices, loop iterations and condition results. Saved sessions show
+  recorded checks without reevaluating them.
+  Press `a` to scroll Activity independently with ↑/↓. Esc restores focus.
+  The footer shows running steps and active tools independently of selection.
+  Successful results omit tool diagnostics and failed attempts before resume.
+  Graph marks the selected card with a muted background and an inner arrow.
+  The border keeps its original color. Spinners mark running steps and tools.
+  Details shows formatted output; Esc returns to the previous view.
+  Statistics stay above the keyboard hints. Narrow dashboards and rerun forms
+  wrap whole shortcuts instead of cutting them off.
+  The current view, selection and scroll position survive pause, completion,
+  failure and Ctrl+C. Enter opens details from all three views. Esc goes back
+  without pausing or exiting the dashboard. Press `p` to pause and `r` to
+  resume on pause. The rerun editor lists parameters together, highlights the
+  current field and keeps previous run statistics above the shortcuts.
+  After execution, `q` exits and `r` proposes a fresh run. The terminal retains
+  a `dfl resume` command when you exit. Use `--verbose` or
+  `--output jsonl` for streaming output without the result screen.
 
 - Add `dfl view FILE --output json` for versioned workflow exports with
   source locations and nested steps. Validate exports with the standalone

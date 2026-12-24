@@ -1,0 +1,453 @@
+use super::{console, screen, HashSet, Key, Layout, Node, Path, Preview, Program};
+use dfl::console::LiveStep;
+use std::collections::HashMap;
+
+pub struct Live {
+    root: Node,
+    selected: String,
+    folded: HashSet<usize>,
+    graph: bool,
+    graph_leaves: HashSet<usize>,
+    details: bool,
+    follow: bool,
+    pub activity_offset: Option<usize>,
+    offset: usize,
+    left: usize,
+    panned: bool,
+}
+
+fn badge(step: &LiveStep) -> String {
+    let symbol = match step.status {
+        "running" => console::spinner_frame(step.elapsed),
+        "done" => "✓",
+        "failed" => "✗",
+        "interrupted" => "Ⅱ",
+        _ => "○",
+    };
+    let secs = step.elapsed.as_secs();
+    format!("{symbol} {:02}:{:02} ", secs / 60, secs % 60)
+}
+
+impl Node {
+    // A running container is a target only if none of its descendants are running.
+    fn refresh(&mut self, steps: &HashMap<String, LiveStep>) -> Option<(usize, &str)> {
+        let step = steps.get(&self.step_id);
+        if !self.step_id.is_empty() {
+            self.badge = step.map_or_else(|| "○ ".into(), badge);
+        }
+        self.children
+            .iter_mut()
+            .chain(self.handler.as_deref_mut())
+            .filter_map(|child| child.refresh(steps))
+            .max_by_key(|&(order, _)| order)
+            .or_else(|| {
+                step.filter(|s| s.status == "running")
+                    .map(|s| (s.order, self.step_id.as_str()))
+            })
+    }
+}
+
+impl Live {
+    pub fn new(program: &Program, base: &Path, file: &Path) -> Self {
+        let mut preview = Preview {
+            stack: vec![file.canonicalize().unwrap_or_else(|_| file.to_owned())],
+            count: 0,
+        };
+        Self::from_root(preview.tree(program, base, "root"))
+    }
+
+    // Replay the recorded order, never today's workflow source. A completed
+    // workflow can contain only log statements and have no journal leaves.
+    pub fn recorded(steps: &[(String, String, LiveStep)]) -> Self {
+        let mut root = Node::new(super::Kind::Workflow, "Recorded steps");
+        for (id, name, _) in steps {
+            let mut node = Node::new(super::Kind::Step, name);
+            node.step_id = id.clone();
+            root.children.push(node);
+        }
+        if root.children.is_empty() {
+            root.title = "No recorded steps".into();
+            root.step_id = "empty".into();
+        }
+        Self::from_root(root)
+    }
+
+    fn from_root(root: Node) -> Self {
+        Self {
+            selected: root.children.first().unwrap_or(&root).step_id.clone(),
+            root,
+            folded: HashSet::new(),
+            graph: false,
+            graph_leaves: HashSet::new(),
+            details: false,
+            follow: true,
+            activity_offset: None,
+            offset: 0,
+            left: 0,
+            panned: false,
+        }
+    }
+
+    pub fn following(&self) -> bool {
+        self.follow && !self.details && self.activity_offset.is_none()
+    }
+
+    pub fn step_title(&self, id: &str) -> Option<&str> {
+        fn find<'a>(node: &'a Node, id: &str) -> Option<&'a str> {
+            if node.step_id == id {
+                return Some(&node.title);
+            }
+            node.children
+                .iter()
+                .chain(node.handler.as_deref())
+                .find_map(|child| find(child, id))
+        }
+        find(&self.root, id)
+    }
+
+    pub fn selected(&self) -> &str {
+        &self.selected
+    }
+
+    pub fn details_offset(&self) -> Option<usize> {
+        self.details.then_some(self.offset)
+    }
+    pub fn set_details(&mut self, offset: Option<usize>) {
+        self.details = offset.is_some();
+        self.offset = offset.unwrap_or_default();
+    }
+
+    pub fn graph(&self) -> bool {
+        self.graph
+    }
+
+    pub fn mode(&self) -> &'static str {
+        if self.details {
+            "Details"
+        } else if self.graph {
+            "Graph"
+        } else {
+            "Tree"
+        }
+    }
+
+    pub fn key(&mut self, key: &Key) {
+        match key {
+            Key::Char('f') => {
+                self.follow = true;
+                self.details = false;
+                self.panned = false;
+            }
+            Key::Char('\t') => {
+                // Tree initially hides leaf fields; Graph initially shows them.
+                // Share group folds, but keep each mode's leaf toggles separate.
+                for (_, _, node) in Layout::compact(&self.root, &HashSet::new()).positions() {
+                    if node.group() {
+                        continue;
+                    }
+                    let id = node.id();
+                    let previous = self.folded.remove(&id);
+                    if self.graph_leaves.remove(&id) {
+                        self.folded.insert(id);
+                    }
+                    if previous {
+                        self.graph_leaves.insert(id);
+                    }
+                }
+                self.graph = !self.graph;
+                self.details = false;
+                self.panned = false;
+            }
+            Key::Enter if self.details => {}
+            Key::Enter | Key::Backspace | Key::Esc => {
+                self.details = matches!(key, Key::Enter);
+                self.offset = 0;
+            }
+            Key::Up if self.details => self.offset = self.offset.saturating_sub(1),
+            Key::Down if self.details => self.offset += 1,
+            _ if self.details => {}
+            Key::Left | Key::Right => {
+                self.follow = false;
+                self.panned = true;
+                self.left = if matches!(key, Key::Left) {
+                    self.left.saturating_sub(8)
+                } else {
+                    self.left + 8
+                };
+            }
+            Key::Up | Key::Down | Key::Char(' ') => {
+                // Synthetic branch labels and workflow headers have no runtime identity.
+                let layout = Layout::compact(&self.root, &self.folded);
+                let mut positions = layout.positions();
+                positions.retain(|p| !p.2.step_id.is_empty());
+                let i = positions
+                    .iter()
+                    .position(|p| p.2.step_id == self.selected)
+                    .unwrap();
+                let node = positions[i].2;
+                match key {
+                    Key::Up => self
+                        .selected
+                        .clone_from(&positions[i.saturating_sub(1)].2.step_id),
+                    Key::Down => self
+                        .selected
+                        .clone_from(&positions[(i + 1).min(positions.len() - 1)].2.step_id),
+                    _ if node.foldable() => {
+                        if !self.folded.remove(&node.id()) {
+                            self.folded.insert(node.id());
+                        }
+                    }
+                    _ => return,
+                }
+                self.follow = false;
+                self.panned = false;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn refresh(&mut self, steps: &HashMap<String, LiveStep>) {
+        if let Some((_, id)) = self.root.refresh(steps) {
+            if self.follow && !self.details && self.activity_offset.is_none() && self.selected != id
+            {
+                self.selected = id.to_owned();
+                self.panned = false;
+                // Reopen only ancestors of the running step, preserving unrelated folds.
+                if !self.folded.is_empty() {
+                    for (_, _, node) in Layout::compact(&self.root, &HashSet::new()).positions() {
+                        if self
+                            .selected
+                            .strip_prefix(&node.step_id)
+                            .is_some_and(|s| s.starts_with('/'))
+                        {
+                            self.folded.remove(&node.id());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn render(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        steps: &HashMap<String, LiveStep>,
+    ) -> Vec<String> {
+        self.refresh(steps);
+        if rows == 0 || cols == 0 {
+            return vec![];
+        }
+        let layout = if self.graph && !self.details {
+            Layout::new(&self.root, true, Some(&self.folded))
+        } else {
+            Layout::compact(&self.root, &self.folded)
+        };
+        let (y, x, node) = layout
+            .positions()
+            .into_iter()
+            .find(|p| p.2.step_id == self.selected)
+            .unwrap();
+        if self.details {
+            let mut lines = vec![];
+            if let Some(step) = steps.get(&self.selected) {
+                let label = format!("{}{}  ·  {}", node.badge, step.status, node.title);
+                lines.push(match step.status {
+                    "done" => console::bold_green(&label),
+                    "failed" => console::bold_red(&label),
+                    "interrupted" => console::bold_yellow(&label),
+                    _ => console::bold_cyan(&label),
+                });
+                lines.push(console::bold_cyan("Activity"));
+                if step.activity.is_empty() {
+                    lines.push(step.status.to_owned());
+                } else {
+                    for event in &step.activity {
+                        for line in event.lines() {
+                            lines.extend(console::wrap_visible_words(line, cols));
+                        }
+                    }
+                }
+                lines.push(String::new());
+                if let Some(answer) = step.answer.as_deref() {
+                    lines.push(console::bold_cyan("Output"));
+                    lines.extend(console::live_markdown(answer, cols));
+                    lines.push(String::new());
+                }
+            } else {
+                lines.push(console::bold_cyan("Activity"));
+                lines.push(console::dim("Not visited"));
+            }
+            lines.extend(screen::details(node, cols));
+            self.offset = self.offset.min(lines.len().saturating_sub(rows));
+            return lines
+                .into_iter()
+                .skip(self.offset)
+                .take(rows)
+                .map(|s| console::truncate_visible(&s, cols, "…"))
+                .collect();
+        }
+        let gutter = if self.graph { 0 } else { cols.min(2) };
+        let width = cols - gutter;
+        let top = y
+            .saturating_sub(rows / 3)
+            .min(layout.rows.len().saturating_sub(rows));
+        if !self.panned {
+            let (_, _, right) = layout.bounds(y, x, node);
+            self.left = x.saturating_sub(width.saturating_sub(right - x) / 2);
+        }
+        self.left = self.left.min(layout.w.saturating_sub(width));
+        let left = self.left;
+        (top..(top + rows).min(layout.rows.len()))
+            .map(|row| {
+                let marker = match (gutter, row == y) {
+                    (0, _) => "",
+                    (1, true) => "▶",
+                    (1, false) => " ",
+                    (_, true) => "▶ ",
+                    (_, false) => "  ",
+                };
+                let cut = !self.graph && width > 0 && layout.clipped_right(row, left + width);
+                let line = layout.line(row, left, width - usize::from(cut), Some(node.id()));
+                format!("{marker}{line}{}", if cut { "…" } else { "" })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn pane(source: &str) -> Live {
+        let program = dfl::check_source(source).unwrap();
+        Live::new(&program, Path::new("."), Path::new("workflow.dfl"))
+    }
+
+    fn step(status: &'static str, order: usize) -> LiveStep {
+        LiveStep {
+            status,
+            elapsed: Duration::from_millis(1250),
+            order,
+            activity: vec!["reading notes".into()],
+            answer: None,
+        }
+    }
+
+    #[test]
+    fn follows_running_leaves_and_reopens_a_folded_branch() {
+        let mut live = pane(r#"(dfl 1) (parallel (log "left") (log "right")) (log "last")"#);
+        let mut steps = HashMap::from([
+            ("root/stmt:0".into(), step("running", 9)),
+            ("root/stmt:0/branch:0".into(), step("running", 1)),
+            ("root/stmt:0/branch:1".into(), step("running", 2)),
+        ]);
+        assert_eq!(live.mode(), "Tree");
+        let view = live.render(20, 80, &steps).join("\n");
+        assert!(view.contains("⠹ 00:01"));
+        assert!(view
+            .lines()
+            .any(|line| line.starts_with('▶') && line.contains("right")));
+        assert!(live.following());
+        assert_eq!(live.selected(), "root/stmt:0/branch:1");
+        steps.get_mut("root/stmt:0/branch:1").unwrap().status = "done";
+        assert!(live.render(20, 80, &steps).join("\n").contains("✓"));
+        assert_eq!(live.selected(), "root/stmt:0/branch:0");
+        live.key(&Key::Up);
+        assert!(!live.following());
+        live.key(&Key::Char(' '));
+        assert!(!live.render(20, 80, &steps).join("\n").contains("left"));
+        live.key(&Key::Down);
+        live.key(&Key::Char('\t'));
+        assert_eq!(live.mode(), "Graph");
+        live.render(20, 80, &steps);
+        assert_eq!(live.selected(), "root/stmt:1");
+        live.key(&Key::Char('f'));
+        assert!(live.render(40, 100, &steps).join("\n").contains("left"));
+        assert_eq!(live.selected(), "root/stmt:0/branch:0");
+    }
+
+    #[test]
+    fn details_pin_the_step_and_scroll_activity_and_fields() {
+        let mut live = pane(r#"(dfl 1) (bash "echo compact") (log "finished")"#);
+        let mut steps = HashMap::from([("root/stmt:0".into(), step("running", 1))]);
+        assert!(!live
+            .render(20, 80, &steps)
+            .join("\n")
+            .contains("echo compact"));
+        live.key(&Key::Enter);
+        assert_eq!(live.mode(), "Details");
+        steps.insert("root/stmt:1".into(), step("running", 2));
+        steps.get_mut("root/stmt:0").unwrap().answer = Some("long answer".into());
+        let details = live.render(20, 80, &steps).join("\n");
+        assert!(details.find("Activity").unwrap() < details.find("long answer").unwrap());
+        assert!(details.contains("reading notes") && details.contains("echo compact"));
+        live.key(&Key::Down);
+        assert!(live.render(1, 80, &steps)[0].contains("Activity"));
+        live.key(&Key::Backspace);
+        assert_eq!(live.mode(), "Tree");
+        live.render(20, 80, &steps);
+        assert_eq!(live.selected(), "root/stmt:1");
+    }
+
+    #[test]
+    fn details_render_saved_markdown_and_escape_returns_to_graph() {
+        let mut live = pane(r#"(dfl 1)(agent a)(run a "test")"#);
+        let mut done = step("done", 1);
+        done.answer = Some("**Success** for \x60src/lib.rs\x60".into());
+        let steps = HashMap::from([("root/stmt:0".into(), done)]);
+        live.key(&Key::Char('\t'));
+        live.key(&Key::Enter);
+        let result = live.render(20, 40, &steps).join("\n");
+        assert!(result.contains("Success for src/lib.rs"));
+        live.key(&Key::Esc);
+        assert_eq!(live.mode(), "Graph");
+    }
+
+    #[test]
+    fn horizontal_pan_moves_and_returns_to_the_same_slice() {
+        let mut live = pane(r#"(dfl 1) (log "abcdefghijklmnopqrstuvwxyz")"#);
+        let steps = HashMap::new();
+        let initial = live.render(1, 16, &steps);
+        live.key(&Key::Right);
+        assert_ne!(live.render(1, 16, &steps), initial);
+        live.key(&Key::Left);
+        assert_eq!(live.render(1, 16, &steps), initial);
+    }
+
+    #[test]
+    fn skips_synthetic_labels_and_clips_both_layouts() {
+        let mut live = pane(
+            r#"(dfl 1) (until #f :max 2 :on-limit (log "end")
+            (if #t (bash "true" :on-fail (log "error")) (log "skip")))"#,
+        );
+        let steps = HashMap::from([
+            ("root/stmt:0/stmt:0/then".into(), step("failed", 1)),
+            ("root/stmt:0/on-limit".into(), step("interrupted", 2)),
+        ]);
+        for id in [
+            "stmt:0",
+            "stmt:0/then",
+            "stmt:0/then/on-fail",
+            "stmt:0/else",
+            "on-limit",
+        ] {
+            live.key(&Key::Down);
+            assert_eq!(live.selected(), format!("root/stmt:0/{id}"));
+        }
+        for _ in 0..2 {
+            let full = live.render(100, 160, &steps).join("\n");
+            assert!(full.contains('✗') && full.contains('Ⅱ'));
+            for cols in [0, 1, 2, 11] {
+                let lines = live.render(3, cols, &steps);
+                assert!(lines.len() <= 3);
+                assert!(lines.iter().all(|l| console::visible_width(l) <= cols));
+            }
+            live.key(&Key::Right);
+            live.render(3, 11, &steps);
+            live.key(&Key::Left);
+            live.key(&Key::Char('\t'));
+        }
+    }
+}

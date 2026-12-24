@@ -396,9 +396,123 @@ pub fn pick(base: &Path, terminal: &mut Terminal) -> Result<Option<String>> {
     }
 }
 
+#[derive(Default)]
+struct Usage {
+    tokens: Option<u64>,
+    cost: Option<f64>,
+}
+
+impl Usage {
+    fn add(&mut self, event: &Json) {
+        let (tokens, cost) = match event.get("type").and_then(Json::as_str) {
+            Some("turn_end") => {
+                let Some(usage) = event.get("message").and_then(|m| m.get("usage")) else {
+                    return;
+                };
+                let tokens = usage.get("totalTokens").and_then(Json::as_u64).or_else(|| {
+                    ["input", "output", "cacheRead", "cacheWrite"]
+                        .iter()
+                        .filter_map(|key| usage.get(key).and_then(Json::as_u64))
+                        .reduce(u64::saturating_add)
+                });
+                let cost = usage
+                    .get("cost")
+                    .and_then(|c| c.get("total"))
+                    .and_then(Json::as_f64);
+                (tokens, cost)
+            }
+            Some("turn.completed") => {
+                let Some(usage) = event.get("usage") else {
+                    return;
+                };
+                let tokens = ["input_tokens", "output_tokens"]
+                    .iter()
+                    .filter_map(|key| usage.get(key).and_then(Json::as_u64))
+                    .reduce(u64::saturating_add);
+                (tokens, None)
+            }
+            _ => return,
+        };
+        if let Some(tokens) = tokens {
+            self.tokens = Some(self.tokens.unwrap_or_default().saturating_add(tokens));
+        }
+        if let Some(cost) = cost.filter(|v| v.is_finite() && *v >= 0.0) {
+            self.cost = Some(self.cost.unwrap_or_default() + cost);
+        }
+    }
+
+    fn read_logs(&mut self, logs: &Path) {
+        use std::io::{BufRead, BufReader};
+        let Ok(entries) = fs::read_dir(logs) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(number) = name.to_str().and_then(|s| s.strip_suffix("-agent.jsonl")) else {
+                continue;
+            };
+            if number.len() < 3
+                || !number.bytes().all(|b| b.is_ascii_digit())
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                continue;
+            }
+            let Ok(file) = fs::File::open(entry.path()) else {
+                continue;
+            };
+            let mut reader = BufReader::new(file);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                if dfl::cancel::stopping() {
+                    return;
+                }
+                if line.ends_with('\n')
+                    && (line.contains("turn_end") || line.contains("turn.completed"))
+                {
+                    if let Some(event) = parse_json_line(&line) {
+                        self.add(&event);
+                    }
+                }
+                line.clear();
+            }
+        }
+    }
+}
+
+struct LoggedStep {
+    name: String,
+    elapsed: Duration,
+    ok: Option<bool>,
+    end: u64,
+}
+
+#[derive(Default)]
+struct StepSummary {
+    logs: Option<String>,
+    steps: HashMap<String, std::collections::VecDeque<LoggedStep>>,
+    usage: Usage,
+}
+
+impl StepSummary {
+    fn match_leaf(&mut self, event: &Json, id: &str) -> Option<LoggedStep> {
+        // Parallel branches can finish out of order. Never guess from timestamps
+        // alone: earlier logs without IDs retain numbered labels.
+        let attempts = self.steps.get_mut(id)?;
+        let ts = event.get("ts")?.as_u64()?;
+        let ok = event.get("ok")?.as_bool()?;
+        while attempts.front().is_some_and(|s| s.end <= ts) {
+            let step = attempts.pop_front()?;
+            if step.ok == Some(ok) {
+                return Some(step);
+            }
+        }
+        None
+    }
+}
+
 // Log files are optional and are not authoritative. Never follow step_log paths
 // from records or expose the recorded environment, commands or system prompts.
-fn step_summary(dir: &Path, journal: &Journal) -> Option<String> {
+fn step_summary(dir: &Path, journal: &Journal) -> Option<StepSummary> {
     let meta = journal.meta();
     let logs = match &meta.log_root {
         Some(root) => root.join(&meta.run_id),
@@ -417,13 +531,21 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<String> {
         return None;
     }
     let raw = fs::read_to_string(&path).ok()?;
-    let mut text = format!("Logs: {}\n", clean(&logs.to_string_lossy(), false));
+    let mut summary = StepSummary {
+        logs: Some(clean(&logs.to_string_lossy(), false)),
+        ..StepSummary::default()
+    };
     let mut names = HashMap::new();
     for event in records(&raw).filter_map(parse_json_line) {
         if dfl::cancel::stopping() {
             return None;
         }
         if event.get("run_id").and_then(Json::as_str) != Some(&meta.run_id) {
+            continue;
+        }
+        if event.get("type").and_then(Json::as_str) == Some("stats") {
+            summary.usage.tokens = event.get("total_tokens").and_then(Json::as_u64);
+            summary.usage.cost = event.get("cost").and_then(Json::as_f64);
             continue;
         }
         let Some(step) = event.get("step").and_then(Json::as_u64) else {
@@ -437,85 +559,182 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<String> {
                     Some(agent) => console::agent_label(name.unwrap_or(agent), agent),
                     None => name.unwrap_or(kind).to_string(),
                 };
-                names.insert(step, clean(&label, false));
+                let id = event
+                    .get("step_id")
+                    .and_then(Json::as_str)
+                    .map(str::to_owned);
+                names.insert(step, (clean(&label, false), id));
             }
             Some("step_end") => {
-                let name = names.remove(&step).unwrap_or_else(|| clean(kind, false));
-                let status = if event.get("ok").and_then(Json::as_bool) == Some(true) {
-                    "ok"
-                } else {
-                    "failed"
+                let (name, id) = names
+                    .remove(&step)
+                    .unwrap_or_else(|| (clean(kind, false), None));
+                let ok = event.get("ok").and_then(Json::as_bool);
+                let ms = event.get("duration_ms").and_then(Json::as_u64);
+                let end = event.get("ts").and_then(Json::as_u64);
+                let (Some(id), Some(end)) = (id, end) else {
+                    continue;
                 };
-                let elapsed = event
-                    .get("duration_ms")
-                    .and_then(Json::as_u64)
-                    .map(duration)
-                    .unwrap_or_default();
-                let _ = writeln!(text, "  {step}. {name}  {status}  {elapsed}");
+                summary.steps.entry(id).or_default().push_back(LoggedStep {
+                    name,
+                    elapsed: ms.map(Duration::from_millis).unwrap_or(Duration::ZERO),
+                    ok,
+                    end,
+                });
             }
             _ => {}
         }
     }
-    Some(text)
+    if meta.agent_command.is_none()
+        && summary.usage.tokens.is_none()
+        && summary.usage.cost.is_none()
+    {
+        summary.usage.read_logs(&logs);
+    }
+    Some(summary)
 }
 
-pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -> Result<()> {
-    let meta = journal.meta();
-    let title = console::workflow_title(&meta.root);
-    let _title = console::begin_run_title(console::title_enabled(true), &title);
-    let session = Session::new(dir, journal, raw, false);
-    console::stdout_unlimited_line(&format!(
-        "Read only — completed session: {}\n{}\n{}",
-        session.workflow,
-        session.details(),
-        session.input_line()
-    ));
-    if let Some(summary) = step_summary(dir, journal) {
-        console::stdout_unlimited_block(&summary);
-    }
-    // Only the journal preserves execution order across nested programs and
-    // retries. Leaf outputs can also come from bash, return and run-file.
-    let mut count = 0;
+fn replay_steps(
+    raw: &str,
+    summary: &mut StepSummary,
+    report: &mut Vec<String>,
+) -> Vec<(String, String, console::LiveStep)> {
+    let mut steps = Vec::new();
     let mut previous: Option<(usize, String)> = None;
     for event in records(raw).filter_map(parse_json_line) {
         if dfl::cancel::stopping() {
-            return Ok(());
+            break;
         }
-        if event.get("type").and_then(Json::as_str) != Some("leaf") {
+        let kind = event.get("type").and_then(Json::as_str);
+        if !matches!(kind, Some("leaf" | "decision")) {
             continue;
         }
-        count += 1;
-        if let Some(output) = event
-            .get("output")
-            .and_then(Json::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            // Older journals do not distinguish a return from another step.
-            // Keep a reference for identical consecutive results, not a second copy.
+        let count = steps.len() + 1;
+        let stmt = event.get("stmt").and_then(Json::as_str).unwrap_or_default();
+        let id = journal::static_step_id(stmt);
+        if kind == Some("decision") {
+            let Some(value) = event.get("value").and_then(Json::as_bool) else {
+                continue;
+            };
+            // Decisions record the tested value, not the source's optional else or limit.
+            let (title, activity) = match id
+                .rsplit_once("/cond:")
+                .and_then(|(_, i)| i.parse::<u32>().ok())
+            {
+                Some(i) => (
+                    "until",
+                    format!("Iteration {i}: {}", if value { "#t → done" } else { "#f" }),
+                ),
+                None => (
+                    "if",
+                    if value {
+                        "if #t → then"
+                    } else {
+                        "if #f → then skipped"
+                    }
+                    .to_owned(),
+                ),
+            };
+            steps.push((
+                format!("decision:{count}"),
+                if title == "if" {
+                    activity.clone()
+                } else {
+                    format!("until · {activity}")
+                },
+                console::LiveStep {
+                    status: "done",
+                    elapsed: Duration::ZERO,
+                    order: count,
+                    answer: None,
+                    activity: vec![activity],
+                },
+            ));
+            continue;
+        }
+        let (name, elapsed) = match summary.match_leaf(&event, &id) {
+            Some(log) => (log.name, log.elapsed),
+            None => (format!("Step {count}"), Duration::ZERO),
+        };
+        let output = event.get("output").and_then(Json::as_str);
+        let step = console::LiveStep {
+            status: if event.get("ok").and_then(Json::as_bool) == Some(true) {
+                "done"
+            } else {
+                "failed"
+            },
+            elapsed,
+            order: count,
+            answer: output.map(|s| clean(s, true).into()),
+            activity: event
+                .get("error")
+                .and_then(Json::as_str)
+                .map(|s| clean(s, false))
+                .into_iter()
+                .collect(),
+        };
+        // Static IDs collapse loop iterations. The ordinal distinguishes every leaf.
+        steps.push((format!("leaf:{count}"), name, step));
+        if let Some(output) = output.filter(|s| !s.is_empty()) {
             if let Some((index, last)) = &previous {
                 if last == output {
-                    console::stdout_unlimited_line(&console::dim(&format!(
+                    report.push(console::dim(&format!(
                         "  Output {count}: same as output {index}"
                     )));
                     continue;
                 }
             }
-            console::stdout_unlimited_block(&console::saved_output_block(
-                &clean(output, true),
-                count,
-            ));
+            report.extend(
+                console::saved_output_block(&clean(output, true), count)
+                    .lines()
+                    .map(str::to_owned),
+            );
             previous = Some((count, output.to_owned()));
         } else {
             previous = None;
         }
     }
-    console::stdout_unlimited_line(&format!(
-        "Done: {count} recorded steps.\nArtifacts: {}",
+    steps
+}
+
+pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -> Result<()> {
+    let title = console::workflow_title(&journal.meta().root);
+    let _title = console::begin_run_title(console::title_enabled(true), &title);
+    let session = Session::new(dir, journal, raw, false);
+    let mut report = vec![
+        format!("Read only — completed session: {}", session.workflow),
+        session.details(),
+        session.input_line().to_owned(),
+    ];
+    let mut summary = step_summary(dir, journal).unwrap_or_default();
+    let steps = replay_steps(raw, &mut summary, &mut report);
+    if dfl::cancel::stopping() {
+        return Ok(());
+    }
+    let count = steps.len();
+    if let Some(logs) = summary.logs {
+        report.push(format!("Logs: {logs}"));
+    }
+    report.push(format!(
+        "Artifacts: {}",
         clean(&dir.join("artifacts").to_string_lossy(), false)
     ));
-    console::stdout_unlimited_line("Read only · Ctrl+C exit");
-    while terminal.key()? != Key::Exit {}
-    Ok(())
+    let elapsed = session
+        .time
+        .start
+        .map(|_| duration(session.time.elapsed))
+        .unwrap_or_else(|| "?".into());
+    let mut stats = vec![
+        format!("Elapsed: {elapsed}"),
+        format!("Recorded steps: {count}"),
+    ];
+    if let Some(tokens) = summary.usage.tokens {
+        stats.push(format!("Tokens: {}", console::format_count(tokens)));
+    }
+    if let Some(cost) = summary.usage.cost {
+        stats.push(format!("Cost: {}", console::format_cost(cost)));
+    }
+    crate::dashboard::read_only(terminal, title, steps, report, stats)
 }
 
 #[cfg(test)]
@@ -538,6 +757,51 @@ mod tests {
             records("ok\n\nnext\npartial").collect::<Vec<_>>(),
             ["ok", "next"]
         );
+    }
+
+    #[test]
+    fn replay_keeps_loop_occurrences_even_when_outputs_repeat() {
+        let raw = r#"{"type":"leaf","stmt":"root/6:iter:1/6:stmt:0","ok":true,"ts":10,"output":"same"}
+{"type":"leaf","stmt":"root/6:iter:2/6:stmt:0","ok":true,"ts":20,"output":"same"}
+{"type":"leaf","stmt":"root/6:stmt:1","ok":false,"ts":21,"output":null}
+"#;
+        let mut summary = StepSummary::default();
+        for end in [9, 19] {
+            summary
+                .steps
+                .entry("root/stmt:0".into())
+                .or_default()
+                .push_back(LoggedStep {
+                    name: "writer".into(),
+                    elapsed: Duration::from_millis(end),
+                    ok: Some(true),
+                    end,
+                });
+        }
+        let mut report = Vec::new();
+        let steps = replay_steps(raw, &mut summary, &mut report);
+        assert_eq!(steps.len(), 3);
+        assert_ne!(steps[0].0, steps[1].0);
+        assert_eq!(steps[1].1, "writer");
+        assert_eq!(steps[1].2.answer.as_deref(), Some("same"));
+        assert_eq!(steps[1].2.elapsed, Duration::from_millis(19));
+        assert!(report.iter().any(|line| line.contains("same as output 1")));
+        assert_eq!(steps[2].2.status, "failed");
+        assert_eq!(steps[2].2.elapsed, Duration::ZERO);
+    }
+
+    #[test]
+    fn usage_counts_only_completed_turns() {
+        let mut usage = Usage::default();
+        for line in [
+            r#"{"type":"message_end","message":{"usage":{"totalTokens":42}}}"#,
+            r#"{"type":"turn_end","message":{"usage":{"totalTokens":42,"cost":{"total":0.125}}}}"#,
+            r#"{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":3,"output_tokens":2}}"#,
+        ] {
+            usage.add(&parse_json_line(line).unwrap());
+        }
+        assert_eq!(usage.tokens, Some(54));
+        assert_eq!(usage.cost, Some(0.125));
     }
 
     #[test]
@@ -634,8 +898,8 @@ mod tests {
             "{\"run_id\":\"run-1\",\"step\":1,\"type\":\"step_end\",\"ok\":true,\"duration_ms\":1000}\n",
         )).unwrap();
         let summary = step_summary(&dir, &journal).unwrap();
-        assert!(summary.contains("writer  ok  1.000s"));
-        assert!(!summary.contains("sensitive prompt"));
+        assert!(summary.logs.unwrap().ends_with("/logs"));
+        assert!(summary.steps.is_empty(), "legacy log without step IDs");
         fs::remove_dir_all(base).unwrap();
     }
 }

@@ -7,6 +7,8 @@
 //! without escape sequences. Real text-mode runs on an interactive terminal
 //! also maintain an OSC 2 terminal title that is cleared on completion.
 
+mod live;
+pub use live::*;
 use std::cell::Cell;
 use std::env;
 use std::io::{self, IsTerminal, Write};
@@ -75,7 +77,7 @@ static STDOUT_STATE: Mutex<StdoutState> = Mutex::new(StdoutState {
     title_run_id: None,
 });
 
-fn lock(mutex: &Mutex<()>) -> MutexGuard<'_, ()> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -797,12 +799,12 @@ pub fn decorations_enabled() -> bool {
 
 /// Whether the activity spinner may be drawn on stdout.
 pub fn spinner_enabled() -> bool {
-    decorations_enabled()
+    !live_active() && !VERBOSE.load(Ordering::Relaxed) && decorations_enabled()
 }
 
 /// Whether transient live tool previews may be redrawn on stdout.
 pub fn live_output_enabled() -> bool {
-    decorations_enabled()
+    !VERBOSE.load(Ordering::Relaxed) && decorations_enabled()
 }
 
 /// Whether a text-mode run may update the terminal title on stdout.
@@ -1278,6 +1280,15 @@ fn list_marker(rest: &str, colors: bool) -> Option<(String, &str)> {
         .then(|| (paint(colors, "36", marker), tail))
 }
 
+/// Render a live pane at its own width, not the width of the whole terminal.
+pub fn live_markdown(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    render_decorated_lines(&text.replace('\t', "    "), "", color_out(), Some(width))
+        .into_iter()
+        .flat_map(|line| wrap_visible_words(&line, width))
+        .collect()
+}
+
 fn render_decorated_lines(
     text: &str,
     body_indent: &str,
@@ -1656,6 +1667,11 @@ impl Drop for IndentGuard {
 
 /// Registers a running agent activity. The returned guard removes it on drop.
 pub fn start_activity(step: usize, agent: &str, model: Option<&str>) -> ActivityGuard {
+    live_agent(step, agent, model);
+    register_activity(step, agent, model)
+}
+
+pub(crate) fn register_activity(step: usize, agent: &str, model: Option<&str>) -> ActivityGuard {
     let id = NEXT_ACTIVITY.fetch_add(1, Ordering::Relaxed);
     let mut state = lock_stdout_state();
     state.activities.push(Activity {
@@ -1803,6 +1819,9 @@ fn rewrite_active_lines_raw(state: &StdoutState) {
 /// Prints an active tool line to stdout and keeps it above the spinner status
 /// area until the tool finishes.
 pub fn begin_tool_line(key: &str, line: &str) {
+    if live_active() {
+        return live_tool(key, line, false);
+    }
     let wrapped = wrap_tool_block(line);
     let mut state = lock_stdout_state();
     clear_status_area(&mut state);
@@ -1821,6 +1840,10 @@ pub fn begin_tool_line(key: &str, line: &str) {
 /// Replaces an active tool line with its final block (success line or error
 /// text) and rewrites any remaining active tool lines above the status area.
 pub fn finish_tool_line(key: &str, block: &str) {
+    if live_active() {
+        live_tool(key, block, true);
+        return;
+    }
     let final_lines = wrap_tool_block(block);
     let mut state = lock_stdout_state();
     clear_status_area(&mut state);
@@ -1837,6 +1860,9 @@ pub fn finish_tool_line(key: &str, block: &str) {
 
 /// Removes an active tool line without printing a final block.
 pub fn discard_tool_line(key: &str) {
+    if live_active() {
+        return live_tool(key, "", true);
+    }
     let mut state = lock_stdout_state();
     let Some(position) = state.active_tools.iter().position(|tool| tool.key == key) else {
         return;
@@ -1945,7 +1971,7 @@ fn ensure_ticker(state: &mut StdoutState) {
         });
 }
 
-const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 fn format_elapsed_short(elapsed: Duration) -> String {
     if elapsed.as_secs() < 60 {
@@ -1955,13 +1981,17 @@ fn format_elapsed_short(elapsed: Duration) -> String {
     }
 }
 
+pub fn spinner_frame(elapsed: Duration) -> &'static str {
+    SPINNER_FRAMES[(elapsed.as_millis() / 100) as usize % SPINNER_FRAMES.len()]
+}
+
 fn render_spinner_line(state: &StdoutState) -> String {
     let elapsed = state
         .activities
         .first()
         .map(|activity| activity.started.elapsed())
         .unwrap_or_default();
-    let frame = SPINNER_FRAMES[(elapsed.as_millis() / 100) as usize % SPINNER_FRAMES.len()];
+    let frame = spinner_frame(elapsed);
     let frame = cyan(frame);
     if state.activities.len() == 1 {
         let activity = &state.activities[0];
@@ -2116,6 +2146,9 @@ pub fn stdout_unlimited_line(line: &str) {
 
 /// Writes a stdout block without terminal-width truncation.
 pub fn stdout_unlimited_block(block: &str) {
+    if live_active() {
+        return live::defer(block, false);
+    }
     let mut out = String::with_capacity(block.len() + 1);
     out.push_str(block);
     if !out.ends_with('\n') {
@@ -2160,6 +2193,9 @@ pub(crate) fn stdout_jsonl(line: &str) {
 }
 
 fn write_stdout(bytes: &[u8]) {
+    if live_active() {
+        return;
+    }
     let mut state = lock_stdout_state();
     clear_status_area(&mut state);
     let had_active = !state.active_tools.is_empty();
@@ -2177,6 +2213,9 @@ fn write_stdout(bytes: &[u8]) {
 }
 
 pub fn stderr_line(line: &str) {
+    if live_active() && io::stderr().is_terminal() {
+        return live::defer(line, true);
+    }
     let mut out = String::with_capacity(line.len() + 1);
     out.push_str(line);
     out.push('\n');

@@ -3,7 +3,7 @@ name: dfl
 description: "Write, edit, validate, and review DFL (Dark Factory Language) workflow files and init.dfl configs using the dfl CLI. Use when creating, changing, debugging, or reviewing .dfl files or turning a plain-language process description into a DFL workflow."
 compatibility: "Requires the dfl CLI (an installed dfl binary or `cargo run --` in the DFL repository) for formatting and validation."
 metadata:
-  version: "0.4.0"
+  version: "0.5.0"
 ---
 
 # Author and check DFL files
@@ -115,8 +115,9 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    just to validate it. For requested unattended runs, supply the file and
    `--output jsonl` to avoid terminal prompts. Noninteractive `resume` needs
    an unfinished run ID. See [interactive sessions](references/runtime.md#interactive-sessions)
-   for the session picker, pause controls and completed results. Execution
-   exits automatically on success or failure.
+   for the session picker, pause controls and completed results. Press `q` to
+   close the dashboard after execution. `3` opens Result without starting work. Enter opens details. Esc goes back. `p` pauses. `r` resumes
+   a paused run or proposes a new run after execution.
 5. Report changed paths, which checks ran, their outcomes and any remaining
    warnings or runtime assumptions. Distinguish static checks from previews
    and real runs.

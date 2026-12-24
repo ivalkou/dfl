@@ -391,13 +391,15 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   defaults are 30 minutes for agents and 5 minutes for bash, with no CLI/env
   override. A `bash` statement may override the global bash timeout with
   `:timeout "<duration>"` (same syntax; `:timeout` is validated by `dfl
-  check`). Unhandled timeouts fail the run. Execution exits automatically
+  check`). Unhandled timeouts fail the run. Execution exits
   with code 0 on success, 1 on failure or 130 on interruption.
 - On supported macOS and Linux systems, foreground text `run` and `resume`
   sessions are interactive when stdin
-  and stdout are terminals and `TERM` is not `dumb`. Esc cancels active work.
-  Enter resumes a paused run. Ctrl+C stops running or paused sessions
-  (exit 130) or closes a read-only view. Use `dfl resume` to retry failures.
+  and stdout are terminals and `TERM` is not `dumb`. Esc goes back. `p` pauses work.
+  Press `1`, `2` or `3` for Tree, Graph or Result. A dot marks unread results.
+  Enter opens step details. `r` resumes a paused run. Ctrl+C interrupts work.
+  The current view stays open: `q` exits and `r` edits inputs for a new run. Use `--verbose` for streaming
+  text or `dfl resume` to retry failures without repeating completed steps.
   `dfl resume` opens a session picker; completed runs show a read-only summary
   and saved outputs. Otherwise `resume` requires an ID and rejects completed runs.
 - `dfl resume <run_id>` resumes an interrupted/failed real run from

@@ -31,8 +31,13 @@ impl<'a> Layout<'a> {
         if graph {
             l = Self::graph(root, fold)
         } else {
-            l.tree(root, "", "", "", fold)
+            l.tree(root, "", "", "", fold, false)
         }
+        l
+    }
+    pub fn compact(root: &'a Node, fold: &HashSet<usize>) -> Self {
+        let mut l = Self::empty();
+        l.tree(root, "", "", "", Some(fold), true);
         l
     }
     // Follow source order, not the row order of side-by-side branches.
@@ -103,7 +108,7 @@ impl<'a> Layout<'a> {
                         line.push_str(&" ".repeat(x.saturating_sub(end)));
                     }
                     part.push(
-                        if active && span.anchor && span.card.is_some() && x == span.x {
+                        if active && span.anchor && span.card.is_some() && x == span.x + 1 {
                             '▶'
                         } else {
                             c
@@ -120,16 +125,57 @@ impl<'a> Layout<'a> {
                 line.push_str(&part);
                 continue;
             }
-            let styled = match span.card.or_else(|| span.node.map(|n| n.kind)) {
-                Some(kind) => kind.paint(&part, span.anchor),
-                None if part.chars().any(char::is_alphanumeric) => part,
-                None => console::dim(&part),
+            let status = span
+                .node
+                .filter(|_| span.anchor)
+                .and_then(|n| n.badge.chars().next());
+            let running = status.is_some_and(|c| {
+                console::SPINNER_FRAMES
+                    .iter()
+                    .any(|frame| frame.starts_with(c))
+            });
+            // Apply the background to each painted segment: each color reset
+            // also clears the background. Only the title carries status.
+            let mut append = |styled: String| {
+                if active {
+                    line.push_str(&console::selected(&styled));
+                } else {
+                    line.push_str(&styled);
+                }
             };
-            if active {
-                line.push_str(&console::selected(&styled));
-            } else {
-                line.push_str(&styled);
+            if let Some(kind) = span.card {
+                if !span.anchor {
+                    append(kind.paint(&part, false));
+                    continue;
+                }
+                let left_edge = part.strip_prefix('│').filter(|_| left <= span.x);
+                let title = left_edge.unwrap_or(&part);
+                let right_edge = title
+                    .strip_suffix('│')
+                    .filter(|_| end == span.x + width(&span.text));
+                if left_edge.is_some() {
+                    append(kind.paint("│", false));
+                }
+                append(style_label(
+                    right_edge.unwrap_or(title),
+                    Some(kind),
+                    true,
+                    status,
+                    running,
+                ));
+                if right_edge.is_some() {
+                    append(kind.paint("│", false));
+                }
+                continue;
             }
+            let styled = style_label(
+                &part,
+                span.node.map(|n| n.kind),
+                span.anchor,
+                status,
+                running,
+            );
+            append(styled);
         }
         line.trim_end().into()
     }
@@ -144,13 +190,14 @@ impl<'a> Layout<'a> {
         }])
     }
     fn label(n: &Node, closed: bool, interactive: bool) -> String {
-        if closed {
-            format!("[+] {}", n.title)
+        let marker = if closed {
+            "[+] "
         } else if interactive && n.foldable() {
-            format!("[-] {}", n.title)
+            "[-] "
         } else {
-            n.title.clone()
-        }
+            ""
+        };
+        format!("{marker}{}{}", n.badge, n.title)
     }
     fn tree(
         &mut self,
@@ -159,11 +206,19 @@ impl<'a> Layout<'a> {
         edge: &str,
         tail: &str,
         fold: Option<&HashSet<usize>>,
+        compact: bool,
     ) {
-        let closed = fold.is_some_and(|set| set.contains(&n.id()));
+        // Live trees start with groups open and leaf fields hidden.
+        let toggled = fold.is_some_and(|set| set.contains(&n.id()));
+        let closed = if compact {
+            !n.step_id.is_empty() && n.foldable() && (n.group() == toggled)
+        } else {
+            toggled
+        };
+        let interactive = fold.is_some() && (!compact || !n.step_id.is_empty());
         self.row(
             0,
-            format!("{prefix}{edge}{}", Self::label(n, closed, fold.is_some())),
+            format!("{prefix}{edge}{}", Self::label(n, closed, interactive)),
             Some(n),
         );
         if closed {
@@ -171,7 +226,7 @@ impl<'a> Layout<'a> {
         }
         let indent = format!("{prefix}{tail}");
         let count = n.children.len() + usize::from(n.handler.is_some());
-        for d in &n.details {
+        for d in n.details.iter().filter(|_| !compact || !n.group()) {
             for line in d.split('\n') {
                 self.row(
                     0,
@@ -188,6 +243,7 @@ impl<'a> Layout<'a> {
                 if last { "└─ " } else { "├─ " },
                 if last { "   " } else { "│  " },
                 fold,
+                compact,
             )
         }
     }
@@ -532,13 +588,38 @@ fn parallel_cards_have_one_target_each_and_a_local_selection_marker() {
     let (y, _, selected) = positions[2];
     let line = layout.line(y, 0, 80, Some(selected.id()));
     assert!(
-        line.contains("│ [-] left") && line.contains("▶ right"),
+        line.contains("│ [-] left") && line.contains("│▶right"),
         "{line}"
     );
-    assert!(!layout.line(y, 0, 80, None).contains('▶'));
+    assert_eq!(line.replace('▶', " "), layout.line(y, 0, 80, None));
+    let x = positions[2].1;
+    assert_eq!(layout.line(y, x, 1, Some(selected.id())), "│");
+    assert_eq!(layout.line(y, x + 1, 1, Some(selected.id())), "▶");
+    assert_eq!(layout.line(y, x + 2, 5, Some(selected.id())), "right");
     let left = positions[1].2;
     for row in &layout.rows[y - 1..=y + 2] {
         assert_eq!(row[0].node.map(Node::id), Some(left.id()));
+    }
+}
+
+fn style_label(
+    part: &str,
+    kind: Option<Kind>,
+    anchor: bool,
+    status: Option<char>,
+    running: bool,
+) -> String {
+    match status {
+        Some('✓') => console::green(part),
+        Some('✗') => console::red(part),
+        Some('Ⅱ') => console::yellow(part),
+        Some('○') => console::dim(part),
+        _ if running => console::bold_cyan(part),
+        _ => match kind {
+            Some(kind) => kind.paint(part, anchor),
+            None if part.chars().any(char::is_alphanumeric) => part.to_owned(),
+            None => console::dim(part),
+        },
     }
 }
 

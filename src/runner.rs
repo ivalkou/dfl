@@ -1189,13 +1189,69 @@ impl AgentRunner for SubprocessRunner {
             } else {
                 String::new()
             };
-            let mut text = format!(
-                "{marker}{} {status_text}  {} {}  steps {steps}  ok {steps_ok}  failed {steps_failed}  {}",
+            let live = console::live_active();
+            let heading = format!(
+                "{marker}{} {status_text}  {} {}",
                 console::bold("done"),
                 console::dim("run"),
-                self.run_id,
-                console::dim(&console::format_duration(duration))
+                self.run_id
             );
+            let mut stats = String::new();
+            let mut text = if live {
+                let failed_label = if status == "interrupted" {
+                    "unfinished"
+                } else {
+                    "failed"
+                };
+                let mut text = format!(
+                    " {}  {}  ·  {steps} {}",
+                    console::bold_cyan("stats"),
+                    console::format_duration(duration),
+                    if steps == 1 { "step" } else { "steps" }
+                );
+                if status != "ok" && steps_failed > 0 {
+                    text.push_str(&format!(
+                        "  ·  {steps_ok} ok  ·  {steps_failed} {failed_label}"
+                    ));
+                }
+                if pi_steps > 0 {
+                    text.push_str(&format!(
+                        "\n {} {}",
+                        console::bold("tokens"),
+                        console::format_count(pi_stats.total_tokens)
+                    ));
+                    if pi_stats.cost_reported {
+                        text.push_str(&format!(
+                            "  {} {}",
+                            console::bold("cost"),
+                            console::format_cost(pi_stats.cost_total)
+                        ));
+                    }
+                    text.push_str(&format!(
+                        "  {}",
+                        console::dim(&format!(
+                            "(in {}, out {}, cache {})",
+                            console::format_count(pi_stats.input_tokens),
+                            console::format_count(pi_stats.output_tokens),
+                            console::format_count(pi_stats.cache_read_tokens)
+                        ))
+                    ));
+                    text.push_str(&format!(
+                        "\n {} {}  {} {}",
+                        console::bold("tools"),
+                        pi_stats.tools,
+                        console::bold("turns"),
+                        pi_stats.turns
+                    ));
+                }
+                stats = text;
+                format!(" {heading}")
+            } else {
+                format!(
+                    "{heading}  steps {steps}  ok {steps_ok}  failed {steps_failed}  {}",
+                    console::dim(&console::format_duration(duration))
+                )
+            };
             if let Some(logs) = &logs_path {
                 text.push_str(&format!(
                     "\n  {} {}",
@@ -1210,7 +1266,7 @@ impl AgentRunner for SubprocessRunner {
                     console::dim(&dirs.artifacts_dir.display().to_string())
                 ));
             }
-            if pi_steps > 0 {
+            if pi_steps > 0 && !live {
                 text.push('\n');
                 text.push_str(&format_pi_stats_line(
                     &pi_stats,
@@ -1218,7 +1274,7 @@ impl AgentRunner for SubprocessRunner {
                 ));
             }
             let mut resume_line = None;
-            if status != "ok" && resumable {
+            if resumable && (live || status != "ok") {
                 if let Some(base) = &base_workspace {
                     let mut command = format!("dfl resume {}", self.run_id);
                     let cwd_matches = env::current_dir()
@@ -1233,10 +1289,24 @@ impl AgentRunner for SubprocessRunner {
                     }
                     resume_line = Some(format!(
                         "  {} {}",
-                        console::bold(&format!("{:<10}", "resume")),
+                        console::bold(&format!(
+                            "{:<10}",
+                            if status == "ok" {
+                                "read only"
+                            } else {
+                                "resume"
+                            }
+                        )),
                         command
                     ));
                 }
+            }
+            if live {
+                if let Some(line) = resume_line {
+                    text.push('\n');
+                    text.push_str(&line);
+                }
+                return console::live_summary(text, stats);
             }
             console::stdout_block(&text);
             if let Some(line) = resume_line {
@@ -1286,10 +1356,11 @@ impl AgentRunner for SubprocessRunner {
             .join(",");
         let step_log_text = stdout_log.display().to_string();
         let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"bash\",\"name\":{},\"command\":{},\"workspace\":{},\"timeout_secs\":{},\"env\":{{{}}},\"step_log\":{}}}",
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"step_id\":{},\"kind\":\"bash\",\"name\":{},\"command\":{},\"workspace\":{},\"timeout_secs\":{},\"env\":{{{}}},\"step_log\":{}}}",
             unix_millis(),
             json_string(&self.run_id),
             step,
+            json_string(&bash.step_id),
             json_optional_string(bash.name),
             json_string(bash.command),
             json_string(&bash.workspace.display().to_string()),
@@ -1327,6 +1398,8 @@ impl AgentRunner for SubprocessRunner {
         let started = Instant::now();
         let mut exit_code = None;
         let result: Result<Option<Vec<u8>>> = (|| {
+            let _activity =
+                console::live_active().then(|| console::register_activity(step, &label, None));
             let stdout_file = OpenOptions::new()
                 .append(true)
                 .open(&stdout_log)
@@ -1489,10 +1562,11 @@ impl AgentRunner for SubprocessRunner {
             .as_ref()
             .map(|_| agent.resolved_skills.as_slice());
         let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"name\":{},\"workspace\":{},\"prompt\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"step_id\":{},\"kind\":\"agent\",\"agent\":{},\"name\":{},\"workspace\":{},\"prompt\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
             unix_millis(),
             json_string(&self.run_id),
             step,
+            json_string(&agent.step_id),
             json_string(&agent.name),
             json_string(name),
             json_string(&workspace.display().to_string()),
@@ -1606,6 +1680,8 @@ impl AgentRunner for SubprocessRunner {
 
         let started = Instant::now();
         let mut pi_step_stats: Option<PiStats> = None;
+        let _external = (console::live_active() && matches!(command, RunnerCommand::Shell(_)))
+            .then(|| console::external(&step_start_line));
         let result = match command {
             RunnerCommand::Shell(command) => Self::spawn_shell(
                 command,

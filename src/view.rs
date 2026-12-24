@@ -1,6 +1,8 @@
 //! Static workflow preview. Never create a run or evaluate a template or predicate.
 mod export;
 mod layout;
+mod live;
+pub use live::Live;
 mod screen;
 use crate::{
     launch,
@@ -109,7 +111,9 @@ fn run_view(args: &[String]) -> Result<()> {
             .map_err(io_error)?;
         return writeln!(out).and_then(|_| out.flush()).map_err(io_error);
     }
-    let mut root = preview.load(&file, |preview, unit| preview.tree(&unit.program, &base))?;
+    let mut root = preview.load(&file, |preview, unit| {
+        preview.tree(&unit.program, &base, "root")
+    })?;
     root.title = format!("{}  {}", clean(&file.display().to_string()), root.title);
     let terminal = match output {
         None => Terminal::open(OutputFormat::Text)?,
@@ -189,6 +193,8 @@ impl Kind {
 struct Node {
     kind: Kind,
     title: String,
+    step_id: String,
+    badge: String,
     details: Vec<String>,
     expanded: Vec<String>,
     children: Vec<Node>,
@@ -199,6 +205,8 @@ impl Node {
         Self {
             kind,
             title: clean(title.as_ref()),
+            step_id: String::new(),
+            badge: String::new(),
             details: vec![],
             expanded: vec![],
             children: vec![],
@@ -294,7 +302,7 @@ impl Preview {
         }
         self.load(&file, |this, unit| render(this, unit, &ws))
     }
-    fn tree(&mut self, p: &Program, base: &Path) -> Node {
+    fn tree(&mut self, p: &Program, base: &Path, prefix: &str) -> Node {
         let mut root = Node::new(Kind::Workflow, p.name.as_deref().unwrap_or("workflow"));
         if let Some(d) = &p.description {
             root.detail("purpose", d)
@@ -317,13 +325,23 @@ impl Preview {
                 ),
             )
         }
-        root.children = self.body(&p.body, p, base);
+        root.children = self.body(&p.body, p, base, prefix, "stmt");
         root
     }
-    fn body(&mut self, body: &[Stmt], p: &Program, base: &Path) -> Vec<Node> {
-        body.iter().map(|s| self.step(s, p, base)).collect()
+    fn body(
+        &mut self,
+        body: &[Stmt],
+        p: &Program,
+        base: &Path,
+        prefix: &str,
+        segment: &str,
+    ) -> Vec<Node> {
+        body.iter()
+            .enumerate()
+            .map(|(i, s)| self.step(s, p, base, format!("{prefix}/{segment}:{i}")))
+            .collect()
     }
-    fn step(&mut self, s: &Stmt, p: &Program, base: &Path) -> Node {
+    fn step(&mut self, s: &Stmt, p: &Program, base: &Path, id: String) -> Node {
         self.count += 1;
         let mut n = Node::new(Kind::Step, "");
         let mut handler = None;
@@ -433,7 +451,7 @@ impl Preview {
                 }
                 // A missing child can be generated at runtime. Keep its call site visible.
                 let child = self.child(p, base, target, s, |this, unit, ws| {
-                    this.tree(&unit.program, ws)
+                    this.tree(&unit.program, ws, &format!("{id}/child"))
                 });
                 match child {
                     Ok(child) => n.children.push(child),
@@ -457,12 +475,12 @@ impl Preview {
                 )
             }
             Seq { body } => {
-                n.children = self.body(body, p, base);
+                n.children = self.body(body, p, base, &id, "stmt");
                 "seq".into()
             }
             Parallel { body } => {
                 n.kind = Kind::Parallel;
-                n.children = self.body(body, p, base);
+                n.children = self.body(body, p, base, &id, "branch");
                 format!("parallel · {} branches", body.len())
             }
             If {
@@ -477,7 +495,9 @@ impl Preview {
                 ] {
                     let mut branch = Node::new(Kind::Branch, label);
                     if let Some(b) = b {
-                        branch.children.push(self.step(b, p, base))
+                        branch
+                            .children
+                            .push(self.step(b, p, base, format!("{id}/{label}")))
                     } else {
                         branch.title = "else · continue".into()
                     }
@@ -492,7 +512,7 @@ impl Preview {
                 body,
             } => {
                 n.kind = Kind::Loop;
-                n.children = self.body(body, p, base);
+                n.children = self.body(body, p, base, &id, "stmt");
                 handler = on_limit.as_deref();
                 label = "on-limit";
                 n.children.push(Node::new(
@@ -505,9 +525,11 @@ impl Preview {
         n.title = clean(&title);
         if let Some(h) = handler {
             let mut b = Node::new(Kind::Handler, label);
-            b.children.push(self.step(h, p, base));
+            b.children
+                .push(self.step(h, p, base, format!("{id}/{label}")));
             n.handler = Some(Box::new(b))
         }
+        n.step_id = id;
         n
     }
 }

@@ -15,6 +15,7 @@ use dfl::report::OutputFormat;
 use dfl::runner::{DryRunRunner, SubprocessRunner};
 use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
 
+mod dashboard;
 mod doctor;
 mod fmt_cli;
 mod help;
@@ -28,7 +29,11 @@ use terminal::{Key, Terminal};
 
 fn main() {
     if let Err(err) = run_cli() {
-        console::stderr_line(&console::stderr_error_line(&err.to_string()));
+        if err.is_interrupted() {
+            console::stderr_line("Interrupted");
+        } else {
+            console::stderr_line(&console::stderr_error_line(&err.to_string()));
+        }
         std::process::exit(if err.is_interrupted() { 130 } else { 1 });
     }
 }
@@ -235,7 +240,7 @@ fn run_cli() -> Result<()> {
                 ))
             }
         };
-        return run_resume(&id, &base, output_arg, verbose_arg, terminal);
+        return run_resume(&id, &base, output_arg, verbose_arg, terminal, None);
     }
 
     if command != "run" && file.is_none() {
@@ -478,44 +483,6 @@ fn run_cli() -> Result<()> {
                         None,
                     )
                 };
-                let mut runner = if let Some(tokens) = &codex_tokens {
-                    SubprocessRunner::codex(tokens.clone(), effective_log_dir.clone())?
-                } else if let Some(tokens) = &pi_tokens {
-                    SubprocessRunner::pi(tokens.clone(), effective_log_dir.clone())?
-                } else {
-                    SubprocessRunner::new(
-                        effective_agent_command.clone(),
-                        effective_log_dir.clone(),
-                    )
-                };
-                runner = runner
-                    .with_output_format(if is_exec {
-                        OutputFormat::Exec
-                    } else {
-                        output_arg
-                    })
-                    .with_verbose(verbose_arg)
-                    .with_agent_timeout(config_agent_timeout)
-                    .with_bash_timeout(config_bash_timeout);
-                if let Some(base) = effective_log_base.clone() {
-                    runner = runner.confine_log_to(base);
-                }
-                dfl::cancel::install();
-                if is_exec {
-                    let output = interp::run_program_from_file_with_config_and_params_captured(
-                        &program,
-                        &effective_workspace,
-                        &mut runner,
-                        &run_params,
-                        &file,
-                        &config_models,
-                        &config_agent_vars,
-                    )?;
-                    if let Some(text) = output {
-                        console::stdout_unlimited_block(&text);
-                    }
-                    return Ok(());
-                }
                 let setup = journal::JournalSetup {
                     root_fingerprint: source_fingerprint,
                     log_root: effective_log_dir,
@@ -526,27 +493,43 @@ fn run_cli() -> Result<()> {
                     agent_timeout: config_agent_timeout,
                     bash_timeout: config_bash_timeout,
                 };
-                let mut terminal = Terminal::open(output_arg)?;
-                let run = || {
-                    interp::run_program_from_file_with_config_and_params_and_journal(
-                        &program,
-                        &effective_workspace,
-                        &mut runner,
-                        &run_params,
-                        &file,
-                        &config_models,
-                        &config_agent_vars,
-                        setup,
-                    )
+                let mut launch = Launch {
+                    file,
+                    program,
+                    base: effective_workspace,
+                    params: run_params,
+                    models: config_models,
+                    vars: config_agent_vars,
+                    setup,
+                    output: if is_exec {
+                        OutputFormat::Exec
+                    } else {
+                        output_arg
+                    },
+                    verbose: verbose_arg,
                 };
-                if run_attempt(terminal.as_mut(), output_arg, &file, run)? {
-                    run_resume(
-                        runner.run_id().unwrap(),
-                        &effective_workspace,
-                        output_arg,
-                        verbose_arg,
-                        terminal,
-                    )
+                dfl::cancel::install();
+                if is_exec {
+                    let mut runner = launch.runner()?;
+                    if let Some(text) =
+                        interp::run_program_from_file_with_config_and_params_captured(
+                            &launch.program,
+                            &launch.base,
+                            &mut runner,
+                            &launch.params,
+                            &launch.file,
+                            &launch.models,
+                            &launch.vars,
+                        )?
+                    {
+                        console::stdout_unlimited_block(&text);
+                    }
+                    return Ok(());
+                }
+                let mut terminal = Terminal::open(output_arg)?;
+                let mut screen = None;
+                if let Some(id) = launch.execute(terminal.as_mut(), None, &mut screen)? {
+                    run_resume(&id, &launch.base, output_arg, verbose_arg, terminal, screen)
                 } else {
                     Ok(())
                 }
@@ -556,37 +539,132 @@ fn run_cli() -> Result<()> {
     }
 }
 
-// Only an explicit Esc pause keeps the executing session open.
-fn run_attempt(
-    terminal: Option<&mut Terminal>,
+struct Launch {
+    file: PathBuf,
+    base: PathBuf,
+    program: Program,
+    params: dfl::ast::Params,
+    models: ModelProfiles,
+    vars: dfl::ast::AgentVars,
+    setup: journal::JournalSetup,
     output: OutputFormat,
-    file: &Path,
-    run: impl FnOnce() -> Result<()>,
-) -> Result<bool> {
-    let enabled = console::title_enabled(output.is_text());
-    let title = console::workflow_title(file);
-    let _running = console::begin_run_title(enabled, &title);
-    let Some(tty) = terminal else {
-        return run().map(|_| false);
-    };
-    let result = tty.watch(run);
-    let paused = cancel::take_pause();
-    let Err(err) = result else { return Ok(false) };
-    if cancel::stopping() {
-        return Err(Error::interrupted("execution interrupted"));
+    verbose: bool,
+}
+impl Launch {
+    fn runner(&self) -> Result<SubprocessRunner> {
+        let setup = &self.setup;
+        let logs = setup.log_root.clone();
+        let mut runner = if let Some(tokens) = &setup.codex_tokens {
+            SubprocessRunner::codex(tokens.clone(), logs)?
+        } else if let Some(tokens) = &setup.pi_tokens {
+            SubprocessRunner::pi(tokens.clone(), logs)?
+        } else {
+            SubprocessRunner::new(setup.agent_command.clone(), logs)
+        };
+        if let Some(base) = &setup.log_base {
+            runner = runner.confine_log_to(base.clone());
+        }
+        Ok(runner
+            .with_output_format(self.output)
+            .with_verbose(self.verbose)
+            .with_agent_timeout(setup.agent_timeout)
+            .with_bash_timeout(setup.bash_timeout))
     }
-    if !paused || !err.is_interrupted() {
-        return Err(console::compact_run_error(err));
-    }
-    let _paused = console::begin_run_title(enabled, &format!("{title} [paused]"));
-    console::stdout_unlimited_line(
-        "Paused · Enter resume (restart unfinished steps) · Ctrl+C exit",
-    );
-    loop {
-        match tty.key()? {
-            Key::Enter => return Ok(true),
-            Key::Exit => return Err(Error::interrupted("execution interrupted")),
-            _ => {}
+
+    // Only a pause reuses a journal. A confirmed rerun always gets a fresh runner.
+    fn execute(
+        &mut self,
+        mut terminal: Option<&mut Terminal>,
+        mut journal: Option<Journal>,
+        paused_screen: &mut Option<dashboard::Dashboard>,
+    ) -> Result<Option<String>> {
+        let enabled = console::title_enabled(self.output.is_text());
+        let title = console::workflow_title(&self.file);
+        let original = self.file.canonicalize().ok();
+        loop {
+            let _running = console::begin_run_title(enabled, &title);
+            let mut runner = self.runner()?;
+            if let Some(j) = &journal {
+                runner = runner.for_resume(j.meta().run_id.clone());
+            }
+            let mut run = || match journal.take() {
+                Some(j) => interp::resume_program_from_file(&self.program, &mut runner, j),
+                None => interp::run_program_from_file_with_config_and_params_and_journal(
+                    &self.program,
+                    &self.base,
+                    &mut runner,
+                    &self.params,
+                    &self.file,
+                    &self.models,
+                    &self.vars,
+                    self.setup.clone(),
+                ),
+            };
+            let Some(tty) = terminal.as_deref_mut() else {
+                return run().map(|_| None);
+            };
+            let mut screen = paused_screen.take().or_else(|| {
+                (!self.verbose && !self.program.body.is_empty())
+                    .then(|| dashboard::Dashboard::open(&self.program, &self.base, &self.file))
+            });
+            let result = tty.watch(screen.as_mut(), run);
+            let paused = cancel::take_pause();
+            let interrupted = screen.is_some()
+                && result.as_ref().is_err_and(Error::is_interrupted)
+                && cancel::take_interrupt();
+            if cancel::stopping() {
+                return Err(Error::interrupted("execution interrupted"));
+            }
+            let paused =
+                paused && !interrupted && result.as_ref().is_err_and(Error::is_interrupted);
+            if paused && screen.is_none() {
+                let _paused = console::begin_run_title(enabled, &format!("{title} [paused]"));
+                console::stdout_unlimited_line(
+                    "Paused · r resume (restart unfinished steps) · Ctrl+C exit",
+                );
+                loop {
+                    match tty.key()? {
+                        Key::Char('r') => return Ok(runner.run_id().map(str::to_owned)),
+                        Key::Exit => return Err(Error::interrupted("execution interrupted")),
+                        _ => {}
+                    }
+                }
+            }
+            let result = result.map_err(console::compact_run_error);
+            if let Some(mut screen) = screen {
+                match screen.finish(tty, &result, paused, &self.program, &self.params)? {
+                    dashboard::Action::Exit => {}
+                    dashboard::Action::Resume => {
+                        *paused_screen = Some(screen);
+                        return Ok(runner.run_id().map(str::to_owned));
+                    }
+                    dashboard::Action::Rerun(params) => {
+                        let source = fs::read_to_string(&self.file).map_err(|e| {
+                            Error::runtime(
+                                format!("cannot reread '{}': {e}", self.file.display()),
+                                None,
+                            )
+                        })?;
+                        if original != self.file.canonicalize().ok()
+                            || journal::fingerprint_bytes(source.as_bytes())
+                                != self.setup.root_fingerprint
+                            || dfl::check_source_at(
+                                &source,
+                                &self.file,
+                                self.setup.codex_tokens.is_some(),
+                            )? != self.program
+                        {
+                            return Err(Error::runtime(
+                                "workflow or dependencies changed; launch the workflow again",
+                                None,
+                            ));
+                        }
+                        self.params = params;
+                        continue;
+                    }
+                }
+            }
+            return result.map(|_| None);
         }
     }
 }
@@ -597,9 +675,13 @@ fn run_resume(
     output: OutputFormat,
     verbose: bool,
     mut terminal: Option<Terminal>,
+    mut screen: Option<dashboard::Dashboard>,
 ) -> Result<()> {
+    let mut id = run_id.to_owned();
+    let mut workspace = base.to_owned();
     loop {
-        let run_dir = journal::locate_run_dir(base, run_id)?;
+        let run_id = id.as_str();
+        let run_dir = journal::locate_run_dir(&workspace, run_id)?;
         let journal_path = run_dir.join(journal::JOURNAL_FILE);
         let (journal, raw) = Journal::inspect_snapshot(&journal_path)?;
         let meta = journal.meta().clone();
@@ -614,6 +696,7 @@ fn run_resume(
             ));
         }
         if journal.status() == "done" {
+            drop(screen);
             if let Some(tty) = terminal.as_mut() {
                 return history::view(&run_dir, &journal, &raw, tty);
             }
@@ -634,31 +717,38 @@ fn run_resume(
             )
         })?;
         let program = dfl::check_source_at(&source, &meta.root, meta.codex_tokens.is_some())?;
-        let mut runner = if let Some(tokens) = meta.codex_tokens.clone() {
-            SubprocessRunner::codex(tokens, meta.log_root.clone())?
-        } else if let Some(tokens) = meta.pi_tokens.clone() {
-            SubprocessRunner::pi(tokens, meta.log_root.clone())?
-        } else {
-            let command = meta
-                .agent_command
-                .clone()
-                .ok_or_else(|| Error::runtime("run journal has no adapter configuration", None))?;
-            SubprocessRunner::new(Some(command), meta.log_root.clone())
+        if meta.codex_tokens.is_none() && meta.pi_tokens.is_none() && meta.agent_command.is_none() {
+            return Err(Error::runtime(
+                "run journal has no adapter configuration",
+                None,
+            ));
+        }
+        let mut launch = Launch {
+            file: meta.root,
+            base: meta.base_workspace,
+            program,
+            params: meta.params,
+            models: meta.models,
+            vars: meta.agent_vars,
+            output,
+            verbose,
+            setup: journal::JournalSetup {
+                root_fingerprint: meta.root_fingerprint,
+                log_root: meta.log_root,
+                log_base: meta.log_base,
+                pi_tokens: meta.pi_tokens,
+                codex_tokens: meta.codex_tokens,
+                agent_command: meta.agent_command,
+                agent_timeout: meta.agent_timeout,
+                bash_timeout: meta.bash_timeout,
+            },
         };
-        runner = runner
-            .for_resume(meta.run_id.clone())
-            .with_output_format(output)
-            .with_verbose(verbose)
-            .with_agent_timeout(meta.agent_timeout)
-            .with_bash_timeout(meta.bash_timeout);
-        if let Some(base) = meta.log_base.clone() {
-            runner = runner.confine_log_to(base);
-        }
         dfl::cancel::install();
-        let run = || interp::resume_program_from_file(&program, &mut runner, journal);
-        if !run_attempt(terminal.as_mut(), output, &meta.root, run)? {
+        let Some(next) = launch.execute(terminal.as_mut(), Some(journal), &mut screen)? else {
             return Ok(());
-        }
+        };
+        id = next;
+        workspace = launch.base;
     }
 }
 

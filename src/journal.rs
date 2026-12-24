@@ -732,7 +732,7 @@ pub fn extend_addr(parent: &str, segment: &str) -> String {
 
 // Project a runtime address onto the static preview. Child filenames may
 // contain slashes and colons, so consume the byte lengths from extend_addr.
-pub(crate) fn static_step_id(addr: &str) -> String {
+pub fn static_step_id(addr: &str) -> String {
     let mut id = String::from("root");
     let mut rest = addr.strip_prefix("root").unwrap_or(addr);
     while let Some(encoded) = rest.strip_prefix('/') {

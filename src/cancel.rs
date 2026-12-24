@@ -5,6 +5,7 @@ use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+static INTERRUPT: AtomicBool = AtomicBool::new(false);
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
 /// Installs handlers for SIGINT and SIGTERM that request cooperative cancellation.
@@ -57,11 +58,15 @@ pub fn request_pause() {
 pub fn take_pause() -> bool {
     PAUSE.swap(false, Ordering::Relaxed)
 }
+// Consume only SIGINT after children have stopped. SIGTERM is never cleared.
+pub fn take_interrupt() -> bool {
+    INTERRUPT.swap(false, Ordering::AcqRel)
+}
 pub fn request_stop() {
     CANCELLED.store(true, Ordering::Relaxed);
 }
 pub fn stopping() -> bool {
-    CANCELLED.load(Ordering::Relaxed)
+    CANCELLED.load(Ordering::Relaxed) || INTERRUPT.load(Ordering::Relaxed)
 }
 
 /// Returns true when the current attempt must stop.
@@ -266,8 +271,12 @@ pub fn process_alive(pid: u32) -> bool {
 }
 
 #[cfg(unix)]
-extern "C" fn handle_signal(_signal: i32) {
-    CANCELLED.store(true, Ordering::SeqCst);
+extern "C" fn handle_signal(signal: i32) {
+    if signal == imp::SIGINT {
+        INTERRUPT.store(true, Ordering::SeqCst);
+    } else {
+        CANCELLED.store(true, Ordering::SeqCst);
+    }
 }
 
 #[cfg(unix)]

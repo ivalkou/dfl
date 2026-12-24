@@ -34,11 +34,13 @@ results count as success, what to retry and when to stop.
 
 </details>
 
-![The developer fixes a price calculation and runs the tests. The reviewer replies APPROVED. DFL returns the developer’s summary.](docs/assets/fix.gif)
+![DFL switches between Tree and Graph as the developer fixes a price calculation. The result shows the reviewer’s approval and the developer’s summary.](docs/assets/fix.gif)
 
 [View the workflow](examples/fix.dfl) · [Install DFL](#installation)
 
-*Two Pi agents, shown at 4× speed. The reviewer approved the first fix.
+*The live terminal replays recorded events from two Pi agents at an accelerated
+pace. The reviewer approved the first fix. The green dot marks the unread
+result. Press **3** to open it.
 If the reviewer requests changes, DFL passes that feedback to the developer
 for the next round.*
 
@@ -630,21 +632,35 @@ These controls work for foreground text `run` and `resume` commands on macOS
 and Linux (64-bit x86 and Arm, glibc or musl on Linux). Both stdin and stdout
 must be terminals and `TERM` must not be `dumb`.
 
-- Press **Esc** to stop active work and keep the session open. Press **Enter**
+- Press **Tab** to cycle through Tree, Graph and Result, or **1**, **2** or **3**
+  to open a view directly. Result shows available
+  output before the workflow finishes. Use **↑/↓** to select a
+  step, **Enter** for details, **Space** to fold, and **f** to follow active work.
+  In Tree and Graph, press **a** to scroll Activity with **↑/↓**. **Esc** goes back without
+  pausing or exiting.
+- Press **p** to stop active work and keep the session open. Press **r**
   after a pause to resume from the journal. The interrupted step
   starts over, so check for partial changes before you retry.
-- Press **Ctrl+C** while running or paused to stop and exit with code 130.
-- Execution exits automatically on success (`0`) or failure (`1`). Use
-  `dfl resume <run_id>` to retry a failed run.
+- **Ctrl+C** interrupts the run. The current view, selection and scroll position
+  stay in place on pause, completion, failure or interruption. Press **q** or **Ctrl+C** to exit (code 0, 1 or 130).
+  The terminal keeps a `dfl resume` command to continue unfinished work or
+  reopen a completed run read-only.
+- After execution, press **r** to edit the previous inputs. **Ctrl+U** clears a field. Press
+  **Enter** to advance, then **Ctrl+R** to confirm a **new run from the start**.
+  To skip completed steps instead, exit and use `dfl resume <run_id>`.
+- Use `--verbose` for streaming text without a result screen.
 
 The terminal title shows the workflow filename without its extension, for example
-`dfl - research`. Pausing adds `[paused]`. Steps and prompts stay out of the title.
+`dfl - research`. The dashboard adds `[paused]`, `[completed]`, `[failed]` or
+`[interrupted]` to the title. A status line above the statistics shows the
+outcome. A green dot marks an unread Result. Press **3** to view it.
 
 Run `dfl resume` in the same workspace to find a session. Press **/** to search
 by workflow filename, input name or value, or run ID. Select with **↑** or **↓**,
 press **Enter** to open, or **Esc** to cancel. If you know the ID, use
 `dfl resume <run_id>`. Completed runs open read-only with a summary and saved
-outputs, not a transcript. Press **Ctrl+C** to close the read-only view.
+outputs, not a transcript. **Tab** also works here: Tree and Graph show
+recorded steps in journal order. Press **q** or **Ctrl+C** to close.
 
 For automation, use `--output jsonl`. Noninteractive [resume](docs/runtime.md#dfl-resume)
 requires an ID and rejects completed runs. Dry runs and `dfl exec` do not
