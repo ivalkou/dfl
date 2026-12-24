@@ -61,6 +61,11 @@ general-purpose programming language.
 Agents do the reasoning. Shell commands do the computation. DFL defines the order
 of work, the conditions for success and what happens when something fails.
 
+DFL deliberately has no step that waits for human input or approval. If you
+need to make a decision, split the work into separate workflows. For example,
+run one workflow to draft a plan. Review or edit the plan, then start the next
+workflow to implement it.
+
 The goal is not to express everything in DFL. The goal is to make the workflow
 easy to read, verify and change.
 
@@ -202,6 +207,7 @@ From the DFL repository root, link the extension to your checkout:
 make install-vscode
 ```
 
+After an upgrade, rerun `make install-vscode` to update the versioned link.
 Run **Developer: Reload Window** from the Command Palette, then open a `.dfl`
 file. In a trusted workspace, use **Format Document**. The extension host must
 find `dfl` on `PATH`. No npm packages or build step are required.
@@ -613,8 +619,10 @@ commands and agents can change files. A separate workspace is not a sandbox.
 ## Development
 
 Run `make` at the repository root to list the targets. Use `make verify` to check
-formatting, run Clippy and run the test suite. After editing the language or
-runtime reference in `docs/`, run `make sync-docs` before verification. It
+formatting, run Clippy and run the test suite. The tests check that the CLI,
+authoring skill and VS Code extension share the version in `Cargo.toml`.
+After editing the language or runtime reference in `docs/`, run `make sync-docs`
+before verification. It
 overwrites the two bundled skill copies. See [AGENTS.md](AGENTS.md#development-rules)
 for installation overrides and the equivalent Cargo commands.
 

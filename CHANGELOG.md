@@ -4,6 +4,15 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+## 0.3.1 — 2026-12-24
+
+### Changed
+
+- The CLI, authoring skill and VS Code extension now share one version.
+  `make verify` checks both bundled versions against `Cargo.toml`.
+- Run `make install-vscode` after an upgrade to replace old version links
+  to this checkout. Other installations are left intact.
+
 ### Added
 
 - The README now shows `examples/fix.dfl` passing review feedback to the
@@ -66,6 +75,11 @@ but do not support automatic corrections.
 
 DFL uses `MAJOR.MINOR.PATCH`. Bump the version once per release, not once
 per change. Use the highest applicable bump and reset lower numbers to zero.
+
+The CLI, authoring skill and VS Code extension ship together. Use the
+package version in `Cargo.toml` for all three, even when only one changes.
+Set `metadata.version` in `.agents/skills/dfl/SKILL.md` and `version` in
+`editors/vscode/package.json` to that value. Let Cargo update `Cargo.lock`.
 
 | Change | Before 1.0 | From 1.0 onward |
 | --- | --- | --- |

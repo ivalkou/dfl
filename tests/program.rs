@@ -278,6 +278,76 @@ fn doctor_resolves_workspace_and_rejects_bad_defaults_and_flags() {
 }
 
 #[test]
+fn bundled_versions_match_cargo() {
+    let version = env!("CARGO_PKG_VERSION");
+    let skill = include_str!("../.agents/skills/dfl/SKILL.md");
+    let metadata = skill
+        .lines()
+        .skip(1)
+        .take_while(|line| *line != "---")
+        .skip_while(|line| *line != "metadata:")
+        .skip(1)
+        .take_while(|line| line.starts_with(' '));
+    let versions: Vec<_> = metadata
+        .filter_map(|line| line.trim().strip_prefix("version:"))
+        .map(|value| value.trim().trim_matches('"'))
+        .collect();
+    assert_eq!(
+        versions,
+        [version],
+        "SKILL.md metadata.version must match Cargo.toml"
+    );
+
+    let extension = dfl::json::parse_json_line(include_str!("../editors/vscode/package.json"))
+        .expect("invalid VS Code package.json");
+    assert_eq!(
+        extension.get("version").and_then(|v| v.as_str()),
+        Some(version),
+        "VS Code package.json version must match Cargo.toml"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn vscode_upgrade_only_replaces_links_to_this_checkout() {
+    use std::os::unix::fs::symlink;
+    if Command::new("make").arg("--version").output().is_err() {
+        return;
+    }
+    let temp = TempDir::new("vscode-upgrade");
+    let root = temp.path.join("custom extensions");
+    fs::create_dir(&root).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("editors/vscode");
+    let link = root.join(concat!("dfl.dfl-", env!("CARGO_PKG_VERSION")));
+    let old = root.join("dfl.dfl-0.0.1");
+    let other = root.join("dfl.dfl-0.0.2");
+    let custom = root.join("dfl.dfl-local");
+    symlink(&src, &old).unwrap();
+    symlink(&src, &custom).unwrap();
+    symlink(&temp.path, &other).unwrap();
+    symlink(&temp.path, &link).unwrap();
+    let install = || {
+        Command::new("make")
+            .arg("install-vscode")
+            .arg(format!("VSCODE_EXTENSIONS={}", root.display()))
+            .output()
+            .unwrap()
+    };
+    assert!(!install().status.success());
+    assert_eq!(fs::read_link(&link).unwrap(), temp.path);
+    assert!(old.is_symlink());
+    fs::remove_file(&link).unwrap();
+    for _ in 0..2 {
+        let output = install();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read_link(&link).unwrap(), src);
+        assert!(!old.is_symlink());
+        assert_eq!(fs::read_link(&other).unwrap(), temp.path);
+        assert_eq!(fs::read_link(&custom).unwrap(), src);
+    }
+}
+
+#[test]
 fn version_prints_package_version_without_loading_config() {
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
         .env("DFL_CONFIG", "missing-config.dfl")

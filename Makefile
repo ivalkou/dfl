@@ -6,7 +6,7 @@ VSCODE_EXTENSIONS ?= $(if $(wildcard $(HOME)/.vscode-oss),$(HOME)/.vscode-oss/ex
 help:
 	@printf '%s\n' 'DFL development' '' \
 	  '  help               Show this list (default)' \
-	  '  verify             Check Rust formatting, run Clippy and test the project' \
+	  '  verify             Check formatting, lints, tests and release versions' \
 	  '  sync-docs          Copy the language and runtime docs into the DFL skill' \
 	  '  install            Install the CLI and link the DFL authoring skill' \
 	  '  install-cli        Install only the CLI under PREFIX (default: ~/.local)' \
@@ -67,10 +67,25 @@ install-workflows:
 	  done
 
 install-vscode:
-	@version=$$(awk -F '"' '/^[[:space:]]*"version"[[:space:]]*:/ {print $$4; exit}' editors/vscode/package.json); \
-	  test -n "$$version" || { echo 'Missing extension version in editors/vscode/package.json' >&2; exit 1; }; \
-	  link="$(VSCODE_EXTENSIONS)/dfl.dfl-$$version"; \
-	  if test -e "$$link" && ! test -L "$$link"; then \
-	    echo "Refusing to replace $$link" >&2; exit 1; \
+	@set -eu; \
+	  version=$$(awk -F '"' '/^version[[:space:]]*=/ {print $$2; exit}' Cargo.toml); \
+	  extension=$$(awk -F '"' '/^[[:space:]]*"version"[[:space:]]*:/ {print $$4; exit}' editors/vscode/package.json); \
+	  if test -z "$$version" || test "$$version" != "$$extension"; then \
+	    echo 'VS Code extension version must match Cargo.toml' >&2; exit 1; \
 	  fi; \
-	  mkdir -p "$(VSCODE_EXTENSIONS)" && ln -sfn "$(CURDIR)/editors/vscode" "$$link"
+	  root="$(VSCODE_EXTENSIONS)"; src="$(CURDIR)/editors/vscode"; \
+	  link="$$root/dfl.dfl-$$version"; \
+	  mkdir -p "$$root"; \
+	  if test -L "$$link" && test "$$link" -ef "$$src"; then \
+	    echo "Already installed: $$link"; \
+	  elif test -L "$$link" || test -e "$$link"; then \
+	    echo "Refusing to replace $$link" >&2; exit 1; \
+	  else \
+	    ln -s "$$src" "$$link"; \
+	    echo "Linked: $$link -> $$src"; \
+	  fi; \
+	  for old in "$$root"/dfl.dfl-*; do \
+	    test "$$old" != "$$link" && test -L "$$old" && test "$$old" -ef "$$src" || continue; \
+	    printf '%s\n' "$${old##*/}" | grep -Eq '^dfl\.dfl-[0-9]+\.[0-9]+\.[0-9]+$$' || continue; \
+	    rm "$$old"; echo "Removed old link: $$old"; \
+	  done

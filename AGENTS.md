@@ -300,10 +300,10 @@ Each file starts with `(dfl 1)`. The header can include options:
   last release. Flag any incompatibility and describe the migration. Confirm
   the target before a breaking release or the first stable release.
 - Use `Cargo.toml` as the source of truth. Update the package version there
-  and let Cargo refresh the `dfl` entry in `Cargo.lock`. The skill and VS Code
-  extension have independent versions. Bump `metadata.version` in
-  `.agents/skills/dfl/SKILL.md` or `version` in `editors/vscode/package.json`
-  only for changes to that component. Do not hardcode versions in install paths.
+  and let Cargo refresh the `dfl` entry in `Cargo.lock`. For every release, set
+  `metadata.version` in `.agents/skills/dfl/SKILL.md` and `version` in
+  `editors/vscode/package.json` to the same package version, even if only
+  one component changed. `make verify` checks both values. Do not hardcode versions in install paths.
   Do not change the lockfile format, Rust toolchain requirement, language
   header or journal version just to match the package version.
 - Move the released entries under `## X.Y.Z — YYYY-MM-DD` using the release

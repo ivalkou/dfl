@@ -16,8 +16,11 @@ From the repository root:
 make install-vscode
 ```
 
-This creates a `dfl.dfl-<version>` symlink to `editors/vscode`. Make reads
-`version` from `editors/vscode/package.json`, not from the CLI. The default
+This creates a `dfl.dfl-<version>` symlink to `editors/vscode`. Make checks
+that `editors/vscode/package.json` matches the release version in `Cargo.toml`.
+After an upgrade, rerun the command. It removes obsolete version links to
+this checkout only after the new link is in place. It refuses to overwrite
+a conflicting file, directory or link. The default
 location is `~/.vscode/extensions`, or `~/.vscode-oss/extensions` when
 `~/.vscode-oss` exists. Reload VS Code (`Developer: Reload Window`) and open
 any `.dfl` file.
@@ -34,11 +37,11 @@ Manual install without `make`:
 ```sh
 version=$(awk -F '"' '/^[[:space:]]*"version"[[:space:]]*:/ {print $4; exit}' editors/vscode/package.json)
 mkdir -p ~/.vscode/extensions
-ln -sfn "$PWD/editors/vscode" "$HOME/.vscode/extensions/dfl.dfl-${version:?}"
+ln -s "$PWD/editors/vscode" "$HOME/.vscode/extensions/dfl.dfl-${version:?}"
 ```
 
 To uninstall, remove only the `dfl.dfl-<version>` symlink that points to
-this checkout and reload VS Code. After an upgrade, check for stale links.
+this checkout and reload VS Code. After a manual upgrade, check for stale links.
 
 ## Format a document
 

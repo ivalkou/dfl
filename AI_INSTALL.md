@@ -48,7 +48,9 @@ See [workflow examples](examples/), the [language](docs/language.md), and
    [Verify the active config](#verify-the-active-config). Report warnings and errors.
 4. Check existing workflows as described below. Do not overwrite the user's
    configuration, copied skills or starter workflows. A skill linked to this
-   checkout does not need to be copied again.
+   checkout does not need to be copied again. If the user also requested a
+   VS Code update, rerun `make install-vscode` with the original extension
+   directory. Verify that the link for the new version points to this checkout.
 
 ## Check existing workflows after an upgrade
 
