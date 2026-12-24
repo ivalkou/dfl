@@ -341,6 +341,7 @@ dfl info brief.dfl
 - `dfl doctor --config init.dfl --adapter pi` checks local setup, not workflow
   files. Select the intended adapter. Report warnings even on exit `0`; the
   check does not verify credentials, model availability or actual writes.
+- `dfl help` lists commands. Use `dfl help test` for suite discovery options.
 - `dfl version` reports the CLI package version, not the `(dfl 1)` language version.
 - `dfl check` validates `bash` command presence, `:timeout` syntax, `:env`
   names/duplicates, template placeholders, output-name uniqueness, `fail`

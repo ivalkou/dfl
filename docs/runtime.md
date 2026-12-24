@@ -209,9 +209,11 @@ Commands:
   In an [interactive session](#interactive-sessions), you can also browse
   runs and view completed results.
 
-`dfl` with no arguments or with `-h`/`--help` prints usage and exits `0`.
-`-h`/`--help` encountered as a flag also prints usage and exits `0`. Unknown
-commands and unknown flags are errors. A flag requiring a value errors when
+`dfl`, `dfl help`, `dfl -h` and `dfl --help` list the commands. Use
+`dfl help <command>`, `dfl <command> -h` or `dfl <command> --help` to see
+usage, options and examples for one command. Help goes to stdout and exits
+`0` without loading configuration. Unknown commands, help topics and flags
+are errors. A flag requiring a value errors when
 the value is missing. Only `fmt` can take multiple files.
 For single-value flags, a repeated flag keeps the last value; duplicate
 `--param` names are errors. `--param` accepts `name=value` (split on the first

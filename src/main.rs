@@ -17,6 +17,7 @@ use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
 
 mod doctor;
 mod fmt_cli;
+mod help;
 mod history;
 mod launch;
 mod terminal;
@@ -34,11 +35,27 @@ fn main() {
 fn run_cli() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        print_usage();
+        help::overview();
         return Ok(());
     }
 
     let command = args[0].as_str();
+    if command == "help" {
+        return match &args[1..] {
+            [] => {
+                help::overview();
+                Ok(())
+            }
+            [topic] if matches!(topic.as_str(), "-h" | "--help") => help::show("help"),
+            [topic] => help::show(topic),
+            _ => Err(Error::parse("usage: dfl help [<command>]", None)),
+        };
+    }
+    if matches!(command, "version" | "test")
+        && matches!(args.get(1).map(String::as_str), Some("-h" | "--help"))
+    {
+        return help::show(command);
+    }
     if command == "version" {
         if args.len() != 1 {
             return Err(Error::parse("dfl version takes no arguments", None));
@@ -60,9 +77,7 @@ fn run_cli() -> Result<()> {
         && command != "resume"
     {
         return Err(Error::parse(
-            format!(
-                "unknown command '{command}'; available commands: check, test, doctor, fmt, run, exec, info, resume, and version"
-            ),
+            format!("unknown command '{command}'; run 'dfl help' to list commands"),
             None,
         ));
     }
@@ -142,8 +157,7 @@ fn run_cli() -> Result<()> {
                 output_flag = true;
             }
             "-h" | "--help" => {
-                print_usage();
-                return Ok(());
+                return help::show(command);
             }
             other if other.starts_with('-') => {
                 return Err(Error::parse(format!("unknown flag '{other}'"), None))
@@ -917,120 +931,6 @@ fn take_arg(args: &[String], index: usize, flag: &str) -> Result<String> {
     args.get(index)
         .cloned()
         .ok_or_else(|| Error::parse(format!("flag {flag} requires a value"), None))
-}
-
-fn print_usage() {
-    println!(
-        "\
-DFL — Dark Factory Language
-
-Usage:
-  dfl version
-  dfl doctor [--workspace <dir>] [--config <path>] [--adapter pi|codex]
-             [--output <text|jsonl>]
-  dfl check <file.dfl> [--config <path>] [--adapter pi|codex]
-  dfl test [<file.dfl> | --scope project|user|all]  (default: project)
-  dfl fmt [--width N] [--config <path>] [--check] <file.dfl>...
-  dfl fmt [--width N] [--config <path>] --stdout <file.dfl>
-  dfl fmt [--width N] [--config <path>] --stdin
-  dfl info <file.dfl>
-  dfl run [<file.dfl>] [--workspace <dir>] [--prompt <text>]
-                     [--param <name=value>]...
-                     [--config <path>] [--adapter pi|codex]
-                     [--pi-command <cmd>] [--codex-command <exe>]
-                     [--agent-command <cmd>]
-                     [--log-dir <dir>] [--dry-run] [--verbose]
-                     [--output <text|jsonl>]
-  dfl exec <file.dfl> [--workspace <dir>] [--prompt <text>]
-                     [--param <name=value>]...
-                     [--config <path>] [--adapter pi|codex]
-                     [--pi-command <cmd>] [--codex-command <exe>]
-                     [--agent-command <cmd>]
-                     [--log-dir <dir>]
-  dfl resume [<run_id>] [--workspace <dir>] [--verbose]
-                     [--output <text|jsonl>]
-
-Commands:
-  doctor inspect local settings, executables and directories without running agents
-  check  parse and validate a DFL workflow, library, or config file
-  fmt    format workflows, libraries, or configs in place.
-         --width N skips config and overrides :format-width (default 80).
-         --check reports unformatted files and exits 1 without writing.
-         --stdout formats one file to stdout; --stdin reads stdin instead.
-  info   print workflow or library metadata and declared parameters
-  resume resume an interrupted or failed run from its saved journal, reusing
-         the stored workflow, parameters, workspaces, and adapter settings.
-         Only --workspace (to locate the run directory), --verbose, and
-         --output are accepted. Retrying requires unchanged sources.
-         Interactive text: omit the ID to browse sessions (/ search), or
-         open a completed run read-only. Esc pauses execution, Enter resumes
-         a pause, and Ctrl+C stops execution or closes a read-only result.
-         Execution exits automatically on success (0) or failure (1).
-  run    execute a DFL file; --prompt and --param expand {{{{name}}}} in run
-         prompts, bash command/:env values, and run-file parameter values,
-         and define values read by (param \"name\") in expressions.
-         Without a file, list workflows from <cwd>/.dfl/workflows and
-         ~/.dfl/workflows on stderr (requires TTY stdin and stderr).
-         Up/Down select, / searches, Enter confirms, Esc clears or cancels.
-         Simple terminals use a numbered prompt. Missing declared :params
-         are asked in declaration order; already passed values are skipped.
-  exec   execute a DFL file like run, but suppress all console output on
-         stdout and print only the root program's return value (or nothing
-         when no value is returned). Logs and artifacts are still written to
-         the run directory, but no resumable journal is created.
-         --output, --verbose, and --dry-run are not accepted.
-  --adapter selects pi (default) or codex. --pi-command overrides the pi
-  command line; --codex-command sets one executable without arguments or
-  whitespace. --agent-command is used only without an explicit adapter.
-  --output selects the stdout format for run, resume and doctor: text (default,
-  human-readable) or jsonl (one JSON event object per line, flushed
-  immediately). Doctor reports checks on stdout. CLI errors go to stderr; exit codes are
-  0 (ok), 1 (error), or 130 (interrupted by SIGINT/SIGTERM).
-  --verbose disables console truncation in text mode (terminal-width line
-  limit, tool output omission, pi stderr tail, dry-run prompt fields); jsonl
-  output is unchanged. --output and --verbose are not accepted by check, info,
-  or exec; --dry-run is not accepted by exec.
-
-Working directory:
-  defaults to the cwd where dfl was launched;
-  --workspace <dir> overrides it globally;
-  (dfl 1 :workspace \"sub\") overrides it for the file;
-  agent :workspace \"sub\" overrides it for that agent.
-
-Prompt and parameters:
-  --prompt <text> sets the special `prompt` parameter;
-  --param name=value passes a named workflow parameter (repeatable).
-  {{{{name}}}} in run prompts, bash command/:env values, and run-file
-  parameter values is replaced with the corresponding parameter; missing
-  parameters are errors.
-  If the file declares (dfl 1 :params (...)), missing required and unknown
-  parameters are errors before the first step, and defaults are applied.
-
-Config:
-  --config <path> or $DFL_CONFIG, otherwise
-  $XDG_CONFIG_HOME/dfl/init.dfl or ~/.config/dfl/init.dfl.
-  doctor, check, run, exec and fmt without --width load the DFL config at startup.
-
-Environment:
-  DFL_ADAPTER         overrides :adapter from the config
-  DFL_PI_CMD          overrides :pi-command (full pi command line)
-  DFL_CODEX_CMD       overrides the Codex executable (default: codex)
-  PI_BIN              fallback executable path for the pi adapter
-  DFL_AGENT_CMD       overrides :agent-command from the config (external)
-  DFL_LOG_DIR         overrides the default log directory
-
-Logs and resume:
-  default: <workspace>/.dfl/runs/<run_id>/logs/
-  precedence: --log-dir > $DFL_LOG_DIR > file (dfl 1 :log-dir ...) >
-              config :log-dir > default
-  explicit log-dir overrides use <log-dir>/<run_id>/
-  run.jsonl is the DFL event log; pi and Codex JSON streams go to NNN-agent.jsonl
-  and bash steps use NNN-bash.stdout.log / NNN-bash.stderr.log
-  journal.jsonl in <workspace>/.dfl/runs/<run_id>/ stores resume state;
-  `dfl resume <run_id>` restores the recorded launch settings and skips
-  completed steps. Interrupted steps are re-run from the start.
-"
-    );
 }
 
 #[cfg(test)]

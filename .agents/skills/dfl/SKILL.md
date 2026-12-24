@@ -73,6 +73,7 @@ Before you write a workflow, separate the role from the assignment:
 
 ## Format and check the result
 
+Use `dfl help <command>` to check the installed CLI options.
 Use `dfl version` to identify the installed CLI. For setup issues, run
 [`dfl doctor`](references/runtime.md#dfl-doctor) without a workflow file.
 

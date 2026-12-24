@@ -8262,6 +8262,56 @@ fn cli_output_jsonl_streams_events_before_completion() {
 }
 
 #[test]
+fn cli_help_lists_commands_and_supports_each_topic_without_config() {
+    let temp = TempDir::new("cli-help");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dfl"))
+            .args(args)
+            .env("DFL_CONFIG", temp.path.join("missing.dfl"))
+            .output()
+            .unwrap()
+    };
+    let help = |args: &[&str]| {
+        let result = run(args);
+        assert!(
+            result.status.success() && result.stderr.is_empty(),
+            "{args:?}: {result:?}"
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let overview = help(&[]);
+    assert!(overview.starts_with(concat!(
+        "DFL ",
+        env!("CARGO_PKG_VERSION"),
+        " — Dark Factory Language\n"
+    )));
+    for flag in ["help", "-h", "--help"] {
+        assert_eq!(overview, help(&[flag]));
+    }
+    for command in [
+        "run", "exec", "resume", "test", "fmt", "info", "check", "doctor", "version", "help",
+    ] {
+        assert!(overview
+            .lines()
+            .any(|line| line.starts_with(&format!("  {command} "))));
+        let page = help(&["help", command]);
+        assert!(page.starts_with(&format!("Usage: dfl {command}")));
+        assert_eq!(page, help(&[command, "--help"]));
+        assert_eq!(page, help(&[command, "-h"]));
+    }
+    assert_eq!(help(&["run", "--dry-run", "-h"]), help(&["help", "run"]));
+    for args in [
+        &["help", "unknown"][..],
+        &["help", "run", "extra"],
+        &["run", "--prompt", "--help"],
+    ] {
+        let result = run(args);
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        assert!(result.stdout.is_empty() && !result.stderr.is_empty());
+    }
+}
+
+#[test]
 fn cli_run_without_file_requires_tty_and_keeps_usage() {
     let temp = TempDir::new("run-without-file");
     let config = temp.path.join("init.dfl");
@@ -8307,12 +8357,12 @@ fn cli_run_without_file_requires_tty_and_keeps_usage() {
     }
 
     let help = Command::new(env!("CARGO_BIN_EXE_dfl"))
-        .arg("--help")
+        .args(["help", "run"])
         .output()
         .unwrap();
     assert!(help.status.success());
     let stdout = String::from_utf8_lossy(&help.stdout);
-    assert!(stdout.contains("dfl version"));
+    assert!(stdout.contains("dfl run"));
     assert!(stdout.contains("dfl run [<file.dfl>]"), "stdout: {stdout}");
     assert!(stdout.contains(".dfl/workflows"), "stdout: {stdout}");
     assert!(stdout.contains("~/.dfl/workflows"), "stdout: {stdout}");
@@ -11085,7 +11135,7 @@ fn cli_exec_keeps_stdout_clean_for_agents_and_errors() {
     );
 
     let help = Command::new(env!("CARGO_BIN_EXE_dfl"))
-        .arg("--help")
+        .args(["exec", "--help"])
         .output()
         .unwrap();
     assert!(help.status.success());

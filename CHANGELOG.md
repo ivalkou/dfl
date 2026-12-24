@@ -4,6 +4,13 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+### Added
+
+- `dfl help`, `dfl`, `dfl -h` and `dfl --help` show the CLI version and list
+  commands. Use
+  `dfl help <command>` or `dfl <command> -h` / `--help` for command-specific
+  usage and examples, including `test` and `version`.
+
 ## 0.4.0 — 2026-12-24
 
 ### Added

@@ -1,4 +1,5 @@
 ;; From the repository root: dfl exec examples/feature-with-review.dfl
+;; See dfl help exec for launch options.
 ;; Override with --param 'task=Implement median(numbers); reject empty input.'.
 ;; Returns Python source for inspection. No code is installed or executed.
 (dfl 1

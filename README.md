@@ -140,7 +140,8 @@ command for your shell in the current session:
 
 ### Verify the installation
 
-Run `dfl version`. Then choose **one** of the following checks for your adapter.
+Run `dfl version`. Use `dfl help` to list commands and `dfl help run` to see
+launch options and an example. Then choose **one** of the following checks for your adapter.
 No config file is required. Pi is the default unless you
 [select another adapter](docs/runtime.md#configuration-initdfl).
 
@@ -323,20 +324,24 @@ committing, even on success.
 
 ## Example: add a CLI command, test it and review the diff
 
-Suppose you want to add `dfl help` to this Rust project. A coding agent
-changes the CLI and adds a regression test. DFL runs `cargo test` and gives a
-second agent the test log and the diff. **The workflow succeeds only if
+Suppose you maintain a Rust CLI and want to add a `count-lines` command.
+A coding agent changes the CLI and adds a regression test. DFL runs
+`cargo test` and gives a second agent the test log and the diff. **The workflow succeeds only if
 the tests pass and the reviewer approves the same attempt.** It allows up to
 three attempts.
 
-Save this as `feature.dfl` in the root of a clean DFL checkout:
+Save this as `feature.dfl` in a clean Git checkout of your Rust project.
+The example assumes that `src/main.rs` and `tests/program.rs` are tracked.
+If your paths differ, update `:reads`, `:writes` and `git diff` below.
 
 ```scheme
 ;; Set a default task so the workflow also runs without command-line parameters.
 (dfl 1
   :params ((task
              :default
-               "Make dfl help print the same text as dfl --help and exit 0.")))
+               "Add count-lines FILE. Print the number of lines in a UTF-8 \
+                file, including a final line without a newline. Test empty \
+                files and files with and without a trailing newline.")))
 
 ;; The developer edits the CLI and integration tests in the working tree.
 ;; The test log and review are absent on the first attempt.

@@ -16,8 +16,7 @@ pub fn run(args: &[String]) -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
-                crate::print_usage();
-                return Ok(());
+                return crate::help::show("fmt");
             }
             "--width" => {
                 let value = args

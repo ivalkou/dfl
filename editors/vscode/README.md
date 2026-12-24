@@ -46,6 +46,7 @@ this checkout and reload VS Code. After a manual upgrade, check for stale links.
 ## Format a document
 
 Run `dfl version` in the integrated terminal to check the CLI on `PATH`.
+Run `dfl help fmt` to see formatter options.
 Run `dfl doctor` there to check the local setup without running a workflow.
 
 Make sure the VS Code extension host can find `dfl` on its PATH. In a trusted

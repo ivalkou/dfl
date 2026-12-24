@@ -276,6 +276,7 @@ can override its timeout with `:timeout`.
 
 ## Verify the active config
 
+Use `dfl help doctor` to see the diagnostic options.
 Run [`dfl doctor`](docs/runtime.md#dfl-doctor) in the intended environment,
 even if there is no config file. If the user selects an adapter per launch,
 use `dfl doctor --adapter pi` or `dfl doctor --adapter codex` to match that
