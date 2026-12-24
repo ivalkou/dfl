@@ -94,6 +94,8 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    dfl check summary.dfl --config init.dfl --adapter pi
    dfl check summary.dfl --config init.dfl --adapter codex
    dfl info summary.dfl
+   dfl view summary.dfl --output tree  # Print once without entering the viewer.
+   dfl view summary.dfl --output json  # Inspect structure without running steps.
    ```
 
 3. For edits, fix errors and repeat `fmt` then `check` until `check` reports `ok`

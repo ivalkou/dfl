@@ -421,6 +421,7 @@ DFL does not roll back changes if an attempt fails.
 ```sh
 dfl fmt feature.dfl
 dfl check feature.dfl
+dfl view feature.dfl
 dfl run feature.dfl --adapter pi
 git diff HEAD
 ```
@@ -428,6 +429,37 @@ git diff HEAD
 Use `--adapter codex` instead for Codex. **Only Pi enforces the tool lists.**
 The `default` and `smart` profiles come from [your configuration](examples/init.dfl).
 Without a model list, DFL warns and uses the CLI's default model.
+
+## Preview a workflow
+
+Run `dfl view` to pick a workflow, or supply a file. The preview opens
+in **Graph** view. Press Tab for **Tree**, Enter for details, Space to fold
+or unfold a step, and Esc to quit. The preview shows
+both branches of each condition without running commands or agents.
+
+Redirected output defaults to a tree. Use `--output tree`, `--output graph`
+or `--output json` to print once and exit, even in a terminal.
+
+```sh
+dfl view examples/parallel.dfl
+dfl view examples/feature-with-review.dfl --output graph
+dfl view examples/parallel.dfl > workflow.txt
+```
+
+For scripts, export the [workflow structure](docs/runtime.md#workflow-json-schema)
+as one JSON document. Validate it against the [JSON Schema for version 1](schemas/view-v1.schema.json)
+with a Draft 2020-12 validator. The optional `jq` example lists all agent calls, including
+those in nested workflows:
+
+```sh
+dfl view examples/parallel.dfl --output json > workflow.json
+jq '.. | objects | select(.type == "run") | {step_id, agent}' workflow.json
+```
+
+Match `step_id` with agent and shell events from `dfl run --output jsonl`.
+The export includes prompts and declared environment values. Treat it as
+sensitive source code. See [workflow preview](docs/runtime.md#dfl-view) for
+navigation and path rules.
 
 ## Test workflows without agents
 

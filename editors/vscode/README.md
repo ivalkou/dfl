@@ -47,6 +47,9 @@ this checkout and reload VS Code. After a manual upgrade, check for stale links.
 
 Run `dfl version` in the integrated terminal to check the CLI on `PATH`.
 Run `dfl help fmt` to see formatter options.
+Run `dfl view FILE` in the terminal to open a flowchart. Press Tab for a tree.
+Use `dfl view FILE --output graph` to print the flowchart and exit.
+Use `dfl view FILE --output json` for structured data with source locations.
 Run `dfl doctor` there to check the local setup without running a workflow.
 
 Make sure the VS Code extension host can find `dfl` on its PATH. In a trusted

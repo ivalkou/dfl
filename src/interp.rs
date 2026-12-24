@@ -50,6 +50,7 @@ pub(crate) fn new_run_id() -> String {
 
 /// A resolved bash statement passed to the runner.
 pub struct BashRequest<'a> {
+    pub step_id: String,
     pub name: Option<&'a str>,
     pub command: &'a str,
     pub env: &'a [(String, String)],
@@ -632,7 +633,7 @@ fn run_program_with_source(
         Ok(Flow::Continue) | Err(_) => None,
     })
 }
-fn resolve_program_workspace(program: &Program, base: &Path) -> Result<PathBuf> {
+pub fn resolve_program_workspace(program: &Program, base: &Path) -> Result<PathBuf> {
     let program_workspace = match program.workspace.as_deref() {
         Some(rel) => resolve_workspace(base, rel, Some(program.span), "program")?,
         None => base.to_path_buf(),
@@ -649,7 +650,7 @@ fn resolve_program_workspace(program: &Program, base: &Path) -> Result<PathBuf> 
     Ok(program_workspace)
 }
 
-const MAX_RUN_FILE_DEPTH: usize = 16;
+pub const MAX_RUN_FILE_DEPTH: usize = 16;
 
 enum Flow {
     Continue,
@@ -1011,6 +1012,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                         Err(Error::runtime(error, Some(stmt.span)))
                     }
                     None => match exec_bash(
+                        addr,
                         name.as_deref(),
                         command,
                         timeout.as_deref(),
@@ -1033,6 +1035,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                 }
             } else {
                 match exec_bash(
+                    addr,
                     name.as_deref(),
                     command,
                     timeout.as_deref(),
@@ -1401,6 +1404,7 @@ fn exec_run(
                 Some(span),
             )
         })?;
+    spec.step_id = crate::journal::static_step_id(addr);
     let owner = spec.model_owner();
     let explicit_model = spec.model.as_ref();
     let (vars, warning) = resolve_vars(
@@ -1560,6 +1564,7 @@ fn exec_run(
 }
 
 fn exec_bash(
+    addr: &str,
     name: Option<&str>,
     command: &str,
     timeout: Option<&str>,
@@ -1589,6 +1594,7 @@ fn exec_bash(
         None => ctx.runner.bash_timeout(),
     };
     let request = BashRequest {
+        step_id: crate::journal::static_step_id(addr),
         name,
         command: &expanded_command,
         env: &expanded_env,

@@ -329,6 +329,7 @@ dfl check init.dfl --config init.dfl
 dfl check brief.dfl --config init.dfl --adapter pi
 dfl check brief.dfl --config init.dfl --adapter codex
 dfl info brief.dfl
+dfl view brief.dfl --output graph  # Print a flowchart without opening the viewer.
 ```
 
 - Expect `ok` or `✓`. Check each intended adapter. DFL loads the startup
@@ -372,6 +373,8 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
 
 ## Launch or resume when requested
 
+- For static analysis, `dfl view brief.dfl --output json` exports one document.
+  Match `step_id` with agent and Bash events in JSONL. See the [schema](runtime.md#workflow-json-schema).
 - For scripts, `dfl run brief.dfl --param topic=DFL --output jsonl` emits
   one event per stdout line. Interactive `dfl run` without a file lists
   workflows from `<cwd>/.dfl/workflows` and `~/.dfl/workflows` on stderr.

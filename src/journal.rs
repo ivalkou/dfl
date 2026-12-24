@@ -730,6 +730,32 @@ pub fn extend_addr(parent: &str, segment: &str) -> String {
     }
 }
 
+// Project a runtime address onto the static preview. Child filenames may
+// contain slashes and colons, so consume the byte lengths from extend_addr.
+pub(crate) fn static_step_id(addr: &str) -> String {
+    let mut id = String::from("root");
+    let mut rest = addr.strip_prefix("root").unwrap_or(addr);
+    while let Some(encoded) = rest.strip_prefix('/') {
+        let Some((length, tail)) = encoded.split_once(':') else {
+            break;
+        };
+        let Some(segment) = length.parse::<usize>().ok().and_then(|n| tail.get(..n)) else {
+            break;
+        };
+        rest = &tail[segment.len()..];
+        if segment.starts_with("iter:") {
+            continue;
+        }
+        id.push('/');
+        id.push_str(if segment.starts_with("child:") {
+            "child"
+        } else {
+            segment
+        });
+    }
+    id
+}
+
 pub fn validate_run_id(run_id: &str) -> Result<()> {
     if run_id.is_empty()
         || run_id == "."

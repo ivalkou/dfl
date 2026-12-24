@@ -178,7 +178,7 @@ fn terminal_width(fd: i32) -> Option<usize> {
         })
 }
 
-fn char_width(ch: char) -> usize {
+pub fn char_width(ch: char) -> usize {
     let code = ch as u32;
     if code < 0x20 || (0x7f..0xa0).contains(&code) {
         return 0;
@@ -223,7 +223,7 @@ fn next_width(ch: char, column: usize) -> usize {
     }
 }
 
-pub(crate) fn visible_width(text: &str) -> usize {
+pub fn visible_width(text: &str) -> usize {
     let mut width = 0usize;
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -837,6 +837,10 @@ pub fn dim(text: &str) -> String {
     paint(color_out(), "2", text)
 }
 
+pub fn magenta(text: &str) -> String {
+    paint(color_out(), "35", text)
+}
+
 pub fn cyan(text: &str) -> String {
     paint(color_out(), "36", text)
 }
@@ -873,6 +877,10 @@ pub fn bold_green(text: &str) -> String {
 
 pub fn bold_red(text: &str) -> String {
     paint(color_out(), "1;31", text)
+}
+
+pub fn selected(text: &str) -> String {
+    paint(color_out(), "48;5;236", text)
 }
 
 pub fn bold_yellow(text: &str) -> String {

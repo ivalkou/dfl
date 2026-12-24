@@ -57,6 +57,7 @@ impl Entry {
 }
 
 fn render(
+    title: &str,
     found: &[&Entry],
     selected: usize,
     query: Option<&str>,
@@ -67,7 +68,7 @@ fn render(
     let position = if found.is_empty() { 0 } else { selected + 1 };
     if rows >= 3 {
         lines.push(console::stderr_bold(&format!(
-            "Run workflow   {position}/{}",
+            "{title}   {position}/{}",
             found.len()
         )));
     }
@@ -131,6 +132,16 @@ fn render(
 pub fn pick(
     items: &[WorkflowCandidate],
     local: &Path,
+    key: impl FnMut() -> Result<Key>,
+    writer: &mut impl Write,
+) -> Result<Option<usize>> {
+    pick_for("Run workflow", items, local, key, writer)
+}
+
+pub fn pick_for(
+    title: &str,
+    items: &[WorkflowCandidate],
+    local: &Path,
     mut key: impl FnMut() -> Result<Key>,
     writer: &mut impl Write,
 ) -> Result<Option<usize>> {
@@ -149,6 +160,7 @@ pub fn pick(
         }
     }
     let screen = Screen(writer);
+    let mut display = crate::terminal::Frame::default();
     let output_error = |e| Error::runtime(format!("failed to draw workflow picker: {e}"), None);
     screen
         .0
@@ -162,9 +174,13 @@ pub fn pick(
             .collect();
         selected = selected.min(found.len().saturating_sub(1));
         let (rows, cols) = console::terminal_size_for_fd(2).unwrap_or((24, 80));
-        let frame = render(&found, selected, query.as_deref(), rows, cols);
-        write!(screen.0, "\x1b[H\x1b[2J{frame}")
-            .and_then(|_| screen.0.flush())
+        let frame = render(title, &found, selected, query.as_deref(), rows, cols);
+        display
+            .draw(
+                screen.0,
+                &frame.split('\n').map(str::to_owned).collect::<Vec<_>>(),
+                (rows, cols),
+            )
             .map_err(output_error)?;
         match key()? {
             Key::Exit if dfl::cancel::stopping() => {
@@ -278,12 +294,12 @@ mod tests {
         let a = Entry::new(0, &item("a"), Path::new("local"));
         let b = Entry::new(1, &item("b\x1b]bad"), Path::new("local"));
         let list = [&a, &a, &a, &a, &b];
-        let full = render(&list, 4, None, 18, 80);
+        let full = render("Run workflow", &list, 4, None, 18, 80);
         assert!(full.contains("Parameters: task, mode?"));
         assert!(!full.contains("private"));
         assert!(!full.contains("\x1b]bad"));
         for rows in 1..16 {
-            let frame = render(&list, 4, None, rows, 18);
+            let frame = render("Run workflow", &list, 4, None, rows, 18);
             assert!(frame.lines().count() <= rows);
             assert!(frame.contains("❯ b"));
         }

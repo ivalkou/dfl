@@ -20,6 +20,8 @@ pub mod validate;
 pub mod workflow_picker;
 
 pub use error::{Error, Phase, Result};
+pub use loader::{load_preview, Unit as PreviewUnit};
+pub use markdown::describe as describe_contract;
 pub use parser::parse_program;
 pub use validate::validate;
 

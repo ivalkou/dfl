@@ -7507,6 +7507,8 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         ],
         "stdout: {stdout}"
     );
+    assert_eq!(events[1].str_field("step_id"), "root/stmt:0");
+    assert_eq!(events[5].str_field("step_id"), "root/stmt:0");
     let run_id = events[0].str_field("run_id");
     assert!(!run_id.is_empty());
     for event in &events {
@@ -8262,6 +8264,272 @@ fn cli_output_jsonl_streams_events_before_completion() {
 }
 
 #[test]
+fn cli_view_shows_all_paths_without_execution_or_configuration() {
+    let t = TempDir::new("view-flow");
+    fs::create_dir(t.path.join("sub")).unwrap();
+    fs::write(
+        t.path.join("sub/child.dfl"),
+        r#"(dfl 1) (return "child result")"#,
+    )
+    .unwrap();
+    fs::write(
+        t.path.join("main.dfl"),
+        r#"(dfl 1 :workspace "sub")
+        (agent a :model ("smart" "high") :tools () :mcp ("docs"))
+        (parallel (run draft a "Write {{prompt}}" :reads ("missing") :writes ((artifact "plan")))
+                  (bash build "touch launched" :timeout "4s" :on-fail (log "fallback")))
+        (until (exists? "done") :max 2 :on-limit (fail "timeout") (log "body"))
+        (if (equal? (output "draft") "ok") (run-file "child.dfl") (return "other"))
+        (run-file "generated.dfl")"#,
+    )
+    .unwrap();
+    for mode in [None, Some("tree"), Some("graph")] {
+        let graph = mode == Some("graph");
+        let mut cmd = suite_cli(&t);
+        cmd.args(["view", "main.dfl"])
+            .env("DFL_CONFIG", "missing.dfl");
+        if let Some(mode) = mode {
+            cmd.args(["--output", mode]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let s = String::from_utf8(out.stdout).unwrap();
+        for part in [
+            "parallel",
+            "run draft · a",
+            "model: smart high",
+            "{{prompt}}",
+            "reads: missing",
+            "artifact",
+            "bash build",
+            "touch launched",
+            "timeout: 4s",
+            "on-fail",
+            "fallback",
+            "max 2",
+            "on-limit",
+            "exists?",
+            "then",
+            "else",
+            "child result",
+            "other",
+            "not expanded",
+        ] {
+            assert!(s.contains(part), "missing {part}: {s}");
+        }
+        assert!(!s.contains('\x1b'));
+        assert!(!s.contains("[-]") && !s.contains("[+]"));
+        assert_eq!(s.contains('╭'), graph);
+        assert_eq!(s.contains("├─"), !graph);
+        if graph {
+            assert!(s.contains('▼') && s.contains('▲') && s.contains('┴') && s.contains('┬'));
+            assert!(s.find("body").unwrap() < s.find("exists?").unwrap());
+        }
+        assert!(!t.path.join("sub/launched").exists());
+        assert!(!t.path.join("sub/.dfl").exists());
+    }
+}
+
+#[test]
+fn cli_view_json_exports_structured_sources_and_no_runtime_values() {
+    let t = TempDir::new("view-json");
+    fs::write(
+        t.path.join("rules.md"),
+        "First line\nSecond line: \"quoted\".",
+    )
+    .unwrap();
+    fs::write(
+        t.path.join("lib.dfl"),
+        r#"(dfl 1 :type library)
+(agent writer :instructions (resource "rules.md") :tools () :model ("smart" "high"))
+(spec report :format markdown :title "Report" :sections ((section "Results" :min-items 1)))"#,
+    )
+    .unwrap();
+    fs::write(t.path.join("main.dfl"),r#"(dfl 1 :params ((topic :default "α")))
+(include (team "lib.dfl"))
+(agent local)
+(run draft team.writer "Line one\n{{topic}}" :reads ((optional "missing")) :writes ((artifact "report" :spec team.report)) :retries 1)
+(validate team.report (artifact "report") :on-fail (fail "bad report"))
+(if (equal? (output "draft") (param "topic")) (bash "touch launched" :env (("X" "{{topic}}"))) (return "other"))
+(run-file "missing.dfl")
+(run-file "main.dfl")"#).unwrap();
+    let out = suite_cli(&t)
+        .args(["view", "main.dfl", "--output", "json"])
+        .env("DFL_CONFIG", "missing")
+        .env("X", "private-value")
+        .output()
+        .unwrap();
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert!(
+        !text.contains("private-value")
+            && !text.contains('\x1b')
+            && !t.path.join("launched").exists()
+            && !t.path.join(".dfl").exists()
+    );
+    let doc = TestJson::parse(&text);
+    let schema = TestJson::parse(include_str!("../schemas/view-v1.schema.json"));
+    let workflow = schema.get("$defs").unwrap().get("workflow").unwrap();
+    for key in workflow.str_array_field("required") {
+        assert!(
+            doc.get(key).is_some(),
+            "missing required export field {key}"
+        );
+    }
+    let properties = workflow.get("properties").unwrap();
+    for key in ["schema_version", "dfl_version"] {
+        assert_eq!(
+            doc.u64_field(key),
+            properties.get(key).unwrap().u64_field("const")
+        );
+    }
+    assert_eq!(doc.u64_field("schema_version"), 1);
+    assert_eq!(doc.u64_field("dfl_version"), 1);
+    assert_eq!(doc.array_field("params")[0].str_field("default"), "α");
+    let agents = doc.array_field("agents");
+    let writer = agents
+        .iter()
+        .find(|a| a.str_field("name") == "team.writer")
+        .unwrap();
+    assert_eq!(
+        writer.str_field("instructions"),
+        "First line\nSecond line: \"quoted\"."
+    );
+    assert_eq!(writer.get("model").unwrap().str_field("profile"), "smart");
+    assert!(writer.array_field("tools").is_empty() && agents.iter().any(|a| a.null_field("tools")));
+    for decl in [writer, &doc.array_field("specs")[0]] {
+        assert!(decl
+            .get("source")
+            .unwrap()
+            .str_field("file")
+            .ends_with("/lib.dfl"));
+    }
+    let steps = doc.array_field("steps");
+    let location = steps[0].get("source").unwrap();
+    assert_eq!(location.str_field("file"), doc.str_field("file"));
+    assert_eq!(
+        (location.u64_field("line"), location.u64_field("column")),
+        (4, 1)
+    );
+    assert_eq!(steps[0].str_field("prompt"), "Line one\n{{topic}}");
+    assert!(steps[0].array_field("reads")[0].bool_field("optional"));
+    assert_eq!(
+        steps[0].array_field("writes")[0].str_field("spec"),
+        "team.report"
+    );
+    assert_eq!(steps[1].get("on_fail").unwrap().str_field("type"), "fail");
+    let args = steps[2].get("condition").unwrap().array_field("args");
+    assert_eq!(args[0].str_field("name"), "draft");
+    assert_eq!(args[1].str_field("type"), "param");
+    assert_eq!(
+        steps[2].get("then").unwrap().array_field("env")[0].str_field("value"),
+        "{{topic}}"
+    );
+    for call in &steps[3..] {
+        assert!(call.null_field("workflow") && !call.str_field("diagnostic").is_empty());
+    }
+}
+
+#[test]
+fn cli_view_step_ids_match_jsonl_across_iterations_and_children() {
+    let t = TempDir::new("view-ids");
+    fs::create_dir(t.path.join("sub")).unwrap();
+    fs::write(
+        t.path.join("sub/child.dfl"),
+        r#"(dfl 1) (parallel (bash "true") (log "note"))"#,
+    )
+    .unwrap();
+    fs::write(
+        t.path.join("main.dfl"),
+        r#"(dfl 1) (until #f :max 2 :on-limit (log "end") (run-file "sub/child.dfl"))"#,
+    )
+    .unwrap();
+    let preview = suite_cli(&t)
+        .args(["view", "--output", "json", "main.dfl"])
+        .output()
+        .unwrap();
+    assert!(preview.status.success(), "{preview:?}");
+    let doc = TestJson::parse(&String::from_utf8(preview.stdout).unwrap());
+    let call = &doc.array_field("steps")[0].array_field("steps")[0];
+    let child = call.get("workflow").unwrap();
+    let id = child.array_field("steps")[0].array_field("steps")[0].str_field("step_id");
+    assert_eq!(id, "root/stmt:0/stmt:0/child/stmt:0/branch:0");
+    let out = suite_cli(&t)
+        .args(["run", "main.dfl", "--output", "jsonl"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let events = parse_jsonl_stdout(&String::from_utf8(out.stdout).unwrap());
+    let steps: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e.str_field("type"), "bash_start" | "bash_end"))
+        .collect();
+    assert_eq!(steps.len(), 4);
+    assert!(steps.iter().all(|e| e.str_field("step_id") == id));
+    assert_ne!(steps[0].u64_field("step"), steps[2].u64_field("step"));
+}
+
+#[test]
+fn cli_view_json_rejects_invalid_modes_and_never_prompts() {
+    let t = TempDir::new("view-mode");
+    fs::write(
+        t.path.join("bad.dfl"),
+        "(dfl 1) (include \"\x1b[31m.dfl\") (log \"x\")",
+    )
+    .unwrap();
+    fs::write(t.path.join("ok.dfl"), "(dfl 1) (log \"ok\")").unwrap();
+    for args in [
+        &["--output", "json"][..],
+        &["--output", "tree"],
+        &["--output", "graph"],
+        &["ok.dfl", "--graph"],
+        &["ok.dfl", "--output", "text"],
+        &["ok.dfl", "--output", "jsonl"],
+        &["ok.dfl", "--output"],
+        &["ok.dfl", "--output", "tree", "--output", "json"],
+        &["bad.dfl", "--output", "json"],
+    ] {
+        let out = suite_cli(&t).arg("view").args(args).output().unwrap();
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && !out.stderr.is_empty()
+                && !out.stderr.contains(&27),
+            "{args:?}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn cli_view_rejects_bad_input_and_bounds_child_expansion() {
+    let t = TempDir::new("view-input");
+    fs::write(t.path.join("lib.dfl"), "(dfl 1 :type library) (agent a)").unwrap();
+    fs::write(t.path.join("bad.dfl"), "(dfl 1) (run unknown \"task\")").unwrap();
+    for args in [
+        &["view"][..],
+        &["view", "lib.dfl"],
+        &["view", "bad.dfl"],
+        &["view", "--dry-run"],
+        &["view", "a", "b"],
+    ] {
+        let out = suite_cli(&t).args(args).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    }
+    fs::write(
+        t.path.join("self.dfl"),
+        "(dfl 1) (log \"\x1b[31mred\") (run-file \"self.dfl\")",
+    )
+    .unwrap();
+    let out = suite_cli(&t).args(["view", "self.dfl"]).output().unwrap();
+    let s = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success() && s.contains("recursive") && !s.contains('\x1b'),
+        "{s}"
+    );
+}
+
+#[test]
 fn cli_help_lists_commands_and_supports_each_topic_without_config() {
     let temp = TempDir::new("cli-help");
     let run = |args: &[&str]| {
@@ -8289,7 +8557,8 @@ fn cli_help_lists_commands_and_supports_each_topic_without_config() {
         assert_eq!(overview, help(&[flag]));
     }
     for command in [
-        "run", "exec", "resume", "test", "fmt", "info", "check", "doctor", "version", "help",
+        "run", "exec", "resume", "test", "fmt", "info", "view", "check", "doctor", "version",
+        "help",
     ] {
         assert!(overview
             .lines()
@@ -8299,6 +8568,8 @@ fn cli_help_lists_commands_and_supports_each_topic_without_config() {
         assert_eq!(page, help(&[command, "--help"]));
         assert_eq!(page, help(&[command, "-h"]));
     }
+    let view = help(&["help", "view"]);
+    assert!(view.contains("--output tree|graph|json") && !view.contains("--graph"));
     assert_eq!(help(&["run", "--dry-run", "-h"]), help(&["help", "run"]));
     for args in [
         &["help", "unknown"][..],

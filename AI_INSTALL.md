@@ -66,6 +66,10 @@ then `dfl check FILE` for each changed workflow, child and library.
 When copying [workflows with imports](examples/include.dfl), review and copy
 trusted libraries and resources with their relative paths intact. `dfl check`
 loads nested imports and resources; `fmt` only formats the files you give it.
+Use `dfl view FILE` to inspect a workflow without running it. Interactive previews
+open in Graph view. Use `--output tree` or `--output graph` to print once.
+Use `dfl view FILE --output json` for noninteractive inspection. Do not share
+exports that contain sensitive source data. This does not replace `dfl check`.
 Use `dfl info FILE` to distinguish a library (`:type library`, not runnable)
 from a workflow. The picker skips both libraries and workflows with
 `:hidden #t`. You can still run a hidden workflow by path. Do not replace

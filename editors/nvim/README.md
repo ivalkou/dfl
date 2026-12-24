@@ -15,6 +15,9 @@ semicolons. You do not need a Scheme parser or a plugin manager.
 
 Run `:!dfl version` to check which CLI release Neovim finds.
 Run `:!dfl help fmt` to see formatter options.
+Use `:terminal dfl view %` to preview the saved file. Press Tab for a tree.
+Use `:!dfl view % --output tree` to print a static tree.
+Use `:!dfl view % --output json` to inspect source locations and step IDs.
 Run `:!dfl doctor` to check the local setup without running a workflow.
 
 With Neovim 0.10 or later and `dfl` on your PATH, use `:DflFormat`.

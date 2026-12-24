@@ -559,6 +559,7 @@ fn parse_agent(items: &[Sexp], span: Span, resource: &mut ResourceReader<'_>) ->
     }
 
     Ok(AgentSpec {
+        step_id: String::new(),
         name,
         import_origin: None,
         retries: 0,

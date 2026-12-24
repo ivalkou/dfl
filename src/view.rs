@@ -1,0 +1,513 @@
+//! Static workflow preview. Never create a run or evaluate a template or predicate.
+mod export;
+mod layout;
+mod screen;
+use crate::{
+    launch,
+    terminal::{Key, Terminal},
+};
+use dfl::{ast::*, console, interp, report::OutputFormat, workflow_picker, Error, Result};
+use layout::Layout;
+use screen::browse;
+use std::{
+    collections::HashSet,
+    env, fs,
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+};
+
+pub fn run(args: &[String]) -> Result<()> {
+    run_view(args).map_err(|mut error| {
+        error.message = clean(&error.message);
+        error
+    })
+}
+fn run_view(args: &[String]) -> Result<()> {
+    let mut args = args.iter();
+    let mut output = None;
+    let mut file = None;
+    let mut base = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return crate::help::show("view"),
+            "--output" => {
+                if output.is_some() {
+                    return Err(Error::parse("view: duplicate --output", None));
+                }
+                output = Some(match args.next().map(String::as_str) {
+                    Some(mode @ ("tree" | "graph" | "json")) => mode,
+                    _ => {
+                        return Err(Error::parse(
+                            "view: --output expects tree, graph or json",
+                            None,
+                        ))
+                    }
+                });
+            }
+            "--workspace" => {
+                base = Some(dfl::config::expand_tilde(args.next().ok_or_else(|| {
+                    Error::parse("--workspace requires a directory", None)
+                })?))
+            }
+            s if s.starts_with('-') || file.is_some() => {
+                return Err(Error::parse(
+                    format!("unexpected view argument '{s}'"),
+                    None,
+                ))
+            }
+            s => file = Some(PathBuf::from(s)),
+        }
+    }
+    if output.is_some() && file.is_none() {
+        return Err(Error::parse("view --output requires a workflow file", None));
+    }
+    let cwd = env::current_dir().map_err(io_error)?;
+    let file = match file {
+        Some(f) => f,
+        None => {
+            let Some(mut tty) = Terminal::open_keys()?.filter(|_| io::stderr().is_terminal())
+            else {
+                return Err(Error::parse(
+                    "pass a workflow file: dfl view <file.dfl>",
+                    None,
+                ));
+            };
+            let dirs = workflow_picker::default_workflow_dirs(&cwd);
+            // Preview accepts both adapters; skip Pi-only option conflicts.
+            let scan = workflow_picker::scan_workflow_dirs_for_adapter(&dirs, true);
+            for warning in scan.warnings {
+                console::stderr_line(&clean(&warning));
+            }
+            if scan.candidates.is_empty() {
+                return Err(Error::runtime("no workflows found", None));
+            }
+            let choice = launch::pick_for(
+                "View workflow",
+                &scan.candidates,
+                &dirs[0],
+                || tty.key(),
+                &mut io::stderr().lock(),
+            )?;
+            if dfl::cancel::stopping() {
+                return Err(Error::interrupted("workflow selection interrupted"));
+            }
+            let Some(i) = choice else { return Ok(()) };
+            scan.candidates[i].path.clone()
+        }
+    };
+    let base = base.unwrap_or(cwd).canonicalize().map_err(io_error)?;
+    let mut preview = Preview {
+        stack: vec![],
+        count: 0,
+    };
+    if output == Some("json") {
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        preview
+            .load(&file, |preview, unit| {
+                export::workflow(&mut out, preview, unit, &base, "root")
+            })?
+            .map_err(io_error)?;
+        return writeln!(out).and_then(|_| out.flush()).map_err(io_error);
+    }
+    let mut root = preview.load(&file, |preview, unit| preview.tree(&unit.program, &base))?;
+    root.title = format!("{}  {}", clean(&file.display().to_string()), root.title);
+    let terminal = match output {
+        None => Terminal::open(OutputFormat::Text)?,
+        Some(_) => None,
+    };
+    if let Some(mut tty) = terminal {
+        browse(&mut tty, &root)?;
+        if dfl::cancel::stopping() {
+            return Err(Error::interrupted("workflow preview interrupted"));
+        }
+        Ok(())
+    } else {
+        let layout = Layout::new(&root, output == Some("graph"), None);
+        let mut out = io::stdout().lock();
+        for row in 0..layout.rows.len() {
+            writeln!(out, "{}", layout.line(row, 0, usize::MAX, None)).map_err(io_error)?;
+        }
+        Ok(())
+    }
+}
+fn io_error(e: io::Error) -> Error {
+    Error::runtime(format!("workflow preview: {e}"), None)
+}
+fn clean(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default())
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+fn expr(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Bool(b) => if *b { "#t" } else { "#f" }.into(),
+        ExprKind::Str(s) => format!("{s:?}"),
+        ExprKind::Artifact(s) => format!("(artifact {s:?})"),
+        ExprKind::Param(s) => format!("(param {s:?})"),
+        ExprKind::Output(s) => format!("(output {s:?})"),
+        ExprKind::Call { name, args } => format!(
+            "({name} {})",
+            args.iter().map(expr).collect::<Vec<_>>().join(" ")
+        ),
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Workflow,
+    Step,
+    Bash,
+    Parallel,
+    Choice,
+    Loop,
+    Stop,
+    Return,
+    Branch,
+    Handler,
+    Call,
+}
+impl Kind {
+    fn paint(self, text: &str, title: bool) -> String {
+        use Kind::*;
+        let color: fn(&str) -> String = match self {
+            Step | Call | Return if title => console::bold_green,
+            Step | Call | Return => console::green,
+            Bash => console::magenta,
+            Stop => console::red,
+            Handler => console::yellow,
+            _ if title => console::bold_cyan,
+            _ => console::cyan,
+        };
+        color(text)
+    }
+}
+struct Node {
+    kind: Kind,
+    title: String,
+    details: Vec<String>,
+    expanded: Vec<String>,
+    children: Vec<Node>,
+    handler: Option<Box<Node>>,
+}
+impl Node {
+    fn new(kind: Kind, title: impl AsRef<str>) -> Self {
+        Self {
+            kind,
+            title: clean(title.as_ref()),
+            details: vec![],
+            expanded: vec![],
+            children: vec![],
+            handler: None,
+        }
+    }
+    fn field(label: &str, value: &str) -> String {
+        let text = value
+            .replace("\r\n", "\n")
+            .split('\n')
+            .map(clean)
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{}: {text}", clean(label))
+    }
+    fn detail(&mut self, label: &str, value: impl AsRef<str>) {
+        self.details.push(Self::field(label, value.as_ref()));
+    }
+    fn contract(&mut self, p: &Program, path: &AgentPath) {
+        if let Some(spec) = p
+            .specs
+            .iter()
+            .find(|spec| Some(&spec.name) == path.spec.as_ref())
+        {
+            let rules = Self::field(
+                &format!("contract {}", spec.name),
+                &dfl::describe_contract(spec),
+            );
+            if !self.expanded.contains(&rules) {
+                self.expanded.push(rules);
+            }
+        }
+    }
+    // The tree is immutable while browsing. Use node identity across both layouts.
+    fn id(&self) -> usize {
+        self as *const Self as usize
+    }
+    fn foldable(&self) -> bool {
+        self.group() || !self.details.is_empty()
+    }
+    fn group(&self) -> bool {
+        !self.children.is_empty() || self.handler.is_some()
+    }
+}
+struct Preview {
+    stack: Vec<PathBuf>,
+    count: usize,
+}
+impl Preview {
+    fn load<T>(
+        &mut self,
+        file: &Path,
+        render: impl FnOnce(&mut Self, &dfl::PreviewUnit) -> T,
+    ) -> Result<T> {
+        let path = file
+            .canonicalize()
+            .map_err(|e| Error::runtime(format!("{}: {e}", file.display()), None))?;
+        if self.stack.contains(&path) || self.stack.len() > interp::MAX_RUN_FILE_DEPTH {
+            return Err(Error::runtime(
+                "recursive or too deeply nested run-file",
+                None,
+            ));
+        }
+        if !path.is_file() {
+            return Err(Error::runtime("expected a regular workflow file", None));
+        }
+        let source = fs::read_to_string(file).map_err(io_error)?;
+        let unit = dfl::load_preview(&source, file)?;
+        let p = &unit.program;
+        if p.library {
+            return Err(Error::validate(
+                "view requires a workflow, not a library",
+                Some(p.span),
+            ));
+        }
+        self.stack.push(path);
+        let result = render(self, &unit);
+        self.stack.pop();
+        Ok(result)
+    }
+    fn child<T>(
+        &mut self,
+        p: &Program,
+        base: &Path,
+        target: &str,
+        s: &Stmt,
+        render: impl FnOnce(&mut Self, &dfl::PreviewUnit, &Path) -> T,
+    ) -> Result<T> {
+        let ws = interp::resolve_program_workspace(p, base)?;
+        let file = interp::resolve_in_workspace(&ws, target, Some(s.span))?;
+        if self.count >= 2000 {
+            return Err(Error::runtime("preview expansion limit reached", None));
+        }
+        self.load(&file, |this, unit| render(this, unit, &ws))
+    }
+    fn tree(&mut self, p: &Program, base: &Path) -> Node {
+        let mut root = Node::new(Kind::Workflow, p.name.as_deref().unwrap_or("workflow"));
+        if let Some(d) = &p.description {
+            root.detail("purpose", d)
+        }
+        if let Some(w) = &p.workspace {
+            root.detail("workspace", w)
+        }
+        for param in p.params.iter().flatten() {
+            root.detail(
+                "input",
+                format!(
+                    "{} ({}) {}",
+                    param.name,
+                    if param.default.is_some() {
+                        "optional"
+                    } else {
+                        "required"
+                    },
+                    param.description.as_deref().unwrap_or("")
+                ),
+            )
+        }
+        root.children = self.body(&p.body, p, base);
+        root
+    }
+    fn body(&mut self, body: &[Stmt], p: &Program, base: &Path) -> Vec<Node> {
+        body.iter().map(|s| self.step(s, p, base)).collect()
+    }
+    fn step(&mut self, s: &Stmt, p: &Program, base: &Path) -> Node {
+        self.count += 1;
+        let mut n = Node::new(Kind::Step, "");
+        let mut handler = None;
+        let mut label = "on-fail";
+        let named =
+            |name: &Option<String>| name.as_ref().map(|v| format!(" {v}")).unwrap_or_default();
+        use StmtKind::*;
+        let title = match &s.kind {
+            Run {
+                name,
+                agent,
+                prompt,
+                reads,
+                writes,
+                retries,
+                on_fail,
+            } => {
+                handler = on_fail.as_deref();
+                let a = p
+                    .agents
+                    .iter()
+                    .find(|a| a.name == *agent)
+                    .expect("validated agent");
+                if let Some(m) = &a.model {
+                    n.detail("model", format!("{}{}", m.name, named(&m.thinking)))
+                }
+                if let Some(w) = &a.workspace {
+                    n.detail("workspace", w)
+                }
+                n.detail("task", prompt);
+                for (key, value) in [
+                    ("system prompt", &a.system_prompt),
+                    ("instructions", &a.instructions),
+                    ("restrictions", &a.restrictions),
+                ] {
+                    if let Some(value) = value {
+                        n.expanded.push(Node::field(key, value));
+                    }
+                }
+                for (key, paths) in [("reads", reads), ("writes", writes)] {
+                    for path in paths {
+                        n.contract(p, path);
+                        n.detail(
+                            key,
+                            format!(
+                                "{path}{}",
+                                path.spec
+                                    .as_ref()
+                                    .map(|v| format!(" :spec {v}"))
+                                    .unwrap_or_default()
+                            ),
+                        )
+                    }
+                }
+                if *retries > 0 {
+                    n.detail("retries", retries.to_string())
+                }
+                for (key, list) in [("tools", &a.tools), ("mcp", &a.mcp), ("skills", &a.skills)] {
+                    if let Some(items) = list {
+                        n.detail(key, format!("({})", items.join(", ")))
+                    }
+                }
+                if !a.exclude_tools.is_empty() {
+                    n.detail("exclude-tools", a.exclude_tools.join(", "))
+                }
+                match name {
+                    Some(key) => format!("run {key} · {agent}"),
+                    None => format!("run {agent}"),
+                }
+            }
+            Bash {
+                name,
+                command,
+                timeout,
+                env,
+                on_fail,
+            } => {
+                handler = on_fail.as_deref();
+                n.kind = Kind::Bash;
+                n.detail("command", command);
+                if let Some(t) = timeout {
+                    n.detail("timeout", t)
+                }
+                for (key, _) in env {
+                    n.detail("env", key)
+                }
+                format!("bash{}", named(name))
+            }
+            Validate { path, on_fail } => {
+                n.contract(p, path);
+                handler = on_fail.as_deref();
+                format!(
+                    "validate {} {path}",
+                    path.spec.as_deref().unwrap_or_default()
+                )
+            }
+            RunFile {
+                name,
+                target,
+                params,
+                on_fail,
+            } => {
+                n.kind = Kind::Call;
+                handler = on_fail.as_deref();
+                for (k, v) in params {
+                    n.detail(k, v)
+                }
+                // A missing child can be generated at runtime. Keep its call site visible.
+                let child = self.child(p, base, target, s, |this, unit, ws| {
+                    this.tree(&unit.program, ws)
+                });
+                match child {
+                    Ok(child) => n.children.push(child),
+                    Err(e) => n.detail("not expanded", e.to_string()),
+                }
+                format!("run-file{} {target:?}", named(name))
+            }
+            Log { message } => format!("log {message:?}"),
+            Fail { message } => {
+                n.kind = Kind::Stop;
+                format!("fail {message:?}")
+            }
+            Return { value } => {
+                n.kind = Kind::Return;
+                format!(
+                    "return{}",
+                    value
+                        .as_ref()
+                        .map(|v| format!(" {}", expr(v)))
+                        .unwrap_or_default()
+                )
+            }
+            Seq { body } => {
+                n.children = self.body(body, p, base);
+                "seq".into()
+            }
+            Parallel { body } => {
+                n.kind = Kind::Parallel;
+                n.children = self.body(body, p, base);
+                format!("parallel · {} branches", body.len())
+            }
+            If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                n.kind = Kind::Choice;
+                for (label, b) in [
+                    ("then", Some(then_branch.as_ref())),
+                    ("else", else_branch.as_deref()),
+                ] {
+                    let mut branch = Node::new(Kind::Branch, label);
+                    if let Some(b) = b {
+                        branch.children.push(self.step(b, p, base))
+                    } else {
+                        branch.title = "else · continue".into()
+                    }
+                    n.children.push(branch)
+                }
+                format!("if {}", expr(cond))
+            }
+            Until {
+                cond,
+                max,
+                on_limit,
+                body,
+            } => {
+                n.kind = Kind::Loop;
+                n.children = self.body(body, p, base);
+                handler = on_limit.as_deref();
+                label = "on-limit";
+                n.children.push(Node::new(
+                    Kind::Branch,
+                    format!("after body: {}", expr(cond)),
+                ));
+                format!("until · max {}", max.unwrap_or_default())
+            }
+        };
+        n.title = clean(&title);
+        if let Some(h) = handler {
+            let mut b = Node::new(Kind::Handler, label);
+            b.children.push(self.step(h, p, base));
+            n.handler = Some(Box::new(b))
+        }
+        n
+    }
+}

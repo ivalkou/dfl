@@ -13,6 +13,7 @@ Commands:
   check    Validate a workflow, library, test suite, or config.
   test     Run workflow tests with mock results.
   fmt      Format workflows, libraries, test suites, or configs.
+  view     Preview a workflow or export a tree, flowchart, or JSON.
   info     Show workflow or library metadata.
   doctor   Check the local setup without starting agents.
   version  Print the installed DFL version.
@@ -114,6 +115,30 @@ Format workflows, libraries, test suites, or configs in place by default.
   --width N         Set a positive target width and skip config loading.
 
 Example: dfl fmt --check examples/*.dfl"
+        }
+        "view" => {
+            "Usage: dfl view [<file.dfl>] [--workspace <dir>]
+       dfl view <file.dfl> --output tree|graph|json [--workspace <dir>]
+
+Preview all branches without executing steps. Omit the file to pick a workflow.
+In a terminal, open an interactive graph. Redirect stdout for a plain tree.
+
+Options:
+  --workspace <dir>          Base for run-file paths (default: current directory).
+  --output tree|graph|json   Print once and exit, even in a terminal.
+                             JSON schema: schemas/view-v1.schema.json
+
+Interactive controls:
+  Tab        Switch between Graph and Tree
+  ↑ ↓        Select a step       ← →   Pan horizontally
+  Enter      Show details        j k   Scroll down or up
+  Space      Fold [-] or unfold [+]
+  Esc        Go back or quit
+
+Examples:
+  dfl view examples/parallel.dfl
+  dfl view examples/parallel.dfl --output graph > graph.txt
+  dfl view examples/parallel.dfl --output json > workflow.json"
         }
         "info" => {
             "Usage: dfl info <file.dfl>

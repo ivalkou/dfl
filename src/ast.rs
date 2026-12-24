@@ -395,6 +395,8 @@ impl ModelRef {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSpec {
+    /// Static location of the current invocation, empty on declarations.
+    pub step_id: String,
     pub name: String,
     /// Include sites through the original declaration, for imported agents only.
     pub import_origin: Option<String>,

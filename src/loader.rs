@@ -79,9 +79,22 @@ fn import(
     Ok(Some(name))
 }
 
-struct Unit {
-    program: Program,
+pub struct Unit {
+    pub program: Program,
     origins: Origins,
+}
+
+impl Unit {
+    pub fn agent_source(&self, name: &str) -> &Path {
+        &self.origins.agents[name].source
+    }
+    pub fn spec_source(&self, name: &str) -> &Path {
+        &self.origins.specs[name].source
+    }
+}
+
+pub fn load_preview(source: &str, file: &Path) -> Result<Unit> {
+    load_unit(source, Some(file), Some(true), None)
 }
 
 #[derive(Default)]
@@ -103,6 +116,15 @@ pub(crate) fn load_tracked(
     codex: Option<bool>,
     journal: Option<&crate::journal::Journal>,
 ) -> Result<Program> {
+    Ok(load_unit(source, path, codex, journal)?.program)
+}
+
+fn load_unit(
+    source: &str,
+    path: Option<&Path>,
+    codex: Option<bool>,
+    journal: Option<&crate::journal::Journal>,
+) -> Result<Unit> {
     let mut loader = Loader {
         codex,
         ..Loader::default()
@@ -128,7 +150,7 @@ pub(crate) fn load_tracked(
     }
     let mut unit = result?;
     unit.program.dependencies = dependencies;
-    Ok(unit.program)
+    Ok(unit)
 }
 
 fn location(file: &Path, span: Span) -> String {

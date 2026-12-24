@@ -12,10 +12,69 @@ pub enum Key {
     Esc,
     Up,
     Down,
+    Left,
+    Right,
     Backspace,
     Char(char),
     Exit,
     Other,
+}
+
+// Batch changed rows so that navigation never exposes a blank intermediate screen.
+#[derive(Default)]
+pub struct Frame {
+    size: (usize, usize),
+    previous: Vec<String>,
+}
+impl Frame {
+    pub fn draw(
+        &mut self,
+        out: &mut dyn io::Write,
+        lines: &[String],
+        size: (usize, usize),
+    ) -> io::Result<()> {
+        use std::fmt::Write;
+        let (rows, cols) = size;
+        let mut batch = String::new();
+        let resized = self.size != size;
+        self.size = size;
+        self.previous.resize_with(rows, String::new);
+        for (i, old) in self.previous.iter_mut().enumerate() {
+            let line = lines.get(i).map(String::as_str).unwrap_or_default();
+            if !resized && old == line {
+                continue;
+            }
+            write!(batch, "\x1b[{};1H{line}", i + 1).unwrap();
+            if dfl::console::visible_width(line) < cols {
+                batch.push_str("\x1b[K");
+            }
+            old.clear();
+            old.push_str(line);
+        }
+        if batch.is_empty() {
+            return Ok(());
+        }
+        out.write_all(batch.as_bytes())?;
+        out.flush()
+    }
+}
+
+#[test]
+fn frame_only_updates_changed_rows_and_erases_shortened_lines() {
+    let mut frame = Frame::default();
+    let mut buf = Vec::new();
+    let mut lines = vec!["title".into(), "long".into(), "old".into()];
+    frame.draw(&mut buf, &lines, (3, 6)).unwrap();
+    buf.clear();
+    frame.draw(&mut buf, &lines, (3, 6)).unwrap();
+    assert!(buf.is_empty());
+    lines.pop();
+    lines[1] = "x".into();
+    frame.draw(&mut buf, &lines, (3, 6)).unwrap();
+    assert_eq!(buf, b"\x1b[2;1Hx\x1b[K\x1b[3;1H\x1b[K");
+    buf.clear();
+    frame.draw(&mut buf, &lines, (2, 5)).unwrap();
+    assert_eq!(buf, b"\x1b[1;1Htitle\x1b[2;1Hx\x1b[K");
 }
 
 pub struct Terminal {
@@ -98,6 +157,21 @@ impl Terminal {
         }
     }
 
+    // Poll the viewport between reads, without rebuilding an idle frame.
+    pub fn view_key(&mut self, size: (usize, usize)) -> Result<Key> {
+        loop {
+            if cancel::stopping() {
+                return Ok(Key::Exit);
+            }
+            let key = self.poll_key()?;
+            if key != Key::Other
+                || dfl::console::terminal_size_for_fd(1).unwrap_or((24, 80)) != size
+            {
+                return Ok(key);
+            }
+        }
+    }
+
     fn poll_key(&mut self) -> Result<Key> {
         let mut byte = || match self.pending.take() {
             Some(b) => Ok(Some(b)),
@@ -119,6 +193,8 @@ impl Terminal {
                 Some(b'[' | b'O') => match byte()? {
                     Some(b'A') => Key::Up,
                     Some(b'B') => Key::Down,
+                    Some(b'C') => Key::Right,
+                    Some(b'D') => Key::Left,
                     Some(0x20..=0x3f) => {
                         // Consume the rest of a CSI key (e.g. Delete: ESC [ 3 ~).
                         while matches!(byte()?, Some(0x20..=0x3f)) {}

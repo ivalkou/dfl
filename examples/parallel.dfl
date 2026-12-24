@@ -1,3 +1,6 @@
+;; Export the workflow: dfl view examples/parallel.dfl --output json
+;; Interactive graph: dfl view examples/parallel.dfl (Tab for the tree).
+;; Static graph: dfl view examples/parallel.dfl --output graph
 ;; From the DFL repository root: dfl exec examples/parallel.dfl
 ;; Both calls must finish before the checklist can use their answers.
 (dfl 1

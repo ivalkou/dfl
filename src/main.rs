@@ -21,6 +21,7 @@ mod help;
 mod history;
 mod launch;
 mod terminal;
+mod view;
 use dfl::cancel;
 use dfl::interp::AgentRunner;
 use terminal::{Key, Terminal};
@@ -65,6 +66,9 @@ fn run_cli() -> Result<()> {
     }
     if command == "test" {
         return dfl::suite::run(&args[1..]);
+    }
+    if command == "view" {
+        return view::run(&args[1..]);
     }
     if command == "fmt" {
         return fmt_cli::run(&args[1..]);

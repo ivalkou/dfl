@@ -6,6 +6,22 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- Add `dfl view FILE --output json` for versioned workflow exports with
+  source locations and nested steps. Validate exports with the standalone
+  JSON Schema in `schemas/view-v1.schema.json`. Match `step_id` with agent and Bash
+  start, end and dry-run events in CLI JSONL.
+- Add `dfl view` to preview a workflow as a nested tree or flowchart.
+  Interactive previews open in Graph view. The Tab hint names the next view.
+  Redirected output defaults to a tree. Use `--output tree|graph|json`
+  with a file to print once and exit, even in a terminal.
+  Graph cards separate tasks, inputs, outputs and settings with blank lines.
+  The graph colors each full card. A muted background marks the selected
+  step without changing the text color. All views use green for returns,
+  magenta for shell commands, yellow for handlers and red for failures.
+  Space folds `[-]` and unfolds `[+]` groups and step details in both views.
+  The preview and workflow picker redraw only changed rows to avoid flicker.
+  Both views follow source order and keep the selection visible on resize.
+  Press Enter for full prompts, instructions and contract rules.
 - `dfl help`, `dfl`, `dfl -h` and `dfl --help` show the CLI version and list
   commands. Use
   `dfl help <command>` or `dfl <command> -h` / `--help` for command-specific

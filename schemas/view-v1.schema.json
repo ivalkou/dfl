@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DFL workflow preview v1",
+  "description": "One document from dfl view FILE --output json. Unknown fields are allowed. This schema checks the export structure, not DFL semantics.",
+  "$ref": "#/$defs/workflow",
+  "$defs": {
+    "workflow": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "dfl_version",
+        "file",
+        "name",
+        "description",
+        "author",
+        "hidden",
+        "workspace",
+        "log_dir",
+        "params",
+        "agents",
+        "specs",
+        "steps"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "dfl_version": {"const": 1},
+        "file": {"type": "string"},
+        "name": {"type": ["string", "null"]},
+        "description": {"type": ["string", "null"]},
+        "author": {"type": ["string", "null"]},
+        "hidden": {"type": "boolean"},
+        "workspace": {"type": ["string", "null"]},
+        "log_dir": {"type": ["string", "null"]},
+        "params": {"type": ["array", "null"], "items": {"$ref": "#/$defs/parameter"}},
+        "agents": {"type": "array", "items": {"$ref": "#/$defs/agent"}},
+        "specs": {"type": "array", "items": {"$ref": "#/$defs/spec"}},
+        "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}}
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["file", "line", "column"],
+      "properties": {
+        "file": {"type": "string"},
+        "line": {"type": "integer", "minimum": 1},
+        "column": {"type": "integer", "minimum": 1}
+      }
+    },
+    "parameter": {
+      "type": "object",
+      "required": ["name", "default", "description"],
+      "properties": {
+        "name": {"type": "string"},
+        "default": {"type": ["string", "null"]},
+        "description": {"type": ["string", "null"]}
+      }
+    },
+    "model": {
+      "type": "object",
+      "required": ["profile", "thinking"],
+      "properties": {
+        "profile": {"type": "string"},
+        "thinking": {"enum": [null, "off", "minimal", "low", "medium", "high", "xhigh", "max"]}
+      }
+    },
+    "agent": {
+      "type": "object",
+      "required": [
+        "name",
+        "source",
+        "import_origin",
+        "model",
+        "workspace",
+        "system_prompt",
+        "instructions",
+        "restrictions",
+        "tools",
+        "exclude_tools",
+        "mcp",
+        "skills",
+        "pi_flags",
+        "codex_flags"
+      ],
+      "properties": {
+        "name": {"type": "string"},
+        "source": {"$ref": "#/$defs/source"},
+        "import_origin": {"type": ["string", "null"]},
+        "model": {"anyOf": [{"$ref": "#/$defs/model"}, {"type": "null"}]},
+        "workspace": {"type": ["string", "null"]},
+        "system_prompt": {"type": ["string", "null"]},
+        "instructions": {"type": ["string", "null"]},
+        "restrictions": {"type": ["string", "null"]},
+        "tools": {"type": ["array", "null"], "items": {"type": "string"}},
+        "exclude_tools": {"type": "array", "items": {"type": "string"}},
+        "mcp": {"type": ["array", "null"], "items": {"type": "string"}},
+        "skills": {"type": ["array", "null"], "items": {"type": "string"}},
+        "pi_flags": {"type": "array", "items": {"type": "string"}},
+        "codex_flags": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "spec": {
+      "type": "object",
+      "required": ["name", "source", "format", "title", "sections"],
+      "properties": {
+        "name": {"type": "string"},
+        "source": {"$ref": "#/$defs/source"},
+        "format": {"const": "markdown"},
+        "title": {"type": "string"},
+        "sections": {"type": "array", "items": {"$ref": "#/$defs/section"}}
+      }
+    },
+    "section": {
+      "type": "object",
+      "required": ["heading", "required", "nonempty", "min_items", "values", "instructions"],
+      "properties": {
+        "heading": {"type": "string"},
+        "required": {"type": "boolean"},
+        "nonempty": {"type": "boolean"},
+        "min_items": {"type": ["integer", "null"], "minimum": 0},
+        "values": {"type": "array", "items": {"type": "string"}},
+        "instructions": {"type": ["string", "null"]}
+      }
+    },
+    "path": {
+      "type": "object",
+      "required": ["type", "path", "optional", "spec"],
+      "properties": {
+        "type": {"enum": ["file", "artifact"]},
+        "path": {"type": "string"},
+        "optional": {"type": "boolean"},
+        "spec": {"type": ["string", "null"]}
+      }
+    },
+    "expression": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "value"],
+          "properties": {"type": {"const": "bool"}, "value": {"type": "boolean"}}
+        },
+        {
+          "type": "object",
+          "required": ["type", "value"],
+          "properties": {"type": {"const": "string"}, "value": {"type": "string"}}
+        },
+        {
+          "type": "object",
+          "required": ["type", "path"],
+          "properties": {"type": {"const": "artifact"}, "path": {"type": "string"}}
+        },
+        {
+          "type": "object",
+          "required": ["type", "name"],
+          "properties": {"type": {"const": "param"}, "name": {"type": "string"}}
+        },
+        {
+          "type": "object",
+          "required": ["type", "name"],
+          "properties": {"type": {"const": "output"}, "name": {"type": "string"}}
+        },
+        {
+          "type": "object",
+          "required": ["type", "name", "args"],
+          "properties": {
+            "type": {"const": "call"},
+            "name": {"type": "string"},
+            "args": {"type": "array", "items": {"$ref": "#/$defs/expression"}}
+          }
+        }
+      ]
+    },
+    "step": {
+      "type": "object",
+      "required": ["step_id", "source"],
+      "properties": {
+        "step_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Opaque static call-site ID shared with CLI JSONL events."
+        },
+        "source": {"$ref": "#/$defs/source"}
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "name", "agent", "prompt", "reads", "writes", "retries", "on_fail"],
+          "properties": {
+            "type": {"const": "run"},
+            "name": {"type": "string"},
+            "agent": {"type": "string"},
+            "prompt": {"type": "string"},
+            "reads": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+            "writes": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+            "retries": {"type": "integer", "minimum": 0},
+            "on_fail": {"anyOf": [{"$ref": "#/$defs/step"}, {"type": "null"}]}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "path", "on_fail"],
+          "properties": {
+            "type": {"const": "validate"},
+            "path": {"$ref": "#/$defs/path"},
+            "on_fail": {"anyOf": [{"$ref": "#/$defs/step"}, {"type": "null"}]}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "name", "command", "timeout", "env", "on_fail"],
+          "properties": {
+            "type": {"const": "bash"},
+            "name": {"type": ["string", "null"]},
+            "command": {"type": "string"},
+            "timeout": {"type": ["string", "null"]},
+            "env": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name", "value"],
+                "properties": {"name": {"type": "string"}, "value": {"type": "string"}}
+              }
+            },
+            "on_fail": {"anyOf": [{"$ref": "#/$defs/step"}, {"type": "null"}]}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "name", "target", "params", "workflow", "diagnostic", "on_fail"],
+          "properties": {
+            "type": {"const": "run-file"},
+            "name": {"type": ["string", "null"]},
+            "target": {"type": "string"},
+            "params": {"type": "object", "additionalProperties": {"type": "string"}},
+            "workflow": {"anyOf": [{"$ref": "#/$defs/workflow"}, {"type": "null"}]},
+            "diagnostic": {"type": ["string", "null"]},
+            "on_fail": {"anyOf": [{"$ref": "#/$defs/step"}, {"type": "null"}]}
+          },
+          "if": {"properties": {"workflow": {"type": "null"}}},
+          "then": {"properties": {"diagnostic": {"type": "string", "minLength": 1}}},
+          "else": {"properties": {"diagnostic": {"type": "null"}}}
+        },
+        {
+          "type": "object",
+          "required": ["type", "message"],
+          "properties": {"type": {"const": "log"}, "message": {"type": "string"}}
+        },
+        {
+          "type": "object",
+          "required": ["type", "message"],
+          "properties": {"type": {"const": "fail"}, "message": {"type": "string"}}
+        },
+        {
+          "type": "object",
+          "required": ["type", "value"],
+          "properties": {
+            "type": {"const": "return"},
+            "value": {"anyOf": [{"$ref": "#/$defs/expression"}, {"type": "null"}]}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "steps"],
+          "properties": {"type": {"const": "seq"}, "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}}}
+        },
+        {
+          "type": "object",
+          "required": ["type", "steps"],
+          "properties": {
+            "type": {"const": "parallel"},
+            "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "condition", "then", "else"],
+          "properties": {
+            "type": {"const": "if"},
+            "condition": {"$ref": "#/$defs/expression"},
+            "then": {"$ref": "#/$defs/step"},
+            "else": {"anyOf": [{"$ref": "#/$defs/step"}, {"type": "null"}]}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "condition", "max", "steps", "on_limit"],
+          "properties": {
+            "type": {"const": "until"},
+            "condition": {"$ref": "#/$defs/expression"},
+            "max": {"type": "integer", "minimum": 1},
+            "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
+            "on_limit": {"anyOf": [{"$ref": "#/$defs/step"}, {"type": "null"}]}
+          }
+        }
+      ]
+    }
+  }
+}

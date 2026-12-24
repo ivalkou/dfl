@@ -200,6 +200,7 @@ Commands:
 - [`dfl doctor`](#dfl-doctor) — check the local setup without a workflow.
 - `dfl check <file.dfl> ...` — validate a workflow, library, test suite or config.
 - [`dfl test [<file.dfl> | --scope project|user|all]`](#dfl-test) — run a workflow test suite with mocks.
+- [dfl view](#dfl-view) — inspect a workflow as a tree, flowchart or [JSON document](#workflow-json-schema).
 - `dfl info <file.dfl>` — show source type, metadata and workflow visibility and parameters.
 - `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the
   interactive workflow picker.
@@ -246,7 +247,7 @@ unless it starts the session picker. It accepts only `--workspace`, `--verbose`,
 help. `exec` accepts the same launch flags as `run` except `--dry-run`,
 `--verbose`, and `--output`, which are rejected. `--output`
 is supported by `run`, `resume` and `doctor`; its default is `text`, and `jsonl` selects
-NDJSON stdout output. `--verbose` is supported by `run` (including `--dry-run`)
+NDJSON stdout output. `view` accepts `--output tree|graph|json` instead. `--verbose` is supported by `run` (including `--dry-run`)
 and `resume`. It expands text output and stderr excerpts, but does not
 change JSONL events. `check`, `exec` and `info` reject it.
 
@@ -432,6 +433,112 @@ PASS  return the edited draft
 
 DFL exits with status `0` if no tests fail and no errors occur. Invalid suites and failed
 cases give a nonzero exit status.
+
+### `dfl view`
+
+    dfl view [<file.dfl>] [--workspace <dir>]
+    dfl view <file.dfl> --output tree|graph|json [--workspace <dir>]
+
+Omit the file to select a workflow from the launch picker. The picker does
+not ask for parameter values. Interactive previews open in **Graph** view.
+The Tab hint names the destination: **Tab → Tree** or **Tab → Graph**.
+Without an interactive terminal, the default is a plain Unicode tree.
+An explicit `--output` requires a file and bypasses both the picker and
+interactive viewer. It prints a plain tree (`tree`), a flowchart (`graph`)
+or one JSON document (`json`) and exits, even in a terminal.
+
+- Press Tab to switch views. Both views use source order for Up and Down,
+  including parallel branches and the condition after a loop body.
+- Arrows in the header point to content outside the viewport. Left and Right
+  pan horizontally. Press `j` or `k` to scroll vertically. Resizing the terminal
+  brings the selected step back into view.
+- Press Enter for details and Enter or Esc to go back. Press Esc to quit.
+- In either view, press Space to fold or unfold a group or a step with
+  details. `[-]` marks an expanded item and `[+]` a folded item. Items without
+  a marker cannot fold. Switching views preserves folds and selection.
+  Plain output has no fold markers.
+
+Interactive graph cards show up to three lines of the task, command and
+workflow description. Press Enter for the full text, agent instructions,
+restrictions and document rules. The details distinguish parallel branches,
+alternatives and failure handlers. Plain output does not shorten tasks.
+
+Both views show all declared branches, not a predicted execution trace.
+The graph splits parallel work and joins the branches. A loop checks its
+condition **after** its body. A dot instead of an arrow separates steps
+after a terminal statement. The preview shows authored model profiles,
+tasks, commands, path contracts and handlers. Treat the output as source
+text: prompts and commands can contain sensitive data.
+
+DFL reads the workflow, libraries and resources without loading the adapter
+configuration. It skips Pi-only compatibility checks. Use `dfl check` for the
+selected adapter. DFL does not evaluate conditions, expand templates, check
+runtime inputs, run commands or agents, or create a run directory.
+
+DFL resolves `run-file` from each program workspace, starting at the current
+directory or `--workspace`. It marks unavailable, invalid, recursive or unsafe
+children as `not expanded` and continues. It stops opening additional children
+after 2,000 previewed statements or at the runtime nesting limit.
+
+#### Workflow JSON schema
+
+The repository includes `schemas/view-v1.schema.json` (JSON Schema Draft
+2020-12). Use it to validate the exported document, not the DFL source.
+It is self-contained and does not apply to JSONL event streams.
+
+Run `dfl view FILE --output json` for one UTF-8 JSON object and a newline.
+`--workspace` sets the base for child resolution. Root errors go
+to stderr with a nonzero exit status and no document. Check the exit status
+before consuming the output. The export can include sensitive source data:
+resource text, prompts, parameter defaults, commands, declared environment
+values and absolute paths. DFL does not read adapter credentials or merge the
+process environment into the export.
+
+`schema_version` is the integer `1`, independent of `dfl_version` (the source
+header). Consumers should ignore additional fields and check the schema version.
+A workflow object contains:
+
+- `file` (canonical absolute path), `name`, `description`, `author`, `hidden`,
+  `workspace`, `log_dir`, `params`, `agents`, `specs` and `steps`. Absent optional
+  strings are `null`. `params` is `null` for open inputs or an array of
+  `{name, default, description}` declarations.
+- Agents and specs have their qualified `name` and `source` (`file`, one-based
+  `line` and `column` at the declaration). Includes are resolved. Agents have
+  `import_origin` (diagnostic chain or `null`), `workspace`, `system_prompt`,
+  `instructions`, `restrictions`, `model` (`null` or `{profile, thinking}`),
+  `tools`, `exclude_tools`, `mcp`, `skills`, `pi_flags` and `codex_flags`. The
+  discovery options `tools`, `mcp` and `skills` distinguish absent (`null`)
+  from explicitly empty (`[]`). Names and flags are not resolved against config.
+- Specs have `format` (`markdown`), `title` and `sections`. Each section has
+  `heading`, `required`, `nonempty`, `min_items`, `values` and `instructions`.
+
+Every step has `type`, `source` and `step_id`. Nested statements use the same
+shape. Lists preserve source order. Absent handlers and branches are `null`.
+
+| Type | Additional fields |
+| --- | --- |
+| `run` | `name` (output key), `agent`, `prompt`, `reads`, `writes`, `retries`, `on_fail` |
+| `bash` | `name`, `command`, `timeout`, `env` (array of `{name, value}`), `on_fail` |
+| `validate` | `path`, `on_fail` |
+| `run-file` | `name`, `target`, `params` (object), `workflow` (nested document), `diagnostic`, `on_fail` |
+| `seq`, `parallel` | `steps` |
+| `if` | `condition`, `then`, `else` |
+| `until` | `steps`, `condition`, `max`, `on_limit` |
+| `log`, `fail` | `message` |
+| `return` | `value` (expression or `null`) |
+
+A path has `type` (`file` or `artifact`), `path`, `optional` and `spec`.
+Conditions and return expressions have `type`: `string` and `bool` carry
+`value`, `output` and `param` carry `name`, `artifact` carries `path`, and
+`call` carries `name` and an array of expressions in `args`. Templates remain
+literal. If a child cannot be expanded, `workflow` is `null` and `diagnostic`
+explains why. Otherwise `diagnostic` is `null`. This is not a root error.
+
+Match `step_id` with [JSONL events](#jsonl-events) for the same workflow
+structure. This opaque string identifies a static call site, not an execution
+number. Different calls to the same child have distinct child IDs. Iterations
+and retries reuse the ID. Structural edits can change IDs. Use `run_id` and
+`step` to correlate individual attempts where available.
 
 ### `dfl info`
 
@@ -1281,13 +1388,13 @@ contract.
 | --- | --- |
 | `run_start` | `run_id`, `logs`, `artifacts`, `workspace` |
 | `run_resume` | `run_id`, `logs`, `artifacts`, `workspace` |
-| `step_start` | `run_id`, `step`, `agent`, `name` (result name, defaults to `agent`), `workspace`, `model`, `thinking` |
-| `bash_start` | `run_id`, `step`, `name` (string or `null`), `command`, `workspace`, `timeout_secs` |
-| `bash_end` | `run_id`, `step`, `name` (string or `null`), `ok`, `duration_ms`, `exit_code` (number or `null`), `error` (string or `null`) |
+| `step_start` | `run_id`, `step`, `step_id`, `agent`, `name` (result name, defaults to `agent`), `workspace`, `model`, `thinking` |
+| `bash_start` | `run_id`, `step`, `step_id`, `name` (string or `null`), `command`, `workspace`, `timeout_secs` |
+| `bash_end` | `run_id`, `step`, `step_id`, `name` (string or `null`), `ok`, `duration_ms`, `exit_code` (number or `null`), `error` (string or `null`) |
 | `tool` | `run_id`, `step`, `agent`, `tool`, `ok`, `detail` (`null` when no detail) |
 | `agent_final` | `run_id`, `step`, `agent`, `text` (only emitted when non-empty; raw final text from Pi or Codex, never Markdown-rendered or control-sanitized) |
 | `trace` | `run_id`, `step`, `agent`, `step_log` |
-| `step_end` | `run_id`, `step`, `agent`, `name` (same as `step_start`), `ok`, `duration_ms`, `error` |
+| `step_end` | `run_id`, `step`, `step_id`, `agent`, `name` (same as `step_start`), `ok`, `duration_ms`, `error` |
 | `log` | `run_id`, `message` (raw message text, without a console marker prefix) |
 | `until` | `run_id`, `iteration`, `max` |
 | `run_file` | `run_id`, `name` (string or `null`), `target`, `depth` |
@@ -1311,6 +1418,7 @@ There is no standalone `error` event. A failed attempt has `ok: false` and an
 - `tool` records completed calls. The raw attempt log retains adapter events,
   including starts. `agent_final.text` never receives Markdown formatting,
   control-character replacement or line wrapping.
+- `step_id` identifies the static statement in the [workflow JSON](#workflow-json-schema).
 - In `parallel`, branches can interleave. DFL writes each line atomically.
   Correlate events by `run_id`, `step` and `agent`.
 
@@ -1326,13 +1434,13 @@ or conflicting Codex flags, produce no
 share the dry-run `step` counter. End of stream is EOF and exit status is the
 result. A `dry_run` event has fields:
 
-`type`, `step`, `retries` (additional turns, default `0`), `agent`, `name` (result name, defaults to `agent`), `workspace`, `argv` (`null` for an external command;
+`type`, `step`, `step_id`, `retries` (additional turns, default `0`), `agent`, `name` (result name, defaults to `agent`), `workspace`, `argv` (`null` for an external command;
 Pi executable and flags without `-- <prompt>`; Codex executable and static
 `exec` arguments including the final `-`, with the [preview placeholders](#dry-run-preview)),
 `reads`, `writes`, `system_prompt`, `instructions`, `model`, `thinking`,
 `tools`, `exclude_tools`, `mcp`, `skills`, `pi_flags`, `codex_flags`, `prompt`.
 
-A `dry_run_bash` event has fields: `type`, `step`, `name` (string or `null`),
+A `dry_run_bash` event has fields: `type`, `step`, `step_id`, `name` (string or `null`),
 `workspace`, `timeout_secs` (effective integer seconds), `env` (array of
 `[name, value]` string pairs after template expansion), and `command`
 (template-expanded command, with unavailable required outputs shown as

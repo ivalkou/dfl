@@ -10,6 +10,9 @@ outside the language.
 This is the language specification. For `init.dfl`, CLI flags, logs and adapter
 commands, see the [runtime reference](runtime.md). Use [`dfl doctor`](runtime.md#dfl-doctor)
 to check the local setup and `dfl check` to validate a source file.
+Use [dfl view](runtime.md#dfl-view) to inspect all branches without running
+steps. Add `--output tree` or `--output graph` to print a static preview. For a structured
+export of declarations, steps and expressions, see the [workflow JSON schema](runtime.md#workflow-json-schema).
 
 ## Find a form
 

@@ -290,7 +290,8 @@ impl AgentRunner for DryRunRunner {
             let reads: Vec<String> = agent.reads.iter().map(ToString::to_string).collect();
             let writes: Vec<String> = agent.writes.iter().map(ToString::to_string).collect();
             format!(
-                "{{\"type\":\"dry_run\",\"step\":{step},\"retries\":{},\"agent\":{},\"name\":{},\"workspace\":{},\"argv\":{},\"reads\":{},\"writes\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"pi_flags\":{},\"codex_flags\":{},\"prompt\":{}}}",
+                "{{\"type\":\"dry_run\",\"step\":{step},\"step_id\":{},\"retries\":{},\"agent\":{},\"name\":{},\"workspace\":{},\"argv\":{},\"reads\":{},\"writes\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"pi_flags\":{},\"codex_flags\":{},\"prompt\":{}}}",
+                json_string(&agent.step_id),
                 agent.retries,
                 json_string(&agent.name),
                 json_string(name),
@@ -357,7 +358,8 @@ impl AgentRunner for DryRunRunner {
                 .map(|(name, value)| format!("[{},{}]", json_string(name), json_string(value)))
                 .collect();
             format!(
-                "{{\"type\":\"dry_run_bash\",\"step\":{step},\"name\":{},\"workspace\":{},\"timeout_secs\":{},\"env\":[{}],\"command\":{}}}",
+                "{{\"type\":\"dry_run_bash\",\"step\":{step},\"step_id\":{},\"name\":{},\"workspace\":{},\"timeout_secs\":{},\"env\":[{}],\"command\":{}}}",
+                json_string(&bash.step_id),
                 json_optional_string(bash.name),
                 json_string(&bash.workspace.display().to_string()),
                 bash.timeout.as_secs(),
@@ -1312,8 +1314,9 @@ impl AgentRunner for SubprocessRunner {
             console::dim(&bash.workspace.display().to_string())
         );
         let start_event = format!(
-            "{{\"type\":\"bash_start\",\"run_id\":{},\"step\":{step},\"name\":{},\"command\":{},\"workspace\":{},\"timeout_secs\":{}}}",
+            "{{\"type\":\"bash_start\",\"run_id\":{},\"step\":{step},\"step_id\":{},\"name\":{},\"command\":{},\"workspace\":{},\"timeout_secs\":{}}}",
             json_string(&self.run_id),
+            json_string(&bash.step_id),
             json_optional_string(bash.name),
             json_string(bash.command),
             json_string(&bash.workspace.display().to_string()),
@@ -1422,8 +1425,9 @@ impl AgentRunner for SubprocessRunner {
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "null".to_string());
             format!(
-                "{{\"type\":\"bash_end\",\"run_id\":{},\"step\":{step},\"name\":{},\"ok\":{},\"duration_ms\":{duration_ms},\"exit_code\":{exit_code},\"error\":{error}}}",
+                "{{\"type\":\"bash_end\",\"run_id\":{},\"step\":{step},\"step_id\":{},\"name\":{},\"ok\":{},\"duration_ms\":{duration_ms},\"exit_code\":{exit_code},\"error\":{error}}}",
                 json_string(&self.run_id),
+                json_string(&bash.step_id),
                 json_optional_string(bash.name),
                 result.is_ok(),
             )
@@ -1525,8 +1529,9 @@ impl AgentRunner for SubprocessRunner {
             console::dim(&workspace.display().to_string())
         ));
         let step_start_event = format!(
-            "{{\"type\":\"step_start\",\"run_id\":{},\"step\":{step},\"agent\":{},\"name\":{},\"workspace\":{},\"model\":{},\"thinking\":{}}}",
+            "{{\"type\":\"step_start\",\"run_id\":{},\"step\":{step},\"step_id\":{},\"agent\":{},\"name\":{},\"workspace\":{},\"model\":{},\"thinking\":{}}}",
             json_string(&self.run_id),
+            json_string(&agent.step_id),
             json_string(&agent.name),
             json_string(name),
             json_string(&workspace.display().to_string()),
@@ -1737,8 +1742,9 @@ impl AgentRunner for SubprocessRunner {
                 Err(err) => json_string(&err.message),
             };
             format!(
-                "{{\"type\":\"step_end\",\"run_id\":{},\"step\":{step},\"agent\":{},\"name\":{},\"ok\":{},\"duration_ms\":{duration_ms},\"error\":{}}}",
+                "{{\"type\":\"step_end\",\"run_id\":{},\"step\":{step},\"step_id\":{},\"agent\":{},\"name\":{},\"ok\":{},\"duration_ms\":{duration_ms},\"error\":{}}}",
                 json_string(&self.run_id),
+                json_string(&agent.step_id),
                 json_string(&agent.name),
                 json_string(name),
                 result.is_ok(),
