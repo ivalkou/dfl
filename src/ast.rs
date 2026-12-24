@@ -359,6 +359,8 @@ pub struct AgentSpec {
     pub system_prompt: Option<String>,
     /// Persistent role/system instructions appended to the system prompt.
     pub instructions: Option<String>,
+    /// Literal prohibitions folded into instructions when preparing a run.
+    pub restrictions: Option<String>,
     /// Authored model reference (profile name and optional thinking override).
     pub model: Option<ModelRef>,
     /// Resolved runtime variables (concrete model and thinking), filled by the interpreter.

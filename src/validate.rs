@@ -332,18 +332,14 @@ fn validate_agent(agent: &AgentSpec, codex: bool) -> Result<()> {
             Some(agent.span),
         ));
     }
-    if let Some(system_prompt) = &agent.system_prompt {
-        if system_prompt.trim().is_empty() {
+    for (key, value) in [
+        ("system-prompt", &agent.system_prompt),
+        ("instructions", &agent.instructions),
+        ("restrictions", &agent.restrictions),
+    ] {
+        if value.as_ref().is_some_and(|text| text.trim().is_empty()) {
             return Err(Error::validate(
-                format!("agent '{}': :system-prompt must not be empty", agent.name),
-                Some(agent.span),
-            ));
-        }
-    }
-    if let Some(instructions) = &agent.instructions {
-        if instructions.trim().is_empty() {
-            return Err(Error::validate(
-                format!("agent '{}': :instructions must not be empty", agent.name),
+                format!("agent '{}': :{key} must not be empty", agent.name),
                 Some(agent.span),
             ));
         }

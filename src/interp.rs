@@ -1389,6 +1389,14 @@ fn exec_run(
         console::stderr_line(&console::stderr_warning_line(&warning));
     }
     spec.vars = vars;
+    if let Some(restrictions) = spec.restrictions.take() {
+        let instructions = spec.instructions.get_or_insert_with(String::new);
+        if !instructions.is_empty() {
+            instructions.push_str("\n\n");
+        }
+        instructions.push_str("Restrictions:\n");
+        instructions.push_str(&restrictions);
+    }
     spec.reads = reads.to_vec();
     spec.writes = writes.to_vec();
     spec.prompt = expand_template(

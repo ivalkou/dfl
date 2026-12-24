@@ -19,7 +19,7 @@
 (defconst dfl-keyword-args
   ;; A run takes a positional prompt. :prompt is a generic run-file argument.
   '(":reads" ":writes" ":on-fail"
-    ":system-prompt" ":instructions" ":model"
+    ":system-prompt" ":instructions" ":restrictions" ":model"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
     ":on-limit" ":workspace" ":log-dir" ":models" ":agent-vars"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout"

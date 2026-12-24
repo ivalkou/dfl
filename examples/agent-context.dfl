@@ -9,7 +9,8 @@
 ;;   dfl run examples/agent-context.dfl --workspace /tmp/dfl-agent-context
 ;;
 ;; Pi replaces its system prompt with :system-prompt (--system-prompt)
-;; and appends :instructions separately (--append-system-prompt).
+;; and appends the effective instructions (--append-system-prompt).
+;; :restrictions can stand alone. It does not enforce permissions.
 ;; Pi allows the tools in :tools except those listed in :exclude-tools (bash here).
 ;; :mcp () disables MCP servers. :skills () suppresses the automatic skill catalog.
 ;; Codex ignores :tools, :exclude-tools and :pi-flags. Pi ignores :codex-flags.
@@ -21,7 +22,7 @@
 
 (agent writer
   :system-prompt "You edit short instructions. Follow only the user's request."
-  :instructions "Write files only in the current working directory."
+  :restrictions "Do not write files outside the current working directory."
   :tools ("read" "write" "edit" "bash")
   :exclude-tools ("bash")
   :mcp ()

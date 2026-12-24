@@ -36,7 +36,8 @@ Each file starts with `(dfl 1)`. The header can include options:
 
 (agent writer
   :system-prompt "Basic rules."
-  :instructions "Carry out the task carefully."
+  :instructions "Cite the source for each claim."
+  :restrictions "Do not alter source files."
   :model ("review" "high")
   :workspace "agent-sub"
   :tools ("read" "write")
@@ -61,8 +62,15 @@ Each file starts with `(dfl 1)`. The header can include options:
 - `agent` declares reusable settings. All options are optional. Keep
   `:workspace` here. Reject `:prompt`, `:reads` and `:writes` on `agent`.
   - `:system-prompt` replaces the Pi system prompt (`--system-prompt`) and
-    does not expand `{{prompt}}`. DFL appends `:instructions` through
-    `--append-system-prompt` (`DFL_AGENT_INSTRUCTIONS`).
+    does not expand `{{prompt}}`. Use `:instructions` for what to do and
+    `:restrictions` for what to avoid. Each takes a nonblank literal string.
+    Either can appear alone. The last value of each option wins. Neither
+    expands templates or enforces permissions.
+  - With `:restrictions`, append `Restrictions:\n<value>` after a blank line
+    in `:instructions`, or use that section alone if `:instructions` is absent.
+    Pass the same effective text to Pi (`--append-system-prompt`), Codex
+    (`developer_instructions`), `DFL_AGENT_INSTRUCTIONS`, logs and dry-run
+    output. Do not add a separate restrictions field.
   - `:model` refers to a profile in `:models` in `init.dfl`, not a specific
     model. Use `:model smart` or `:model ("smart" "max")`. The second item is
     the thinking level: `off|minimal|low|medium|high|xhigh|max`. DFL passes the

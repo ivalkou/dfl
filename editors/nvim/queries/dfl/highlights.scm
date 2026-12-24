@@ -16,7 +16,7 @@
 ((symbol) @property
   (#any-of? @property
     ":reads" ":writes" ":on-fail"
-    ":system-prompt" ":instructions" ":model"
+    ":system-prompt" ":instructions" ":restrictions" ":model"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
     ":on-limit" ":timeout" ":env" ":workspace" ":log-dir" ":models" ":agent-vars"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"

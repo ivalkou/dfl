@@ -3,18 +3,20 @@
   :params ((question :description "What do you want to understand about this project?")))
 
 (agent investigator
-  :instructions "Trace entry points, branches and side effects without editing the project. \
-                 Cite paths, symbols and line numbers. Identify gaps in the trace.")
+  :instructions "Trace entry points, branches and side effects. \
+                 Cite paths, symbols and line numbers. Identify gaps in the trace."
+  :restrictions "Do not edit the project.")
 
 (agent auditor
   :instructions "Compare tests and fixtures with the documentation. Distinguish what tests \
                  assert from what the documentation promises. Identify edge cases and gaps \
-                 in coverage. Cite paths and test names. Do not run code or edit the project.")
+                 in coverage. Cite paths and test names."
+  :restrictions "Do not run code or edit the project.")
 
 (agent analyst
   :instructions "Check conflicting claims against the source. Give the answer first, \
-                 then the evidence. For each uncertainty, explain how to resolve it. \
-                 Do not edit files or claim that you ran tests.")
+                 then the evidence. For each uncertainty, explain how to resolve it."
+  :restrictions "Do not edit files or claim that you ran tests.")
 
 (parallel
   (run trace investigator "Trace the behavior in this question: {{question}}

@@ -205,6 +205,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
     let name = as_symbol(name_sexp, "agent: name")?.to_string();
     let mut system_prompt: Option<String> = None;
     let mut instructions: Option<String> = None;
+    let mut restrictions = None;
     let mut model: Option<ModelRef> = None;
     let mut workspace: Option<String> = None;
     let mut tools: Option<Vec<String>> = None;
@@ -219,7 +220,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         let kw_sexp = &items[i];
         let kw = kw_sexp.keyword().ok_or_else(|| {
             Error::parse(
-                "agent: expected key :system-prompt, :instructions, :model, :workspace, :tools, :exclude-tools, :mcp, :skills, :pi-flags, or :codex-flags",
+                "agent: expected key :system-prompt, :instructions, :restrictions, :model, :workspace, :tools, :exclude-tools, :mcp, :skills, :pi-flags, or :codex-flags",
                 Some(kw_sexp.span),
             )
         })?;
@@ -238,6 +239,9 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
             }
             "instructions" => {
                 instructions = Some(as_string(value, "agent :instructions")?.to_string())
+            }
+            "restrictions" => {
+                restrictions = Some(as_string(value, "agent :restrictions")?.to_string())
             }
             "model" => model = Some(parse_model_ref(value, "agent :model")?),
             "workspace" => workspace = Some(as_string(value, "agent :workspace")?.to_string()),
@@ -277,6 +281,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         prompt: String::new(),
         system_prompt,
         instructions,
+        restrictions,
         model,
         vars: AgentVars::default(),
         workspace,

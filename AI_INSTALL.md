@@ -182,8 +182,8 @@ environment adapter override.
 cfg="${DFL_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/dfl/init.dfl}"
 env -u DFL_ADAPTER dfl check "$cfg" --config "$cfg"
 work=$(mktemp -d)
-dfl run examples/hello.dfl --config "$cfg" --adapter pi --dry-run --workspace "$work"
-dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --workspace "$work"
+dfl run examples/hello.dfl --config "$cfg" --adapter pi --dry-run --verbose --workspace "$work"
+dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose --workspace "$work"
 ```
 
 - `check` loads the startup config before the target. It recognizes configs
@@ -193,6 +193,9 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --workspace
   profile lists and global model reference for that selection. An override
   can mask a bad configured selection. It does not validate the legacy
   `:pi-command` tail or build agent arguments.
+- In both previews, check the `instructions` block for `Restrictions:` below
+  the writing instructions. The workflow sets `:restrictions` on `agent`, not
+  in `init.dfl`. It guides the model but does not restrict file access.
 - Dry-run creates run directories and previews `pi argv` or `codex argv`.
   It checks Pi's effective command and `--provider` rule or the combined
   Codex flags. It does not launch either CLI, discover Codex MCP servers or

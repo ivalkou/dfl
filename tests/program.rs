@@ -420,6 +420,7 @@ fn default_logs_live_inside_run_dir() {
     let source = r#"
         (dfl 1)
         (agent a
+          :restrictions "Do not push."
           :instructions "Follow the rules."
           :model ("default" "high"))
         (run a "x"
@@ -458,7 +459,7 @@ fn default_logs_live_inside_run_dir() {
         fs::read_to_string(temp.path.join("instructions.txt"))
             .unwrap()
             .trim(),
-        "Follow the rules."
+        "Follow the rules.\n\nRestrictions:\nDo not push."
     );
     assert_eq!(
         fs::read_to_string(temp.path.join("model.txt"))
@@ -473,7 +474,9 @@ fn default_logs_live_inside_run_dir() {
         "high"
     );
     let run_json = fs::read_to_string(logs_dir.join("run.jsonl")).unwrap();
-    assert!(run_json.contains("\"instructions\":\"Follow the rules.\""));
+    assert!(
+        run_json.contains(r#""instructions":"Follow the rules.\n\nRestrictions:\nDo not push.""#)
+    );
     assert!(run_json.contains("\"model\":\"provider/model\",\"thinking\":\"high\""));
 }
 
@@ -544,6 +547,15 @@ fn nested_dfl_run_does_not_inherit_parent_log_dir() {
                 entry.path().display()
             );
         }
+    }
+}
+
+#[test]
+fn restrictions_require_nonblank_literal_text() {
+    for value in [r#""""#, r#"" \t\n""#, "#t", "()"] {
+        let source = format!(r#"(dfl 1) (agent a :restrictions {value}) (run a "x")"#);
+        let err = dfl::check_source(&source).unwrap_err();
+        assert!(err.message.contains(":restrictions"), "{err:?}");
     }
 }
 
@@ -1395,6 +1407,34 @@ fn codex_program_with_script(workspace: &Path, source: &str, script: &str) -> Co
 
 #[cfg(unix)]
 #[test]
+fn codex_combines_literal_restrictions_once_per_call() {
+    let temp = TempDir::new("codex-restrictions");
+    let output = codex_program_with_script(
+        &temp.path,
+        r#"(dfl 1 :params ())
+(agent reviewer :instructions "Check facts." :restrictions "Do not edit {{file}}.")
+(run reviewer "first")
+(run reviewer "second")"#,
+        r#"#!/bin/sh
+set -eu
+if [ "$*" = 'mcp list --json' ]; then echo '[]'; exit 0; fi
+for arg in "$@"; do
+  case "$arg" in developer_instructions=*) printf '%s\n' "$arg" >> instructions.log ;; esac
+done
+while [ "$1" != --output-last-message ]; do shift; done
+printf 'done' > "$2"
+printf '%s\n' '{"type":"thread.started","thread_id":"test"}' '{"type":"turn.started"}' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
+"#,
+    ).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = fs::read_to_string(temp.path.join("instructions.log")).unwrap();
+    let expected =
+        r#"developer_instructions="Check facts.\n\nRestrictions:\nDo not edit {{file}}.""#;
+    assert_eq!(log.lines().collect::<Vec<_>>(), [expected, expected]);
+}
+
+#[cfg(unix)]
+#[test]
 fn codex_exec_hands_off_output_and_records_jsonl_and_usage() {
     let temp = TempDir::new("codex-output");
     let output = codex_workflow(&temp.path)
@@ -1877,6 +1917,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
             (dfl 1)
             (agent worker
               :instructions "You are a careful worker."
+              :restrictions "Do not push."
               :model ("default" "high")
               :tools ("read" "write"))
             (run worker "do task"
@@ -1892,7 +1933,9 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     let args = fs::read_to_string(&args_file).unwrap();
     assert!(args.contains("--mode json --no-session"));
     assert!(args.contains("--append-system-prompt"));
-    assert!(args.contains("You are a careful worker."));
+    assert!(args.contains(
+        "--append-system-prompt You are a careful worker.\n\nRestrictions:\nDo not push."
+    ));
     assert!(args.contains("--tools read,write"));
     assert!(args.contains("--no-mcp"));
     assert!(args.contains("--model provider/model"));
@@ -6867,7 +6910,7 @@ fn cli_output_jsonl_dry_run_emits_structured_events() {
             (agent minimal)
             (agent full
               :system-prompt "sys prompt"
-              :instructions "inst"
+              :restrictions "Do not edit {{file}}."
               :tools ()
               :exclude-tools ("bash")
               :mcp ()
@@ -6940,7 +6983,10 @@ second line"
     assert_eq!(full.str_array_field("reads"), vec!["in.md"]);
     assert_eq!(full.str_array_field("writes"), vec!["out.md"]);
     assert_eq!(full.str_field("system_prompt"), "sys prompt");
-    assert_eq!(full.str_field("instructions"), "inst");
+    assert_eq!(
+        full.str_field("instructions"),
+        "Restrictions:\nDo not edit {{file}}."
+    );
     assert!(full.null_field("model"));
     assert!(full.null_field("thinking"));
     assert!(full.str_array_field("tools").is_empty());
@@ -6994,7 +7040,10 @@ second line"
         verbose.contains("--system-prompt \"sys prompt\""),
         "{verbose}"
     );
-    assert!(verbose.contains("--append-system-prompt inst"), "{verbose}");
+    assert!(
+        verbose.contains(r#"--append-system-prompt "Restrictions:\nDo not edit {{file}}.""#),
+        "{verbose}"
+    );
     assert!(!verbose.contains("<elided>"), "{verbose}");
 }
 

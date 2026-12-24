@@ -6,23 +6,26 @@
 (agent researcher
   :instructions "Trace the affected code, callers, tests and project conventions. Identify \
                  incorrect assumptions and the causes of unresolved problems. Cite paths, \
-                 constraints, reusable components and compatibility risks. Do not edit project files.")
+                 constraints, reusable components and compatibility risks."
+  :restrictions "Do not edit project files.")
 
 (agent planner
   :instructions "Verify assumptions against the code. Preserve the acceptance criteria. \
                  List affected files, specific tests and non-goals. Mark completed work and \
-                 revise the steps for unresolved findings. Do not edit project files.")
+                 revise the steps for unresolved findings."
+  :restrictions "Do not edit project files.")
 
 (agent developer
   :instructions "Implement the plan and add tests for the acceptance criteria. Preserve unrelated \
-                 changes. Do not commit, push or weaken checks. Summarize the cumulative patch, \
-                 affected paths, tests and remaining risks.")
+                 changes. Summarize the cumulative patch, \
+                 affected paths, tests and remaining risks."
+  :restrictions "Do not commit, push or weaken checks.")
 
 (agent reviewer
   :instructions "Inspect the source and tests independently. Check the acceptance criteria \
                  and compatibility. Cite evidence or specific fixes with paths and line numbers. \
-                 Summarize the verdict and the most important findings in your response. \
-                 Do not edit project files.")
+                 Summarize the verdict and the most important findings in your response."
+  :restrictions "Do not edit project files.")
 
 ;; Both gates must pass on the same attempt. Keep the final evidence on failure.
 (until (and (equal? (output "check") "PASS")

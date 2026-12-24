@@ -135,9 +135,10 @@ Template expansion applies only to:
 - `run-file` parameter values, using the parent scope's effective parameters
   and captured outputs.
 
-`:system-prompt`, `:instructions`, paths, metadata, defaults, descriptions,
-`log`, `fail` and expression strings are literal. A recognized placeholder
-inside a `return` expression is an error. Use `(param ...)` or `(output ...)`.
+`:system-prompt`, `:instructions`, `:restrictions`, paths, metadata, defaults,
+descriptions, `log`, `fail` and expression strings are literal. A recognized
+placeholder inside a `return` expression is an error. Use `(param ...)` or
+`(output ...)`.
 
 Placeholders are recognized by scanning for `{{` followed by the next `}}`
 whose enclosed text is either:
@@ -157,7 +158,8 @@ valid. Replacement is not recursive: inserted values are not scanned again.
 ```scheme
 (agent reviewer
   :model (smart "high")
-  :instructions "Check facts and cite evidence. Do not edit the draft.")
+  :instructions "Check facts and cite evidence."
+  :restrictions "Do not edit the draft.")
 (run reviewer "Review draft.md. Write your findings to $DFL_ARTIFACTS_DIR/review.md."
   :reads ("draft.md" (optional "style.md"))
   :writes ((artifact "review.md")))
@@ -165,11 +167,14 @@ valid. Replacement is not recursive: inserted values are not scanned again.
 
 An agent declaration does not start a process. Use [run](#run) to invoke it.
 
-**Would the rule still apply to a different assignment?** If so, put it in
-`:instructions`. For example, a reviewer must cite evidence and must not edit
-the draft. The [run](#run) prompt identifies the draft and the requested report.
+**Would the rule still apply to a different assignment?** Put what the agent
+should do in `:instructions` and what it should avoid in `:restrictions`.
+You can use either option alone. Both guide the model. Neither limits access
+to files or tools.
+
+Use the [run](#run) prompt to identify the draft and the requested report.
 Keep parameters, previous outputs and any exact verdict that a later step checks
-in the prompt. DFL expands templates in the prompt, not in `:instructions`.
+in the prompt. DFL expands templates there, not in either agent option.
 
 `(agent reviewer)` is valid. It uses the defaults. The name alone does not tell
 the model how to review or restrict what it can do.
@@ -185,7 +190,8 @@ value replaces the previous one, even for lists.
 | Option | Value | Rules and semantics |
 | --- | --- | --- |
 | `:system-prompt` | string | Must not be empty after trimming if present. Supplies the base instructions for Pi or Codex. Not template-expanded. |
-| `:instructions` | string | Must not be empty after trimming if present. Appended persistent role/system instructions. Not template-expanded. |
+| `:instructions` | string | What to do on every call. Literal text; must not be empty after trimming. |
+| `:restrictions` | string | What to avoid on every call. Literal text; must not be empty after trimming. |
 | `:model` | model-ref | Model-profile reference with optional thinking override (see [Model profiles](#model-profiles)). |
 | `:workspace` | string | Relative path of the agent working directory, resolved inside the program workspace and required to exist at run time. |
 | `:tools` | list of tool names/patterns | Allowed Pi tools. Absent: Pi defaults; empty list: no tools (`--no-tools`). Entries must be non-empty and must not start with `+` or `-`. |
@@ -195,10 +201,24 @@ value replaces the previous one, even for lists.
 | `:pi-flags` | list of flag strings | Extra Pi flags from the allowlist below. Only Pi applies them. |
 | `:codex-flags` | list of flag strings | Agent-only option. Only Codex applies these flags: `--subagents`, `--no-subagents`, `--strict-config`. |
 
-Pi passes `:system-prompt` and `:instructions` verbatim as `--system-prompt` and
-`--append-system-prompt`. Pi may interpret the value as text or a file path.
-Codex uses `model_instructions_file` and `developer_instructions`, respectively.
-See the [adapter comparison](runtime.md#agent-options-by-adapter).
+DFL combines `:instructions` and `:restrictions` into **effective instructions**.
+For the reviewer above, both adapters receive this text:
+
+```text
+Check facts and cite evidence.
+
+Restrictions:
+Do not edit the draft.
+```
+
+DFL adds `\n\nRestrictions:\n` between the two values. With only `:restrictions`,
+the text starts with `Restrictions:\n`. Without `:restrictions`, DFL leaves
+`:instructions` unchanged.
+
+Pi receives `:system-prompt` through `--system-prompt` and the effective
+instructions through `--append-system-prompt`. Pi may interpret either value
+as text or a file path. Codex uses `model_instructions_file` and
+`developer_instructions`, respectively. See the [adapter comparison](runtime.md#agent-options-by-adapter).
 
 ### Model profiles
 
@@ -856,6 +876,7 @@ top          = agent | stmt ;
 agent        = "(" "agent" symbol agent-opt* ")" ;
 agent-opt    = ":system-prompt" string
              | ":instructions" string
+             | ":restrictions" string
              | ":model" model-ref
              | ":workspace" string
              | ":tools" "(" tool* ")"

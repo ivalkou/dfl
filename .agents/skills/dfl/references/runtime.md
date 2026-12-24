@@ -575,7 +575,7 @@ prompts, instructions, commands and environment values.
 | --- | --- |
 | `run_start` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
 | `run_resume` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
-| `step_start` | Agent step: `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `name` (result name, defaults to `agent`), `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` (`""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if absent, `[]` if explicitly empty, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path). Bash step: `ts`, `run_id`, `step`, `kind` (`"bash"`), `name` (output name string or `null`), `command` (template-expanded command), `workspace`, `timeout_secs` (effective positive integer seconds), `env` (JSON object of the effective environment additions/overrides, including `DFL_*` and `:env` values), `step_log` (absolute stdout log path). |
+| `step_start` | Agent step: `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `name` (result name, defaults to `agent`), `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` ([effective instructions](#agent-environment), `""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if absent, `[]` if explicitly empty, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path). Bash step: `ts`, `run_id`, `step`, `kind` (`"bash"`), `name` (output name string or `null`), `command` (template-expanded command), `workspace`, `timeout_secs` (effective positive integer seconds), `env` (JSON object of the effective environment additions/overrides, including `DFL_*` and `:env` values), `step_log` (absolute stdout log path). |
 | `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"` or `"bash"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`). Bash steps also include `exit_code` (integer exit code, or `null` when no exit status was obtained, for example on spawn failure, timeout, or interruption). |
 
 `run_start` is written once when a fresh run starts (real runs only); each
@@ -622,6 +622,18 @@ create one.
 
 ## Agent environment
 
+DFL builds the [effective instructions](language.md#agent-declarations) from
+the literal values of `:instructions` and `:restrictions`. With both options,
+the text is `<instructions>\n\nRestrictions:\n<restrictions>`. With only
+`:restrictions`, it is `Restrictions:\n<restrictions>`. Without `:restrictions`,
+DFL uses `:instructions` unchanged or an empty string if both options are absent.
+
+Pi receives this text through `--append-system-prompt` and Codex through
+`developer_instructions` when either option is present. The `instructions`
+field in `step_start` logs and `dry_run` JSONL events contains the same text.
+Use `--dry-run --verbose` to see all lines in a text preview. There is no
+separate field or environment variable for restrictions.
+
 Both built-in adapters and an external `:agent-command` receive the
 following variables in addition to the inherited process environment. Empty
 optional values are set as empty strings, not omitted.
@@ -631,7 +643,7 @@ optional values are set as empty strings, not omitted.
 | `DFL_AGENT_NAME` | Declared agent name, not the optional `run` result name. |
 | `DFL_AGENT_PROMPT` | Template-expanded prompt from the current `run`. |
 | `DFL_AGENT_SYSTEM_PROMPT` | `:system-prompt` value, or empty. |
-| `DFL_AGENT_INSTRUCTIONS` | `:instructions` value, or empty. |
+| `DFL_AGENT_INSTRUCTIONS` | Effective instructions, or empty. |
 | `DFL_AGENT_MODEL` | Resolved concrete model from the selected profile, or empty. |
 | `DFL_AGENT_THINKING` | Resolved thinking level, or empty. |
 | `DFL_AGENT_READS` | Resolved absolute `:reads` paths for this call, one per line; missing optional reads are omitted. |
@@ -1089,8 +1101,9 @@ Pi argv is built in this order: global command tail (from the configured Pi
 command plus config `:pi-flags`, validated by the allowlist), agent
 `:pi-flags`, `--mode json`, `--no-session`, then `--system-prompt <value>` if
 `:system-prompt` is set, `--append-system-prompt <instructions>` if
-`:instructions` is set, tool/MCP flags (see below), skills flags if `:skills`
-is set (`--no-skills` and repeated `--skill <absolute>`; paths and
+`:instructions` or `:restrictions` is set, tool/MCP flags (see below),
+skills flags if `:skills` is set (`--no-skills` and repeated
+`--skill <absolute>`; paths and
 `skill:<name>` references are resolved before the step starts, with workspace
 `.agents/skills` taking precedence over `~/.agents/skills`), `--model <resolved
 model>` and `--thinking <resolved thinking>` when resolved, then `--` and the
@@ -1199,6 +1212,7 @@ DFL checks the syntax of all options. Both adapters support `:mcp` and `:skills`
 
 | Agent option | Pi | Codex |
 | --- | --- | --- |
+| `:instructions`, `:restrictions` | Passes the [effective instructions](#agent-environment) through `--append-system-prompt`. | Sets `developer_instructions` to the same text. |
 | `:tools` | Allows only the listed tools. | Ignores the list. Even `:tools ()` leaves tools available. |
 | `:exclude-tools` | Excludes the listed tools. | Does not exclude any tools. |
 | `:pi-flags` | Passes validated flags to Pi. | Ignores them. |
@@ -1238,7 +1252,8 @@ interrupts. `SIGKILL` prevents cleanup.
 
 DFL passes the resolved model with `--model` and uses Codex `-c` overrides:
 
-- `:instructions` sets `developer_instructions`.
+- `:instructions` and `:restrictions` supply the [effective instructions](#agent-environment)
+  for `developer_instructions`.
 - `:system-prompt` supplies a file via `model_instructions_file`.
 - Thinking sets `model_reasoning_effort`, with `off` mapped to `none`.
 

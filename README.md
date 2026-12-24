@@ -22,13 +22,14 @@ Save this as `feature.dfl` in the root of a clean DFL checkout:
 (agent developer
   :model (default "medium")
   :tools ("read" "edit" "write")
-  :instructions "Keep the patch focused. Do not commit. DFL runs the tests.")
+  :instructions "Keep the patch focused. DFL runs the tests."
+  :restrictions "Do not commit.")
 
 ;; The reviewer gets the actual patch and test log, not the developer's summary.
 (agent reviewer
   :model (smart "high")
   :tools ("read")
-  :instructions "Review only. Do not edit files.")
+  :restrictions "Do not edit files.")
 
 ;; Check both results after each attempt. Stop after three unsuccessful passes.
 (until (and (equal? (output "tests") "PASS")
@@ -79,16 +80,20 @@ Without a model list, DFL warns and uses the CLI's default model.
 
 ## Reuse an agent
 
-Use `agent` to describe **how the agent works**. Put rules that apply to every
-assignment in `:instructions`. Use [run](docs/language.md#run) to say **what to
-do this time** and specify the inputs and expected files.
+Use `agent` to describe **how the agent works**. For rules that apply to every
+assignment, put what to do in `:instructions` and what to avoid in `:restrictions`.
+You can use either option alone. Neither option restricts access to files or tools.
+
+Use [run](docs/language.md#run) to say **what to do this time** and specify
+the inputs and expected files.
 Give each call a name before the agent to keep its answer separate:
 
 ```scheme
 (dfl 1)
 (agent reviewer
   :tools ("read")
-  :instructions "Cite a file and line for each finding. Do not edit files.")
+  :instructions "Cite a file and line for each finding."
+  :restrictions "Do not edit files.")
 (parallel
   (run api reviewer "Check the public API for breaking changes.")
   (run tests reviewer "Identify gaps in test coverage."))

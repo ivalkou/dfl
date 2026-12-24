@@ -13,7 +13,8 @@ and Codex capture the final answer.
 (agent writer
   :instructions "Write for readers who are new to the subject. Define technical terms.")
 (agent editor
-  :instructions "Remove repetition. Preserve the facts and qualifications.")
+  :instructions "Remove repetition. Preserve the facts and qualifications."
+  :restrictions "Do not add claims.")
 (run writer "Draft a paragraph about {{topic}}.")
 (run editor "Shorten this draft: {{output:writer}}")
 (return (output "editor"))
@@ -34,15 +35,16 @@ and Codex capture the final answer.
 ## Separate the role from the assignment
 
 Read each declaration without its calls. Can you tell how the agent works?
-If the role matters, describe its method, limits and evidence requirements in
-`:instructions`. A bare declaration is valid when the defaults are enough.
-Do not add filler instructions just to make a declaration longer.
+Put the method and evidence requirements in `:instructions`. Put persistent
+prohibitions in `:restrictions`. Both take nonblank literal strings. Use either,
+both or neither. DFL adds a `Restrictions:` section to the instructions for
+Pi and Codex. This guides the model but does not restrict tools or file access.
 
 Then read each prompt. Keep the specific request, parameters, previous results,
 file destinations and workflow decisions there. For example, “Verify each finding
 against the source” belongs to a reviewer. “Start review.md with APPROVED or
 REVISE” belongs to the call if the workflow branches on that line. DFL does not
-expand placeholders in `:instructions`.
+expand placeholders in `:instructions` or `:restrictions`.
 
 If two roles differ only in the question or output file, use two named calls
 of one agent. Use separate agents when their methods or permissions differ.
