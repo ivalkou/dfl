@@ -19,7 +19,6 @@ static STDERR_LOCK: Mutex<()> = Mutex::new(());
 
 static NEXT_ACTIVITY: AtomicU64 = AtomicU64::new(1);
 static NEXT_TITLE_RUN: AtomicU64 = AtomicU64::new(1);
-static NEXT_TITLE_STEP: AtomicU64 = AtomicU64::new(1);
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 const TITLE_MAX_CHARS: usize = 120;
 const TITLE_OSC_PREFIX: &str = "\x1b]2;";
@@ -51,12 +50,6 @@ struct StatusFooter {
     usage: StatusUsage,
 }
 
-struct TitleStep {
-    id: u64,
-    step: usize,
-    agent: String,
-}
-
 struct ActiveToolLine {
     key: String,
     lines: Vec<String>,
@@ -69,8 +62,6 @@ struct StdoutState {
     cursor_hidden: bool,
     footer: Option<StatusFooter>,
     ticker_started: bool,
-    title_base: Option<String>,
-    title_steps: Vec<TitleStep>,
     title_run_id: Option<u64>,
 }
 
@@ -81,8 +72,6 @@ static STDOUT_STATE: Mutex<StdoutState> = Mutex::new(StdoutState {
     cursor_hidden: false,
     footer: None,
     ticker_started: false,
-    title_base: None,
-    title_steps: Vec::new(),
     title_run_id: None,
 });
 
@@ -1848,44 +1837,10 @@ fn title_part(text: &str, limit: usize) -> String {
     result
 }
 
-/// Only use task-like inputs, never arbitrary parameter values.
-pub fn workflow_title(
-    file: &std::path::Path,
-    params: &crate::ast::Params,
-    declared: &[crate::ast::ParamSpec],
-) -> String {
-    // Leave room for the task, status and at least 27 activity characters.
-    let mut title = title_part(&file.file_stem().unwrap_or_default().to_string_lossy(), 35);
-    for key in ["prompt", "question", "task"] {
-        let value = params
-            .get(key)
-            .or_else(|| declared.iter().find(|p| p.name == key)?.default.as_ref());
-        let Some(value) = value else { continue };
-        let preview = title_part(value, 50);
-        if !preview.is_empty() {
-            title.push_str(" · ");
-            title.push_str(&preview);
-            break;
-        }
-    }
-    title
+pub fn workflow_title(file: &std::path::Path) -> String {
+    let name = title_part(&file.file_stem().unwrap_or_default().to_string_lossy(), 35);
+    format!("dfl - {name}")
 }
-
-fn format_step_title(base: &str, steps: &[(usize, &str)]) -> String {
-    match steps.len() {
-        0 => base.to_string(),
-        n @ 1..=3 => {
-            let budget = TITLE_MAX_CHARS.saturating_sub(base.chars().count() + 3 * n);
-            let labels = steps
-                .iter()
-                .map(|(_, label)| title_part(label, budget / n))
-                .collect::<Vec<_>>();
-            format!("{base} · {}", labels.join(" + "))
-        }
-        n => format!("{base} · {n} parallel"),
-    }
-}
-
 fn sanitize_title(text: &str) -> String {
     text.chars()
         .map(|ch| if ch.is_control() { ' ' } else { ch })
@@ -1898,29 +1853,11 @@ fn encode_title_osc(title: &str) -> String {
     format!("{TITLE_OSC_PREFIX}{sanitized}{TITLE_OSC_SUFFIX}")
 }
 
-fn current_run_title(state: &StdoutState) -> Option<String> {
-    let base = state.title_base.as_ref()?;
-    let mut steps: Vec<(usize, &str)> = state
-        .title_steps
-        .iter()
-        .map(|step| (step.step, step.agent.as_str()))
-        .collect();
-    steps.sort_unstable_by_key(|(step, _)| *step);
-    Some(format_step_title(base, &steps))
-}
-
 fn write_title_sequence(bytes: &[u8]) {
     #[cfg(not(test))]
     write_stdout_raw(bytes);
     #[cfg(test)]
     let _ = bytes;
-}
-
-fn write_state_title(state: &StdoutState) {
-    if let Some(title) = current_run_title(state) {
-        let sequence = encode_title_osc(&title);
-        write_title_sequence(sequence.as_bytes());
-    }
 }
 
 /// Starts maintaining the terminal title for a real run. The title is cleared
@@ -1932,9 +1869,7 @@ pub fn begin_run_title(enabled: bool, title: &str) -> RunTitleGuard {
     let id = NEXT_TITLE_RUN.fetch_add(1, Ordering::Relaxed);
     let mut state = lock_stdout_state();
     state.title_run_id = Some(id);
-    state.title_base = Some(title.to_owned());
-    state.title_steps.clear();
-    write_state_title(&state);
+    write_title_sequence(encode_title_osc(title).as_bytes());
     RunTitleGuard { id: Some(id) }
 }
 
@@ -1952,48 +1887,7 @@ impl Drop for RunTitleGuard {
             return;
         }
         state.title_run_id = None;
-        state.title_base = None;
-        state.title_steps.clear();
         write_title_sequence(b"\x1b]2;\x1b\\");
-    }
-}
-
-/// Registers an active step in the terminal title. The step is removed on
-/// drop; guards created after a run ended or while disabled are no-ops.
-pub fn begin_step_title(enabled: bool, step: usize, agent: &str) -> TitleStepGuard {
-    if !enabled {
-        return TitleStepGuard { id: None };
-    }
-    let mut state = lock_stdout_state();
-    if state.title_base.is_none() {
-        return TitleStepGuard { id: None };
-    }
-    let id = NEXT_TITLE_STEP.fetch_add(1, Ordering::Relaxed);
-    state.title_steps.push(TitleStep {
-        id,
-        step,
-        agent: agent.to_string(),
-    });
-    write_state_title(&state);
-    TitleStepGuard { id: Some(id) }
-}
-
-pub struct TitleStepGuard {
-    id: Option<u64>,
-}
-
-impl Drop for TitleStepGuard {
-    fn drop(&mut self) {
-        let Some(id) = self.id else {
-            return;
-        };
-        let mut state = lock_stdout_state();
-        let previous_len = state.title_steps.len();
-        state.title_steps.retain(|step| step.id != id);
-        if state.title_steps.len() == previous_len || state.title_base.is_none() {
-            return;
-        }
-        write_state_title(&state);
     }
 }
 
@@ -2519,8 +2413,6 @@ mod tests {
                 },
             }),
             ticker_started: false,
-            title_base: None,
-            title_steps: Vec::new(),
             title_run_id: None,
         };
         let lines = render_status_lines(&state);
@@ -2570,8 +2462,6 @@ mod tests {
             cursor_hidden: false,
             footer: None,
             ticker_started: false,
-            title_base: None,
-            title_steps: Vec::new(),
             title_run_id: None,
         };
         let line = strip_sgr(&render_spinner_line(&state));
@@ -2593,18 +2483,6 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn reset_title_state() {
-        let mut state = lock_stdout_state();
-        state.title_base = None;
-        state.title_steps.clear();
-        state.title_run_id = None;
-    }
-
-    fn current_title_snapshot() -> Option<String> {
-        let state = lock_stdout_state();
-        current_run_title(&state)
-    }
-
     #[test]
     fn title_osc_encodes_regular_and_empty() {
         assert_eq!(encode_title_osc("dfl run r1"), "\x1b]2;dfl run r1\x1b\\");
@@ -2622,45 +2500,10 @@ mod tests {
     }
 
     #[test]
-    fn title_uses_task_inputs_and_compact_parallel_labels() {
-        let path = std::path::Path::new("/repo/research.dfl");
-        let mut params = crate::ast::Params::new();
-        params.insert("token".into(), "private".into());
-        assert_eq!(workflow_title(path, &params, &[]), "research");
-        params.insert("task".into(), "other".into());
-        params.insert("question".into(), "  How\n  does it work?  ".into());
-        params.insert("prompt".into(), " ".into());
-        assert_eq!(
-            workflow_title(path, &params, &[]),
-            "research · How does it work?"
-        );
-        for n in [49, 50, 51] {
-            params.insert("prompt".into(), "界".repeat(n));
-            let title = workflow_title(path, &params, &[]);
-            assert_eq!(
-                title.strip_prefix("research · ").unwrap().chars().count(),
-                n.min(50)
-            );
-            assert_eq!(title.ends_with('…'), n > 50);
-        }
-        let long = format!(
-            "▶ {}",
-            workflow_title(std::path::Path::new(&"a".repeat(125)), &params, &[])
-        );
-        let active = format_step_title(&long, &[(1, "analyst")]);
-        assert!(active.ends_with(" · analyst"));
-        assert!(active.chars().count() <= TITLE_MAX_CHARS);
-        let steps = [(1, "a"), (2, "b"), (3, "c"), (4, "d")];
-        assert_eq!(
-            format_step_title("▶ research", &steps[..3]),
-            "▶ research · a + b + c"
-        );
-        assert_eq!(
-            format_step_title("▶ research", &steps),
-            "▶ research · 4 parallel"
-        );
+    fn title_uses_only_the_workflow_stem() {
+        let title = workflow_title(std::path::Path::new("/repo/research.dfl"));
+        assert_eq!(title, "dfl - research");
     }
-
     #[test]
     fn title_sanitizes_control_characters() {
         let encoded = encode_title_osc("a\x1b]2;EVIL\x07b\nc\rd\te\u{009b}f\u{007f}g");
@@ -2699,72 +2542,17 @@ mod tests {
     }
 
     #[test]
-    fn title_tracks_parallel_steps_deterministically() {
+    fn title_guards_only_clear_their_own_run() {
         let _lock = lock_title_tests();
-        reset_title_state();
-        let run = begin_run_title(true, "▶ r1");
-        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r1"));
-
-        let first = begin_step_title(true, 1, "alpha");
-        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r1 · alpha"));
-        let second = begin_step_title(true, 2, "beta");
-        assert_eq!(
-            current_title_snapshot().as_deref(),
-            Some("▶ r1 · alpha + beta")
-        );
-
-        drop(first);
-        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r1 · beta"));
-        drop(second);
-        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r1"));
-
-        drop(run);
-        assert_eq!(current_title_snapshot(), None);
-        {
-            let state = lock_stdout_state();
-            assert!(state.title_base.is_none());
-            assert!(state.title_steps.is_empty());
-            assert!(state.title_run_id.is_none());
-        }
+        let running = begin_run_title(true, "dfl - research");
+        let paused = begin_run_title(true, "dfl - research [paused]");
+        let id = lock_stdout_state().title_run_id.unwrap();
+        drop(running);
+        drop(begin_run_title(false, "ignored"));
+        assert_eq!(lock_stdout_state().title_run_id, Some(id));
+        drop(paused);
+        assert_eq!(lock_stdout_state().title_run_id, None);
     }
-
-    #[test]
-    fn title_stale_guards_are_noops_after_run_changes() {
-        let _lock = lock_title_tests();
-        reset_title_state();
-        let old_run = begin_run_title(true, "▶ r1");
-        let old_step = begin_step_title(true, 1, "old");
-        let new_run = begin_run_title(true, "▶ r2");
-
-        drop(old_run);
-        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r2"));
-        drop(old_step);
-        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r2"));
-
-        drop(new_run);
-        assert_eq!(current_title_snapshot(), None);
-    }
-
-    #[test]
-    fn title_disabled_guards_do_not_change_state() {
-        let _lock = lock_title_tests();
-        reset_title_state();
-        let disabled_run = begin_run_title(false, "▶ ignored");
-        let disabled_step = begin_step_title(false, 1, "ignored");
-        assert_eq!(current_title_snapshot(), None);
-        drop(disabled_step);
-        drop(disabled_run);
-        assert_eq!(current_title_snapshot(), None);
-
-        let run = begin_run_title(true, "▶ r3");
-        let disabled_step = begin_step_title(false, 1, "ignored");
-        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r3"));
-        drop(disabled_step);
-        assert_eq!(current_title_snapshot().as_deref(), Some("▶ r3"));
-        drop(run);
-        assert_eq!(current_title_snapshot(), None);
-    }
-
     #[test]
     fn final_block_legacy_layout_is_byte_identical() {
         let text = "# Title\n**bold** and `code`";

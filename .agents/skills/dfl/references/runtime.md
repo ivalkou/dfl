@@ -814,21 +814,11 @@ longer than the available width are split by characters); the `final:` and
 
 #### Terminal title
 
-DFL uses OSC 2 with an ST terminator to show `▶ workflow · task · activity`
-for both execution and resumption. The workflow is the filename without its
-extension, shortened to 35 characters. The optional task is the first
-nonempty effective value (including defaults) of `prompt`,
-`question` or `task`, in that order. DFL collapses whitespace and limits the
-preview to 50 characters including the ellipsis. **Do not put secrets in
-these inputs:** the terminal may expose them outside the session. Other
-parameters, model names, run IDs and shell commands are not used as labels.
-
-Each active step adds its agent or Bash step name (`bash` if unnamed).
-Up to three names share the available space in step order, joined by ` + `.
-Four or more show
-`N parallel` instead. Paused runs show `⏸ workflow · task`. The session picker
-shows `DFL · Resume` and read-only views show `✓ workflow · task`. Control
-characters become spaces. The entire title is limited to 120 characters.
+DFL uses OSC 2 with an ST terminator to show `dfl - workflow` during execution,
+resumption and read-only viewing. The name is the workflow filename without
+its extension, shortened to 35 characters. Pausing adds ` [paused]`. Steps
+and input values never appear in the title. The session picker shows
+`DFL · Resume`. Control characters become spaces.
 On completion, failure or handled interruption, DFL sends an empty OSC 2
 to clear the title. The previous title is not read or restored, tmux/screen
 passthrough is not added, and cleanup cannot run on SIGKILL or abort. Title

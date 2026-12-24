@@ -252,10 +252,8 @@ must be terminals and `TERM` must not be `dumb`.
 - Execution exits automatically on success (`0`) or failure (`1`). Use
   `dfl resume <run_id>` to retry a failed run.
 
-The terminal title shows the workflow, a short task preview and active steps,
-for example `▶ research · How does login work? · contract + trace`. The preview
-uses the first nonempty `prompt`, `question` or `task`. Keep secrets out of these
-inputs: window titles can be visible outside the terminal.
+The terminal title shows the workflow filename without its extension, for example
+`dfl - research`. Pausing adds `[paused]`. Steps and prompts stay out of the title.
 
 Run `dfl resume` in the same workspace to find a session. Press **/** to search
 by workflow filename, input name or value, or run ID. Select with **↑** or **↓**,

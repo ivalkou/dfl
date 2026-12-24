@@ -518,14 +518,7 @@ fn run_cli() -> Result<()> {
                         setup,
                     )
                 };
-                if run_attempt(
-                    terminal.as_mut(),
-                    output_arg,
-                    &file,
-                    &run_params,
-                    &program,
-                    run,
-                )? {
+                if run_attempt(terminal.as_mut(), output_arg, &file, run)? {
                     run_resume(
                         runner.run_id().unwrap(),
                         &effective_workspace,
@@ -547,17 +540,11 @@ fn run_attempt(
     terminal: Option<&mut Terminal>,
     output: OutputFormat,
     file: &Path,
-    params: &dfl::ast::Params,
-    program: &Program,
     run: impl FnOnce() -> Result<()>,
 ) -> Result<bool> {
     let enabled = console::title_enabled(output.is_text());
-    let title = if enabled {
-        console::workflow_title(file, params, program.params.as_deref().unwrap_or_default())
-    } else {
-        String::new()
-    };
-    let _running = console::begin_run_title(enabled, &format!("▶ {title}"));
+    let title = console::workflow_title(file);
+    let _running = console::begin_run_title(enabled, &title);
     let Some(tty) = terminal else {
         return run().map(|_| false);
     };
@@ -570,7 +557,7 @@ fn run_attempt(
     if !paused || !err.is_interrupted() {
         return Err(console::compact_run_error(err));
     }
-    let _paused = console::begin_run_title(enabled, &format!("⏸ {title}"));
+    let _paused = console::begin_run_title(enabled, &format!("{title} [paused]"));
     console::stdout_unlimited_line(
         "Paused · Enter resume (restart unfinished steps) · Ctrl+C exit",
     );
@@ -648,14 +635,7 @@ fn run_resume(
         }
         dfl::cancel::install();
         let run = || interp::resume_program_from_file(&program, &mut runner, journal);
-        if !run_attempt(
-            terminal.as_mut(),
-            output,
-            &meta.root,
-            &meta.params,
-            &program,
-            run,
-        )? {
+        if !run_attempt(terminal.as_mut(), output, &meta.root, run)? {
             return Ok(());
         }
     }

@@ -1243,9 +1243,6 @@ impl AgentRunner for SubprocessRunner {
         })?;
         let log_dir = self.run_dir()?;
         let (step, run_log, stdout_log, stderr_log) = self.prepare_bash_step()?;
-        let title_enabled = console::title_enabled(self.output_format.is_text());
-        let _title_step =
-            console::begin_step_title(title_enabled, step, bash.name.unwrap_or("bash"));
         let mut envs = self.log_environment(&log_dir, &run_log, step, &stdout_log);
         envs.extend([
             ("DFL_WORKSPACE".into(), bash.workspace.display().to_string()),
@@ -1455,8 +1452,6 @@ impl AgentRunner for SubprocessRunner {
         let reads = Self::resolve_paths(&agent.reads, workspace, &run_dirs)?;
         let writes = Self::resolve_paths(&agent.writes, workspace, &run_dirs)?;
         let (step, run_log, step_log) = self.prepare_step("agent")?;
-        let title_enabled = console::title_enabled(self.output_format.is_text());
-        let _title_step = console::begin_step_title(title_enabled, step, &label);
         let run_dir = self.run_dir()?;
         let step_log_text = step_log.display().to_string();
         let skills_log = agent
