@@ -47,7 +47,7 @@ See the [changelog](CHANGELOG.md) for release notes and the
 
 ## Contents
 
-- **Get started:** [Philosophy](#philosophy) · [Requirements](#requirements) · [Install with an agent](#install-with-an-agent) · [Install manually](#install-manually) · [Authoring skill](#install-the-authoring-skill) · [Editor support](#editor-support) · [Update DFL](#update-dfl)
+- **Get started:** [Philosophy](#philosophy) · [Requirements](#requirements) · [Installation](#installation) · [Authoring skill](#install-the-authoring-skill) · [Editor support](#editor-support) · [Update DFL](#update-dfl)
 - **Run workflows:** [Starter workflows](#ready-to-run-developer-workflows) · [Save workflows](#save-workflows-for-reuse) · [Pause, retry or inspect a run](#pause-retry-or-inspect-a-run)
 - **Write workflows:** [Worked example](#example-add-a-cli-command-test-it-and-review-the-diff) · [Reuse an agent](#reuse-an-agent) · [Share agents](#share-agents-between-workflows) · [Check a Markdown handoff](#check-a-markdown-handoff)
 - **Authoring tools:** [Format files](#format-workflows-libraries-and-configuration-files) · [Ask an agent to write DFL](#you-dont-have-to-write-dfl-yourself)
@@ -78,6 +78,15 @@ Formatting, validation and dry runs do not require a signed-in agent.
 
 ## Installation
 
+First, clone the repository and enter its directory:
+
+```sh
+git clone https://github.com/ivalkou/dfl.git
+cd dfl
+```
+
+Then [install with an agent](#install-with-an-agent) or [install manually](#install-manually).
+
 ### Install with an agent
 
 Open the DFL repository in your agent and paste this prompt. It uses the
@@ -95,14 +104,12 @@ preview the setup with a dry run. Do not start a paid model run.
 
 ### Install manually
 
-Clone the repository and run `make install` from its root. This builds DFL with
+Run `make install` from the repository root. This builds DFL with
 Cargo, installs or replaces `~/.local/bin/dfl` and links the [authoring skill](#install-the-authoring-skill)
 to `~/.agents/skills/dfl`. Keep the checkout in place for the link to work.
 Use `make install-cli` for the CLI alone. Bare `make` lists the targets.
 
 ```sh
-git clone https://github.com/ivalkou/dfl.git
-cd dfl
 make install
 ```
 
