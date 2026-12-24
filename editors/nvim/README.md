@@ -1,8 +1,27 @@
 # DFL in Neovim
 
-In `(run draft writer "Write summary.md." :writes ("summary.md"))`, `draft`
-is the output name and `writer` is the agent. The prompt is positional.
-The query still highlights `:prompt` as a named `run-file` parameter.
+Add this directory to your runtime path in `init.lua`:
+
+```lua
+vim.opt.runtimepath:prepend("/path/to/dfl/editors/nvim")
+```
+
+Alternatively, copy `ftdetect/`, `ftplugin/` and `syntax/` into your Neovim
+configuration directory. Restart Neovim and open a `.dfl` file. Native syntax
+highlighting treats raw `"""` blocks as strings, including embedded quotes and
+semicolons. You do not need a Scheme parser or a plugin manager.
+
+## Format a buffer
+
+With Neovim 0.10 or later and `dfl` on your PATH, use `:DflFormat`.
+To format DFL buffers on save, add this line to `init.lua`:
+
+```lua
+vim.g.dfl_format_on_save = true
+```
+
+Formatting on save is off by default. The command sends the buffer to
+`dfl fmt --stdin`. If the formatter fails, the buffer stays unchanged.
 
 ## Sessions
 

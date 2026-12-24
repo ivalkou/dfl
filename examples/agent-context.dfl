@@ -19,7 +19,6 @@
 ;;   :mcp ("docs") requires a configured docs server (mcp.json for Pi).
 ;;   :skills ("skills/reviewer") requires that directory in the agent workspace.
 ;; Pi accepts only specific :pi-flags. This example disables context files.
-
 (agent writer
   :system-prompt "You edit short instructions. Follow only the user's request."
   :restrictions "Do not write files outside the current working directory."
@@ -30,5 +29,6 @@
   :pi-flags ("--no-context-files")
   :codex-flags ("--no-subagents"))
 
-(run writer "Create context.txt with one line: Context controls work."
+(run writer
+  "Create context.txt with one line: Context controls work."
   :writes ("context.txt"))

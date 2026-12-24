@@ -12,25 +12,30 @@
 ;; The writer drafts note.md. The reviser adds STATUS: approved if missing.
 ;; The second if logs the result. A separate if tests string expressions
 ;; with literals, independently of model output.
-
 (agent writer)
 
 (agent reviser)
 
 (seq
-  (run writer "Create note.md in the current directory with the text: Draft note."
+  (run writer
+    "Create note.md in the current directory with the text: Draft note."
     :writes ("note.md"))
-  (if (and (exists? "note.md")
-           (not (contains? (read-file "note.md") "STATUS: approved")))
+
+  (if
+    (and (exists? "note.md") (not (contains? (read-file "note.md") "STATUS: approved")))
     (run reviser
       "The approval status is missing from note.md. Add the line STATUS: approved."
       :reads ("note.md")
       :writes ("note.md")))
-  (if (or (equal? (concat "STATUS: " "rejected") "STATUS: approved")
-          (contains? (concat "STATUS: " "approved") "approved"))
+
+  (if
+    (or
+      (equal? (concat "STATUS: " "rejected") "STATUS: approved")
+      (contains? (concat "STATUS: " "approved") "approved"))
     (log "string expressions matched")
     (log "string expressions did not match"))
-  (if (and (exists? "note.md")
-           (contains? (read-file "note.md") "STATUS: approved"))
+
+  (if
+    (and (exists? "note.md") (contains? (read-file "note.md") "STATUS: approved"))
     (log "note.md approved")
     (log "note.md is not approved")))

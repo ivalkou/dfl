@@ -2,9 +2,8 @@
   :name "service-report"
   :description "Prepare a service report for the selected environment."
   :author "dfl-examples"
-  :params (
-    (service :description "Service name")
-    (env :default "dev" :description "Environment: dev or prod")))
+  :params ((service :description "Service name")
+           (env :default "dev" :description "Environment: dev or prod")))
 
 ;; Named workflow parameters.
 ;;
@@ -22,8 +21,8 @@
 ;; Save this file in .dfl/workflows/ to select it with dfl run.
 ;; The picker asks for service and env. Press Enter to accept "dev" for env,
 ;; or enter q or send EOF to cancel.
-
 (agent reporter)
 
-(run reporter "Prepare a report on the {{service}} service in the {{env}} environment."
+(run reporter
+  "Prepare a report on the {{service}} service in the {{env}} environment."
   :writes ("service-report.md"))

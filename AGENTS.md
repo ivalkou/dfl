@@ -52,11 +52,15 @@ Each file starts with `(dfl 1)`. The header can include options:
   :writes ("out.md" (artifact "review.md")))
 ```
 
-- Strings support the escape sequences `\n`, `\t`, `\r`, `\\`, `\"`, and `\0`.
+- Ordinary strings support the escape sequences `\n`, `\t`, `\r`, `\\`, `\"`, and `\0`.
   A literal newline inside quotes is part of the value. A `\` before a newline
   continues the line. DFL ignores the newline and surrounding spaces and tabs
-  but preserves the space before `\`. The examples use line continuation to
-  wrap long strings for readability.
+  but preserves the space before `\`.
+- Prefer [block strings](docs/language.md#block-strings) for multiline prompts.
+  Start `"""` immediately before LF or CRLF. Each nonempty body line must start
+  with the exact spaces and tabs that precede the closing `"""` on its line.
+  DFL strips that prefix and joins lines with LF. No implicit outer newlines,
+  escapes or continuations. Template rules do not change.
 - Declare agents and steps (`run`, `run-file`, `log`, `bash`, `return`, `seq`,
   `parallel`, `if`, `until`) at the top level of the file.
 - `agent` declares reusable settings. All options are optional. Keep
@@ -241,7 +245,7 @@ Each file starts with `(dfl 1)`. The header can include options:
   `:pi-command` → `$PI_BIN` → `"pi"`. DFL parses the command string into
   arguments without a shell and checks all arguments after the executable
   against the `:pi-flags` allowlist.
-- `dfl` executes the configuration at startup. Path precedence: `--config` →
+- `check`, `run` and `exec` execute the configuration at startup. Path precedence: `--config` →
   `$DFL_CONFIG` → `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
 - Settings precedence: CLI → environment variables (`DFL_ADAPTER`,
   `DFL_PI_CMD`, `DFL_AGENT_CMD`, `DFL_LOG_DIR`) → configuration file.
@@ -266,6 +270,11 @@ Each file starts with `(dfl 1)`. The header can include options:
   new adapters as modules in `src/adapters/`, not as Bash scripts.
 - Route all errors through `src/error.rs` (`Error` with a phase and `Span`).
   Write new messages in English and give clear context.
+- After changing workflows or configuration, run `dfl fmt FILE...`, then
+  `dfl check FILE` for each file. For read-only reviews use `dfl fmt --check`.
+  The [formatter](docs/runtime.md#dfl-fmt) reads syntax only, never loads config
+  or executes steps, and preserves comments, order and parsed values. Keep it
+  idempotent, with two-space indentation and an 88-column target.
 - After making changes, always run:
   ```sh
   cargo fmt

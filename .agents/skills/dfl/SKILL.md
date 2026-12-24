@@ -1,7 +1,7 @@
 ---
 name: dfl
 description: "Write, edit, validate, and review DFL (Dark Factory Language) workflow files and init.dfl configs using the dfl CLI. Use when creating, changing, debugging, or reviewing .dfl files or turning a plain-language process description into a DFL workflow."
-compatibility: "Requires the dfl CLI (an installed dfl binary or `cargo run --` in the DFL repository) for validation."
+compatibility: "Requires the dfl CLI (an installed dfl binary or `cargo run --` in the DFL repository) for formatting and validation."
 metadata:
   version: "0.1.0"
 ---
@@ -34,7 +34,10 @@ Example `summary.dfl` for either built-in adapter:
 (agent writer
   :instructions "Preserve the source meaning."
   :restrictions "Do not add unsupported claims.")
-(run writer "Summarize in one sentence: {{prompt}}")
+(run writer """
+  Summarize the following text in one sentence:
+  {{prompt}}
+  """)
 (return (output "writer"))
 ```
 
@@ -47,12 +50,20 @@ Before you write a workflow, separate the role from the assignment:
 - **Run:** Give the current task, inputs, destination and any output format that
   later steps check. Keep placeholders here, not in `:instructions` or
   `:restrictions`. Declare file dependencies with `:reads` and `:writes`.
+- Prefer [block strings](references/language.md#block-strings) for multiline
+  prompts. Keep the closing `"""` aligned with the body text. Extra indentation
+  and line breaks stay in the value. Backslashes are literal.
 - Reuse one agent when only the assignment changes. Use `(run brief writer "...")`
   to save a separate answer as `brief`.
 
-## Check the result
+## Format and check the result
 
-1. Use `dfl` or substitute `cargo run --` from the DFL repository root.
+Use `dfl` or substitute `cargo run --` from the DFL repository root.
+
+1. **After writing or editing**, run `dfl fmt FILE...` on all changed workflows
+   and configs, including child files. **For review only**, use
+   `dfl fmt --check FILE...` instead. Do not rewrite files during review.
+2. **Then run `dfl check` for each file.** Formatting does not validate it.
    Check the intended adapter and config. For a portable workflow, check
    both selections. Replace the example paths with actual files.
 
@@ -63,10 +74,10 @@ Before you write a workflow, separate the role from the assignment:
    dfl info summary.dfl
    ```
 
-2. For edits, fix static errors and repeat `check` until it reports `ok`
+3. For edits, fix errors and repeat `fmt` then `check` until `check` reports `ok`
    or `✓`. If validation is blocked, report why. A successful check does
    not verify skill files, child workflows or effective agent arguments.
-3. When needed, preview the workflow in an isolated workspace with the
+4. When needed, preview the workflow in an isolated workspace with the
    necessary inputs. For example:
 
    ```sh
@@ -82,6 +93,6 @@ Before you write a workflow, separate the role from the assignment:
    an unfinished run ID. See [interactive sessions](references/runtime.md#interactive-sessions)
    for the session picker, pause controls and completed results. Execution
    exits automatically on success or failure.
-4. Report changed paths, which checks ran, their outcomes and any remaining
+5. Report changed paths, which checks ran, their outcomes and any remaining
    warnings or runtime assumptions. Distinguish static checks from previews
    and real runs.

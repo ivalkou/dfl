@@ -16,7 +16,10 @@ and Codex capture the final answer.
   :instructions "Remove repetition. Preserve the facts and qualifications."
   :restrictions "Do not add claims.")
 (run writer "Draft a paragraph about {{topic}}.")
-(run editor "Shorten this draft: {{output:writer}}")
+(run editor """
+  Shorten this draft to two sentences:
+  {{output:writer}}
+  """)
 (return (output "editor"))
 ```
 
@@ -48,6 +51,16 @@ expand placeholders in `:instructions` or `:restrictions`.
 
 If two roles differ only in the question or output file, use two named calls
 of one agent. Use separate agents when their methods or permissions differ.
+
+## Write multiline prompts
+
+Use [block strings](language.md#block-strings) to keep paragraphs and lists
+readable. Put a newline immediately after the opening `"""`. Align the closing
+`"""` with the least indented text. Each nonempty line must start with exactly
+that prefix of spaces and tabs. DFL removes it, keeps extra indentation and
+joins lines with LF. It adds no outer newlines. Write actual line breaks, not
+`\n`: backslashes are literal. Use an ordinary quoted string with escapes if
+a line of text would close the block. The same template rules apply to both.
 
 ## Declare inputs
 
@@ -229,9 +242,14 @@ catalog or `:skills ("skill:dfl" "skills/writer")` to specify entries.
 
 ## Validate changes
 
-For review only, do not edit files. Report the actual checks and issues.
-For edits, fix static errors, rerun and report changed paths and outcomes.
-From the repository root, `cargo run --` can replace `dfl`.
+After creating or editing files, run [`dfl fmt`](runtime.md#dfl-fmt) on the
+changed files first, for example `dfl fmt brief.dfl init.dfl`. For review only,
+use `dfl fmt --check brief.dfl init.dfl` instead. Do not edit files in a review.
+Formatting reads syntax only. It does not load the config or execute steps.
+
+Then run `dfl check` for each file. After each fix, repeat formatting and
+validation. Report changed paths, checks and issues. From the repository root,
+`cargo run --` can replace `dfl`.
 
 ```sh
 dfl check init.dfl --config init.dfl

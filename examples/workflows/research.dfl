@@ -1,32 +1,58 @@
-(dfl 1 :name "Research a codebase"
-  :description "Trace a behavior, cross-check it against tests and report evidence without editing code."
+(dfl 1
+  :name "Research a codebase"
+  :description
+    "Trace a behavior, cross-check it against tests and report evidence without \
+     editing code."
   :params ((question :description "What do you want to understand about this project?")))
 
 (agent investigator
-  :instructions "Trace entry points, branches and side effects. \
-                 Cite paths, symbols and line numbers. Identify gaps in the trace."
+  :instructions
+    """
+    Trace entry points, branches and side effects.
+    Cite paths, symbols and line numbers.
+    Identify gaps in the trace.
+    """
   :restrictions "Do not edit the project.")
 
 (agent auditor
-  :instructions "Compare tests and fixtures with the documentation. Distinguish what tests \
-                 assert from what the documentation promises. Identify edge cases and gaps \
-                 in coverage. Cite paths and test names."
+  :instructions
+    """
+    Compare tests and fixtures with the documentation.
+    Distinguish what tests assert from what the documentation promises.
+    Identify edge cases and gaps in coverage.
+    Cite paths and test names.
+    """
   :restrictions "Do not run code or edit the project.")
 
 (agent analyst
-  :instructions "Check conflicting claims against the source. Give the answer first, \
-                 then the evidence. For each uncertainty, explain how to resolve it."
+  :instructions
+    """
+    Check conflicting claims against the source.
+    Give the answer first, then the evidence.
+    For each uncertainty, explain how to resolve it.
+    """
   :restrictions "Do not edit files or claim that you ran tests.")
 
 (parallel
-  (run trace investigator "Trace the behavior in this question: {{question}}
-Write only $DFL_ARTIFACTS_DIR/trace.md."
+  (run trace investigator
+    """
+    Trace the behavior in this question: {{question}}
+    Write only $DFL_ARTIFACTS_DIR/trace.md.
+    """
     :writes ((artifact "trace.md")))
-  (run contract auditor "What behavior do tests and documentation establish for this question: {{question}}
-Write only $DFL_ARTIFACTS_DIR/contract.md."
+
+  (run contract auditor
+    """
+    What behavior do tests and documentation establish for this question: {{question}}
+    Write only $DFL_ARTIFACTS_DIR/contract.md.
+    """
     :writes ((artifact "contract.md"))))
 
-(run analyst "Answer this question: {{question}}
-Use trace.md and contract.md in $DFL_ARTIFACTS_DIR."
+(run analyst
+  """
+  Answer this question: {{question}}
+  Use trace.md and contract.md in $DFL_ARTIFACTS_DIR.
+  """
   :reads ((artifact "trace.md") (artifact "contract.md")))
+
 (return (output "analyst"))

@@ -144,6 +144,22 @@ fn starter_workflows_are_valid_and_described() {
 }
 
 #[test]
+fn fmt_examples_are_canonical() {
+    for dir in ["examples", "examples/workflows"] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "dfl") {
+                let source = fs::read_to_string(&path).unwrap();
+                let formatted = dfl::format::format_source(&source)
+                    .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+                assert_eq!(source, formatted, "run dfl fmt {}", path.display());
+            }
+        }
+    }
+}
+
+#[test]
 fn example_is_valid() {
     let source = include_str!("../examples/feature-with-review.dfl");
     let program = dfl::check_source(source).expect("example must validate");
@@ -4433,6 +4449,158 @@ fn cli_info_prints_metadata_and_declared_params() {
         stderr.contains("info accepts only a DFL file"),
         "stderr: {stderr}"
     );
+}
+
+fn fmt_command(dir: &TempDir) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
+    command
+        .arg("fmt")
+        .current_dir(&dir.path)
+        .env("DFL_CONFIG", dir.path.join("missing-config.dfl"))
+        .env("DFL_ADAPTER", "invalid");
+    command
+}
+
+#[test]
+fn cli_fmt_check_and_write_multiple_files_without_execution() {
+    let dir = TempDir::new("fmt-files");
+    let names = ["job.dfl", "init.dfl"];
+    let inputs = [
+        "(dfl    1)(bash \"touch ran\")",
+        "(dfl   1)(set :unknown  \"not evaluated\")",
+    ];
+    for (name, source) in names.into_iter().zip(inputs) {
+        fs::write(dir.path.join(name), source).unwrap();
+    }
+    let check = || {
+        fmt_command(&dir)
+            .arg("--check")
+            .args(names)
+            .output()
+            .unwrap()
+    };
+    let diff = check();
+    assert_eq!(diff.status.code(), Some(1));
+    assert!(diff.stdout.is_empty());
+    for (name, source) in names.into_iter().zip(inputs) {
+        assert!(String::from_utf8_lossy(&diff.stderr).contains(name));
+        assert_eq!(fs::read_to_string(dir.path.join(name)).unwrap(), source);
+    }
+    let write = fmt_command(&dir)
+        .args(names)
+        .arg("./job.dfl")
+        .output()
+        .unwrap();
+    assert!(write.status.success(), "{write:?}");
+    assert!(write.stdout.is_empty());
+    for (name, source) in names.into_iter().zip(inputs) {
+        assert_eq!(
+            fs::read_to_string(dir.path.join(name)).unwrap(),
+            dfl::format::format_source(source).unwrap()
+        );
+    }
+    assert!(check().status.success());
+    assert!(!dir.path.join(".dfl").exists());
+    assert!(!dir.path.join("ran").exists());
+}
+
+#[test]
+fn cli_fmt_streams_only_formatted_source() {
+    let dir = TempDir::new("fmt-streams");
+    let path = dir.path.join("job.dfl");
+    let source = format!(
+        "(dfl  1); note\n(log  \"\"\"\n  {}\n    next\n  \"\"\")",
+        "x".repeat(500)
+    );
+    fs::write(&path, &source).unwrap();
+    let stdout = fmt_command(&dir)
+        .arg("--stdout")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let stdin = fmt_command(&dir)
+        .arg("--stdin")
+        .stdin(fs::File::open(&path).unwrap())
+        .output()
+        .unwrap();
+    let expected = dfl::format::format_source(&source).unwrap();
+    for output in [stdout, stdin] {
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        assert_eq!(output.stdout, expected.as_bytes());
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+}
+
+#[test]
+fn cli_fmt_rejects_bad_arguments_and_syntax_before_writing() {
+    let dir = TempDir::new("fmt-errors");
+    let source = "(dfl   1)";
+    let broken = "(log \"\"\"\nmissing delimiter";
+    fs::write(dir.path.join("a"), source).unwrap();
+    fs::write(dir.path.join("b"), broken).unwrap();
+    for args in [
+        &[][..],
+        &["--check"],
+        &["--stdout"],
+        &["--stdout", "a", "a"],
+        &["--stdin", "a"],
+        &["--stdin", "--check"],
+        &["--check", "--stdout", "a"],
+        &["--check", "--check", "a"],
+        &["--dry-run", "a"],
+        &["a", "missing"],
+        &["a", "b"],
+        &["--stdout", "b"],
+        &["--stdin"],
+    ] {
+        let output = fmt_command(&dir)
+            .args(args)
+            .stdin(fs::File::open(dir.path.join("b")).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    }
+    assert_eq!(fs::read_to_string(dir.path.join("a")).unwrap(), source);
+    assert_eq!(fs::read_to_string(dir.path.join("b")).unwrap(), broken);
+    assert_eq!(fs::read_dir(&dir.path).unwrap().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_fmt_preserves_permissions_and_refuses_unsafe_replacements() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = TempDir::new("fmt-safe");
+    let path = dir.path.join("job");
+    let source = "(dfl    1)";
+    fs::write(&path, source).unwrap();
+    symlink(&path, dir.path.join("link")).unwrap();
+    fs::hard_link(&path, dir.path.join("hard")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    for name in ["link", "hard", "."] {
+        assert!(!fmt_command(&dir)
+            .arg(name)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    assert!(dir.path.join("link").is_symlink());
+    fs::remove_file(dir.path.join("hard")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let run = || fmt_command(&dir).arg("job").output().unwrap();
+    assert!(!run().status.success());
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(run().status.success());
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(fs::read_dir(&dir.path).unwrap().count(), 2);
 }
 
 #[test]

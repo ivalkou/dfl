@@ -1,15 +1,24 @@
 {
   "name": "dfl",
   "displayName": "DFL Language Support",
-  "description": "Syntax highlighting for DFL (Dark Factory Language) workflow files.",
+  "description": "Syntax highlighting and formatting for DFL (Dark Factory Language) files.",
   "version": "0.1.0",
   "publisher": "dfl",
   "license": "MIT",
   "engines": {
     "vscode": "^1.75.0"
   },
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:dfl"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Highlighting is available, but running dfl fmt requires workspace trust."
+    }
+  },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Formatters"
   ],
   "contributes": {
     "languages": [

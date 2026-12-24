@@ -7,6 +7,9 @@
       "include": "#comment"
     },
     {
+      "include": "#block"
+    },
+    {
       "include": "#string"
     },
     {
@@ -41,6 +44,16 @@
     "comment": {
       "name": "comment.line.semicolon.dfl",
       "match": ";.*$"
+    },
+    "block": {
+      "name": "string.quoted.triple.dfl",
+      "begin": "\"\"\"\\r?$",
+      "end": "^[ \\t]*\"\"\"(?=[\\s();]|$)",
+      "patterns": [
+        {
+          "include": "#template"
+        }
+      ]
     },
     "string": {
       "name": "string.quoted.double.dfl",

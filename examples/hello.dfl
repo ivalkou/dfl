@@ -11,10 +11,10 @@
 ;;
 ;; Preview without starting an agent:
 ;;   dfl run examples/hello.dfl --dry-run
-
 (agent writer
   :instructions "Create the requested files."
   :restrictions "Do not create, modify or delete other files.")
 
-(run writer "Create hello.txt in the current directory with the text: Hello from DFL!"
+(run writer
+  "Create hello.txt in the current directory with the text: Hello from DFL!"
   :writes ("hello.txt"))

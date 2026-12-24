@@ -2,7 +2,9 @@
   :workspace "app"
   :log-dir ".dfl/file-logs"
   :name "file-options-demo"
-  :description "Write hello.txt in app/sub and store logs under .dfl/file-logs in the base workspace.")
+  :description
+    "Write hello.txt in app/sub and store logs under .dfl/file-logs in the base \
+     workspace.")
 
 ;; File options and the three workspace levels:
 ;;   base workspace    — --workspace /tmp/dfl-file-options;
@@ -22,9 +24,8 @@
 ;;   mkdir -p /tmp/dfl-file-options/app/sub
 ;;   dfl run examples/file-options.dfl --workspace /tmp/dfl-file-options
 ;;   cat /tmp/dfl-file-options/app/sub/hello.txt
+(agent writer :workspace "sub")
 
-(agent writer
-  :workspace "sub")
-
-(run writer "Create hello.txt in the current directory with the text: Hello from DFL!"
+(run writer
+  "Create hello.txt in the current directory with the text: Hello from DFL!"
   :writes ("hello.txt"))

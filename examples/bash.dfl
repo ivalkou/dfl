@@ -1,6 +1,8 @@
 (dfl 1
   :name "bash-demo"
-  :description "Run inline shell commands with :env and :timeout. Read stdout via {{output:...}} or (output \"...\")."
+  :description
+    "Run inline shell commands with :env and :timeout. Read stdout via {{output:...}} \
+     or (output \"...\")."
   :params ((target :default "world" :description "Who to greet.")))
 
 ;; Shell steps run non-interactively in the program workspace.
@@ -13,13 +15,11 @@
 ;; DFL exits after execution. To inspect the saved
 ;; result without repeating the shell commands, select bash.dfl in:
 ;;   dfl resume --workspace /tmp/dfl-bash
+(bash hello "printf 'hello %s\\n' \"$WHO\"" :env (("WHO" "{{target}}")) :timeout "30s")
 
-(bash hello "printf 'hello %s\n' \"$WHO\""
-  :env (("WHO" "{{target}}"))
-  :timeout "30s")
+(bash "printf 'previous: %s\\n' \"{{output:hello}}\" > bash-result.txt")
 
-(bash "printf 'previous: %s\n' \"{{output:hello}}\" > bash-result.txt")
-
-(if (starts-with? (output "hello") "hello ")
+(if
+  (starts-with? (output "hello") "hello ")
   (log "bash stdout captured")
   (log "unexpected bash stdout"))

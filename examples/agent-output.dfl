@@ -1,8 +1,8 @@
 (dfl 1
   :name "agent-output"
-  :description "Pass one agent's final answer to another agent without files using Pi or Codex."
-  :params (
-    (topic :default "Rust" :description "Topic for the writer and critic.")))
+  :description
+    "Pass one agent's final answer to another agent without files using Pi or Codex."
+  :params ((topic :default "Rust" :description "Topic for the writer and critic.")))
 
 ;; Use Pi or Codex because an external :agent-command
 ;; does not capture final text output.
@@ -25,20 +25,22 @@
 ;; an empty string; after a repeat run it would show the previous output.
 ;; (output "writer") exposes the same text to expressions in the later if.
 ;; :tools () disables tools on Pi. Codex ignores this option.
+(agent writer :model "default" :tools ())
 
-(agent writer
-  :model "default"
-  :tools ())
+(agent critic :model ("smart" "high") :tools ())
 
-(agent critic
-  :model ("smart" "high")
-  :tools ())
+(run writer
+  "Write a short two-sentence explanation of {{topic}}. Previous writer output, if \
+   any: {{output?:writer}}. Return only the explanation.")
 
-(run writer "Write a short two-sentence explanation of {{topic}}. \
-    Previous writer output, if any: {{output?:writer}}. \
-    Return only the explanation.")
-(if (not (equal? (output "writer") ""))
-  (run critic "Critique this explanation of {{topic}}:\n\n\
-      {{output:writer}}\n\n\
-      Return a short approval or a concrete correction.")
+(if
+  (not (equal? (output "writer") ""))
+  (run critic
+    """
+    Critique this explanation of {{topic}}:
+
+    {{output:writer}}
+
+    Return a short approval or a concrete correction.
+    """)
   (log "writer returned no output"))

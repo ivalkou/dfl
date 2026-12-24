@@ -1,8 +1,9 @@
 (dfl 1
   :name "external-prompt-demo"
-  :description "Plan and implement a task from a prompt. Keep handoff files in artifacts/ and source files in the workspace."
-  :params (
-    (prompt :description "Task for the workflow.")))
+  :description
+    "Plan and implement a task from a prompt. Keep handoff files in artifacts/ and \
+     source files in the workspace."
+  :params ((prompt :description "Task for the workflow.")))
 
 ;; Reusable workflow with an external prompt.
 ;;
@@ -21,19 +22,27 @@
 ;;
 ;; A dry run skips the planner and cannot create plan.md, so the required
 ;; input check stops the dry run before the coder starts.
-
 (agent planner
-  :instructions "You are the planner. Write a concrete, step-by-step implementation plan.")
+  :instructions
+    "You are the planner. Write a concrete, step-by-step implementation plan.")
 
 (agent coder
   :instructions "Implement the plan in src/ and record your steps in task.md.")
 
-(run planner "Task: {{prompt}}\n\nWrite the plan to plan.md."
+(run planner
+  """
+  Task: {{prompt}}
+
+  Write the plan to plan.md.
+  """
   :writes ((artifact "plan.md")))
-(run coder "Task: {{prompt}}\n\n\
-    Read the plan.md artifact at the absolute path in DFL_AGENT_READS. \
-    Its directory is also available as DFL_ARTIFACTS_DIR. \
-    Implement the plan in src/ and write task.md."
+
+(run coder
+  """
+  Task: {{prompt}}
+
+  Read the plan.md artifact at the absolute path in DFL_AGENT_READS. Its directory is also available as DFL_ARTIFACTS_DIR. Implement the plan in src/ and write task.md.
+  """
   :reads ((artifact "plan.md"))
   :writes ((artifact "task.md") "src/"))
 

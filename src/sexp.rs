@@ -1,7 +1,7 @@
 //! Minimal S-expression parser with source positions.
 //!
 //! Supports lists, escaped strings (including R7RS-style line continuations),
-//! symbols, keywords (`:keyword`), integers, boolean literals `#t` / `#f`,
+//! raw block strings, symbols, keywords (`:keyword`), integers, boolean literals `#t` / `#f`,
 //! and `;` comments.
 
 use crate::error::{Error, Result};
@@ -169,6 +169,9 @@ impl Parser {
     }
 
     fn parse_string(&mut self, start: Span) -> Result<Sexp> {
+        if self.chars[self.pos..].starts_with(&['"'; 3]) {
+            return self.parse_block_string(start);
+        }
         self.bump(); // '"'
         let mut out = String::new();
         loop {
@@ -224,6 +227,46 @@ impl Parser {
         }
     }
 
+    fn parse_block_string(&mut self, start: Span) -> Result<Sexp> {
+        for _ in 0..3 {
+            self.bump();
+        }
+        if self.peek() == Some('\r') {
+            self.bump();
+        }
+        if self.peek() != Some('\n') {
+            return Err(Error::parse(
+                "expected a newline immediately after opening block string delimiter",
+                Some(start),
+            ));
+        }
+        self.bump();
+        let body = self.pos;
+        loop {
+            let line = self.pos;
+            while matches!(self.peek(), Some(' ' | '\t')) {
+                self.bump();
+            }
+            let rest = &self.chars[self.pos..];
+            if rest.starts_with(&['"'; 3]) && rest.get(3).map_or(true, |&c| is_boundary(c)) {
+                let indent = &self.chars[line..self.pos];
+                let value = block_value(&self.chars[body..line], indent, body, start.line + 1)?;
+                for _ in 0..3 {
+                    self.bump();
+                }
+                return Ok(Sexp {
+                    kind: SexpKind::String(value),
+                    span: self.span_from(start),
+                });
+            }
+            while self.bump() != Some('\n') {
+                if self.eof() {
+                    return Err(Error::parse("unclosed block string", Some(start)));
+                }
+            }
+        }
+    }
+
     /// Consume an R7RS-style line continuation: optional intraline whitespace
     /// before the line ending, the line ending itself, and optional
     /// intraline whitespace at the start of the next line.
@@ -263,7 +306,7 @@ impl Parser {
     fn parse_atom(&mut self, start: Span) -> Result<Sexp> {
         let mut raw = String::new();
         while let Some(c) = self.peek() {
-            if c.is_whitespace() || c == '(' || c == ')' || c == ';' {
+            if is_boundary(c) {
                 break;
             }
             raw.push(c);
@@ -299,6 +342,38 @@ impl Parser {
         };
         Ok(Sexp { kind, span })
     }
+}
+
+fn is_boundary(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '(' | ')' | ';')
+}
+
+// Only the closing line determines the prefix. Keep extra whitespace verbatim.
+fn block_value(
+    body: &[char],
+    indent: &[char],
+    mut pos: usize,
+    first_line: usize,
+) -> Result<String> {
+    let mut value = String::new();
+    for (i, raw) in body.split_inclusive(|&c| c == '\n').enumerate() {
+        if i > 0 {
+            value.push('\n');
+        }
+        let line = &raw[..raw.len() - 1]; // Every body line ends in LF or CRLF.
+        let line = line.strip_suffix(&['\r']).unwrap_or(line);
+        if !line.is_empty() {
+            let content = line.strip_prefix(indent).ok_or_else(|| {
+                Error::parse(
+                    "block string line must match the closing delimiter's indentation",
+                    Some(Span::new(pos, pos + line.len(), first_line + i, 1)),
+                )
+            })?;
+            value.extend(content);
+        }
+        pos += raw.len();
+    }
+    Ok(value)
 }
 
 fn is_integer(raw: &str) -> bool {
@@ -362,6 +437,76 @@ mod tests {
             panic!("expected list");
         };
         assert_eq!(items[1].kind, SexpKind::String("ab".into()));
+    }
+
+    #[test]
+    fn block_strings_are_raw_and_keep_extra_whitespace() {
+        let source = concat!(
+            "(x \"\"\"\n",
+            "\n",
+            "\t  \\n\\q\\\n",
+            "\t  ; (\"quoted\")  \n",
+            "\t  \"\"\"suffix and \"\"\" inside\n",
+            "\t   \t\n",
+            "\t  \n",
+            "\t  \"\"\")",
+        );
+        let forms = parse(source).unwrap();
+        let SexpKind::List(items) = &forms[0].kind else {
+            panic!("expected list");
+        };
+        assert_eq!(
+            items[1].kind,
+            SexpKind::String(
+                "\n\\n\\q\\\n; (\"quoted\")  \n\"\"\"suffix and \"\"\" inside\n \t\n".into()
+            )
+        );
+    }
+
+    #[test]
+    fn block_string_spans_count_source_characters_before_normalization() {
+        let forms = parse("é \"\"\"\r\n  α\r\n  β\n  \"\"\"; c\nnext").unwrap();
+        assert_eq!(forms[1].kind, SexpKind::String("α\nβ".into()));
+        assert_eq!(forms[1].span, Span::new(2, 21, 1, 3));
+        assert_eq!(forms[2].span, Span::new(25, 29, 5, 1));
+    }
+
+    #[test]
+    fn empty_blocks_and_blank_lines_have_no_implicit_newlines() {
+        for (body, expected) in [("", ""), ("\n", ""), ("\n\n", "\n")] {
+            let forms = parse(&format!("\"\"\"\n{body}  \"\"\"")).unwrap();
+            assert_eq!(forms[0].kind, SexpKind::String(expected.into()));
+        }
+    }
+
+    #[test]
+    fn block_indent_must_match_exactly_even_on_whitespace_only_lines() {
+        for line in [" x", "\tx", " "] {
+            let err = parse(&format!("\"\"\"\r\n  é\r\n{line}\n  \"\"\"")).unwrap_err();
+            assert!(err.message.contains("indentation"));
+            assert_eq!(err.span, Some(Span::new(10, 10 + line.len(), 3, 1)));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_block_delimiters() {
+        assert!(parse(r#"(concat """x")"#).is_err());
+        for source in ["\"\"\"inline\"\"\"", "\"\"\" \n\"\"\"", "\"\"\"\r\"\"\""] {
+            assert!(parse(source).unwrap_err().message.contains("newline"));
+        }
+        for source in ["\"\"\"\n", "\"\"\"\nx \"\"\"", "\"\"\"\n\"\"\"suffix"] {
+            assert!(parse(source)
+                .unwrap_err()
+                .message
+                .contains("unclosed block string"));
+        }
+    }
+
+    #[test]
+    fn ordinary_strings_preserve_literal_crlf_and_decode_escapes() {
+        let forms = parse("\"\" \"a\r\n  b\\n\\\"\\\"\\\"\"").unwrap();
+        assert_eq!(forms[0].kind, SexpKind::String(String::new()));
+        assert_eq!(forms[1].kind, SexpKind::String("a\r\n  b\n\"\"\"".into()));
     }
 
     #[test]

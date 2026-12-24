@@ -15,7 +15,8 @@ Save this as `feature.dfl` in the root of a clean DFL checkout:
 
 ```scheme
 ;; Set a default task so the workflow also runs without command-line parameters.
-(dfl 1 :params ((task :default "Add dfl --version. Print the Cargo package version and exit 0.")))
+(dfl 1
+  :params ((task :default "Add dfl --version. Print the package version and exit 0.")))
 
 ;; The developer edits the CLI and integration tests in the working tree.
 ;; The test log and review are absent on the first attempt.
@@ -38,8 +39,13 @@ Save this as `feature.dfl` in the root of a clean DFL checkout:
   :on-limit (fail "Tests or review still failing. Inspect the working tree and test log.")
 
   ;; 1. Implement the feature or address the previous review.
-  (run developer "{{task}} Add an integration test. On retries, fix the failures in
-      tests.log and address this review: {{output?:reviewer}}"
+  (run developer """
+    {{task}}
+    Add an integration test.
+    On retries:
+      - Fix the failures in tests.log.
+      - Address this review: {{output?:reviewer}}
+    """
     :reads ("Cargo.toml" "src/main.rs" "tests/program.rs" (optional (artifact "tests.log")))
     :writes ("src/main.rs" "tests/program.rs"))
 
@@ -48,27 +54,37 @@ Save this as `feature.dfl` in the root of a clean DFL checkout:
 
   ;; 3. Keep the full log as a file. Return PASS or FAIL so a failed test
   ;;    triggers another iteration instead of aborting the workflow.
-  (bash tests "if cargo test > \"$DFL_ARTIFACTS_DIR/tests.log\" 2>&1; then
-                 echo PASS
-               else
-                 echo FAIL
-               fi"
+  (bash tests """
+    if cargo test > "$DFL_ARTIFACTS_DIR/tests.log" 2>&1; then
+      echo PASS
+    else
+      echo FAIL
+    fi
+    """
     :timeout "5m")
 
   ;; 4. Review this attempt. Feedback goes back to the developer on the next pass.
-  (run reviewer "Task: {{task}}. Check changes.diff and tests.log. Verify the behavior
-      and regression test. Reply with exactly APPROVED or list specific fixes."
+  (run reviewer """
+    Task: {{task}}
+    Check changes.diff and tests.log. Verify the behavior and regression test.
+    Reply with exactly APPROVED or list specific fixes.
+    """
     :reads ((artifact "changes.diff") (artifact "tests.log"))))
 
 ;; 5. Leave the patch uncommitted for a human to inspect.
 (log "Tests passed and review approved. Inspect the patch with git diff HEAD.")
 ```
 
-After [installation](#installation), validate the workflow, then run it in a
+The [block strings](docs/language.md#block-strings) above keep line breaks
+and relative indentation. The closing `"""` sets the indentation to remove.
+Backslashes are literal, so you can quote shell variables directly.
+
+After [installation](#installation), format and validate the workflow. Run it in a
 disposable branch or worktree. It **modifies source files** and runs tests.
 DFL does not roll back changes if an attempt fails.
 
 ```sh
+dfl fmt feature.dfl
 dfl check feature.dfl
 dfl run feature.dfl --adapter pi
 git diff HEAD
@@ -77,6 +93,20 @@ git diff HEAD
 Use `--adapter codex` instead for Codex. **Only Pi enforces the tool lists.**
 The `default` and `smart` profiles come from [your configuration](examples/init.dfl).
 Without a model list, DFL warns and uses the CLI's default model.
+
+## Format workflows and configuration files
+
+[`dfl fmt`](docs/runtime.md#dfl-fmt) formats files in place without running
+steps or loading settings. It uses two spaces per level and targets 88 columns.
+It preserves comments, order and string values. Use `dfl check` separately to
+validate each file.
+
+```sh
+dfl fmt feature.dfl init.dfl          # Edit both files
+dfl fmt --check feature.dfl init.dfl  # Fail if either needs formatting
+dfl fmt --stdout feature.dfl          # Preview one file
+dfl fmt --stdin < feature.dfl         # Read stdin and write stdout
+```
 
 ## Reuse an agent
 
@@ -116,7 +146,8 @@ create a workflow for your repository. For example, in Pi:
 as a parameter. Have one agent reproduce the bug with a regression test and
 another fix it. Run cargo test after each fix. Give the developer the test
 log and a separate reviewer's feedback. Stop after three attempts. Do not
-commit changes. Save it as fix-bug.dfl and run dfl check, not the workflow.
+commit changes. Save it as fix-bug.dfl. Run dfl fmt, then dfl check. Do not
+run the workflow.
 ```
 
 ## Ready-to-run developer workflows

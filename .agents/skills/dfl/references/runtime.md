@@ -5,7 +5,7 @@ resume a run. See the [language specification](language.md) for workflow
 syntax and semantics.
 
 - **Configure:** [init.dfl](#configuration-initdfl) · [Precedence](#config-lookup-and-precedence) · [Models](#model-profiles-and-defaults) · [Timeouts](#timeouts)
-- **Launch:** [CLI flags](#cli) · [Check](#dfl-check) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Session controls](#interactive-sessions) · [Resume](#dfl-resume) · [Workflow picker](#interactive-workflow-picker)
+- **Launch:** [CLI flags](#cli) · [Format](#dfl-fmt) · [Check](#dfl-check) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Session controls](#interactive-sessions) · [Resume](#dfl-resume) · [Workflow picker](#interactive-workflow-picker)
 - **Inspect:** [Paths](#path-and-log-resolution) · [Logs](#logs-and-run-directories) · [Run events](#runjsonl-schema) · [Journal](#journaljsonl-schema) · [Agent environment](#agent-environment) · [Bash environment](#bash-environment)
 - **Read output:** [Console](#console-and-machine-readable-output) · [Tools](#tool-calls) · [Final response](#final-response-and-diagnostics) · [Dry-run preview](#dry-run-preview) · [JSONL events](#jsonl-events)
 - **Choose an adapter:** [Option comparison](#agent-options-by-adapter) · [Pi](#built-in-pi-adapter) · [Codex](#built-in-codex-adapter) · [External command](#external-command-adapter-agent-command)
@@ -18,7 +18,7 @@ include the phase, line and column when available.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success, including closing a read-only result or cancellation of a picker. |
-| `1` | Error, including an unhandled step timeout. |
+| `1` | Error, including an unhandled step timeout, or `fmt --check` found a formatting difference. |
 | `130` | SIGINT or SIGTERM during execution, or Ctrl+C while running or paused. |
 
 ## Configuration (`init.dfl`)
@@ -146,7 +146,7 @@ Configuration path:
 `check`, `run`, and `exec` load and execute the startup config before doing their
 command work. If an explicit `--config` or `$DFL_CONFIG` path is missing,
 loading fails with an error. If the default path is missing, built-in defaults
-are used. A config parse/evaluation error aborts the command. `info` and
+are used. A config parse/evaluation error aborts the command. `fmt`, `info` and
 `resume` never load configuration: `resume` restores the effective adapter,
 model profiles, agent defaults, agent and bash timeouts, log directory, and
 parameters recorded in the run journal when the run started.
@@ -190,6 +190,7 @@ dfl run brief.dfl --adapter codex --dry-run --output jsonl
 
 Commands:
 
+- [`dfl fmt`](#dfl-fmt) — format workflows or configuration files.
 - `dfl check <file.dfl> ...` — parse and validate a workflow or config file.
 - `dfl info <file.dfl>` — print workflow metadata and declared parameters.
 - `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the
@@ -203,14 +204,14 @@ Commands:
 `dfl` with no arguments or with `-h`/`--help` prints usage and exits `0`.
 `-h`/`--help` encountered as a flag also prints usage and exits `0`. Unknown
 commands and unknown flags are errors. A flag requiring a value errors when
-the value is missing. More than one positional file argument is an error.
+the value is missing. Only `fmt` can take multiple files.
 For single-value flags, a repeated flag keeps the last value; duplicate
 `--param` names are errors. `--param` accepts `name=value` (split on the first
 `=`), requires a valid parameter name, reserves `on-fail`, and allows an empty
 value. `--prompt <text>` sets the special `prompt` parameter; using it
 together with `--param prompt=...` is a duplicate-parameter error. `--workspace` and `--log-dir` expand a leading `~`/`~/` using `HOME`.
 
-Flag applicability:
+Flag applicability (`fmt` accepts none of these flags):
 
 | Flag / value | `check` | `run` | `exec` | `info` | `resume` |
 | --- | --- | --- | --- | --- | --- |
@@ -237,6 +238,45 @@ is supported by `run` and `resume`; its default is `text`, and `jsonl` selects
 NDJSON stdout output. `--verbose` is supported by `run` (including `--dry-run`)
 and `resume`. It expands text output and stderr excerpts, but does not
 change JSONL events. `check`, `exec` and `info` reject it.
+
+### `dfl fmt`
+
+Choose one mode:
+
+| Command | Input and result |
+| --- | --- |
+| `dfl fmt FILE...` | Format one or more files in place. |
+| `dfl fmt --check FILE...` | Do not write files. Exit with status 0 if all files are formatted, 1 if any differ or an error occurs. |
+| `dfl fmt --stdout FILE` | Print one formatted file to stdout without changing it. |
+| `dfl fmt --stdin` | Read source from stdin and write formatted source to stdout. Do not supply a file name. |
+
+For example, preview a workflow, format it with its config, then validate it:
+
+```sh
+dfl fmt --stdout brief.dfl
+dfl fmt brief.dfl init.dfl
+dfl check brief.dfl --config init.dfl
+```
+
+Use `--check` in CI or a read-only review. It reports paths that need
+formatting on stderr. For format on save, send the editor buffer to
+`dfl fmt --stdin` and replace it only on success.
+
+In-place formatting requires regular files, not symlinks. DFL reads and
+parses all inputs before writing any file. It refuses to replace read-only
+files or, on Unix, files with multiple hard links. A write failure does not
+roll back earlier replacements.
+
+The formatter uses two spaces per indentation level and targets 88 columns.
+It preserves comments, order and parsed values. It can change string notation,
+using escapes when a [block string](language.md#block-strings) cannot represent
+the value. It does not reflow prompt text to meet the width target. A second
+pass produces identical bytes.
+
+`fmt` reads S-expressions only. A syntax error, such as an unclosed string,
+prevents formatting that input. DFL does not load startup settings, apply
+configuration forms or execute steps. Formatting can succeed even for an
+unknown form. Run `dfl check` separately for validation.
 
 ### `dfl check`
 

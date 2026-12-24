@@ -1,9 +1,11 @@
 (dfl 1
   :name "dynamic-workflow-demo"
-  :description "Generate a workflow artifact with the dfl skill, run it with run-file and save the result."
-  :params (
-    (topic :default "Designing reliable CLIs in Rust"
-      :description "Topic for the generated child workflow.")))
+  :description
+    "Generate a workflow artifact with the dfl skill, run it with run-file and save \
+     the result."
+  :params ((topic
+             :default "Designing reliable CLIs in Rust"
+             :description "Topic for the generated child workflow.")))
 
 ;; One agent writes a new .dfl file. The parent then runs it.
 ;;
@@ -27,36 +29,41 @@
 ;;
 ;; In a fresh workspace, --dry-run previews the generator and copy command
 ;; without creating generated.dfl. The exists? guard skips run-file.
+(agent generator :skills ("skill:dfl") :tools ("read" "write" "edit" "bash"))
 
-(agent generator
-  :skills ("skill:dfl")
-  :tools ("read" "write" "edit" "bash"))
+(run generator
+  """
+  Topic for the generated workflow: {{topic}}.
 
-(run generator "Topic for the generated workflow: {{topic}}.\n\n\
-    Follow the dfl skill to write a DFL workflow.\n\n\
-    Create only the generated.dfl artifact at the path in DFL_AGENT_WRITES.\n\n\
-    Requirements for the generated workflow:\n\
-    - Start with (dfl 1 :name \"generated-briefing\" :description \"...\").\n\
-    - Declare topic as a required string parameter in :params.\n\
-    - Define two agents, researcher and writer, each with :tools ().\n\
-    - Have researcher outline the topic and writer turn the outline \
-    into a short, structured answer.\n\
-    - Use the topic placeholder in double braces in both run prompts \
-    (see the dfl skill for template syntax).\n\
-    - Use (run researcher \"...\"), then (run writer \"...\") with the researcher output, \
-    then (return (output \"writer\")).\n\
-    - Run dfl check on the file and fix any errors before finishing.\n\n\
-    Reply only with a short confirmation that the file is ready."
+  Follow the dfl skill to write a DFL workflow.
+
+  Create only the generated.dfl artifact at the path in DFL_AGENT_WRITES.
+
+  Requirements for the generated workflow:
+  - Start with (dfl 1 :name "generated-briefing" :description "...").
+  - Declare topic as a required string parameter in :params.
+  - Define two agents, researcher and writer, each with :tools ().
+  - Have researcher outline the topic and writer turn the outline into a short, structured answer.
+  - Use the topic placeholder in double braces in both run prompts (see the dfl skill for template syntax).
+  - Use (run researcher "..."), then (run writer "...") with the researcher output, then (return (output "writer")).
+  - Run dfl check on the file and fix any errors before finishing.
+
+  Reply only with a short confirmation that the file is ready.
+  """
   :writes ((artifact "generated.dfl")))
 
 ;; Copy the artifact to a stable path relative to the program workspace
 ;; so run-file can find it.
 (bash "cp \"$DFL_ARTIFACTS_DIR/generated.dfl\" generated.dfl")
 
-(if (exists? "generated.dfl")
+(if
+  (exists? "generated.dfl")
   (seq
     (run-file result "generated.dfl" :topic "{{topic}}")
-    (bash "printf '%s' \"$RESULT\" > dynamic-result.md"
+
+    (bash
+      "printf '%s' \"$RESULT\" > dynamic-result.md"
       :env (("RESULT" "{{output:result}}")))
+
     (log "dynamic workflow finished; see dynamic-result.md"))
   (log "generated.dfl was not produced"))

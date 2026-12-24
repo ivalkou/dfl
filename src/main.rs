@@ -15,6 +15,7 @@ use dfl::report::OutputFormat;
 use dfl::runner::{DryRunRunner, SubprocessRunner};
 use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
 
+mod fmt_cli;
 mod history;
 mod terminal;
 use dfl::cancel;
@@ -36,6 +37,9 @@ fn run_cli() -> Result<()> {
     }
 
     let command = args[0].as_str();
+    if command == "fmt" {
+        return fmt_cli::run(&args[1..]);
+    }
     if command != "check"
         && command != "run"
         && command != "exec"
@@ -44,7 +48,7 @@ fn run_cli() -> Result<()> {
     {
         return Err(Error::parse(
             format!(
-                "unknown command '{command}'; available commands: check, run, exec, info, and resume"
+                "unknown command '{command}'; available commands: check, fmt, run, exec, info, and resume"
             ),
             None,
         ));
@@ -846,6 +850,9 @@ DFL — Dark Factory Language
 
 Usage:
   dfl check <file.dfl> [--config <path>] [--adapter pi|codex]
+  dfl fmt [--check] <file.dfl>...
+  dfl fmt --stdout <file.dfl>
+  dfl fmt --stdin
   dfl info <file.dfl>
   dfl run [<file.dfl>] [--workspace <dir>] [--prompt <text>]
                      [--param <name=value>]...
@@ -865,6 +872,9 @@ Usage:
 
 Commands:
   check  parse and validate a DFL workflow or config file
+  fmt    format workflows or configs in place without loading configuration.
+         --check reports unformatted files and exits 1 without writing.
+         --stdout formats one file to stdout; --stdin reads stdin instead.
   info   print workflow metadata and declared parameters
   resume resume an interrupted or failed run from its saved journal, reusing
          the stored workflow, parameters, workspaces, and adapter settings.
@@ -917,7 +927,7 @@ Prompt and parameters:
 Config:
   --config <path> or $DFL_CONFIG, otherwise
   $XDG_CONFIG_HOME/dfl/init.dfl or ~/.config/dfl/init.dfl.
-  The config file is written in DFL and executed at startup.
+  check, run, and exec load the DFL config file at startup.
 
 Environment:
   DFL_ADAPTER         overrides :adapter from the config

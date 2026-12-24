@@ -1,8 +1,7 @@
 (dfl 1
   :name "run-file-demo"
   :description "Pass a prompt to a child workflow and capture its return value."
-  :params (
-    (prompt :description "Task for the child workflow.")))
+  :params ((prompt :description "Task for the child workflow.")))
 
 ;; Run another DFL file with an external prompt.
 ;;
@@ -28,6 +27,6 @@
 ;;
 ;; This example uses the named :prompt parameter. The legacy positional form
 ;; (run-file "examples/external-prompt.dfl" "{{prompt}}") also works.
-
 (run-file result "examples/external-prompt.dfl" :prompt "{{prompt}}")
+
 (log "child completed; its return value is stored as output result")

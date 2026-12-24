@@ -30,7 +30,14 @@ Older workflows with prompts on agents no longer parse. Check them with
 on the agent. Move the prompt string (without `:prompt`), `:reads` and `:writes`
 to each call, for example `(run writer "Draft a note." :writes ("note.md"))`.
 An unnamed call keeps the agent's output key. See [run](docs/language.md#run)
-for independent results. Check each changed file again, including children.
+for independent results. Use [block strings](docs/language.md#block-strings)
+for prompts that need line breaks. After approved edits, run `dfl fmt FILE...`,
+then `dfl check FILE` for each changed workflow, including children.
+
+[`dfl fmt`](docs/runtime.md#dfl-fmt) also formats `init.dfl`. It does not
+load settings, validate workflows or run steps. Use `dfl fmt --check FILE...`
+for read-only checks or `dfl fmt --stdout FILE` to preview a change. For editor
+integration, `dfl fmt --stdin` reads the buffer and writes formatted text to stdout.
 
 ## Install the starter workflows
 
@@ -47,7 +54,8 @@ for file in examples/workflows/*.dfl; do
     printf 'Skipped existing path: %s\n' "$dest"
     continue
   fi
-  cp -n "$file" "$dest" && dfl check "$dest" && dfl info "$dest" || break
+  cp -n "$file" "$dest" && dfl fmt --check "$dest" &&
+    dfl check "$dest" && dfl info "$dest" || break
 done
 ```
 
@@ -176,7 +184,8 @@ can override its timeout with `:timeout`.
 
 From the repository root, substitute the actual path and run the checks for
 each intended adapter. First check the configured selection without a CLI or
-environment adapter override.
+environment adapter override. If you created or edited the config, run
+`dfl fmt "$cfg"` after setting `cfg` and before `dfl check`.
 
 ```sh
 cfg="${DFL_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/dfl/init.dfl}"

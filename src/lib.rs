@@ -4,6 +4,7 @@ pub mod cancel;
 pub mod config;
 pub mod console;
 pub mod error;
+pub mod format;
 pub mod interp;
 pub mod journal;
 pub mod json;

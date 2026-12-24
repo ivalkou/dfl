@@ -34,10 +34,61 @@
     (dfl--match-keyword-args . font-lock-builtin-face)
     (":[A-Za-z_][A-Za-z0-9_-]*\\_>" . font-lock-builtin-face)))
 
+(defun dfl--syntax-blocks (start end)
+  "Mark raw block delimiters between START and END as string fences."
+  (goto-char start)
+  (while (re-search-forward "\"\"\"\r?\n" end t)
+    (let ((open (match-beginning 0)))
+      (unless (save-excursion (nth 8 (syntax-ppss open)))
+        (put-text-property open (1+ open) 'syntax-table (string-to-syntax "|"))
+        (if (re-search-forward "^[ \t]*\"\"\"\\(?:[[:space:]();]\\|$\\)" end t)
+            (progn
+              (goto-char (match-beginning 0))
+              (search-forward "\"\"\"")
+              (put-text-property (1- (point)) (point) 'syntax-table (string-to-syntax "|")))
+          (goto-char end))))))
+
+(defvar dfl-format-on-save nil
+  "If non-nil, format DFL buffers before saving.")
+
+(defun dfl-format-buffer ()
+  "Replace the buffer only if `dfl fmt --stdin' succeeds."
+  (interactive)
+  (barf-if-buffer-read-only)
+  (save-restriction
+    (widen)
+    (let ((output (generate-new-buffer " *dfl fmt*"))
+          (errors (make-temp-file "dfl-fmt"))
+          (coding-system-for-read 'utf-8-unix)
+          (coding-system-for-write
+           (if (eq (coding-system-eol-type buffer-file-coding-system) 1)
+               'utf-8-dos 'utf-8-unix)))
+      (unwind-protect
+          (let ((status (call-process-region (point-min) (point-max) "dfl" nil
+                                             (list output errors) nil "fmt" "--stdin")))
+            (unless (and (equal status 0)
+                         (or (> (buffer-size output) 0)
+                             (save-excursion (goto-char (point-min)) (not (re-search-forward "\\S-" nil t)))))
+              (user-error "dfl fmt failed: %s"
+                          (with-temp-buffer (insert-file-contents errors) (buffer-string))))
+            (replace-buffer-contents output))
+        (kill-buffer output)
+        (delete-file errors)))))
+
+(defun dfl--before-save ()
+  (when dfl-format-on-save (dfl-format-buffer)))
+
 ;;;###autoload
 (define-derived-mode dfl-mode lisp-data-mode "DFL"
   "Major mode for editing DFL (Dark Factory Language) files."
   (setq-local font-lock-defaults '((dfl-font-lock-keywords)))
+  (setq-local syntax-propertize-function #'dfl--syntax-blocks)
+  ;; An edited delimiter can change every subsequent block boundary.
+  (setq-local syntax-propertize-extend-region-functions
+              (list (lambda (start end)
+                      (unless (and (= start (point-min)) (= end (point-max)))
+                        (cons (point-min) (point-max))))))
+  (add-hook 'before-save-hook #'dfl--before-save nil t)
   (setq-local comment-start ";")
   (setq-local comment-end ""))
 

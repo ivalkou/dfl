@@ -13,7 +13,7 @@ commands, see the [runtime reference](runtime.md).
 
 | Task | Reference |
 | --- | --- |
-| Write a file | [First workflow](#first-workflow) · [Header](#program-and-header) · [Strings and comments](#lexical-syntax) |
+| Write a file | [First workflow](#first-workflow) · [Header](#program-and-header) · [Strings and comments](#lexical-syntax) · [Block strings](#block-strings) |
 | Pass data | [Parameters and templates](#parameters-and-templates) · [Step outputs](#step-outputs) · [Files and artifacts](#paths-and-workspaces) |
 | Define an agent | [Agent options](#agent-declarations) · [Models](#model-profiles) · [Tools and MCP](#tools-and-mcp) · [Skills](#skills) · [Flags](#adapter-flags) |
 | Run a step | [run](#run) · [bash](#bash) · [run-file](#run-file) · [return](#return) |
@@ -38,12 +38,14 @@ second agent and returns the edited text.
 ```
 
 ```sh
+dfl fmt brief.dfl
 dfl check brief.dfl
 dfl run brief.dfl --param topic=SQLite --dry-run
 dfl exec brief.dfl --param topic=SQLite
 ```
 
-`check` validates the file. The preview does not call either agent. The last
+[`fmt`](runtime.md#dfl-fmt) formats the file in place. `check` validates it.
+The preview does not call either agent. The last
 command runs both agents and prints the final value. Use Pi or Codex for
 agent output capture. See [CLI](runtime.md#cli) for adapter selection.
 
@@ -810,8 +812,18 @@ the workflow instead of publishing an unapproved draft.
 (until (equal? (output "reviewer") "APPROVED")
   :max 3
   :on-limit (fail "Draft not approved")
-  (run writer "Write a short guide to {{topic}}. Previous review: {{output?:reviewer}}")
-  (run reviewer "Reply APPROVED if the draft is clear. Otherwise explain what to fix. Draft: {{output:writer}}"))
+  (run writer """
+    Write a short guide to {{topic}}.
+    Address any previous review:
+    {{output?:reviewer}}
+    """)
+  (run reviewer """
+    If the draft is clear, reply with exactly APPROVED.
+    Otherwise, explain what to fix.
+
+    Draft:
+    {{output:writer}}
+    """))
 
 (return (output "writer"))
 ```
@@ -830,7 +842,8 @@ Lists, atoms and delimiters:
 - Symbols: any atom token that is not classified as another literal.
 - Keywords: `:` followed by a non-empty name, for example `:reads`. An empty
   keyword `:` is a parse error.
-- Strings: double-quoted strings with escapes `\n`, `\t`, `\r`, `\\`, `\"`,
+- [Block strings](#block-strings): triple double quotes around raw text.
+- Ordinary strings: double-quoted strings with escapes `\n`, `\t`, `\r`, `\\`, `\"`,
   and `\0`. A literal newline inside a string is part of the string value.
   Unknown escapes and unterminated strings are parse errors.
 - Booleans: exactly `#t` and `#f`. Any other `#...` atom is a parse error.
@@ -839,7 +852,7 @@ Lists, atoms and delimiters:
   prefix; such tokens are symbols. Out-of-range integers are parse errors.
 - Quote `'` and quasiquote `` ` `` are not supported and are parse errors.
 
-Strings support R7RS-style line continuation. A backslash `\` followed by
+Ordinary strings support R7RS-style line continuation. A backslash `\` followed by
 zero or more spaces/tabs, then LF (`\n`) or CRLF (`\r\n`), then zero or more
 spaces/tabs at the start of the next line removes all of those whitespace
 characters and the line ending from the value. A lone CR after `\` is a parse
@@ -851,6 +864,42 @@ error. Spaces before the backslash are ordinary characters and are preserved:
            continues here")
 ;; value: "First line continues here"
 ```
+
+### Block strings
+
+Use a block string wherever a string is allowed, including in configuration
+files. For example, this prompt has three lines. The second and third lines
+start with two spaces:
+
+```scheme
+(run reviewer """
+  For each finding, give:
+    - the file and line
+    - the proposed fix
+  """)
+```
+
+- Start with `"""` immediately followed by LF or CRLF. DFL reserves `"""` at
+  the start of a string. Separate adjacent strings with whitespace, for
+  example `(concat "" "x")` instead of `(concat """x")`. To close the block,
+  put `"""` first on a line after any spaces and tabs. A token boundary must
+  follow it: whitespace, `(`, `)`, `;` or the end of the file. Elsewhere
+  in the body, three double quotes are ordinary text.
+- The spaces and tabs before the closing delimiter set the exact prefix.
+  DFL removes that prefix from each nonempty body line. A missing or mismatched
+  prefix is a parse error, even on a line containing only whitespace. Empty
+  lines need no prefix. DFL keeps all additional spaces and tabs.
+- DFL joins the resulting lines with LF, including for CRLF input. Neither
+  delimiter adds a newline. Add an empty body line at the beginning or end
+  to keep a leading or trailing newline. A block with no body lines is empty.
+- Backslashes are literal. For example, `\n` is two characters, not a newline.
+  There are no escapes or line continuations. Quotes and semicolons in the
+  text need no escaping. [Template expansion](#parameters-and-templates)
+  still depends on where the string appears, not on how it is quoted.
+
+Use an ordinary string with escapes if the text needs a line that would
+close the block. The [formatter](runtime.md#dfl-fmt) can change the quoting
+style but preserves the value.
 
 ## Grammar
 

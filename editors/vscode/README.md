@@ -1,7 +1,7 @@
 # VS Code extension for DFL
 
-Declarative VS Code extension that provides TextMate syntax highlighting and
-basic language configuration for `.dfl` files. No build step is required.
+The extension provides TextMate syntax highlighting and a document formatter
+for `.dfl` files. It needs no build step or npm packages.
 
 Run `dfl resume` in the integrated terminal on macOS or Linux to browse sessions for
 the current workspace. The [session controls](../../docs/runtime.md#interactive-sessions)
@@ -42,10 +42,34 @@ To uninstall, remove the symlink and reload VS Code:
 rm ~/.vscode/extensions/dfl.dfl-0.1.0
 ```
 
+## Format a document
+
+Make sure the VS Code extension host can find `dfl` on its PATH. In a trusted
+workspace, use **Format Document** to run `dfl fmt --stdin` on the current text.
+In Restricted Mode, highlighting still works, but the extension runs no command.
+
+This repository enables format on save for DFL files in its workspace settings.
+To enable it in another project, copy [examples/settings.json](examples/settings.json)
+to `.vscode/settings.json` in the project root. If the file already exists, merge
+the `[dfl]` settings below instead of replacing the file:
+
+```json
+{
+  "[dfl]": {
+    "editor.defaultFormatter": "dfl.dfl",
+    "editor.formatOnSave": true,
+    "editor.formatOnSaveMode": "file"
+  }
+}
+```
+
+The formatter returns no edits if the command fails, you cancel formatting,
+or the document changes while the command runs.
+
 ## Scope
 
 The extension covers comments (`;`), double-quoted strings with escapes and
-line continuations, `{{...}}` templates, keywords (`:name`), booleans (`#t`,
+line continuations, raw `"""` blocks, `{{...}}` templates, keywords (`:name`), booleans (`#t`,
 `#f`), integers, built-in functions, forms, symbols, and parentheses. It does
 not provide an LSP, diagnostics, or a Tree-sitter grammar. In a named call
 such as `(run draft writer "Write a summary.")`, the grammar distinguishes
