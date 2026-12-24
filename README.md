@@ -183,8 +183,8 @@ run the workflow.
 ## Ready-to-run developer workflows
 
 [Install the starter files](#installation), then run `dfl run` in your project
-root. Select a workflow by number and answer the prompts. Use `dfl run --adapter
-codex` if you want Codex instead of Pi.
+root. Select a workflow with ↑/↓, press Enter and answer the prompts.
+Use `dfl run --adapter codex` if you want Codex instead of Pi.
 
 | Workflow | What to provide | What it does |
 | --- | --- | --- |
@@ -229,9 +229,11 @@ mv feature.dfl .dfl/workflows/
 dfl run
 ```
 
-Run `dfl run` **without a filename** from the project root. Choose a workflow
-by number and enter its parameters. DFL lists local workflows first, then
-personal ones. Add `:name` and `:description` to the workflow header to make
+Run `dfl run` **without a filename** from the project root. Press `/` to
+search by name, description, file, author or parameter. Use ↑/↓
+to select a workflow and Enter to confirm. Esc clears the search or closes
+the picker. Simple terminals use a numbered list. DFL lists local workflows
+first, then personal ones. Add `:name` and `:description` to the workflow header to make
 it easy to recognize in the list.
 
 The [picker](docs/runtime.md#interactive-workflow-picker) looks directly in

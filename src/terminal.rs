@@ -21,6 +21,7 @@ pub enum Key {
 pub struct Terminal {
     saved: tty::Termios,
     pending: Option<u8>,
+    _signals: cancel::SignalGuard,
 }
 
 fn input_error(err: io::Error) -> Error {
@@ -29,16 +30,22 @@ fn input_error(err: io::Error) -> Error {
 
 impl Terminal {
     pub fn open(output: OutputFormat) -> Result<Option<Self>> {
-        if !output.is_text()
-            || !io::stdin().is_terminal()
-            || !io::stdout().is_terminal()
+        if !output.is_text() || !io::stdout().is_terminal() {
+            return Ok(None);
+        }
+        Self::open_keys()
+    }
+
+    // The workflow picker uses stderr even when stdout is redirected.
+    pub fn open_keys() -> Result<Option<Self>> {
+        if !io::stdin().is_terminal()
             || std::env::var_os("TERM").as_deref() == Some("dumb".as_ref())
             || !tty::foreground()
         {
             return Ok(None);
         }
-        cancel::install();
         let terminal = Self {
+            _signals: cancel::install_scoped(),
             saved: tty::enable().map_err(input_error)?,
             pending: None,
         };
@@ -100,7 +107,11 @@ impl Terminal {
             return Ok(Key::Other);
         };
         Ok(match first {
-            3 | 4 => Key::Exit,
+            3 => {
+                cancel::request_stop();
+                Key::Exit
+            }
+            4 => Key::Exit,
             b'\r' | b'\n' => Key::Enter,
             8 | 127 => Key::Backspace,
             27 => match byte()? {
@@ -108,6 +119,11 @@ impl Terminal {
                 Some(b'[' | b'O') => match byte()? {
                     Some(b'A') => Key::Up,
                     Some(b'B') => Key::Down,
+                    Some(0x20..=0x3f) => {
+                        // Consume the rest of a CSI key (e.g. Delete: ESC [ 3 ~).
+                        while matches!(byte()?, Some(0x20..=0x3f)) {}
+                        Key::Other
+                    }
                     _ => Key::Other,
                 },
                 Some(b) => {

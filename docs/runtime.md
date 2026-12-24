@@ -1416,8 +1416,21 @@ display name `:name` (falling back to the file stem without `.dfl`, or
 `workflow` if empty) and description `:description` (or `(no description)`).
 Metadata/escaping matches `dfl info` (single-line). The dialog uses the
 standard terminal palette on an interactive stderr unless `NO_COLOR` is set or
-`TERM=dumb`; prompt text is plain ASCII. The numbered list is printed in this
-form, with one blank line between entries:
+`TERM=dumb`.
+
+On supported foreground terminals, the picker opens on a temporary screen.
+Use ↑/↓ to select a workflow and Enter to confirm. The list shows the source
+(local or global), filename and author. The preview shows the description and
+parameter names (`?` marks optional parameters). Press `/` to filter by name,
+description, source, filename, author or parameter name. Matching ignores case
+and includes text that does not fit on screen. Backspace edits the filter.
+Enter does nothing if there are no matches. Esc clears the search; outside
+search, Esc or `q` cancels. Ctrl+D cancels even during search. Ctrl+C
+interrupts selection (exit 130). The picker
+restores normal line input before asking for parameters.
+
+On simple terminals (including `TERM=dumb`), the picker prints a numbered
+list with one blank line between entries:
 
 ```text
 Available workflows (2):

@@ -344,7 +344,25 @@ pub fn select_workflow<R: BufRead, W: Write>(
         }
     };
 
-    let candidate = &candidates[selected_index];
+    prompt_params(
+        &candidates[selected_index],
+        selected_index,
+        initial_params,
+        reader,
+        writer,
+        styled,
+    )
+}
+
+pub fn prompt_params<R: BufRead, W: Write>(
+    candidate: &WorkflowCandidate,
+    selected_index: usize,
+    initial_params: &Params,
+    reader: &mut R,
+    writer: &mut W,
+    styled: bool,
+) -> Result<SelectionOutcome> {
+    let style = PickerStyle::new(styled);
     let mut params = initial_params.clone();
     if !collect_missing_params(&candidate.program, &mut params, reader, writer, &style)? {
         return Ok(SelectionOutcome::Cancelled);

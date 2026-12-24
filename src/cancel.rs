@@ -9,11 +9,34 @@ static CANCELLED: AtomicBool = AtomicBool::new(false);
 
 /// Installs handlers for SIGINT and SIGTERM that request cooperative cancellation.
 pub fn install() {
+    std::mem::forget(install_scoped());
+}
+
+pub struct SignalGuard {
     #[cfg(unix)]
-    {
+    previous: [usize; 2],
+}
+
+// Restore normal signal handling before blocking on line-based parameter input.
+pub fn install_scoped() -> SignalGuard {
+    SignalGuard {
+        #[cfg(unix)]
+        previous: unsafe {
+            let handler = handle_signal as *const () as usize;
+            [
+                imp::signal(imp::SIGINT, handler),
+                imp::signal(imp::SIGTERM, handler),
+            ]
+        },
+    }
+}
+
+impl Drop for SignalGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
         unsafe {
-            imp::signal(imp::SIGINT, handle_signal);
-            imp::signal(imp::SIGTERM, handle_signal);
+            imp::signal(imp::SIGINT, self.previous[0]);
+            imp::signal(imp::SIGTERM, self.previous[1]);
         }
     }
 }
@@ -256,7 +279,7 @@ mod imp {
     pub const LOCK_NB: i32 = 4;
 
     extern "C" {
-        pub fn signal(signal: i32, handler: extern "C" fn(i32)) -> usize;
+        pub fn signal(signal: i32, handler: usize) -> usize;
         pub fn kill(pid: i32, signal: i32) -> i32;
         pub fn flock(fd: i32, operation: i32) -> i32;
     }

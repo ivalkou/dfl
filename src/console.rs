@@ -258,7 +258,7 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
 }
 
-fn truncate_visible(line: &str, width: usize, ellipsis: &str) -> String {
+pub fn truncate_visible(line: &str, width: usize, ellipsis: &str) -> String {
     if line.contains("\x1b]") || visible_width(line) <= width {
         return line.to_string();
     }
@@ -592,7 +592,7 @@ fn place_wrapped_word(text: &str, width: usize, state: &mut WordWrapState) {
     }
 }
 
-fn wrap_visible_words(line: &str, width: usize) -> Vec<String> {
+pub fn wrap_visible_words(line: &str, width: usize) -> Vec<String> {
     if width == 0 || line.contains("\x1b]") || visible_width(line) <= width {
         return vec![line.to_string()];
     }

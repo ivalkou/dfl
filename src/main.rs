@@ -17,6 +17,7 @@ use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
 
 mod fmt_cli;
 mod history;
+mod launch;
 mod terminal;
 use dfl::cancel;
 use dfl::interp::AgentRunner;
@@ -722,13 +723,33 @@ fn select_run_workflow(
     let mut reader = stdin.lock();
     let stderr = std::io::stderr();
     let mut writer = stderr.lock();
-    let outcome = workflow_picker::select_workflow(
-        &scan.candidates,
-        initial_params,
-        &mut reader,
-        &mut writer,
-        console::stderr_colors_enabled(),
-    )?;
+    let styled = console::stderr_colors_enabled();
+    let outcome = if let Some(mut terminal) = Terminal::open_keys()? {
+        let choice = launch::pick(&scan.candidates, &dirs[0], || terminal.key(), &mut writer)?;
+        drop(terminal);
+        if dfl::cancel::stopping() {
+            return Err(Error::interrupted("workflow selection interrupted"));
+        }
+        match choice {
+            Some(index) => workflow_picker::prompt_params(
+                &scan.candidates[index],
+                index,
+                initial_params,
+                &mut reader,
+                &mut writer,
+                styled,
+            )?,
+            None => SelectionOutcome::Cancelled,
+        }
+    } else {
+        workflow_picker::select_workflow(
+            &scan.candidates,
+            initial_params,
+            &mut reader,
+            &mut writer,
+            styled,
+        )?
+    };
     match outcome {
         SelectionOutcome::Cancelled => {
             writeln!(writer, "Cancelled.")
@@ -879,9 +900,9 @@ Commands:
          prompts, bash command/:env values, and run-file parameter values,
          and define values read by (param \"name\") in expressions.
          Without a file, list workflows from <cwd>/.dfl/workflows and
-         ~/.dfl/workflows on stderr
-         and prompt for a number (requires TTY stdin and stderr; empty line,
-         q, quit, or EOF cancels with exit code 0). Missing declared :params
+         ~/.dfl/workflows on stderr (requires TTY stdin and stderr).
+         Up/Down select, / searches, Enter confirms, Esc clears or cancels.
+         Simple terminals use a numbered prompt. Missing declared :params
          are asked in declaration order; already passed values are skipped.
   exec   execute a DFL file like run, but suppress all console output on
          stdout and print only the root program's return value (or nothing
