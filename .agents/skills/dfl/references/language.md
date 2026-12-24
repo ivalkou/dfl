@@ -73,7 +73,8 @@ to 100 columns. It does not change the meaning of workflow strings.
 (run writer "Write {{format}} notes for {{component}}.")
 ```
 
-The first form must be `(dfl 1 ...)`. The version is the integer `1`. All header
+The first form must be `(dfl 1 ...)`. The language version is the integer `1`,
+not the package version that `dfl version` prints. All header
 options are optional. Supply each keyword once, followed by its value.
 Unknown keys, duplicate keys and missing values are parse errors.
 

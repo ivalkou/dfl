@@ -68,6 +68,8 @@ Before you write a workflow, separate the role from the assignment:
 
 ## Format and check the result
 
+Use `dfl version` to identify the installed CLI when diagnosing compatibility issues.
+
 Use `dfl` or substitute `cargo run --` from the DFL repository root.
 
 1. **After writing or editing**, run `dfl fmt FILE...` on all changed workflows

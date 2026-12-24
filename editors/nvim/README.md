@@ -13,6 +13,8 @@ semicolons. You do not need a Scheme parser or a plugin manager.
 
 ## Format a buffer
 
+Run `:!dfl version` to check which CLI release Neovim finds.
+
 With Neovim 0.10 or later and `dfl` on your PATH, use `:DflFormat`.
 To format DFL buffers on save, add this line to `init.lua`:
 

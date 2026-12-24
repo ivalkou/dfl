@@ -134,6 +134,32 @@ fn run_with_config(
 }
 
 #[test]
+fn version_prints_package_version_without_loading_config() {
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .env("DFL_CONFIG", "missing-config.dfl")
+        .arg("version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        concat!("dfl ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn version_rejects_extra_arguments() {
+    let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .args(["version", "file.dfl"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("takes no arguments"));
+}
+
+#[test]
 fn bundled_examples_are_formatted_valid_and_documented() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let mut dirs = vec![root.clone()];
@@ -7636,6 +7662,7 @@ fn cli_run_without_file_requires_tty_and_keeps_usage() {
         .unwrap();
     assert!(help.status.success());
     let stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(stdout.contains("dfl version"));
     assert!(stdout.contains("dfl run [<file.dfl>]"), "stdout: {stdout}");
     assert!(stdout.contains(".dfl/workflows"), "stdout: {stdout}");
     assert!(stdout.contains("~/.dfl/workflows"), "stdout: {stdout}");

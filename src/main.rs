@@ -38,6 +38,13 @@ fn run_cli() -> Result<()> {
     }
 
     let command = args[0].as_str();
+    if command == "version" {
+        if args.len() != 1 {
+            return Err(Error::parse("dfl version takes no arguments", None));
+        }
+        println!("dfl {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if command == "fmt" {
         return fmt_cli::run(&args[1..]);
     }
@@ -49,7 +56,7 @@ fn run_cli() -> Result<()> {
     {
         return Err(Error::parse(
             format!(
-                "unknown command '{command}'; available commands: check, fmt, run, exec, info, and resume"
+                "unknown command '{command}'; available commands: check, fmt, run, exec, info, resume, and version"
             ),
             None,
         ));
@@ -860,6 +867,7 @@ fn print_usage() {
 DFL — Dark Factory Language
 
 Usage:
+  dfl version
   dfl check <file.dfl> [--config <path>] [--adapter pi|codex]
   dfl fmt [--width N] [--config <path>] [--check] <file.dfl>...
   dfl fmt [--width N] [--config <path>] --stdout <file.dfl>

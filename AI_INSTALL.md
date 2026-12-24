@@ -13,6 +13,7 @@ See [workflow examples](examples/), the [language](docs/language.md), and
 
    ```sh
    cargo install --path . --root "$HOME/.local" --force
+   "$HOME/.local/bin/dfl" version
    "$HOME/.local/bin/dfl" --help
    "$HOME/.local/bin/dfl" check examples/hello.dfl --config examples/init.dfl --adapter pi
    "$HOME/.local/bin/dfl" check examples/hello.dfl --config examples/init.dfl --adapter codex

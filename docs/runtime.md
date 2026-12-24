@@ -193,6 +193,8 @@ dfl run brief.dfl --adapter codex --dry-run --output jsonl
 Commands:
 
 - [`dfl fmt`](#dfl-fmt) — format workflows, libraries or configuration files.
+- `dfl version` — print `dfl <package-version>` to stdout and exit with status 0.
+  This command takes no arguments and does not load configuration.
 - `dfl check <file.dfl> ...` — validate a workflow, library or config.
 - `dfl info <file.dfl>` — show source type, metadata and workflow visibility and parameters.
 - `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the

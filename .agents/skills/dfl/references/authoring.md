@@ -321,6 +321,7 @@ dfl info brief.dfl
 - Config checks validate section commands and flags, the selected adapter
   and its global model reference. CLI or environment adapter overrides also
   apply to the target config. Workflow checks use the startup selection.
+- `dfl version` reports the CLI package version, not the `(dfl 1)` language version.
 - `dfl check` validates `bash` command presence, `:timeout` syntax, `:env`
   names/duplicates, template placeholders, output-name uniqueness, `fail`
   message presence, and `(param ...)` names/declarations; it cannot execute

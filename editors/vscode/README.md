@@ -44,6 +44,8 @@ rm ~/.vscode/extensions/dfl.dfl-0.2.0
 
 ## Format a document
 
+Run `dfl version` in the integrated terminal to check the CLI on `PATH`.
+
 Make sure the VS Code extension host can find `dfl` on its PATH. In a trusted
 workspace, use **Format Document** to run `dfl fmt --stdin` on the current text.
 In Restricted Mode, highlighting still works, but the extension runs no command.

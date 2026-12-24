@@ -6,9 +6,20 @@ results count as success, what to retry and when to stop.
 
 See the [changelog](CHANGELOG.md) for release notes.
 
+## Philosophy
+
+DFL is deliberately small. It is a language for describing agent workflows, not a
+general-purpose programming language.
+
+Agents do the reasoning. Shell commands do the computation. DFL defines the order
+of work, the conditions for success and what happens when something fails.
+
+The goal is not to express everything in DFL. The goal is to make the workflow
+easy to read, verify and change.
+
 ## Example: implement a CLI flag, test it and review the diff
 
-Suppose you want to add `dfl --version` to this Rust project. A coding agent
+Suppose you want to add `dfl help` to this Rust project. A coding agent
 changes the CLI and adds a regression test. DFL runs `cargo test` and gives a
 second agent the test log and the diff. **A reviewer cannot approve a failing
 build.** Both checks must pass within three attempts.
@@ -18,7 +29,7 @@ Save this as `feature.dfl` in the root of a clean DFL checkout:
 ```scheme
 ;; Set a default task so the workflow also runs without command-line parameters.
 (dfl 1
-  :params ((task :default "Add dfl --version. Print the package version and exit 0.")))
+  :params ((task :default "Make dfl help print the same text as dfl --help and exit 0.")))
 
 ;; The developer edits the CLI and integration tests in the working tree.
 ;; The test log and review are absent on the first attempt.
@@ -326,6 +337,7 @@ git clone https://github.com/ivalkou/dfl.git
 cd dfl
 cargo install --path . --root "$HOME/.local"
 export PATH="$HOME/.local/bin:$PATH"
+dfl version
 dfl run examples/hello.dfl --dry-run
 # First installation only. Keep the shared library beside the workflows.
 mkdir -p "$HOME/.dfl"

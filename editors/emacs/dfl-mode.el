@@ -1,6 +1,7 @@
 ;;; dfl-mode.el --- Major mode for DFL (Dark Factory Language)  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
+;; Use M-! dfl version to check which CLI release Emacs finds.
 ;; Minimal mode for .dfl files based on lisp-data-mode.
 ;; Requires Emacs 28+ (or any version with lisp-data-mode).
 ;; Use a macOS or Linux terminal rather than a compilation buffer for the interactive
