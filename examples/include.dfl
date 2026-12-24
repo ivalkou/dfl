@@ -1,0 +1,48 @@
+;; From a Git checkout: dfl exec examples/include.dfl --param 'task=Explain the CLI changes'
+(dfl 1
+  :name "Draft a pull request"
+  :description
+    "Check a pull request draft against the tracked diff and return the \
+     corrected Markdown."
+  :params ((task
+             :default "Summarize the current patch for maintainers."
+             :description "Purpose of the change")))
+
+;; Paths here start beside this file. team.dfl also imports qa, so we get
+;; team.writer and team.qa.reviewer without inheriting any executable steps.
+(include (team "lib/team.dfl"))
+
+(bash scope
+  """
+  set -e
+  git diff --no-ext-diff --no-textconv HEAD -- . ':!.dfl/runs' > "$DFL_ARTIFACTS_DIR/patch.diff"
+  if [[ -s "$DFL_ARTIFACTS_DIR/patch.diff" ]]; then echo READY; else echo EMPTY; fi
+  """
+  :on-fail (fail "Run in a Git repository with at least one commit."))
+
+(if
+  (equal? (output "scope") "EMPTY")
+  (return "No tracked changes against HEAD. Untracked files are not included."))
+
+(run draft team.writer
+  "Draft a pull request for this change: {{task}}"
+  :reads ((artifact "patch.diff")))
+
+(run team.qa.reviewer
+  """
+  Compare this draft with $DFL_ARTIFACTS_DIR/patch.diff.
+  Flag unsupported claims, missed behavior and tests worth adding.
+  Draft:
+  {{output:draft}}
+  """
+  :reads ((artifact "patch.diff")))
+
+(run final team.writer
+  """
+  Return the corrected pull request only. Check each suggestion against the diff.
+  Draft: {{output:draft}}
+  Review: {{output:team.qa.reviewer}}
+  """
+  :reads ((artifact "patch.diff")))
+
+(return (output "final"))

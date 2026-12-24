@@ -1,47 +1,42 @@
+;; No agent or project code runs. Try: dfl exec examples/control-flow.dfl
 (dfl 1
-  :name "control-flow-demo"
+  :name "Choose a JavaScript install command"
   :description
-    "Create note.md, check its status and add STATUS: approved if needed.")
+    "Check lockfiles and recommend a reproducible install without running it.")
 
-;; Control flow and expressions: seq, if, exists?, read-file, contains?,
-;; not, and, or, equal?, concat and log.
-;;
-;; Run from the repository root:
-;;   mkdir -p /tmp/dfl-control
-;;   dfl run examples/control-flow.dfl --workspace /tmp/dfl-control
-;;
-;; The writer drafts note.md. The reviser adds STATUS: approved if missing.
-;; The second if logs the result. A separate if tests string expressions
-;; with literals, independently of model output.
-(agent writer)
+(if
+  (not (exists? "package.json"))
+  (return "No package.json in this directory."))
 
-(agent reviser)
-
-(seq
-  (run writer
-    "Create note.md in the current directory with the text: Draft note."
-    :writes ("note.md"))
-
-  (if
+;; Do not choose a tool by branch order if more than one lockfile exists.
+(if
+  (or
     (and
-      (exists? "note.md")
-      (not (contains? (read-file "note.md") "STATUS: approved")))
-    (run reviser
-      "The approval status is missing from note.md. Add the line STATUS: \
-       approved."
-      :reads ("note.md")
-      :writes ("note.md")))
-
-  (if
-    (or
-      (equal? (concat "STATUS: " "rejected") "STATUS: approved")
-      (contains? (concat "STATUS: " "approved") "approved"))
-    (log "string expressions matched")
-    (log "string expressions did not match"))
-
-  (if
+      (exists? "npm-shrinkwrap.json")
+      (or
+        (exists? "package-lock.json")
+        (exists? "pnpm-lock.yaml")
+        (exists? "yarn.lock")))
+    (and (exists? "pnpm-lock.yaml") (exists? "yarn.lock"))
     (and
-      (exists? "note.md")
-      (contains? (read-file "note.md") "STATUS: approved"))
-    (log "note.md approved")
-    (log "note.md is not approved")))
+      (exists? "package-lock.json")
+      (or (exists? "pnpm-lock.yaml") (exists? "yarn.lock"))))
+  (fail
+    "Multiple lockfiles. Verify which package manager CI uses before \
+     installing."))
+
+(if (exists? "pnpm-lock.yaml") (return "pnpm install --frozen-lockfile"))
+
+;; npm ci accepts either npm lockfile format.
+(if
+  (or (exists? "package-lock.json") (exists? "npm-shrinkwrap.json"))
+  (return "npm ci"))
+
+(if
+  (exists? "yarn.lock")
+  (if
+    (contains? (read-file "yarn.lock") "# yarn lockfile v1")
+    (return "yarn install --frozen-lockfile")
+    (return "yarn install --immutable")))
+
+(return "No npm, pnpm or Yarn lockfile found. Check the project setup guide.")

@@ -1,28 +1,18 @@
+;; No agent required. Try: dfl exec examples/param-fail.dfl --param scope=staged
 (dfl 1
-  :name "param-fail-demo"
+  :name "Check patch whitespace"
   :description
-    "Branches on an input parameter with (param ...) and aborts explicitly \
-     with (fail ...) outside the supported mode."
-  :params ((mode :default "ok" :description "Run mode; only ok is accepted.")))
+    "Fail on Git whitespace errors or leftover conflict markers in added lines."
+  :params ((scope :default "staged" :description "staged or unstaged")))
 
-;; (param "mode") reads the effective parameter value in expressions, so
-;; control flow can branch on input without a shell step. The default mode
-;; runs the writer; any other value aborts with an explicit fail message.
-;;
-;; Run from the repository root in an isolated workspace:
-;;   mkdir -p /tmp/dfl-param-fail
-;;   dfl run examples/param-fail.dfl --workspace /tmp/dfl-param-fail
-;; The second command exits with status 1 and the fail message:
-;;   dfl run examples/param-fail.dfl --workspace /tmp/dfl-param-fail \
-;;     --param mode=blocked
-(agent writer)
-
+;; Select a fixed command; never put the parameter into shell source.
+;; A nonzero Git exit stops the workflow before the success message.
 (if
-  (equal? (param "mode") "ok")
-  (seq
-    (log "mode ok")
+  (equal? (param "scope") "staged")
+  (bash "git diff --cached --check --no-ext-diff --no-textconv")
+  (if
+    (equal? (param "scope") "unstaged")
+    (bash "git diff --check --no-ext-diff --no-textconv")
+    (fail "Choose --param scope=staged or --param scope=unstaged.")))
 
-    (run writer
-      "Mode {{mode}}: create status.txt with the text: mode ok."
-      :writes ("status.txt")))
-  (fail "unsupported mode; pass --param mode=ok"))
+(return (concat "Git whitespace check passed: " (param "scope")))

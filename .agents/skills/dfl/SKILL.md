@@ -21,7 +21,12 @@ logs, adapter behavior and recovery. No repository checkout is required.
   also requested changes.
 - **Write or edit a workflow:** Write the file directly. DFL has no
   `generate` form or runtime authoring agent. Start with one workflow per
-  file, declare inputs, and add only the steps the task needs.
+  file, declare inputs, and add only the steps the task needs. Share agents
+  with [libraries](references/language.md#libraries-and-include), not `run-file`.
+  Use `(include (qa "lib/agents.dfl"))` for names like `qa.reviewer`.
+  Use `(resource "rules.md")` for static agent text. Resolve both paths
+  from the declaring file. Use `:hidden #t` only to omit a workflow from
+  the launch picker.
 - **Configure DFL:** Read the existing `init.dfl` first. Preserve unrelated
   settings and comments. Use `(set :adapter "pi")` or `(set :adapter "codex")`
   to select a built-in adapter. Put commands, flags and model profiles in
@@ -61,11 +66,12 @@ Before you write a workflow, separate the role from the assignment:
 Use `dfl` or substitute `cargo run --` from the DFL repository root.
 
 1. **After writing or editing**, run `dfl fmt FILE...` on all changed workflows
-   and configs, including child files. **For review only**, use
+   and configs, including child files and libraries. **For review only**, use
    `dfl fmt --check FILE...` instead. Do not rewrite files during review.
    All modes use the startup config (`:format-width`, default 80). To skip
    settings even with `--config`, specify a positive integer with `--width`.
 2. **Then run `dfl check` for each file.** Formatting does not validate it.
+   `check` follows includes and resources, not `run-file` children.
    Check the intended adapter and config. For a portable workflow, check
    both selections. Replace the example paths with actual files.
 

@@ -18,7 +18,6 @@ use crate::error::{Error, Result};
 use crate::journal::{
     extend_addr, Journal, JournalMeta, JournalSetup, LeafOutcome, RunLock, JOURNAL_FILE,
 };
-use crate::parser::parse_program;
 use crate::report::{self, json_optional_string, json_string, OutputFormat};
 use crate::sexp::Span;
 use crate::validate::{has_parent_component, validate_for_adapter};
@@ -372,6 +371,12 @@ fn run_program_with_source(
     default_vars: &AgentVars,
     checkpoint: CheckpointMode,
 ) -> Result<Option<String>> {
+    if program.library {
+        return Err(Error::runtime(
+            "cannot execute a library",
+            Some(program.span),
+        ));
+    }
     validate_for_adapter(program, runner.uses_codex())?;
     for key in params.keys() {
         if !is_valid_param_name(key) {
@@ -477,6 +482,10 @@ fn run_program_with_source(
                 bash_timeout: setup.bash_timeout,
             };
             let journal = Journal::create(&run_dir.join(JOURNAL_FILE), meta)?;
+            if let Some(source) = source_file {
+                journal.ensure_root_path(source)?;
+            }
+            journal.ensure_dependencies(&program.dependencies)?;
             if base_workspace != program_workspace {
                 let locator_dir = base_workspace.join(".dfl").join("runs");
                 ensure_confined(
@@ -549,6 +558,7 @@ fn run_program_with_source(
                 ));
             }
             journal.verify_sources()?;
+            journal.ensure_dependencies(&program.dependencies)?;
             journal.set_status("running")?;
             (Some(journal), Some(lock))
         }
@@ -1372,7 +1382,7 @@ fn exec_run(
                 Some(span),
             )
         })?;
-    let owner = format!("agent '{}'", spec.name);
+    let owner = spec.model_owner();
     let explicit_model = spec.model.as_ref();
     let (vars, warning) = resolve_vars(
         &owner,
@@ -1566,14 +1576,22 @@ fn exec_run_file(
     if let Some(journal) = ctx.journal {
         journal.ensure_source(&source_key, &source)?;
     }
-    let child = parse_program(&source).map_err(|mut err| {
-        err.message = format!("run-file '{target}' failed to parse: {}", err.message);
+    let child = crate::loader::load_tracked(
+        &source,
+        Some(&full),
+        Some(ctx.runner.uses_codex()),
+        ctx.journal,
+    )
+    .map_err(|mut err| {
+        err.message = format!("run-file '{target}': {}", err.message);
         err
     })?;
-    validate_for_adapter(&child, ctx.runner.uses_codex()).map_err(|mut err| {
-        err.message = format!("run-file '{target}' failed validation: {}", err.message);
-        err
-    })?;
+    if child.library {
+        return Err(Error::runtime(
+            format!("run-file '{target}': cannot execute a library"),
+            Some(span),
+        ));
+    }
     let child_workspace = resolve_program_workspace(&child, ctx.workspace).map_err(|mut err| {
         err.message = format!("run-file '{target}': {}", err.message);
         err
@@ -2005,6 +2023,16 @@ impl AgentRunner for CountingRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::parse_program;
+
+    #[test]
+    fn library_execution_fails_before_creating_a_run() {
+        let program = parse_program("(dfl 1 :type library) (agent worker)").unwrap();
+        let workspace = env::temp_dir().join(format!("dfl-library-{}", new_run_id()));
+        let err = run_program(&program, &workspace, &mut NoopRunner).unwrap_err();
+        assert!(err.message.contains("cannot execute a library"));
+        assert!(!workspace.exists());
+    }
 
     #[test]
     fn parallel_merges_only_updated_results_including_blank_replacements() {

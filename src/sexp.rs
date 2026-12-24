@@ -344,6 +344,13 @@ impl Parser {
     }
 }
 
+pub(crate) fn is_symbol_token(raw: &str) -> bool {
+    !raw.is_empty()
+        && !raw.starts_with(['#', ':', '"', '\'', '`'])
+        && !raw.contains(is_boundary)
+        && !is_integer(raw)
+}
+
 fn is_boundary(c: char) -> bool {
     c.is_whitespace() || matches!(c, '(' | ')' | ';')
 }

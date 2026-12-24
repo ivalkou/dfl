@@ -1,3 +1,7 @@
+;; From a clean Rust checkout after installation (edits project files):
+;; dfl run ~/.dfl/workflows/implement-feature.dfl \
+;;   --param 'task=Reject empty names and test it' --param 'check=cargo test'
+;; A real run edits files and executes your trusted command on each attempt.
 (dfl 1
   :name "Implement a feature"
   :description
@@ -6,6 +10,8 @@
   :params ((task :description "Feature and acceptance criteria")
            (check
              :description "Trusted Bash check, e.g. cargo test or npm test")))
+
+(include "lib/patch.dfl")
 
 (agent researcher
   :instructions
@@ -26,24 +32,14 @@
     """
   :restrictions "Do not edit project files.")
 
-(agent developer
-  :instructions
-    """
-    Implement the plan and add tests for the acceptance criteria.
-    Preserve unrelated changes.
-    Summarize the cumulative patch, affected paths, tests and remaining risks.
-    """
-  :restrictions "Do not commit, push or weaken checks.")
-
-(agent reviewer
-  :instructions
-    """
-    Inspect the source and tests independently.
-    Check the acceptance criteria and compatibility.
-    Cite evidence or specific fixes with paths and line numbers.
-    Summarize the verdict and the most important findings in your response.
-    """
-  :restrictions "Do not edit project files.")
+;; Reject empty requests and whitespace-only commands before any edits.
+(bash
+  """
+  [[ "$REQUEST" =~ [^[:space:]] ]] &&
+    [[ "$CHECK" =~ [^[:space:]] ]]
+  """
+  :env (("REQUEST" "{{task}}") ("CHECK" "{{check}}"))
+  :on-fail (fail "Provide a feature request and a trusted check command."))
 
 ;; Both gates must pass on the same attempt. Keep the final evidence on failure.
 (until
@@ -75,9 +71,11 @@
     Use research.md in $DFL_ARTIFACTS_DIR.
     On retries, compare the previous plan.md with changes.md, review.md
     and check.log in the same directory.
+    Map each acceptance criterion to a change and a way to verify it.
     Replace only $DFL_ARTIFACTS_DIR/plan.md.
     """
     :reads ((artifact "research.md")
+            (optional (artifact "plan.md"))
             (optional (artifact "review.md"))
             (optional (artifact "changes.md"))
             (optional (artifact "check.log")))
@@ -86,7 +84,7 @@
   (run developer
     """
     Implement this feature: {{task}}
-    Use plan.md in $DFL_ARTIFACTS_DIR.
+    Follow plan.md in $DFL_ARTIFACTS_DIR. Cover each criterion with tests.
     On retries, address findings from review.md and check.log there.
     DFL runs the check. Replace $DFL_ARTIFACTS_DIR/changes.md with your report.
     """
@@ -115,11 +113,25 @@
     Result: {{output:check}}
     Read plan.md, changes.md and check.log in $DFL_ARTIFACTS_DIR.
     Write only $DFL_ARTIFACTS_DIR/review.md.
-    Use APPROVED as the first line only if the check passed and no blocking
-    issues remain. Otherwise use REVISE.
+    Match each acceptance criterion to implementation and test evidence.
+    Put one verdict on the first line:
+    APPROVED only if the check passed, all criteria are met and no blockers remain.
+    REVISE for a defect, missing test or check failure the developer can fix.
+    BLOCKED if verification needs missing access, data or a user decision.
     """
     :reads ((artifact "plan.md") (artifact "changes.md") (artifact "check.log"))
-    :writes ((artifact "review.md"))))
+    :writes ((artifact "review.md")))
+
+  (if
+    (starts-with? (read-file (artifact "review.md")) "BLOCKED\n")
+    (fail "Verification blocked. See review.md for the required next steps."))
+
+  (if
+    (not
+      (or
+        (starts-with? (read-file (artifact "review.md")) "APPROVED\n")
+        (starts-with? (read-file (artifact "review.md")) "REVISE\n")))
+    (fail "Invalid review verdict. Inspect review.md in the run artifacts.")))
 
 (log "Checks and review passed. Inspect the working tree before committing.")
 

@@ -32,7 +32,15 @@ to each call, for example `(run writer "Draft a note." :writes ("note.md"))`.
 An unnamed call keeps the agent's output key. See [run](docs/language.md#run)
 for independent results. Use [block strings](docs/language.md#block-strings)
 for prompts that need line breaks. After approved edits, run `dfl fmt FILE...`,
-then `dfl check FILE` for each changed workflow, including children.
+then `dfl check FILE` for each changed workflow, child and library.
+
+When copying [workflows with imports](examples/include.dfl), review and copy
+trusted libraries and resources with their relative paths intact. `dfl check`
+loads nested imports and resources; `fmt` only formats the files you give it.
+Use `dfl info FILE` to distinguish a library (`:type library`, not runnable)
+from a workflow. The picker skips both libraries and workflows with
+`:hidden #t`. You can still run a hidden workflow by path. Do not replace
+inputs of unfinished runs: changes can prevent resume.
 
 [`dfl fmt`](docs/runtime.md#dfl-fmt) also formats `init.dfl`. It does not
 validate workflows or run steps. Use `dfl fmt --check FILE...`
@@ -46,29 +54,49 @@ even with `--config`. Editor rulers do not set the formatter width.
 
 ## Install the starter workflows
 
-For a standard installation, copy the [four developer workflows](examples/workflows/)
-from the checkout into the user's global picker directory. Check the destination
-first. Do not follow destination symlinks or overwrite existing files. Report
-any skipped names and ask before replacing a user's customized workflow.
+From the checkout root, install the [four workflows](examples/workflows/)
+**and their library**. Both patch workflows use `(include "lib/patch.dfl")`.
+DFL resolves that path from the workflow, not from the project you run it in.
+Review the sources first. Copy the library before checking the workflows.
 
 ```sh
-mkdir -p "$HOME/.dfl/workflows"
-for file in examples/workflows/*.dfl; do
-  dest="$HOME/.dfl/workflows/${file##*/}"
-  if [ -e "$dest" ] || [ -L "$dest" ]; then
-    printf 'Skipped existing path: %s\n' "$dest"
-    continue
-  fi
-  cp -n "$file" "$dest" && dfl fmt --check "$dest" &&
-    dfl check "$dest" && dfl info "$dest" || break
-done
+(
+  set -e
+  root="$HOME/.dfl/workflows"
+  for dir in "$HOME/.dfl" "$root" "$root/lib"; do
+    if [ -L "$dir" ]; then
+      printf 'Refusing destination symlink: %s\n' "$dir" >&2
+      exit 1
+    fi
+    mkdir -p "$dir"
+  done
+  for src in examples/workflows/lib/*.dfl examples/workflows/*.dfl; do
+    dest="$root/${src#examples/workflows/}"
+    if [ -L "$dest" ] || [ -e "$dest" ]; then
+      printf 'Skipped existing path: %s\n' "$dest"
+      if [ -L "$dest" ] || [ ! -f "$dest" ] || ! cmp -s "$src" "$dest"; then
+        exit 1
+      fi
+    else
+      cp -n "$src" "$dest"
+    fi
+    dfl fmt --check --width 80 "$dest"
+    dfl check "$dest"
+    dfl info "$dest"
+  done
+)
 ```
 
-Report any failure. Tell the user to run `dfl run` in their project's root and
-select a workflow by number. Suggest **Research a codebase** first. The feature
-and bug workflows modify files. The feature workflow requires a trusted Bash
-check command. The bug workflow needs only a report; an extra check is optional.
-Do not run them as part of installation.
+Report skipped paths and failures. The script accepts identical files but stops
+on a conflict to avoid mixing incompatible versions. Ask before replacing
+anything. Do not run workflows during installation.
+
+Tell the user to run `dfl run` in their project root. Suggest **Research a
+codebase** first. **Review local changes** needs Git. The other two workflows
+edit files and can leave changes even on failure. Use only a trusted Bash
+command for `check` (required for features, optional for bugs). It runs on
+the host, once per attempt, up to three times. Review the working tree before
+committing.
 
 ## Install the authoring skill (optional)
 
@@ -196,6 +224,7 @@ environment adapter override. If you created or edited the config, run
 cfg="${DFL_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/dfl/init.dfl}"
 env -u DFL_ADAPTER dfl check "$cfg" --config "$cfg"
 work=$(mktemp -d)
+cp README.md "$work/README.md"
 dfl run examples/hello.dfl --config "$cfg" --adapter pi --dry-run --verbose --workspace "$work"
 dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose --workspace "$work"
 ```

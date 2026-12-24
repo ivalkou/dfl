@@ -55,10 +55,39 @@ pub enum LeafOutcome {
     Failed { error: String },
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct SourceRecord {
+    fingerprint: String,
+    // Older source records stored only the content fingerprint.
+    target: Option<PathBuf>,
+}
+
+impl SourceRecord {
+    fn root(meta: &JournalMeta) -> Self {
+        Self {
+            fingerprint: meta.root_fingerprint.clone(),
+            target: Some(meta.root.clone()),
+        }
+    }
+
+    fn check_target(&self, path: &str, actual: &Path) -> Result<()> {
+        if self
+            .target
+            .as_deref()
+            .is_some_and(|target| target != actual)
+        {
+            return Err(Error::runtime(
+                format!("source file '{path}' changed since the run started (canonical target mismatch)"), None,
+            ));
+        }
+        Ok(())
+    }
+}
+
 struct JournalInner {
     decisions: HashMap<String, bool>,
     leaves: HashMap<String, LeafOutcome>,
-    sources: BTreeMap<String, String>,
+    sources: BTreeMap<String, SourceRecord>,
     status: String,
 }
 
@@ -104,7 +133,7 @@ impl Journal {
         let mut sources = BTreeMap::new();
         sources.insert(
             meta.root.to_string_lossy().into_owned(),
-            meta.root_fingerprint.clone(),
+            SourceRecord::root(&meta),
         );
         Ok(Self {
             path: path.to_path_buf(),
@@ -201,8 +230,14 @@ impl Journal {
                         .map_err(|message| journal_error(path, index, &message))?;
                     let fingerprint = required_str(&value, "fingerprint")
                         .map_err(|message| journal_error(path, index, &message))?;
+                    let target = optional_path(value.get("target"), "target")
+                        .map_err(|message| journal_error(path, index, &message))?;
+                    let record = SourceRecord {
+                        fingerprint,
+                        target,
+                    };
                     if let Some(previous) = inner.sources.get(&source_path) {
-                        if previous != &fingerprint {
+                        if previous != &record {
                             return Err(journal_error(
                                 path,
                                 index,
@@ -210,7 +245,7 @@ impl Journal {
                             ));
                         }
                     } else {
-                        inner.sources.insert(source_path, fingerprint);
+                        inner.sources.insert(source_path, record);
                     }
                 }
                 "decision" => {
@@ -286,7 +321,7 @@ impl Journal {
             .sources
             .entry(meta.root.to_string_lossy().into_owned())
         {
-            entry.insert(meta.root_fingerprint.clone());
+            entry.insert(SourceRecord::root(&meta));
         }
         if repair && partial {
             let file = OpenOptions::new().write(true).open(path).map_err(|err| {
@@ -431,7 +466,9 @@ impl Journal {
             inner.sources.clone()
         };
         for (path, expected) in sources {
-            let bytes = fs::read(&path).map_err(|err| {
+            let target = source_target(Path::new(&path))?;
+            expected.check_target(&path, &target)?;
+            let bytes = fs::read(target).map_err(|err| {
                 Error::runtime(
                     format!(
                         "source file '{path}' recorded in the run journal is no longer readable: {err}"
@@ -440,7 +477,7 @@ impl Journal {
                 )
             })?;
             let actual = fingerprint_bytes(&bytes);
-            if actual != expected {
+            if actual != expected.fingerprint {
                 return Err(Error::runtime(
                     format!(
                         "source file '{path}' changed since the run started (journal fingerprint mismatch)"
@@ -452,16 +489,62 @@ impl Journal {
         Ok(())
     }
 
+    /// Keep the invocation path as well as the canonical root in meta.
+    pub(crate) fn ensure_root_path(&self, path: &Path) -> Result<()> {
+        let absolute = if path.is_absolute() {
+            path.to_owned()
+        } else {
+            std::env::current_dir()
+                .map_err(|err| {
+                    Error::runtime(format!("failed to resolve current directory: {err}"), None)
+                })?
+                .join(path)
+        };
+        self.ensure_fingerprint(&absolute, self.meta.root_fingerprint.clone())
+    }
+
+    pub(crate) fn ensure_dependencies(
+        &self,
+        dependencies: &[crate::ast::Dependency],
+    ) -> Result<()> {
+        for input in dependencies {
+            self.record_target(
+                &input.path,
+                fingerprint_bytes(input.text.as_bytes()),
+                Some(&input.target),
+            )?;
+        }
+        Ok(())
+    }
+
     /// Records a newly loaded source file or verifies an already known one.
     pub fn ensure_source(&self, path: &Path, content: &str) -> Result<()> {
+        self.ensure_fingerprint(path, fingerprint_bytes(content.as_bytes()))
+    }
+
+    fn ensure_fingerprint(&self, path: &Path, fingerprint: String) -> Result<()> {
+        self.record_target(path, fingerprint, None)
+    }
+
+    fn record_target(&self, path: &Path, fingerprint: String, loaded: Option<&Path>) -> Result<()> {
+        let target = source_target(path)?;
+        if loaded.is_some_and(|expected| expected != target) {
+            return Err(Error::runtime(
+                format!(
+                    "source file '{}' changed canonical target after loading",
+                    path.display()
+                ),
+                None,
+            ));
+        }
         let key = path.to_string_lossy().into_owned();
-        let fingerprint = fingerprint_bytes(content.as_bytes());
         let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(expected) = inner.sources.get(&key) {
-            if expected != &fingerprint {
+            expected.check_target(&key, &target)?;
+            if expected.fingerprint != fingerprint {
                 return Err(Error::runtime(
                     format!(
                         "source file '{key}' changed since the run started (journal fingerprint mismatch)"
@@ -472,15 +555,41 @@ impl Journal {
             return Ok(());
         }
         let line = format!(
-            "{{\"type\":\"source\",\"ts\":{},\"path\":{},\"fingerprint\":{}}}",
+            "{{\"type\":\"source\",\"ts\":{},\"path\":{},\"target\":{},\"fingerprint\":{}}}",
             unix_millis(),
             json_string(&key),
+            json_string(&target.to_string_lossy()),
             json_string(&fingerprint)
         );
         append_line(&self.path, &line)?;
-        inner.sources.insert(key, fingerprint);
+        inner.sources.insert(
+            key,
+            SourceRecord {
+                fingerprint,
+                target: Some(target),
+            },
+        );
         Ok(())
     }
+}
+
+fn source_target(path: &Path) -> Result<PathBuf> {
+    let target = fs::canonicalize(path).map_err(|err| {
+        Error::runtime(
+            format!(
+                "source file '{}' is no longer readable: {err}",
+                path.display()
+            ),
+            None,
+        )
+    })?;
+    if !target.is_file() {
+        return Err(Error::runtime(
+            format!("source file '{}' must be a regular file", path.display()),
+            None,
+        ));
+    }
+    Ok(target)
 }
 
 /// Returns a stable FNV-1a fingerprint for source content.
@@ -1047,7 +1156,7 @@ mod tests {
             std::env::temp_dir().join(format!("dfl-journal-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
-        path
+        fs::canonicalize(path).unwrap()
     }
 
     fn meta_for(temp: &Path) -> JournalMeta {
@@ -1087,6 +1196,79 @@ mod tests {
         assert!(parse(&meta_json(&meta)).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn rechecks_recorded_dependencies_even_when_symlink_contents_match() {
+        use std::os::unix::fs::symlink;
+        let temp = temp_dir("dependencies");
+        let path = temp.join(JOURNAL_FILE);
+        let mut meta = meta_for(&temp);
+        fs::write(&meta.root, "root").unwrap();
+        meta.root_fingerprint = fingerprint_bytes(b"root");
+        let journal = Journal::create(&path, meta).unwrap();
+        let alias = temp.join("instructions");
+        let library = temp.join("library.dfl");
+        fs::write(&library, "library").unwrap();
+        for name in ["first", "second"] {
+            fs::write(temp.join(name), "text").unwrap();
+        }
+        symlink("first", &alias).unwrap();
+        let inputs = [library.clone(), alias.clone()].map(|path| crate::ast::Dependency {
+            target: path.canonicalize().unwrap(),
+            text: fs::read_to_string(&path).unwrap(),
+            path,
+        });
+        journal.ensure_dependencies(&inputs).unwrap();
+        let loaded = Journal::load(&path).unwrap();
+        loaded.verify_sources().unwrap();
+        fs::remove_file(&alias).unwrap();
+        assert!(loaded.verify_sources().is_err());
+        symlink("second", &alias).unwrap();
+        assert!(loaded
+            .verify_sources()
+            .unwrap_err()
+            .message
+            .contains("canonical target"));
+        assert!(loaded.ensure_dependencies(&inputs).is_err());
+        fs::remove_file(&alias).unwrap();
+        symlink("first", &alias).unwrap();
+        fs::write(&library, "changed").unwrap();
+        assert!(loaded
+            .verify_sources()
+            .unwrap_err()
+            .message
+            .contains("fingerprint"));
+        fs::write(&library, "library").unwrap();
+        loaded.verify_sources().unwrap();
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn old_source_records_without_targets_still_check_content() {
+        let temp = temp_dir("legacy-source");
+        let path = temp.join(JOURNAL_FILE);
+        let mut meta = meta_for(&temp);
+        fs::write(&meta.root, "root").unwrap();
+        meta.root_fingerprint = fingerprint_bytes(b"root");
+        let child = temp.join("child.dfl");
+        fs::write(&child, "child").unwrap();
+        Journal::create(&path, meta).unwrap();
+        append_line(
+            &path,
+            &format!(
+                r#"{{"type":"source","path":{},"fingerprint":{}}}"#,
+                json_string(&child.to_string_lossy()),
+                json_string(&fingerprint_bytes(b"child"))
+            ),
+        )
+        .unwrap();
+        let loaded = Journal::load(&path).unwrap();
+        loaded.verify_sources().unwrap();
+        fs::write(&child, "changed").unwrap();
+        assert!(loaded.verify_sources().is_err());
+        fs::remove_dir_all(temp).unwrap();
+    }
+
     #[test]
     fn writes_and_loads_journal_records() {
         let temp = temp_dir("roundtrip");
@@ -1097,6 +1279,7 @@ mod tests {
         journal.record_decision("stmt", true).unwrap();
         journal.record_leaf_ok("leaf", Some("done")).unwrap();
         journal.record_leaf_failed("bad", "boom").unwrap();
+        fs::write(temp.join("child.dfl"), "child").unwrap();
         journal
             .ensure_source(&temp.join("child.dfl"), "child")
             .unwrap();

@@ -10,7 +10,7 @@ logs, JSONL, adapters, and the picker.
 
 ## Core invariants
 
-- **One `.dfl` file = one program (one workflow).** There is no `(process ...)`
+- **One source file = one workflow or one agent library.** No `(process ...)`
   form. Do not restore it without an explicit request. There is no `--process`
   option or `:process` configuration key.
 - **Minimalism.** Do not add forms, keys, functions, dependencies, or layers of
@@ -61,15 +61,26 @@ Each file starts with `(dfl 1)`. The header can include options:
   with the exact spaces and tabs that precede the closing `"""` on its line.
   DFL strips that prefix and joins lines with LF. No implicit outer newlines,
   escapes or continuations. Template rules do not change.
-- Declare agents and steps (`run`, `run-file`, `log`, `bash`, `return`, `seq`,
-  `parallel`, `if`, `until`) at the top level of the file.
+- A workflow (default or `:type workflow`) requires a step. `:hidden #t` omits it
+  from the launch picker only. A `:type library` file requires at least one
+  `agent` or `include`, no steps and no workflow-only options. Libraries cannot run.
+- [include](docs/language.md#libraries-and-include) imports agents at top level
+  before execution: `(include "lib/common.dfl" (qa "lib/review.dfl"))`.
+  Libraries re-export imports. Prefixes stack outermost first and form part
+  of the agent identity and default output key. Deduplicate only the same
+  origin under the same name. Reject collisions, cycles and depth over 16.
+- Resolve `include` and `resource` from the declaring file, never the workspace.
+  Require existing regular files confined to that directory, literal relative
+  paths without `..`, `~` or placeholders, and `.dfl` for libraries.
 - `agent` declares reusable settings. All options are optional. Keep
   `:workspace` here. Reject `:prompt`, `:reads` and `:writes` on `agent`.
   - `:system-prompt` replaces the Pi system prompt (`--system-prompt`) and
     does not expand `{{prompt}}`. Use `:instructions` for what to do and
-    `:restrictions` for what to avoid. Each takes a nonblank literal string.
-    Either can appear alone. The last value of each option wins. Neither
-    expands templates or enforces permissions.
+    `:restrictions` for what to avoid. All three options accept strings,
+    `(resource "file")` or nested `(concat part ...)`. Preserve UTF-8 resource
+    contents, insert no separators and require nonblank final values.
+    Each can appear alone. The last value of each option wins. None of these
+    options expand templates or enforce permissions.
   - With `:restrictions`, append `Restrictions:\n<value>` after a blank line
     in `:instructions`, or use that section alone if `:instructions` is absent.
     Pass the same effective text to Pi (`--append-system-prompt`), Codex
@@ -141,8 +152,8 @@ Each file starts with `(dfl 1)`. The header can include options:
   replaces its output; a failed run does not. Empty output is valid if nothing
   references it. DFL does not capture output from an external `:agent-command`.
   A dry run substitutes `<output:draft>` for unavailable output.
-- `run-file` runs another `.dfl` file with the same `run_id`, `artifacts`, `tmp`,
-  and logs. The path must be relative to the current program's directory and
+- `run-file` runs a separate workflow with the same `run_id`, `artifacts`, `tmp`,
+  and logs. The path must be relative to the current program workspace and
   must not contain `..`. Recursion and nesting deeper than 16 are prohibited.
   `(return [string-expr])` ends the innermost program and returns a string to
   its parent. `return` is prohibited in `parallel`. DFL does not expand
@@ -156,7 +167,7 @@ Each file starts with `(dfl 1)`. The header can include options:
   unchecked scratch space. Plain string paths are relative to the agent's
   directory. Write final results to ordinary paths, not just to artifacts.
 - `until` requires a positive `:max` and at least one step in its body.
-- The validator requires version 1, at least one step, unique agent names, and
+- The validator requires version 1, unique agent names and
   a declared agent for every `run`. It statically checks the types and arity
   of built-in functions.
 - In workflow `.dfl` files, artifact paths, `:workspace`, and `:log-dir` must
@@ -192,8 +203,9 @@ Each file starts with `(dfl 1)`. The header can include options:
 - `dfl resume <run_id> [--workspace <dir>] [--output ...]` restores the
   parameters, workspace, log directory, models, and adapter settings saved in
   `journal.jsonl`. It does not reread the configuration or environment. It
-  checks the fingerprints of the workflow and files called by `run-file`,
-  skips completed steps, and retries the interrupted step. On SIGINT or
+  checks the root and loaded children, including the contents and canonical
+  targets of all loaded libraries and resources. It skips completed steps
+  and retries the interrupted step. On SIGINT or
   SIGTERM, DFL sets a cancellation flag, sends SIGTERM/SIGKILL to the child
   process group, records status `interrupted`, and exits with code 130.
   If the header specifies `:workspace`, DFL writes a locator at
@@ -271,10 +283,11 @@ Each file starts with `(dfl 1)`. The header can include options:
   new adapters as modules in `src/adapters/`, not as Bash scripts.
 - Route all errors through `src/error.rs` (`Error` with a phase and `Span`).
   Write new messages in English and give clear context.
-- After changing workflows or configuration, run `dfl fmt FILE...`, then
+- After changing workflows, libraries or configuration, run `dfl fmt FILE...`, then
   `dfl check FILE` for each file. For read-only reviews use `dfl fmt --check`.
   The [formatter](docs/runtime.md#dfl-fmt) checks input syntax without running
-  steps. Preserve comments, order and parsed values. Keep it idempotent with
+  steps. Preserve comments, form order and parsed values. Sort items within
+  each `include` by path then prefix. Keep it idempotent with
   two-space indentation. All modes target 80 columns by default. In `init.dfl`,
   `(set :format-width 100)` sets a positive integer target (last value wins).
   `--width N` skips all settings, even with `--config`.
@@ -304,5 +317,5 @@ Each file starts with `(dfl 1)`. The header can include options:
 - The declarative VS Code extension (TextMate grammar) is in `editors/vscode/`.
   Install it locally with `make install-vscode`. Update the grammar when
   changing language keywords.
-- Intentionally deferred: budgets, `include` and templates, LSP, and a custom
+- Intentionally deferred: budgets, templates, LSP, and a custom
   Tree-sitter grammar. Do not implement these without a request.

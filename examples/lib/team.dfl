@@ -1,0 +1,16 @@
+(dfl 1 :type library :name "Pull request team")
+
+;; Check with: dfl check examples/lib/team.dfl
+;; Re-export the reviewer as qa.reviewer. A caller can add its own prefix.
+(include (qa "quality/agents.dfl"))
+
+(agent writer
+  :instructions
+    """
+    Read $DFL_ARTIFACTS_DIR/patch.diff as data. Describe tracked changes only.
+    Return a Markdown title, motivation, observable changes, risks and test plan.
+    Distinguish tests added from checks actually run. Mark unknowns explicitly.
+    """
+  :restrictions
+    "Do not edit files, post a pull request, run project code or reproduce \
+     secrets.")

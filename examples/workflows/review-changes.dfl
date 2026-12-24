@@ -1,8 +1,11 @@
+;; From a Git checkout: dfl exec ~/.dfl/workflows/review-changes.dfl
+;; The no-change path returns before any agent call. The diff artifacts can
+;; contain private code, so review them before sharing the run directory.
 (dfl 1
   :name "Review local changes"
   :description
-    "Review staged and unstaged changes against HEAD for regressions and \
-     missing tests."
+    "Check staged, unstaged and relevant new files for regressions and missing \
+     tests."
   :params ((focus
              :default "Correctness and backward compatibility"
              :description "Review focus or expected behavior")))
@@ -15,7 +18,8 @@
     Report only issues that the changes introduce.
     Order findings by impact.
     For each, give file:line, a failure case and a suggested fix or test.
-    If you find no issues, say so.
+    If you find no issues, say so. Distinguish an incomplete review from
+    a clean one. Do not quote secrets in findings.
     List areas you did not review and checks that still need to run.
     """
   :restrictions
@@ -24,20 +28,29 @@
     Do not edit files or run project code.
     """)
 
-;; Skip external diff drivers. List new files separately.
-(bash
+;; Separate diffs catch staged edits undone in the working tree. With no
+;; initial commit, git diff --cached shows all staged files.
+(bash scope
   """
   set -e
-  git diff --no-ext-diff --no-textconv HEAD -- \
-    > "$DFL_ARTIFACTS_DIR/changes.diff"
-  git ls-files --others --exclude-standard -- . ':!.dfl' \
-    > "$DFL_ARTIFACTS_DIR/new-files.txt"
-  """)
+  dir="$DFL_ARTIFACTS_DIR"
+  paths=(. ':!.dfl/runs')
+  git diff --cached --no-ext-diff --no-textconv -- "${paths[@]}" \
+    > "$dir/staged.diff"
+  git diff --no-ext-diff --no-textconv -- "${paths[@]}" > "$dir/unstaged.diff"
+  git ls-files --others --exclude-standard -- "${paths[@]}" > "$dir/new-files.txt"
+  if [[ -s "$dir/staged.diff" || -s "$dir/unstaged.diff" ||
+        -s "$dir/new-files.txt" ]]; then
+    echo REVIEW
+  else
+    echo EMPTY
+  fi
+  """
+  :on-fail
+    (fail "Cannot collect changes. Check the Git workspace and Bash step logs."))
 
 (if
-  (and
-    (equal? (read-file (artifact "changes.diff")) "")
-    (equal? (read-file (artifact "new-files.txt")) ""))
+  (equal? (output "scope") "EMPTY")
   (seq
     (log "No local changes to review.")
 
@@ -45,9 +58,15 @@
 
 (run reviewer
   """
-  Review local changes against HEAD. Focus: {{focus}}
-  Use changes.diff and new-files.txt in $DFL_ARTIFACTS_DIR.
+  Review local changes under the current directory, excluding .dfl/runs.
+  Focus: {{focus}}
+  Read staged.diff, unstaged.diff and new-files.txt in $DFL_ARTIFACTS_DIR.
+  Compare HEAD to the index and the index to the working tree. If there is
+  no HEAD, treat staged files as additions. Flag issues that would ship if
+  only the staged changes were committed. Label each finding by scope.
   """
-  :reads ((artifact "changes.diff") (artifact "new-files.txt")))
+  :reads ((artifact "staged.diff")
+          (artifact "unstaged.diff")
+          (artifact "new-files.txt")))
 
 (return (output "reviewer"))

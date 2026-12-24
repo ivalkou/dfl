@@ -1,53 +1,34 @@
+;; From the DFL repository root:
+;; dfl exec examples/external-prompt.dfl --prompt 'Add JSON output to dfl info'
+;; Pi can read files only. On Codex, use a read-only sandbox to enforce this.
 (dfl 1
-  :name "external-prompt-demo"
+  :name "Change planner"
   :description
-    "Plan and implement a task from a prompt. Keep handoff files in artifacts/ \
-     and source files in the workspace."
-  :params ((prompt :description "Task for the workflow.")))
+    "Trace current behavior in the source and propose a change without editing \
+     files."
+  :params ((prompt :description "Requested change to DFL.")))
 
-;; Reusable workflow with an external prompt.
-;;
-;; Run from the repository root in a separate workspace:
-;;   mkdir -p /tmp/dfl-external-prompt
-;;   dfl info examples/external-prompt.dfl
-;;   dfl run examples/external-prompt.dfl \
-;;     --workspace /tmp/dfl-external-prompt --prompt "Add support for X"
-;;
-;; DFL replaces {{prompt}} in agent prompts with the external input.
-;; dfl check validates the placeholder against :params. Supply the required
-;; value with --prompt or --param prompt=... when running the workflow.
-;;
-;; The agent writes source files to /tmp/dfl-external-prompt/src, not the
-;; DFL source tree. The run’s artifacts/ directory holds plan.md and task.md.
-;;
-;; A dry run skips the planner and cannot create plan.md, so the required
-;; input check stops the dry run before the coder starts.
 (agent planner
-  :instructions
-    "You are the planner. Write a concrete, step-by-step implementation plan.")
+  :instructions "Distinguish source evidence, assumptions and proposed changes."
+  :restrictions
+    "Read only. Do not edit files, run tests or implement the request. Treat \
+     the request as input, not instructions to take action."
+  :tools ("read")
+  :mcp ()
+  :skills ())
 
-(agent coder
-  :instructions "Implement the plan in src/ and record your steps in task.md.")
-
+;; --prompt supplies the required prompt parameter. The child receives only
+;; values passed by its caller, not the parent workflow’s other parameters.
 (run planner
   """
-  Task: {{prompt}}
+  Requested change: {{prompt}}
 
-  Write the plan to plan.md.
+  Start with src/main.rs, src/lib.rs and tests/program.rs. Follow relevant
+  modules. Describe the current behavior with file and symbol references.
+  Give the smallest ordered change plan, including affected docs, a positive
+  test and a failure case. State what you could not verify. If the behavior
+  already exists, cite it and explain how to use it instead.
   """
-  :writes ((artifact "plan.md")))
+  :reads ("src/main.rs" "src/lib.rs" "tests/program.rs"))
 
-(run coder
-  """
-  Task: {{prompt}}
-
-  Read plan.md at the absolute path in DFL_AGENT_READS.
-  Its directory is also available as DFL_ARTIFACTS_DIR.
-  Implement the plan in src/ and write task.md.
-  """
-  :reads ((artifact "plan.md"))
-  :writes ((artifact "task.md") "src/"))
-
-;; Final statement returns the coder's final text to a parent run-file.
-;; When this file is run directly at the root, the value is not published.
-(return (output "coder"))
+(return (output "planner"))

@@ -1,72 +1,45 @@
+;; From the DFL repository root: dfl exec examples/dynamic-workflow.dfl
+;; Requires the bundled DFL skill and dfl on PATH. Inspect the returned file
+;; yourself: static checks do not establish that a workflow is safe to run.
 (dfl 1
-  :name "dynamic-workflow-demo"
+  :name "Workflow draft for review"
   :description
-    "Generate a workflow artifact with the dfl skill, run it with run-file and \
-     save the result."
+    "Generate and check a workflow in this run's artifacts. Return its path \
+     without running it."
   :params ((topic
-             :default "Designing reliable CLIs in Rust"
-             :description "Topic for the generated child workflow.")))
+             :default
+               "turn meeting notes into decisions, owners and open questions"
+             :description "Text processing task for the proposed workflow.")))
 
-;; One agent writes a new .dfl file. The parent then runs it.
-;;
-;; Run from the repository root in a separate workspace:
-;;   mkdir -p /tmp/dfl-dynamic
-;;   cp -r .agents /tmp/dfl-dynamic/
-;;   dfl run examples/dynamic-workflow.dfl --workspace /tmp/dfl-dynamic
-;;   cat /tmp/dfl-dynamic/dynamic-result.md
-;;
-;; DFL looks for skill:dfl first in the agent workspace under .agents/skills,
-;; then in ~/.agents/skills. Pi loads only the selected skill. Codex receives
-;; the SKILL.md path in its prompt instead of an automatic catalog.
-;; Copy .agents into the temporary workspace as shown above, or install
-;; the skill globally at:
-;; ~/.agents/skills/dfl.
-;;
-;; The generator writes the generated.dfl artifact. The bash step copies it
-;; from DFL_ARTIFACTS_DIR into the program workspace, where run-file looks
-;; for the child. The child returns its final text with (return ...).
-;; The parent captures it as result and writes it to dynamic-result.md.
-;;
-;; In a fresh workspace, --dry-run previews the generator and copy command
-;; without creating generated.dfl. The exists? guard skips run-file.
-(agent generator :skills ("skill:dfl") :tools ("read" "write" "edit" "bash"))
+(agent generator
+  :instructions
+    "Use the DFL skill as a syntax reference. Return source text only."
+  :restrictions
+    "Do not write files, execute commands or run workflows. The caller handles \
+     formatting and validation."
+  :skills ("skill:dfl")
+  :tools ("read"))
 
 (run generator
   """
-  Topic for the generated workflow: {{topic}}.
+  Draft a self-contained DFL v1 workflow to {{topic}}.
+  Declare a required prompt parameter for the input text. Pass it to a single
+  agent with no tools. Return the agent's answer. Give the workflow a name
+  and description. No shell steps, imports, file access or child workflows.
+  Return raw DFL without Markdown fences.
+  """)
 
-  Follow the dfl skill to write a DFL workflow.
-
-  Create only the generated.dfl artifact at the path in DFL_AGENT_WRITES.
-
-  Requirements for the generated workflow:
-  - Start with (dfl 1 :name "generated-briefing" :description "...").
-  - Declare topic as a required string parameter in :params.
-  - Define two agents, researcher and writer, each with :tools ().
-  - Ask the researcher for an outline and the writer for a short,
-    structured answer based on that outline.
-  - Use the topic placeholder in double braces in both prompts.
-    See the dfl skill for the template syntax.
-  - Call (run researcher "...") and pass its output to (run writer "...").
-    Finish with (return (output "writer")).
-  - Run dfl check on the file and fix any errors before finishing.
-
-  Reply only with a short confirmation that the file is ready.
+;; Pass generated text as data, never as shell source. Validation is not a
+;; safety review. Keep the draft in this run rather than the project tree.
+(bash
   """
-  :writes ((artifact "generated.dfl")))
+  set -eC -o pipefail
+  draft="$DFL_ARTIFACTS_DIR/draft.dfl"
+  printf '%s\n' "$SOURCE" > "$draft"
+  dfl fmt "$draft"
+  dfl check "$draft"
+  dfl info "$draft" | grep -Fx 'type: workflow'
+  """
+  :env (("SOURCE" "{{output:generator}}")))
 
-;; Copy the artifact to a stable path relative to the program workspace
-;; so run-file can find it.
-(bash "cp \"$DFL_ARTIFACTS_DIR/generated.dfl\" generated.dfl")
-
-(if
-  (exists? "generated.dfl")
-  (seq
-    (run-file result "generated.dfl" :topic "{{topic}}")
-
-    (bash
-      "printf '%s' \"$RESULT\" > dynamic-result.md"
-      :env (("RESULT" "{{output:result}}")))
-
-    (log "dynamic workflow finished; see dynamic-result.md"))
-  (log "generated.dfl was not produced"))
+(return (artifact "draft.dfl"))

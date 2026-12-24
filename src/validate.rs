@@ -1,6 +1,6 @@
 //! Static validation of the DFL AST.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     is_valid_param_name, is_valid_skill_name, parse_template, skill_name_reference, AgentSpec,
@@ -20,13 +20,36 @@ pub fn validate(program: &Program) -> Result<()> {
 }
 
 pub(crate) fn validate_for_adapter(program: &Program, codex: bool) -> Result<()> {
+    validate_with_origins(program, codex, |agent| {
+        format!("{}:{}", agent.span.line, agent.span.col)
+    })
+}
+
+pub(crate) fn validate_with_origins(
+    program: &Program,
+    codex: bool,
+    origin: impl Fn(&AgentSpec) -> String,
+) -> Result<()> {
     if program.version != 1 {
         return Err(Error::validate(
             format!("only DFL version 1 is supported, got {}", program.version),
             Some(program.span),
         ));
     }
-    if program.body.is_empty() {
+    if program.library {
+        if let Some(step) = program.body.first() {
+            return Err(Error::validate(
+                "a library cannot contain statements",
+                Some(step.span),
+            ));
+        }
+        if program.agents.is_empty() {
+            return Err(Error::validate(
+                "a library must contain at least one agent or include",
+                Some(program.span),
+            ));
+        }
+    } else if program.body.is_empty() {
         return Err(Error::validate(
             "the file must contain at least one statement",
             Some(program.span),
@@ -73,10 +96,15 @@ pub(crate) fn validate_for_adapter(program: &Program, codex: bool) -> Result<()>
             ));
         }
     }
-    let mut output_names: HashSet<String> = agents.iter().map(|name| (*name).to_string()).collect();
+    let mut origins = program
+        .agents
+        .iter()
+        .map(|agent| (agent.name.clone(), origin(agent)))
+        .collect();
     for stmt in &program.body {
-        collect_output_names(stmt, &mut output_names)?;
+        collect_output_names(stmt, &mut origins)?;
     }
+    let output_names = origins.into_keys().collect();
 
     let mut available = HashSet::new();
     let mut terminated = false;
@@ -125,21 +153,22 @@ fn insert_output_name(
     name: &str,
     form: &str,
     span: Span,
-    output_names: &mut HashSet<String>,
+    output_names: &mut HashMap<String, String>,
 ) -> Result<()> {
-    validate_output_name(name, form, span)?;
-    if !output_names.insert(name.to_string()) {
+    if let Some(first) =
+        output_names.insert(name.to_string(), format!("{}:{}", span.line, span.col))
+    {
         return Err(Error::validate(
             format!(
-                "{form}: output name '{name}' is already used by an agent, run, bash, or run-file"
+                "{form}: output name '{name}' is already used by an agent, run, bash, or run-file at {first}"
             ),
             Some(span),
         ));
     }
-    Ok(())
+    validate_output_name(name, form, span)
 }
 
-fn collect_output_names(stmt: &Stmt, output_names: &mut HashSet<String>) -> Result<()> {
+fn collect_output_names(stmt: &Stmt, output_names: &mut HashMap<String, String>) -> Result<()> {
     match &stmt.kind {
         StmtKind::Bash { name, on_fail, .. } => {
             if let Some(name) = name {
@@ -323,6 +352,15 @@ fn check_stmt_placeholders(stmt: &Stmt, declared: &HashSet<&str>) -> Result<()> 
         }
     }
     Ok(())
+}
+
+impl AgentSpec {
+    pub fn model_owner(&self) -> String {
+        match &self.import_origin {
+            Some(origin) => format!("{origin}: agent '{}'", self.name),
+            None => format!("agent '{}'", self.name),
+        }
+    }
 }
 
 fn validate_agent(agent: &AgentSpec, codex: bool) -> Result<()> {

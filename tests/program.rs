@@ -134,74 +134,45 @@ fn run_with_config(
 }
 
 #[test]
-fn starter_workflows_are_valid_and_described() {
-    for name in ["research", "implement-feature", "fix-bug", "review-changes"] {
-        let file = format!("examples/workflows/{name}.dfl");
-        let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(&file)).unwrap();
-        let program = dfl::check_source(&source).unwrap_or_else(|err| panic!("{file}: {err}"));
-        assert_described(&program, &file);
-    }
-}
-
-#[test]
-fn fmt_examples_are_canonical() {
-    for dir in ["examples", "examples/workflows"] {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
-        for entry in fs::read_dir(root).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|ext| ext == "dfl") {
-                let source = fs::read_to_string(&path).unwrap();
-                let formatted = dfl::format::format_source(&source)
-                    .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
-                assert_eq!(source, formatted, "run dfl fmt {}", path.display());
+fn bundled_examples_are_formatted_valid_and_documented() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if !path.extension().is_some_and(|ext| ext == "dfl") {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            let label = path.display().to_string();
+            let formatted =
+                dfl::format::format_source(&source).unwrap_or_else(|err| panic!("{label}: {err}"));
+            assert_eq!(source, formatted, "run dfl fmt {label}");
+            assert!(
+                source.lines().any(|line| line.starts_with(";; ")),
+                "{label}: missing guidance"
+            );
+            if path == root.join("init.dfl") {
+                continue;
+            }
+            for codex in [false, true] {
+                let program = dfl::check_source_at(&source, &path, codex)
+                    .unwrap_or_else(|err| panic!("{label}: {err}"));
+                if !program.library {
+                    assert_described(&program, &label);
+                }
             }
         }
     }
 }
 
 #[test]
-fn example_is_valid() {
-    let source = include_str!("../examples/feature-with-review.dfl");
-    let program = dfl::check_source(source).expect("example must validate");
-    assert_eq!(program.agents.len(), 3);
-    assert_described(&program, "feature-with-review.dfl");
-    let hello = include_str!("../examples/hello.dfl");
-    let program = dfl::check_source(hello).expect("hello example must validate");
-    assert_described(&program, "hello.dfl");
-    let options = include_str!("../examples/file-options.dfl");
-    let program = dfl::check_source(options).expect("file options example must validate");
-    assert_described(&program, "file-options.dfl");
-    let control = include_str!("../examples/control-flow.dfl");
-    let program = dfl::check_source(control).expect("control flow example must validate");
-    assert_described(&program, "control-flow.dfl");
-    let bash = include_str!("../examples/bash.dfl");
-    let program = dfl::check_source(bash).expect("bash example must validate");
-    assert_described(&program, "bash.dfl");
-    let external_prompt = include_str!("../examples/external-prompt.dfl");
-    let program =
-        dfl::check_source(external_prompt).expect("external prompt example must validate");
-    assert_described(&program, "external-prompt.dfl");
-    let run_file = include_str!("../examples/run-file.dfl");
-    let program = dfl::check_source(run_file).expect("run-file example must validate");
-    assert_described(&program, "run-file.dfl");
-    let dynamic = include_str!("../examples/dynamic-workflow.dfl");
-    let program = dfl::check_source(dynamic).expect("dynamic workflow example must validate");
-    assert_described(&program, "dynamic-workflow.dfl");
-    let params = include_str!("../examples/params.dfl");
-    let program = dfl::check_source(params).expect("params example must validate");
-    assert_described(&program, "params.dfl");
-    let param_fail = include_str!("../examples/param-fail.dfl");
-    let program = dfl::check_source(param_fail).expect("param-fail example must validate");
-    assert_described(&program, "param-fail.dfl");
-    let parallel = include_str!("../examples/parallel.dfl");
-    let program = dfl::check_source(parallel).expect("parallel example must validate");
-    assert_described(&program, "parallel.dfl");
-    let agent_output = include_str!("../examples/agent-output.dfl");
-    let program = dfl::check_source(agent_output).expect("agent output example must validate");
-    assert_described(&program, "agent-output.dfl");
-    let agent_context = include_str!("../examples/agent-context.dfl");
-    let program = dfl::check_source(agent_context).expect("agent context example must validate");
-    assert_described(&program, "agent-context.dfl");
+fn example_config_profiles_are_optional() {
     let init = include_str!("../examples/init.dfl");
     let actions = dfl::config::parse_config(init).expect("init example must parse");
     let defaults = dfl::config::evaluate(&actions).expect("init example must evaluate");
@@ -234,7 +205,7 @@ fn example_is_valid() {
         }
     }
     assert!(defaults.codex_flags().is_empty());
-    assert!(config.codex_flags().iter().any(|flag| flag == "--yolo"));
+    assert_eq!(config.codex_flags(), &["--no-subagents"]);
 }
 
 #[test]
@@ -4373,6 +4344,183 @@ fn cli_verbose_flag_applicability() {
 }
 
 #[test]
+fn prefixed_symbol_outputs_expand_required_and_optional_templates() {
+    struct Echo;
+    impl AgentRunner for Echo {
+        fn run(&self, agent: &AgentSpec, _: &Path) -> Result<Option<String>> {
+            match agent.name.as_str() {
+                "q{a.x" => assert_eq!(agent.prompt, "first:{{output:`q.x}}"),
+                "reader" => assert_eq!(agent.prompt, "answer/answer"),
+                _ => panic!("unexpected agent"),
+            }
+            Ok(Some("answer".into()))
+        }
+    }
+    let temp = TempDir::new("qualified-symbol");
+    fs::write(temp.path.join("a.dfl"), "(dfl 1 :type library) (agent x)").unwrap();
+    let check = |steps: &str| {
+        dfl::check_source_at(
+            &format!(r#"(dfl 1) (include (q{{a "a.dfl")) (agent reader) {steps}"#),
+            &temp.path.join("main.dfl"),
+            false,
+        )
+    };
+    assert!(check(r#"(run reader "{{output:q{a.x}}")"#).is_err());
+    let program = check(
+        r#"(run q{a.x "first:{{output:`q.x}}") (run reader "{{output:q{a.x}}/{{output?:q{a.x}}")"#,
+    )
+    .unwrap();
+    run_program_with_prompt(&program, &temp.path, &mut Echo, None).unwrap();
+}
+
+#[test]
+fn include_picker_and_execution_targets() {
+    let temp = TempDir::new("include-picker");
+    let dir = temp.path.join("flows");
+    fs::create_dir(&dir).unwrap();
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)").unwrap();
+    let library = dir.join("agents.dfl");
+    let hidden = dir.join("internal.dfl");
+    let visible = dir.join("main.dfl");
+    fs::write(&library, "(dfl 1 :type library) (agent reviewer)").unwrap();
+    fs::write(
+        &hidden,
+        r#"(dfl 1 :hidden #t) (include (qa "agents.dfl")) (return "ok")"#,
+    )
+    .unwrap();
+    fs::write(&visible, r#"(dfl 1) (run-file "internal.dfl")"#).unwrap();
+    let scan = dfl::workflow_picker::scan_workflow_dirs(std::slice::from_ref(&dir));
+    assert!(scan.warnings.is_empty(), "{:?}", scan.warnings);
+    assert_eq!(scan.candidates.len(), 1);
+    assert_eq!(scan.candidates[0].path, visible);
+    for (path, field) in [
+        (&library, "type: library"),
+        (&hidden, "hidden: #t"),
+        (&visible, "hidden: #f"),
+    ] {
+        let info = Command::new(env!("CARGO_BIN_EXE_dfl"))
+            .arg("info")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            info.status.success() && String::from_utf8_lossy(&info.stdout).contains(field),
+            "{info:?}"
+        );
+    }
+    let run = |path| cli_run(path, &dir, None, &config).output().unwrap();
+    for path in [&hidden, &visible] {
+        let result = run(path);
+        assert!(result.status.success(), "{result:?}");
+    }
+    fs::write(&visible, r#"(dfl 1) (run-file "agents.dfl")"#).unwrap();
+    for path in [&library, &visible] {
+        let result = run(path);
+        assert!(
+            !result.status.success()
+                && String::from_utf8_lossy(&result.stderr).contains("cannot execute a library"),
+            "{result:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_child_validation_still_journals_imported_sources() {
+    let temp = TempDir::new("invalid-child-import");
+    let root = &temp.path;
+    let config = root.join("init.dfl");
+    let program = root.join("main.dfl");
+    let library = root.join("agents.dfl");
+    fs::write(&config, "(dfl 1)").unwrap();
+    fs::write(&program, r#"(dfl 1) (run-file "child.dfl")"#).unwrap();
+    fs::write(
+        root.join("child.dfl"),
+        r#"(dfl 1) (include "agents.dfl") (run missing "Test")"#,
+    )
+    .unwrap();
+    fs::write(&library, "(dfl 1 :type library) (agent other)").unwrap();
+    let result = cli_run(&program, root, None, &config)
+        .args(["--agent-command", "true"])
+        .output()
+        .unwrap();
+    assert!(
+        !result.status.success() && String::from_utf8_lossy(&result.stderr).contains("missing"),
+        "{result:?}"
+    );
+    let dir = only_run_dir(root);
+    fs::write(&library, "(dfl 1 :type library) (agent missing)").unwrap();
+    let result = cli_resume(dir.file_name().unwrap().to_str().unwrap(), root)
+        .output()
+        .unwrap();
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stderr).contains("changed since the run started"),
+        "{result:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn include_resources_follow_declarations_and_are_checked_on_resume() {
+    let temp = TempDir::new("include-resume");
+    let root = &temp.path;
+    let config = root.join("init.dfl");
+    fs::write(&config, "(dfl 1)").unwrap();
+    let lib = root.join("lib");
+    fs::create_dir(&lib).unwrap();
+    let program = root.join("main.dfl");
+    fs::write(&program, r#"(dfl 1) (run-file "child.dfl")"#).unwrap();
+    fs::write(root.join("child.dfl"),r#"(dfl 1 :hidden #t) (include (team "lib/team.dfl")) (run review team.qa.reviewer "Check")"#).unwrap();
+    fs::write(
+        lib.join("team.dfl"),
+        r#"(dfl 1 :type library) (include (qa "quality.dfl"))"#,
+    )
+    .unwrap();
+    let source = r#"(dfl 1 :type library) (agent reviewer :instructions (concat "Review: " (resource "rules.md")))"#;
+    let quality = lib.join("quality.dfl");
+    let rules = lib.join("rules.md");
+    fs::write(&quality, source).unwrap();
+    fs::write(&rules, "rules").unwrap();
+    let stub = root.join("agent.sh");
+    write_executable(
+        &stub,
+        r#"#!/bin/sh
+printf '%s:%s\n' "$DFL_AGENT_NAME" "$DFL_AGENT_INSTRUCTIONS" >> calls
+[ -f allow ]
+"#,
+    );
+    let first = cli_run(&program, root, None, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(!first.status.success());
+    let calls = || fs::read_to_string(root.join("calls")).unwrap();
+    let expected = "team.qa.reviewer:Review: rules\n";
+    assert_eq!(calls(), expected);
+    let run_dir = only_run_dir(root);
+    let id = run_dir.file_name().unwrap().to_str().unwrap();
+    fs::write(root.join("allow"), "").unwrap();
+    for (path, original) in [(&rules, "rules"), (&quality, source)] {
+        fs::write(path, "changed").unwrap();
+        let result = cli_resume(id, root).output().unwrap();
+        assert!(
+            !result.status.success()
+                && String::from_utf8_lossy(&result.stderr)
+                    .contains("changed since the run started"),
+            "{result:?}"
+        );
+        assert_eq!(calls(), expected);
+        fs::write(path, original).unwrap();
+    }
+    let result = cli_resume(id, root).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(calls(), expected.repeat(2));
+}
+
+#[test]
 fn cli_info_prints_metadata_and_declared_params() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/params.dfl");
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
@@ -4776,7 +4924,7 @@ fn cli_check_validates_workflows_and_configs() {
         .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("agents 1  statements 1"), "{stdout}");
+    assert!(stdout.contains("agents 1  statements 4"), "{stdout}");
 
     let bad_config = temp.path.join("bad-init.dfl");
     fs::write(&bad_config, "(dfl 1)\n(set :bogus \"x\")\n").unwrap();

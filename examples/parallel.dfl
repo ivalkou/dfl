@@ -1,43 +1,36 @@
+;; From the DFL repository root: dfl exec examples/parallel.dfl
+;; Both calls must finish before the checklist can use their answers.
 (dfl 1
-  :name "parallel-audit-demo"
+  :name "Interrupted run checklist"
   :description
-    "Run security and performance checks in parallel with :on-fail, then check \
-     security.md before starting the reporter.")
+    "Combine independent reviews of DFL recovery and data exposure risks.")
 
-;; Parallel checks, :on-fail handlers and content-based branching.
-;;
-;; Run from the repository root:
-;;   mkdir -p /tmp/dfl-parallel
-;;   dfl run examples/parallel.dfl --workspace /tmp/dfl-parallel
-;;
-;; Both branches call the same auditor with separate prompts and files.
-;; Each handles its own errors. The reporter uses any available replies
-;; only after both branches finish and the file checks pass.
-(agent auditor)
+(agent analyst
+  :instructions "Cite headings in docs/runtime.md for each recommendation."
+  :restrictions
+    "Read only that document. Do not inspect actual runs or change files."
+  :tools ("read"))
 
-(agent reporter)
-
+;; Give each call its own output key even though both use the same agent.
 (parallel
-  (run security auditor
-    "Review project security and write the report to security.md. Start with \
-     STATUS: approved or STATUS: rejected. Reply with the main finding."
-    :writes ((artifact "security.md"))
-    :on-fail (log "security audit failed"))
+  (run recovery analyst
+    "From docs/runtime.md, list what to check before resuming an interrupted \
+     run. Cover repeated effects, changed inputs and the resume command."
+    :reads ("docs/runtime.md"))
 
-  (run performance auditor
-    "Assess performance and write the report to performance.md. Reply with the \
-     main finding."
-    :writes ((artifact "performance.md"))
-    :on-fail (log "performance audit failed")))
+  (run privacy analyst
+    "From docs/runtime.md, identify which run files can contain sensitive data \
+     and what to redact before sharing diagnostics."
+    :reads ("docs/runtime.md")))
 
-(if
-  (and
-    (exists? (artifact "security.md"))
-    (exists? (artifact "performance.md"))
-    (starts-with? (read-file (artifact "security.md")) "STATUS: approved"))
-  (run reporter
-    "Summarize both reports in summary.md. Auditor notes: Security: \
-     {{output?:security}}. Performance: {{output?:performance}}."
-    :reads ((artifact "security.md") (artifact "performance.md"))
-    :writes ((artifact "summary.md")))
-  (log "audit reports are incomplete or not approved"))
+(return
+  (concat
+    "## Before resuming\n"
+    (output "recovery")
+    """
+
+
+    ## Before sharing diagnostics
+
+    """
+    (output "privacy")))

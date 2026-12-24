@@ -5,8 +5,8 @@ if exists('b:current_syntax')
 endif
 syntax sync fromstart
 syntax iskeyword @,48-57,_,?,!,+,-,*,/,<,>,=,.
-syntax keyword dflForm dfl agent run run-file bash return until seq parallel if log fail set adapter optional
-syntax keyword dflBuiltin exists? read-file equal? starts-with? contains? not and or concat artifact output param
+syntax keyword dflForm dfl agent include run run-file bash return until seq parallel if log fail set adapter optional
+syntax keyword dflBuiltin exists? read-file equal? starts-with? contains? not and or concat resource artifact output param
 syntax match dflProperty /:[A-Za-z_][A-Za-z0-9_-]*/
 syntax match dflBoolean /#[tf]\>/
 syntax match dflNumber /\<-\=\d\+\>/

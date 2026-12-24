@@ -25,11 +25,10 @@
 ;;    (smart   "provider/gpt-6.3-astra" "high")))
 
 ;; Do not repeat these flags in an agent’s :codex-flags.
-;; WARNING: --yolo disables approvals and sandboxing.
-;; Use it only in an isolated environment.
+;; Keep the sandbox and approval policy configured in Codex.
 ;; (adapter codex
 ;;   :command "codex"
-;;   :flags ("--yolo" "--no-subagents")
+;;   :flags ("--no-subagents")
 ;;   :models
 ;;   ((fast    "gpt-6.3-astra" "low")
 ;;    (default "gpt-6.3-astra" "medium")

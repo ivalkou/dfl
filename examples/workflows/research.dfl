@@ -1,3 +1,6 @@
+;; From the project root, after installation:
+;; dfl exec ~/.dfl/workflows/research.dfl --param 'question=How is config loaded?'
+;; Compare separate evidence trails so docs do not stand in for observed code.
 (dfl 1
   :name "Research a codebase"
   :description
@@ -11,9 +14,10 @@
     """
     Trace entry points, branches and side effects.
     Cite paths, symbols and line numbers.
-    Identify gaps in the trace.
+    Follow one concrete input through to its observable outcome.
+    Identify branches that change that outcome and gaps in the trace.
     """
-  :restrictions "Do not edit the project.")
+  :restrictions "Do not run project code or edit the project.")
 
 (agent auditor
   :instructions
@@ -21,7 +25,8 @@
     Compare tests and fixtures with the documentation.
     Distinguish what tests assert from what the documentation promises.
     Identify edge cases and gaps in coverage.
-    Cite paths and test names.
+    Cite paths and test names. If a source is absent, list where you looked
+    rather than inferring a guarantee.
     """
   :restrictions "Do not run code or edit the project.")
 
@@ -29,10 +34,17 @@
   :instructions
     """
     Check conflicting claims against the source.
-    Give the answer first, then the evidence.
+    Give the answer first, then the evidence with file:line references.
+    Distinguish implementation behavior, documented promises and test coverage.
+    Say explicitly when the available evidence cannot answer the question.
     For each uncertainty, explain how to resolve it.
     """
-  :restrictions "Do not edit files or claim that you ran tests.")
+  :restrictions
+    "Do not edit files, run project code or claim that you ran tests.")
+
+(if
+  (equal? (param "question") "")
+  (fail "Provide a question about this project."))
 
 (parallel
   (run trace investigator
@@ -53,7 +65,9 @@
 (run analyst
   """
   Answer this question: {{question}}
-  Use trace.md and contract.md in $DFL_ARTIFACTS_DIR.
+  Reconcile trace.md and contract.md in $DFL_ARTIFACTS_DIR. Verify the key
+  claims against the source. Include a concrete example and the smallest
+  next check for any unresolved discrepancy.
   """
   :reads ((artifact "trace.md") (artifact "contract.md")))
 

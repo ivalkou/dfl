@@ -12,7 +12,7 @@ pub fn format_with_width(source: &str, width: usize) -> Result<String> {
     if width == 0 {
         return Err(Error::parse("format width must be positive", None));
     }
-    let forms = parse(source)?;
+    let mut forms = parse(source)?;
     // The reader reports character offsets, not byte offsets. Only gaps between
     // siblings can contain comments; never scan string contents for semicolons.
     let printer = Printer {
@@ -21,9 +21,9 @@ pub fn format_with_width(source: &str, width: usize) -> Result<String> {
     };
     let mut result = String::new();
     let mut end = 0;
-    for form in &forms {
+    for form in &mut forms {
         printer.gap(&mut result, end, form.span.start, 0, true);
-        result.push_str(&printer.render(form, 0));
+        result.push_str(&printer.top_level(form));
         end = form.span.end;
     }
     printer.gap(&mut result, end, printer.source.len(), 0, true);
@@ -43,6 +43,22 @@ fn same_values(a: &[Sexp], b: &[Sexp]) -> bool {
             (SexpKind::List(x), SexpKind::List(y)) => same_values(x, y),
             (x, y) => x == y,
         })
+}
+
+fn include_key(item: &Sexp) -> Option<(&str, Option<&str>)> {
+    match &item.kind {
+        SexpKind::String(path) => Some((path, None)),
+        SexpKind::List(pair) => {
+            let [prefix, path] = pair.as_slice() else {
+                return None;
+            };
+            let SexpKind::String(path) = &path.kind else {
+                return None;
+            };
+            Some((path, Some(prefix.symbol()?)))
+        }
+        _ => None,
+    }
 }
 
 fn quoted(value: &str) -> String {
@@ -138,6 +154,64 @@ impl Printer {
             }
         }
         out.push_str(&pad);
+    }
+
+    fn top_level(&self, form: &mut Sexp) -> String {
+        let SexpKind::List(items) = &mut form.kind else {
+            return self.render(form, 0);
+        };
+        // Leave single imports and unrecognized syntax to the normal printer.
+        if items.len() < 3
+            || items[0].symbol() != Some("include")
+            || items[1..].iter().any(|item| include_key(item).is_none())
+        {
+            return self.render(form, 0);
+        }
+
+        let mut out = String::from("(");
+        let head = items[0].span;
+        if self.source[form.span.start + 1..head.start].contains(&';') {
+            self.gap(&mut out, form.span.start + 1, head.start, 2, false);
+        }
+        out.push_str("include");
+        // A same-line comment follows the preceding token. Subsequent lines
+        // introduce the next item, or stay at the end of the declaration.
+        let close = form.span.end - 1;
+        let (header, mut start) = self.inline_comment(head.end, items[1].span.start);
+        out.push_str(&header);
+        let mut entries = Vec::new();
+        let mut imports = items.split_off(1).into_iter().peekable();
+        while let Some(item) = imports.next() {
+            let next = imports.peek().map_or(close, |next| next.span.start);
+            let (comment, end) = self.inline_comment(item.span.end, next);
+            entries.push((item, start, comment));
+            start = end;
+        }
+        entries.sort_by(|a, b| include_key(&a.0).cmp(&include_key(&b.0)));
+        let mut trailing = false;
+        for (item, leading, comment) in entries {
+            self.gap(&mut out, leading, item.span.start, 2, false);
+            out.push_str(&self.render(&item, 2));
+            trailing = !comment.is_empty();
+            out.push_str(&comment);
+            // Compare reparsed values against the same intentional permutation.
+            items.push(item);
+        }
+        self.close_list(&mut out, start, close, 0, trailing);
+        out
+    }
+
+    fn inline_comment(&self, start: usize, end: usize) -> (String, usize) {
+        let line = self.source[start..end]
+            .split(|c| *c == '\n')
+            .next()
+            .unwrap();
+        let comment = if line.contains(&';') {
+            format!(" {}", line.iter().collect::<String>().trim())
+        } else {
+            String::new()
+        };
+        (comment, start + line.len())
     }
 
     // A flat rendition is possible only when the entire subtree fits and
@@ -236,12 +310,16 @@ impl Printer {
             out.push_str(&rendered);
             end = item.span.end;
         }
-        if self.source[end..form.span.end - 1].contains(&';') {
-            self.gap(&mut out, end, form.span.end - 1, col + 2, false);
+        self.close_list(&mut out, end, form.span.end - 1, col, false);
+        out
+    }
+
+    fn close_list(&self, out: &mut String, end: usize, close: usize, col: usize, trailing: bool) {
+        if trailing || self.source[end..close].contains(&';') {
+            self.gap(out, end, close, col + 2, false);
             out.truncate(out.len() - 2);
         }
         out.push(')');
-        out
     }
 }
 
@@ -253,6 +331,75 @@ mod tests {
         let formatted = format_source(source).unwrap();
         assert_eq!(format_source(&formatted).unwrap(), formatted);
         formatted
+    }
+
+    #[test]
+    fn includes_sort_each_block_stably_with_comments() {
+        let source = r#"(dfl 1 :type library)
+(include ; group
+ ; about z
+ (qa ; inside
+ "z.dfl") ; last
+ (b "a.dfl") ; first b
+ "a.dfl" (a "a.dfl")
+ ; about b
+ (b "a.dfl") ; second b
+ "A.dfl"
+ ; footer
+)
+(include "x.dfl" "missing.dfl")
+(include (qa "other.dfl"))"#;
+        assert_eq!(
+            stable(source),
+            r#"(dfl 1 :type library)
+
+(include ; group
+  "A.dfl"
+  "a.dfl"
+  (a "a.dfl")
+  (b "a.dfl") ; first b
+  ; about b
+  (b "a.dfl") ; second b
+  ; about z
+  (qa ; inside
+    "z.dfl") ; last
+  ; footer
+)
+
+(include
+  "missing.dfl"
+  "x.dfl")
+
+(include (qa "other.dfl"))
+"#
+        );
+    }
+
+    #[test]
+    fn includes_use_decoded_paths_and_never_resolve_dependencies() {
+        let source = r#"(dfl 1 :type workflow :hidden #t)
+(include "A.dfl" ; A
+ "\t.dfl")
+(agent a :instructions (concat (resource "absent.txt") "!"))"#;
+        assert_eq!(
+            stable(source),
+            r#"(dfl 1 :type workflow :hidden #t)
+
+(include
+  "\t.dfl"
+  "A.dfl" ; A
+)
+
+(agent a :instructions (concat (resource "absent.txt") "!"))
+"#
+        );
+        let single = format_with_width(r#"(include "missing.dfl")"#, 16).unwrap();
+        assert_eq!(single, "(include\n  \"missing.dfl\")\n");
+        assert_eq!(format_with_width(&single, 16).unwrap(), single);
+        assert_eq!(
+            stable(r#"(include "z" :as qa "a")"#),
+            "(include \"z\" :as qa \"a\")\n"
+        );
     }
 
     #[test]

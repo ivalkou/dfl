@@ -3,14 +3,14 @@
 ; DFL forms and declarations.
 ((symbol) @keyword
   (#any-of? @keyword
-    "dfl" "agent" "run" "run-file" "bash" "return" "until" "seq"
+    "dfl" "agent" "include" "run" "run-file" "bash" "return" "until" "seq"
     "parallel" "if" "log" "fail" "set" "adapter" "optional"))
 
 ; Built-in pure predicates and functions.
 ((symbol) @function.builtin
   (#any-of? @function.builtin
     "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
-    "and" "or" "concat" "artifact" "output" "param"))
+    "and" "or" "concat" "resource" "artifact" "output" "param"))
 
 ; A run takes a positional prompt. :prompt is a generic run-file argument.
 ((symbol) @property
@@ -20,7 +20,7 @@
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
     ":on-limit" ":timeout" ":env" ":workspace" ":log-dir" ":format-width" ":models" ":agent-vars"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
-    ":name" ":description" ":author" ":params" ":default"))
+    ":type" ":hidden" ":name" ":description" ":author" ":params" ":default"))
 
 ; Named run-file parameters and other keyword-like options.
 ((symbol) @property

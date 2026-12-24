@@ -94,12 +94,12 @@ Use `--adapter codex` instead for Codex. **Only Pi enforces the tool lists.**
 The `default` and `smart` profiles come from [your configuration](examples/init.dfl).
 Without a model list, DFL warns and uses the CLI's default model.
 
-## Format workflows and configuration files
+## Format workflows, libraries and configuration files
 
 [`dfl fmt`](docs/runtime.md#dfl-fmt) formats files in place without running
 steps. It uses two spaces per level and targets 80 columns by default.
-It preserves comments, order and string values. Use `dfl check` separately to
-validate each file.
+It keeps comments and string values and sorts items inside each `include`.
+Use `dfl check` separately to validate each file and its imports.
 
 ```sh
 dfl fmt feature.dfl init.dfl          # Edit both files
@@ -141,6 +141,31 @@ agent's previous answer on success. Explicit names must be unique across
 files, move the `:prompt` value (without the keyword), `:reads` and `:writes`
 from each declaration to its calls. The old syntax is no longer accepted.
 
+## Share agents between workflows
+
+Use [include](docs/language.md#libraries-and-include) to reuse declarations,
+not to run another workflow. In [this example](examples/include.dfl),
+`(include (team "lib/team.dfl"))` imports `team.writer` and
+`team.qa.reviewer`. The [team library](examples/lib/team.dfl) imports the
+reviewer with the prefix `qa`. Its [instructions](examples/lib/quality/reviewer.md)
+load from a file next to the declaring library, not from the workspace.
+The writer drafts a pull request, the reviewer checks it against the same
+Git diff, and the writer returns corrected Markdown. Nothing is posted.
+The patch may contain private data. Inspect the diff before sharing it with
+an adapter. Untracked files are not included.
+
+```sh
+dfl check examples/lib/team.dfl
+dfl check examples/include.dfl
+# From a checkout with tracked changes against HEAD:
+dfl exec examples/include.dfl --param task="Explain the CLI changes"
+```
+
+Start a library with `(dfl 1 :type library)`. It can contain `agent` and
+`include` declarations but no steps. The launch picker skips libraries and
+[workflows with `:hidden #t`](examples/include-hidden.dfl). You can still
+run a hidden workflow by path or call it with `run-file`.
+
 ## You don't have to write DFL yourself
 
 With the [DFL skill](.agents/skills/dfl/) installed, ask your coding agent to
@@ -166,7 +191,7 @@ codex` if you want Codex instead of Pi.
 | [Research a codebase](examples/workflows/research.dfl) | A question, e.g. “Where does the CLI resolve model profiles?” | Trace the implementation and check tests and docs in parallel, then reconcile the evidence. |
 | [Implement a feature](examples/workflows/implement-feature.dfl) | Acceptance criteria and a check command | Repeat the entire cycle up to three times: research → plan → implement → test → review. |
 | [Investigate and fix a bug](examples/workflows/fix-bug.dfl) | Describe the symptoms and expected behavior. An extra check command is optional. | Establish the cause before editing, then fix and independently verify the behavior. |
-| [Review local changes](examples/workflows/review-changes.dfl) | A review focus, or press Enter for the default | Compare tracked files with Git HEAD and inspect relevant new files. No changes are requested. |
+| [Review local changes](examples/workflows/review-changes.dfl) | A review focus, or press Enter for the default | Inspect staged and unstaged diffs separately and check relevant new files. No changes are requested. |
 
 For a first run, try **Research a codebase**. The feature and bug workflows
 edit your working tree. Start on a clean branch. Enter only **trusted Bash
@@ -240,7 +265,8 @@ outputs, not a transcript. Press **Ctrl+C** to close the read-only view.
 
 For automation, use `--output jsonl`. Noninteractive [resume](docs/runtime.md#dfl-resume)
 requires an ID and rejects completed runs. Dry runs and `dfl exec` do not
-create resumable sessions.
+create resumable sessions. Keep loaded libraries and resources unchanged:
+`resume` checks their contents and canonical paths before restarting work.
 
 ## Requirements
 
@@ -262,8 +288,8 @@ Install and configure DFL for me. Follow the instructions at:
 https://github.com/ivalkou/dfl/blob/master/AI_INSTALL.md
 Check which agent CLIs I have installed. Ask which one to use if both are
 available. Preserve my existing settings. Install the DFL skill with all its
-references. Copy examples/workflows/*.dfl into ~/.dfl/workflows/ without
-overwriting existing files. Check each copy and preview the setup with a dry
+references. Install examples/workflows/ including lib/patch.dfl under
+~/.dfl/workflows/ without overwriting existing files. Check each copy and preview the setup with a dry
 run. Do not start a paid model run.
 ```
 
@@ -275,11 +301,15 @@ cd dfl
 cargo install --path . --root "$HOME/.local"
 export PATH="$HOME/.local/bin:$PATH"
 dfl run examples/hello.dfl --dry-run
-mkdir -p "$HOME/.dfl/workflows"
-cp -n examples/workflows/*.dfl "$HOME/.dfl/workflows/"
+# First installation only. Keep the shared library beside the workflows.
+mkdir -p "$HOME/.dfl"
+if [ ! -e "$HOME/.dfl/workflows" ] && [ ! -L "$HOME/.dfl/workflows" ]; then
+  cp -R examples/workflows "$HOME/.dfl/workflows"
+fi
 ```
 
-The copy skips existing files. From the root of any project, run `dfl run` to
+If the directory already exists, [compare and install individual files](AI_INSTALL.md#install-the-starter-workflows).
+From the root of any project, run `dfl run` to
 choose a [starter workflow](#ready-to-run-developer-workflows).
 
 The preview makes no model requests. No config file is required. Pi is the
@@ -292,14 +322,15 @@ to `~/.agents/skills/dfl/`. Keep `SKILL.md` and `references/` together.
 
 | If you want to… | Start here |
 | --- | --- |
-| Have an agent create a file | [Hello world](examples/hello.dfl) |
+| Get a project introduction from README.md | [First agent call](examples/hello.dfl) |
+| Check a pull request draft with a shared reviewer | [Nested imports](examples/include.dfl) |
 | Pass inputs and reuse answers | [Parameters](examples/params.dfl) · [Agent outputs](examples/agent-output.dfl) |
 | Run a command and use its output | [Shell steps](examples/bash.dfl) |
 | Run independent tasks together | [Parallel branches](examples/parallel.dfl) |
 | Repeat work until a reviewer approves it | [Feature with review](examples/feature-with-review.dfl) |
 | Call another workflow | [Parent and child workflows](examples/run-file.dfl) |
 
-Browse [all examples](examples/). Read a workflow before running it: shell
+Browse the [example guide](examples/README.md) for commands, inputs and results. Read a workflow before running it: shell
 commands and agents can change files. A separate workspace is not a sandbox.
 
 ## Guides and references

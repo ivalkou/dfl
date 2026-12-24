@@ -1,0 +1,20 @@
+;; Helper for run-file.dfl. It also works directly with --prompt.
+(dfl 1
+  :hidden #t
+  :name "Check a proposed change"
+  :description "Find gaps in a proposed change and return regression tests."
+  :params ((prompt :description "Change proposal or implementation plan")))
+
+;; dfl exec examples/include-hidden.dfl --prompt 'Rename the CLI flag'
+;; :hidden keeps this helper out of the picker, not out of reach of run-file.
+(include (qa "lib/quality/agents.dfl"))
+
+(run qa.reviewer
+  """
+  Compare the proposal below with current callers and tests in this repository.
+  Return the highest-risk compatibility gap and up to three regression cases.
+  Give inputs and expected results. State which cases existing tests cover.
+  Proposal: {{prompt}}
+  """)
+
+(return (output "qa.reviewer"))

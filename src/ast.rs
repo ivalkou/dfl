@@ -4,8 +4,19 @@ use std::fmt;
 use crate::sexp::Span;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependency {
+    pub path: std::path::PathBuf,
+    pub target: std::path::PathBuf,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     pub version: u32,
+    pub library: bool,
+    pub hidden: bool,
+    /// Absolute, non-canonical paths and exact UTF-8 inputs used by the loader.
+    pub dependencies: Vec<Dependency>,
     /// Program working directory relative to the base workspace.
     pub workspace: Option<String>,
     /// Log directory override from `(dfl 1 :log-dir "...")`.
@@ -284,7 +295,13 @@ fn parse_output_reference(text: &str) -> Option<(&str, bool)> {
     } else {
         (text.strip_prefix("output:")?, false)
     };
-    if is_valid_param_name(name) {
+    // Qualified agent names consist of symbols, not parameter identifiers.
+    let qualified = name.split_once('.').is_some_and(|(prefix, agent)| {
+        !name.contains("{{")
+            && crate::sexp::is_symbol_token(prefix)
+            && crate::sexp::is_symbol_token(agent)
+    });
+    if is_valid_param_name(name) || qualified {
         Some((name, optional))
     } else {
         None
@@ -353,6 +370,8 @@ impl ModelRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSpec {
     pub name: String,
+    /// Include sites through the original declaration, for imported agents only.
+    pub import_origin: Option<String>,
     /// Populated from the run statement at invocation time, like reads and writes.
     pub prompt: String,
     /// Replaces pi's base system prompt.

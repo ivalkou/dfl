@@ -235,7 +235,7 @@ fn run_cli() -> Result<()> {
         let source = fs::read_to_string(file).map_err(|err| {
             Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
         })?;
-        let program = dfl::check_source(&source)?;
+        let program = dfl::check_source_at(&source, file, false)?;
         print_program_info(file, &program);
         return Ok(());
     }
@@ -343,7 +343,7 @@ fn run_cli() -> Result<()> {
                     actions.len()
                 ));
             } else {
-                let program = dfl::check_source_for_adapter(&source, codex)?;
+                let program = dfl::check_source_at(&source, file, codex)?;
                 for warning in &config_model_warnings {
                     emit_warning(warning);
                 }
@@ -370,7 +370,7 @@ fn run_cli() -> Result<()> {
                     let source = fs::read_to_string(&file).map_err(|err| {
                         Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
                     })?;
-                    let program = dfl::check_source_for_adapter(&source, codex)?;
+                    let program = dfl::check_source_at(&source, &file, codex)?;
                     let fingerprint = journal::fingerprint_bytes(source.as_bytes());
                     (file, program, cli_params.clone(), fingerprint)
                 }
@@ -625,7 +625,7 @@ fn run_resume(
                 None,
             )
         })?;
-        let program = dfl::check_source_for_adapter(&source, meta.codex_tokens.is_some())?;
+        let program = dfl::check_source_at(&source, &meta.root, meta.codex_tokens.is_some())?;
         let mut runner = if let Some(tokens) = meta.codex_tokens.clone() {
             SubprocessRunner::codex(tokens, meta.log_root.clone())?
         } else if let Some(tokens) = meta.pi_tokens.clone() {
@@ -674,7 +674,7 @@ fn workflow_model_warnings(program: &Program, models: &ModelProfiles) -> Result<
         if models.contains_key(&model.name) {
             continue;
         }
-        let owner = format!("agent '{}'", agent.name);
+        let owner = agent.model_owner();
         if models.is_empty() {
             warnings.push(dfl::ast::fallback_model_warning(&owner, &model.name));
         } else {
@@ -774,6 +774,16 @@ fn select_run_workflow(
 fn print_program_info(path: &Path, program: &Program) {
     let key = |name: &str| console::bold_cyan(name);
     console::stdout_line(&format!("{}: {}", key("file"), path.display()));
+    let kind = if program.library {
+        "library"
+    } else {
+        "workflow"
+    };
+    console::stdout_line(&format!("{}: {kind}", key("type")));
+    if !program.library {
+        let hidden = if program.hidden { "#t" } else { "#f" };
+        console::stdout_line(&format!("{}: {hidden}", key("hidden")));
+    }
     if let Some(name) = &program.name {
         console::stdout_line(&format!("{}: {}", key("name"), escape_info_value(name)));
     }
@@ -871,12 +881,12 @@ Usage:
                      [--output <text|jsonl>]
 
 Commands:
-  check  parse and validate a DFL workflow or config file
-  fmt    format workflows or configs in place.
+  check  parse and validate a DFL workflow, library, or config file
+  fmt    format workflows, libraries, or configs in place.
          --width N skips config and overrides :format-width (default 80).
          --check reports unformatted files and exits 1 without writing.
          --stdout formats one file to stdout; --stdin reads stdin instead.
-  info   print workflow metadata and declared parameters
+  info   print workflow or library metadata and declared parameters
   resume resume an interrupted or failed run from its saved journal, reusing
          the stored workflow, parameters, workspaces, and adapter settings.
          Only --workspace (to locate the run directory), --verbose, and
@@ -955,6 +965,28 @@ Logs and resume:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_model_reports_the_import_chain() {
+        let mut program =
+            dfl::parse_program("(dfl 1 :type library) (agent qa.a :model missing)").unwrap();
+        let origin = "root.dfl:2:1 -> team.dfl:4:2 -> reviewer.dfl:8:1";
+        program.agents[0].import_origin = Some(origin.into());
+        let warnings = workflow_model_warnings(&program, &ModelProfiles::new()).unwrap();
+        assert!(warnings[0].contains(origin));
+        let models = ModelProfiles::from([(
+            "default".into(),
+            dfl::ast::ModelProfile {
+                model: "model".into(),
+                thinking: None,
+            },
+        )]);
+        let error = workflow_model_warnings(&program, &models).unwrap_err();
+        assert!(error.message.contains(origin));
+        assert!(error
+            .message
+            .contains("agent 'qa.a': unknown model profile 'missing'"));
+    }
 
     #[test]
     fn adapter_sections_identify_config_files_and_overrides_select_models_first() {

@@ -1,32 +1,31 @@
+;; From the DFL repository root:
+;; dfl exec examples/run-file.dfl --prompt 'Support JSON output for dfl info'
 (dfl 1
-  :name "run-file-demo"
-  :description "Pass a prompt to a child workflow and capture its return value."
-  :params ((prompt :description "Task for the child workflow.")))
+  :name "Plan a change and check compatibility"
+  :description
+    "Combine a change plan and an independent review from two child workflows."
+  :params ((prompt
+             :description "Requested behavior and compatibility requirements")))
 
-;; Run another DFL file with an external prompt.
-;;
-;; DFL resolves the child path from the program workspace. Copy the child
-;; into a separate workspace before running the parent:
-;;   mkdir -p /tmp/dfl-run-file/examples
-;;   cp examples/external-prompt.dfl /tmp/dfl-run-file/examples/
-;;   dfl info examples/run-file.dfl
-;;   dfl run examples/run-file.dfl \
-;;     --workspace /tmp/dfl-run-file --prompt "Add support for X"
-;;
-;; run-file looks for examples/external-prompt.dfl inside /tmp/dfl-run-file,
-;; not next to this file. Both workflows write inside /tmp/dfl-run-file.
-;;
-;; The child shares the run ID, artifacts/, tmp/ and logs with the parent.
-;; {{prompt}} forwards the external prompt. During a dry run the child planner
-;; does not create plan.md, so the required input check stops the dry run.
-;;
-;; The child returns the last agent’s text with (return ...). The named
-;; run-file step saves it as result. Use {{output:result}} in an agent prompt
-;; or shell command, or (output "result") in an expression. An unnamed
-;; run-file step discards the return value.
-;;
-;; This example uses the named :prompt parameter. The legacy positional form
-;; (run-file "examples/external-prompt.dfl" "{{prompt}}") also works.
-(run-file result "examples/external-prompt.dfl" :prompt "{{prompt}}")
+;; Unlike include paths, run-file paths start at the workspace root.
+(run-file plan "examples/external-prompt.dfl" :prompt "{{prompt}}")
 
-(log "child completed; its return value is stored as output result")
+(run-file review
+  "examples/include-hidden.dfl"
+  :prompt
+    """
+    Request: {{prompt}}
+    Plan: {{output:plan}}
+    """)
+
+(return
+  (concat
+    (output "plan")
+    """
+
+
+    ## Compatibility checks
+
+
+    """
+    (output "review")))

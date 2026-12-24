@@ -8,6 +8,21 @@ use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
 
 pub fn parse_program(source: &str) -> Result<Program> {
+    crate::loader::load(source, None, None)
+}
+
+pub(crate) struct Include {
+    pub prefix: Option<String>,
+    pub path: String,
+    pub span: Span,
+}
+
+type ResourceReader<'a> = dyn FnMut(&str, Span) -> Result<String> + 'a;
+
+pub(crate) fn parse_unit(
+    source: &str,
+    resource: &mut ResourceReader<'_>,
+) -> Result<(Program, Vec<Include>)> {
     let forms = sexp::parse(source)?;
     let first = forms
         .first()
@@ -33,6 +48,9 @@ pub fn parse_program(source: &str) -> Result<Program> {
             Some(version_form[1].span),
         ));
     }
+    let mut options = std::collections::HashMap::new();
+    let mut library = false;
+    let mut hidden = false;
     let mut workspace: Option<String> = None;
     let mut log_dir: Option<String> = None;
     let mut name: Option<String> = None;
@@ -51,82 +69,105 @@ pub fn parse_program(source: &str) -> Result<Program> {
         let value = version_form.get(i + 1).ok_or_else(|| {
             Error::parse(format!("dfl: key :{kw} has no value"), Some(kw_sexp.span))
         })?;
+        if options.insert(kw, kw_sexp.span).is_some() {
+            return Err(Error::parse(
+                format!("dfl: duplicate key :{kw}"),
+                Some(kw_sexp.span),
+            ));
+        }
         match kw {
-            "workspace" => {
-                if workspace.is_some() {
-                    return Err(Error::parse("dfl: duplicate key :workspace", Some(kw_sexp.span)));
-                }
-                workspace = Some(as_string(value, "dfl :workspace")?.to_string());
-            }
-            "log-dir" => {
-                if log_dir.is_some() {
-                    return Err(Error::parse("dfl: duplicate key :log-dir", Some(kw_sexp.span)));
-                }
-                log_dir = Some(as_string(value, "dfl :log-dir")?.to_string());
-            }
-            "name" => {
-                if name.is_some() {
-                    return Err(Error::parse("dfl: duplicate key :name", Some(kw_sexp.span)));
-                }
-                name = Some(as_string(value, "dfl :name")?.to_string());
-            }
-            "description" => {
-                if description.is_some() {
-                    return Err(Error::parse(
-                        "dfl: duplicate key :description",
-                        Some(kw_sexp.span),
-                    ));
-                }
-                description = Some(as_string(value, "dfl :description")?.to_string());
-            }
-            "author" => {
-                if author.is_some() {
-                    return Err(Error::parse("dfl: duplicate key :author", Some(kw_sexp.span)));
-                }
-                author = Some(as_string(value, "dfl :author")?.to_string());
-            }
-            "params" => {
-                if params.is_some() {
-                    return Err(Error::parse("dfl: duplicate key :params", Some(kw_sexp.span)));
-                }
-                params = Some(parse_params(value)?);
-            }
-            other => {
-                return Err(Error::parse(
-                    format!(
-                        "dfl: unknown key :{other}; supported keys are :workspace, :log-dir, :name, :description, :author, and :params"
-                    ),
-                    Some(kw_sexp.span),
-                ))
-            }
+            "type" => library = match value.symbol() {
+                Some("library") => true,
+                Some("workflow") => false,
+                _ => return Err(Error::parse("dfl :type must be workflow or library", Some(value.span))),
+            },
+            "hidden" => match value.kind {
+                SexpKind::Bool(flag) => hidden = flag,
+                _ => return Err(Error::parse("dfl :hidden must be #t or #f", Some(value.span))),
+            },
+            "workspace" => workspace = Some(as_string(value, "dfl :workspace")?.to_string()),
+            "log-dir" => log_dir = Some(as_string(value, "dfl :log-dir")?.to_string()),
+            "name" => name = Some(as_string(value, "dfl :name")?.to_string()),
+            "description" => description = Some(as_string(value, "dfl :description")?.to_string()),
+            "author" => author = Some(as_string(value, "dfl :author")?.to_string()),
+            "params" => params = Some(parse_params(value)?),
+            other => return Err(Error::parse(
+                format!("dfl: unknown key :{other}; supported keys are :type, :hidden, :workspace, :log-dir, :name, :description, :author, and :params"),
+                Some(kw_sexp.span),
+            )),
         }
         i += 2;
     }
 
+    if library {
+        for key in ["workspace", "log-dir", "params", "hidden"] {
+            if let Some(span) = options.get(key) {
+                return Err(Error::parse(
+                    format!("dfl :{key} is not allowed in a library"),
+                    Some(*span),
+                ));
+            }
+        }
+    }
+    let mut includes = Vec::new();
     let mut agents = Vec::new();
     let mut body = Vec::new();
     for form in &forms[1..] {
         let items = as_list(form, "top-level form")?;
         let head = head_symbol(items, "top-level form", form.span)?;
         if head == "agent" {
-            agents.push(parse_agent(items, form.span)?);
+            agents.push(parse_agent(items, form.span, resource)?);
+        } else if head == "include" {
+            if items.len() == 1 {
+                return Err(Error::parse(
+                    "include requires at least one item",
+                    Some(form.span),
+                ));
+            }
+            for item in &items[1..] {
+                let (prefix, path) = match &item.kind {
+                    SexpKind::List(pair) if pair.len() == 2 => {
+                        let name = as_symbol(&pair[0], "include prefix")?;
+                        if name.is_empty() || name.contains('.') {
+                            return Err(Error::parse(
+                                "include prefix must be a nonempty symbol without dots",
+                                Some(pair[0].span),
+                            ));
+                        }
+                        (Some(name.to_string()), &pair[1])
+                    }
+                    _ => (None, item),
+                };
+                includes.push(Include {
+                    prefix,
+                    path: as_string(path, "include: expected a literal path or (prefix path)")?
+                        .to_string(),
+                    span: item.span,
+                });
+            }
         } else {
             body.push(parse_stmt_items(items, form.span)?);
         }
     }
 
-    Ok(Program {
-        version: version as u32,
-        workspace,
-        log_dir,
-        name,
-        description,
-        author,
-        params,
-        agents,
-        body,
-        span: first.span,
-    })
+    Ok((
+        Program {
+            version: version as u32,
+            library,
+            hidden,
+            dependencies: Vec::new(),
+            workspace,
+            log_dir,
+            name,
+            description,
+            author,
+            params,
+            agents,
+            body,
+            span: first.span,
+        },
+        includes,
+    ))
 }
 
 fn parse_params(value: &Sexp) -> Result<Vec<ParamSpec>> {
@@ -198,13 +239,39 @@ fn parse_params(value: &Sexp) -> Result<Vec<ParamSpec>> {
     Ok(specs)
 }
 
-fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
+fn agent_text(value: &Sexp, resource: &mut ResourceReader<'_>) -> Result<String> {
+    match &value.kind {
+        SexpKind::String(text) => return Ok(text.clone()),
+        SexpKind::List(items) => match items.first().and_then(Sexp::symbol) {
+            Some("resource") if items.len() == 2 => {
+                return resource(
+                    as_string(&items[1], "resource: literal path")?,
+                    items[1].span,
+                );
+            }
+            Some("concat") if items.len() > 1 => {
+                return items[1..]
+                    .iter()
+                    .map(|part| agent_text(part, resource))
+                    .collect();
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    Err(Error::parse(
+        "expected a string, (resource path), or (concat text ...)",
+        Some(value.span),
+    ))
+}
+
+fn parse_agent(items: &[Sexp], span: Span, resource: &mut ResourceReader<'_>) -> Result<AgentSpec> {
     let name_sexp = items
         .get(1)
         .ok_or_else(|| Error::parse("agent: name is required", Some(span)))?;
     let name = as_symbol(name_sexp, "agent: name")?.to_string();
-    let mut system_prompt: Option<String> = None;
-    let mut instructions: Option<String> = None;
+    let mut system_prompt = None;
+    let mut instructions = None;
     let mut restrictions = None;
     let mut model: Option<ModelRef> = None;
     let mut workspace: Option<String> = None;
@@ -234,14 +301,34 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
                     Some(kw_sexp.span),
                 ));
             }
-            "system-prompt" => {
-                system_prompt = Some(as_string(value, "agent :system-prompt")?.to_string())
-            }
-            "instructions" => {
-                instructions = Some(as_string(value, "agent :instructions")?.to_string())
-            }
-            "restrictions" => {
-                restrictions = Some(as_string(value, "agent :restrictions")?.to_string())
+            "system-prompt" | "instructions" | "restrictions" => {
+                let mut paths = Vec::new();
+                let text = agent_text(value, &mut |path, span| {
+                    paths.push(format!("{path:?}"));
+                    resource(path, span)
+                })
+                .map_err(|mut error| {
+                    error.message = format!("agent '{name}': :{kw}: {}", error.message);
+                    error
+                })?;
+                // Only the last value must be nonblank. Keep its resource context
+                // until we know whether a later option replaces it.
+                let text = if !paths.is_empty() && text.trim().is_empty() {
+                    Err(Error::validate(
+                        format!(
+                            "agent '{name}': :{kw} must not be empty; resources: {}",
+                            paths.join(", ")
+                        ),
+                        Some(value.span),
+                    ))
+                } else {
+                    Ok(text)
+                };
+                match kw {
+                    "system-prompt" => system_prompt = Some(text),
+                    "instructions" => instructions = Some(text),
+                    _ => restrictions = Some(text),
+                }
             }
             "model" => model = Some(parse_model_ref(value, "agent :model")?),
             "workspace" => workspace = Some(as_string(value, "agent :workspace")?.to_string()),
@@ -278,10 +365,11 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
 
     Ok(AgentSpec {
         name,
+        import_origin: None,
         prompt: String::new(),
-        system_prompt,
-        instructions,
-        restrictions,
+        system_prompt: system_prompt.transpose()?,
+        instructions: instructions.transpose()?,
+        restrictions: restrictions.transpose()?,
         model,
         vars: AgentVars::default(),
         workspace,
@@ -1059,6 +1147,24 @@ fn parse_tool_list(sexp: &Sexp, what: &str) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_agent_text_reports_only_the_final_values_resources() {
+        let source = r#"(dfl 1 :type library)
+            (agent worker :instructions (resource "old")
+                :instructions (concat (resource "one") (concat " " (resource "two"))))"#;
+        let error = parse_unit(source, &mut |_, _| Ok(" \n".into()))
+            .err()
+            .expect("blank resources must fail validation");
+        assert!(error
+            .message
+            .contains("agent 'worker': :instructions must not be empty"));
+        assert!(error.message.contains(r#""one", "two""#));
+        assert!(!error.message.contains("old"));
+        let source = r#"(dfl 1 :type library)
+            (agent worker :instructions (resource "old") :instructions "valid")"#;
+        parse_unit(source, &mut |_, _| Ok(" ".into())).unwrap();
+    }
 
     #[test]
     fn parses_run_invocation_fields() {

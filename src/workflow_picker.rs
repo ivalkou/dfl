@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use crate::ast::{ParamSpec, Params, Program};
-use crate::check_source_for_adapter;
+use crate::check_source_at;
 use crate::error::{Error, Result};
 
 const NO_DESCRIPTION: &str = "(no description)";
@@ -147,7 +147,8 @@ pub fn scan_workflow_dirs_for_adapter(dirs: &[PathBuf], codex: bool) -> ScanResu
                     continue;
                 }
             };
-            match check_source_for_adapter(&source, codex) {
+            match check_source_at(&source, &path, codex) {
+                Ok(program) if program.library || program.hidden => continue,
                 Ok(program) => {
                     let name = program.name.clone().unwrap_or_else(|| fallback_name(&path));
                     let description = program

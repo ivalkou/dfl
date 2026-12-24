@@ -192,9 +192,9 @@ dfl run brief.dfl --adapter codex --dry-run --output jsonl
 
 Commands:
 
-- [`dfl fmt`](#dfl-fmt) — format workflows or configuration files.
-- `dfl check <file.dfl> ...` — parse and validate a workflow or config file.
-- `dfl info <file.dfl>` — print workflow metadata and declared parameters.
+- [`dfl fmt`](#dfl-fmt) — format workflows, libraries or configuration files.
+- `dfl check <file.dfl> ...` — validate a workflow, library or config.
+- `dfl info <file.dfl>` — show source type, metadata and workflow visibility and parameters.
 - `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the
   interactive workflow picker.
 - `dfl exec <file.dfl> ...` — execute a workflow and print only its root
@@ -230,7 +230,7 @@ Flag applicability ([`fmt`](#dfl-fmt) accepts only `--config` from this table):
 | `--verbose` | Rejected | Full text-mode console output | Rejected | Rejected | Full text-mode console output |
 | `--output <text\|jsonl>` | Rejected | Output format | Rejected | Rejected | Output format |
 
-`info` accepts only the workflow file (plus help); any other flag is an error.
+`info` accepts only the workflow or library file (plus help); any other flag is an error.
 `check`, `exec`, and `info` require a file argument; `run` requires one unless
 it starts the interactive workflow picker. `resume` requires a `<run_id>`
 unless it starts the session picker. It accepts only `--workspace`, `--verbose`, and `--output` in addition to
@@ -279,11 +279,18 @@ files or, on Unix, files with multiple hard links. A write failure does not
 roll back earlier replacements.
 
 The formatter uses two spaces per indentation level. Width is not a hard limit.
-It preserves comments, order and parsed values. It can change string notation,
+It preserves comments, form order and string values. It can change string notation,
 using escapes when a [block string](language.md#block-strings) cannot represent
 the value. It wraps long ordinary strings at spaces with a trailing `\` so the
 value stays the same. It does not wrap text inside block strings or split long
 words. A second pass at the same width produces identical bytes.
+
+Within each `include`, `fmt` sorts items by parsed path (ascending, case-sensitive,
+locale-independent), then by prefix (unprefixed first). It keeps duplicates
+and moves attached comments with their items. A single item stays inline if
+it fits. Multiple items each start on a separate indented line. Separate
+includes stay separate and in place. DFL formats only the supplied files:
+it does not resolve paths, load resources or inline imports.
 
 `fmt` checks only the syntax of formatting inputs. An unclosed string prevents
 formatting, but an unknown form can still format successfully. Listing a config
@@ -294,7 +301,7 @@ steps. Run `dfl check` separately for validation.
 
 DFL validates the startup configuration first. It treats the target as a
 config if any top-level list after the first form starts with `set` or
-`adapter`. Otherwise it checks a workflow. A decorated terminal replaces
+`adapter`. Otherwise it checks a workflow or library. A decorated terminal replaces
 `ok` with `✓` in these success lines:
 
 | Target | Output |
@@ -302,7 +309,10 @@ config if any top-level list after the first form starts with `set` or
 | Workflow | `ok <file>  agents <A>  statements <S>` |
 | Config | `ok <file>  config  forms <N>` |
 
-**Workflow.** DFL checks syntax, static semantics and all agent profile
+**Workflow or library.** DFL loads all transitive [includes and resources](language.md#libraries-and-include),
+even for agents that never run. Diagnostics identify the source, line,
+column and include chain. Conflicts identify both origins; resource errors
+identify the option and path. DFL checks syntax, static semantics and all agent profile
 references against the selected startup profiles. Both adapters check the
 syntax of both flag lists. With Codex selected, DFL skips three Pi conflicts:
 empty `:tools` with non-empty `:mcp`, empty `:mcp` with `mcp__` tool patterns,
@@ -323,11 +333,14 @@ between global and agent Codex flags for reached steps.
 
 ### `dfl info`
 
-`info` validates a workflow with Pi compatibility rules. It does not load a
-config or execute the workflow. It accepts only a workflow path. Output:
+`info` accepts workflows and libraries. It uses Pi compatibility rules without
+loading a config or running steps. It reports the source type and, for
+workflows, visibility. Library metadata is not inherited. Other fields:
 
 ```text
 file: <path>
+type: workflow                   # or library
+hidden: #f                       # workflows only; #t if hidden
 name: <escaped name>              # only if :name is present
 description: <escaped text>       # only if :description is present
 author: <escaped text>            # only if :author is present
@@ -344,6 +357,11 @@ line only when present. A workflow with `:params` entries prints the header
 line `params:` followed by one line per parameter in declaration order.
 
 ### `dfl run`
+
+`run`, `exec` and `run-file` accept explicit hidden workflows but reject libraries,
+including during dry runs. Each workflow loads its own declarations before
+its first step. Includes and resources create no steps, outputs or adapter
+calls. A dry run shows the resulting agent settings.
 
 With a file, `run` loads the startup config, validates the workflow, requires
 the effective workspace to be an existing directory, applies the parameter
@@ -467,9 +485,13 @@ that locator. A missing journal, invalid run ID or journal version mismatch
 is an error. A `done` journal is for interactive viewing only.
 
 Before executing, `resume` verifies that every source file recorded in the
-journal (the root workflow and any loaded `run-file` children) still exists
-and matches its recorded fingerprint. A changed source file, including a
-`run-file` symlink retargeted to different content, is an error. An exclusive
+journal still exists and matches its recorded fingerprint. This includes the
+root workflow, loaded `run-file` children and all their loaded libraries and
+resources. For libraries and resources, a changed canonical target also stops
+resume, even when the new content is identical. Older journals without imports
+need no new records.
+
+An exclusive
 advisory lock on `<run_dir>/.lock` rejects concurrent resume while another
 process is active; the OS releases the lock automatically when that process
 exits (the file itself remains, with its last PID for diagnostics). A run with
@@ -536,6 +558,7 @@ skills, and artifacts. The runtime binds workspace and log roots as follows:
 
 | Item | Resolution | Confinement / absolute paths |
 | --- | --- | --- |
+| `include` and `resource` | Relative to the source file containing the declaration, not the workspace | Existing regular files confined to that source directory; see [static agent text](language.md#static-agent-text). |
 | Launch cwd | Process working directory | Becomes the base workspace unless `--workspace` is given. |
 | `--workspace <dir>` | Tilde-expanded; relative to launch cwd; default launch cwd | Must exist as a directory; canonicalized; becomes the base workspace. |
 | Header `(dfl 1 :workspace "rel")` | Relative to base workspace | Confined to base; must exist as a directory; becomes program workspace (default base). |
@@ -652,7 +675,7 @@ a trailing incomplete line after a hard crash is ignored on load.
 | `type` | Fields / meaning |
 | --- | --- |
 | `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data for Pi, Codex or the external command, `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`). Written once at run creation. |
-| `source` | A loaded included source file: `path`, `fingerprint` (FNV-1a). Added for each `run-file` target using the lexical workspace-relative target path, so retargeting a symlink is detected; duplicated paths must keep the same fingerprint. |
+| `source` | A loaded source (workflow, library or resource): lexical `path`, canonical `target` and content `fingerprint` (FNV-1a). Repeated paths must match. Older records can omit `target`. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
 | `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output, normalized named-bash stdout, normalized named-`run-file`/`return` output, or `null`), `error` (string or `null` for caught failures). |
 | `status` | `ts`, `pid`, `status`: `running`, `interrupted`, `failed`, or `done`. |
@@ -675,7 +698,7 @@ create one.
 ## Agent environment
 
 DFL builds the [effective instructions](language.md#agent-declarations) from
-the literal values of `:instructions` and `:restrictions`. With both options,
+the resolved static text of `:instructions` and `:restrictions`. With both options,
 the text is `<instructions>\n\nRestrictions:\n<restrictions>`. With only
 `:restrictions`, it is `Restrictions:\n<restrictions>`. Without `:restrictions`,
 DFL uses `:instructions` unchanged or an empty string if both options are absent.
@@ -692,7 +715,7 @@ optional values are set as empty strings, not omitted.
 
 | Variable | Value |
 | --- | --- |
-| `DFL_AGENT_NAME` | Declared agent name, not the optional `run` result name. |
+| `DFL_AGENT_NAME` | Final agent name including import prefixes, not the optional `run` result name. |
 | `DFL_AGENT_PROMPT` | Template-expanded prompt from the current `run`. |
 | `DFL_AGENT_SYSTEM_PROMPT` | `:system-prompt` value, or empty. |
 | `DFL_AGENT_INSTRUCTIONS` | Effective instructions, or empty. |
@@ -1383,6 +1406,9 @@ message asking for an explicit file and does not read stdin. The entire dialog
 (list, warnings, prompts, invalid input, cancellation) is written to stderr,
 leaving stdout clean for normal or `--output jsonl` run output.
 
+The picker omits libraries and workflows with `:hidden #t`. This does not
+restrict explicit launches or change what the session picker shows.
+
 Search locations and ordering:
 
 1. `<launch_cwd>/.dfl/workflows` (the cwd from which `dfl` was launched, not
@@ -1395,7 +1421,7 @@ does not follow symlinks (symlinked directories/files are skipped), and
 accepts regular files whose extension is exactly `.dfl`. Files inside each
 directory are sorted by full path; local files come before global files;
 duplicate paths are removed. Each file is parsed and validated: invalid files
-are skipped with a `warning: ...` line on stderr; valid files are listed with
+are skipped with a `warning: ...` line on stderr; visible workflows are listed with
 display name `:name` (falling back to the file stem without `.dfl`, or
 `workflow` if empty) and description `:description` (or `(no description)`).
 Metadata/escaping matches `dfl info` (single-line). The dialog uses the

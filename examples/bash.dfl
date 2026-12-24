@@ -1,28 +1,20 @@
+;; No agent required. From a Git checkout: dfl exec examples/bash.dfl --param path=src
 (dfl 1
-  :name "bash-demo"
-  :description
-    "Run inline shell commands with :env and :timeout. Read stdout via \
-     {{output:...}} or (output \"...\")."
-  :params ((target :default "world" :description "Who to greet.")))
+  :name "Recent changes by path"
+  :description "Show the last five commits affecting a file or directory."
+  :params ((path :default "." :description "Path under the Git working tree")))
 
-;; Shell steps run non-interactively in the program workspace.
-;; Use the stdout of a named step in templates and expressions.
-;;
-;; Run from the repository root:
-;;   mkdir -p /tmp/dfl-bash
-;;   dfl run examples/bash.dfl --workspace /tmp/dfl-bash
-;;   cat /tmp/dfl-bash/bash-result.txt
-;; DFL exits after execution. To inspect the saved
-;; result without repeating the shell commands, select bash.dfl in:
-;;   dfl resume --workspace /tmp/dfl-bash
-(bash hello
-  "printf 'hello %s\\n' \"$WHO\""
-  :env (("WHO" "{{target}}"))
-  :timeout "30s")
+;; Keep user input out of the shell program and disable Git pathspec magic.
+(bash history
+  """
+  set -e
+  history=$(git --literal-pathspecs log -5 --no-show-signature \
+    --format='%h %as %s' -- "$TARGET")
+  # DFL needs nonblank stdout to create a required output key.
+  printf '%s\n' "${history:-No commits found for that path.}"
+  """
+  :env (("TARGET" "{{path}}"))
+  :timeout "15s"
+  :on-fail (fail "Cannot read Git history. Check the repository and HEAD."))
 
-(bash "printf 'previous: %s\\n' \"{{output:hello}}\" > bash-result.txt")
-
-(if
-  (starts-with? (output "hello") "hello ")
-  (log "bash stdout captured")
-  (log "unexpected bash stdout"))
+(return (output "history"))

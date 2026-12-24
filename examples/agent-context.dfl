@@ -1,35 +1,27 @@
+;; From the DFL repository root: dfl exec examples/agent-context.dfl
+;; Pi gets only the read tool. Codex ignores :tools and :pi-flags.
 (dfl 1
-  :name "agent-context-demo"
+  :name "Installation checklist"
   :description
-    "Configure agent prompts, tools, MCP servers, skills and adapter flags.")
+    "Extract the manual setup steps and verification commands from README.md.")
 
-;; Control the context and tools available to an agent.
-;;
-;; Run from the repository root in a separate workspace:
-;;   mkdir -p /tmp/dfl-agent-context
-;;   dfl run examples/agent-context.dfl --workspace /tmp/dfl-agent-context
-;;
-;; Pi replaces its system prompt with :system-prompt (--system-prompt)
-;; and appends the effective instructions (--append-system-prompt).
-;; :restrictions can stand alone. It does not enforce permissions.
-;; Pi allows :tools except those in :exclude-tools (here, bash).
-;; :mcp () disables MCP servers. :skills () hides the automatic skill catalog.
-;; Codex ignores :tools, :exclude-tools and :pi-flags. Pi ignores :codex-flags.
-;; Do not repeat or contradict Codex flags from the configuration.
-;; To use a server or skill, replace the empty lists. For example:
-;;   :mcp ("docs") requires a configured docs server (mcp.json for Pi).
-;;   :skills ("skills/reviewer") requires that directory in the agent workspace.
-;; Pi accepts only specific :pi-flags. This example disables context files.
-(agent writer
-  :system-prompt "You edit short instructions. Follow only the user's request."
-  :restrictions "Do not write files outside the current working directory."
-  :tools ("read" "write" "edit" "bash")
-  :exclude-tools ("bash")
+;; Empty :skills disables discovery. Empty :mcp disables MCP servers.
+;; Neither option is a filesystem sandbox.
+(agent guide
+  :system-prompt "You turn technical documentation into operator checklists."
+  :instructions "Preserve exact commands. Cite the section for each step."
+  :restrictions "Read only README.md. Do not execute commands or change files."
+  :tools ("read")
   :mcp ()
   :skills ()
-  :pi-flags ("--no-context-files")
-  :codex-flags ("--no-subagents"))
+  :pi-flags ("--no-context-files"))
 
-(run writer
-  "Create context.txt with one line: Context controls work."
-  :writes ("context.txt"))
+(run guide
+  """
+  Using README.md, give a new contributor a numbered checklist for installing
+  DFL manually. Separate prerequisites, installation and verification. Flag
+  missing instructions instead of inventing commands.
+  """
+  :reads ("README.md"))
+
+(return (output "guide"))

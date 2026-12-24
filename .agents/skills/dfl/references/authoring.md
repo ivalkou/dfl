@@ -23,7 +23,7 @@ and Codex capture the final answer.
 (return (output "editor"))
 ```
 
-- One `.dfl` file is one workflow; there is no `(process ...)` wrapper.
+- One workflow file defines one workflow; there is no `(process ...)` wrapper.
 - Start with `(dfl 1)`; declare agents and statements at the top level.
 - The language is closed: use only forms, options, and expressions from the
   specification. Never invent keys, variables, functions, macros, or
@@ -35,11 +35,31 @@ and Codex capture the final answer.
   header keys, parameters, `run` and `bash` options. Most other agent
   options and duplicate `until` options currently take the last value.
 
+## Share agents
+
+- Start a [library](language.md#libraries-and-include) with `(dfl 1 :type library)`.
+  Add at least one `agent` or `include`, no steps. Only metadata may accompany
+  `:type`. Use `:hidden #t` on a workflow to omit it from the launch picker,
+  not to restrict access. Libraries are never runnable.
+- Import all agents unchanged with `(include "lib/team.dfl")` or add a prefix
+  with `(include (team "lib/team.dfl"))`. Put the prefix first, without dots
+  or `:as`. Multiple items can share one top-level `include`. Prefixes stack:
+  use `(run team.qa.reviewer "Check the diff.")` and `{{output:team.qa.reviewer}}`.
+  Use `run-file` to execute another workflow; children import their own agents.
+- For `:system-prompt`, `:instructions` or `:restrictions`, use strings,
+  `(resource "rules.md")` or `(concat (resource "rules.md") "Cite sources.")`.
+  UTF-8 resources keep trailing newlines. No separators or template expansion.
+  Keep runtime expressions out of these options.
+- Review trusted dependencies. Both paths are literal and relative to the
+  file containing the declaration, not the workspace. Keep targets inside
+  that directory. Do not use `..`, `~` or placeholders. Keep files and symlink
+  targets unchanged for resume.
+
 ## Separate the role from the assignment
 
 Read each declaration without its calls. Can you tell how the agent works?
 Put the method and evidence requirements in `:instructions`. Put persistent
-prohibitions in `:restrictions`. Both take nonblank literal strings. Use either,
+prohibitions in `:restrictions`. Both take nonblank static text. Use either,
 both or neither. DFL adds a `Restrictions:` section to the instructions for
 Pi and Codex. This guides the model but does not restrict tools or file access.
 
@@ -69,7 +89,7 @@ a line of text would close the block. The same template rules apply to both.
   `:default`, a declared parameter is required. Pass `--param topic=DFL` or
   use `--prompt TEXT` for `prompt`. An empty `:params ()` rejects all inputs.
   Omit `:params` for open mode; a missing value fails when used.
-- Placeholder names use `[A-Za-z_][A-Za-z0-9_-]*`; `on-fail` is reserved.
+- Parameter names use `[A-Za-z_][A-Za-z0-9_-]*`; `on-fail` is reserved.
   Invalid names and unmatched delimiters remain literal text. Defaults and
   metadata are not template-expanded.
 - Expressions can read effective parameter values with `(param "name")`
@@ -273,7 +293,8 @@ dfl info brief.dfl
   names/duplicates, template placeholders, output-name uniqueness, `fail`
   message presence, and `(param ...)` names/declarations; it cannot execute
   the shell command.
-- Check children separately. Static checks do not resolve skills, load
+- `fmt` sorts items within each `include` without loading dependencies.
+  `check` validates all nested libraries and resources. Check children separately. Static checks do not resolve skills, load
   children, build agent arguments or validate the legacy `:pi-command` tail.
 
 ### Preview the steps

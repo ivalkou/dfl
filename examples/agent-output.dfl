@@ -1,48 +1,39 @@
+;; From the repository root: dfl exec examples/agent-output.dfl
+;; Replace the sample incident with --param 'report=Your observations'.
 (dfl 1
-  :name "agent-output"
+  :name "Bug report editor"
   :description
-    "Pass one agent's final answer to another agent without files using Pi or \
-     Codex."
-  :params ((topic
-             :default "Rust"
-             :description "Topic for the writer and critic.")))
+    "Turn rough observations into a reproducible issue without a handoff file."
+  :params ((report
+             :default
+               "On macOS, exporting a table to a path with spaces creates an \
+                empty CSV. The same table exports correctly to /tmp/test.csv."
+             :description
+               "Observed behavior, environment and any steps already tried.")))
 
-;; Use Pi or Codex because an external :agent-command
-;; does not capture final text output.
-;;
-;; Without :models, DFL warns and uses the adapter's default model.
-;; Explicit thinking levels still apply. To use specific profiles, set
-;; :models in init.dfl (see the template in examples/init.dfl).
-;;
-;; Run from the repository root:
-;;   mkdir -p /tmp/dfl-agent-output
-;;   dfl run examples/agent-output.dfl --dry-run \
-;;     --workspace /tmp/dfl-agent-output --config examples/init.dfl
-;;
-;; :model ("smart" "high") overrides the profile's configured thinking. A
-;; missing profile with no :models configured still requests high thinking.
-;; {{output:writer}} is required after the writer runs and fails if no output
-;; exists. {{output?:writer}} in writer's own prompt is optional: before the
-;; first successful run there is no previous writer output, so it expands to
-;; an empty string; after a repeat run it would show the previous output.
-;; (output "writer") exposes the same text to expressions in the later if.
-;; :tools () disables tools on Pi. Codex ignores this option.
-(agent writer :model "default" :tools ())
+(agent triage
+  :instructions "Separate observations from hypotheses and missing evidence."
+  :restrictions "Use only the supplied text. Do not use tools."
+  :tools ())
 
-(agent critic :model ("smart" "high") :tools ())
+(agent editor
+  :instructions
+    "Keep reproduction steps precise. Mark unknown details explicitly."
+  :restrictions "Do not use tools or invent results."
+  :tools ())
 
-(run writer
-  "Write a short two-sentence explanation of {{topic}}. Previous writer \
-   output, if any: {{output?:writer}}. Return only the explanation.")
+(run triage
+  "Extract facts, controls and open questions from this report: {{report}}")
 
-(if
-  (not (equal? (output "writer") ""))
-  (run critic
-    """
-    Critique this explanation of {{topic}}:
+;; Pass the previous answer as text. It is not a filename or a second template.
+(run editor
+  """
+  Write a Markdown issue with a title, environment, steps, expected and actual
+  results, and one question that would help reproduce the problem.
+  Check the triage notes against the original before using them.
 
-    {{output:writer}}
+  Original: {{report}}
+  Triage: {{output:triage}}
+  """)
 
-    Return a short approval or a concrete correction.
-    """)
-  (log "writer returned no output"))
+(return (output "editor"))

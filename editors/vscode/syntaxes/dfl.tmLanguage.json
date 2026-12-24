@@ -79,7 +79,7 @@
     },
     "template": {
       "name": "variable.parameter.template.dfl",
-      "match": "\\{\\{(?:output\\??:)?[A-Za-z_][A-Za-z0-9_-]*\\}\\}"
+      "match": "\\{\\{(?:output\\??:(?:[A-Za-z_][A-Za-z0-9_-]*\\.)*)?[A-Za-z_][A-Za-z0-9_-]*\\}\\}"
     },
     "keyword": {
       "name": "keyword.other.option.dfl",
@@ -95,7 +95,7 @@
     },
     "builtin": {
       "name": "support.function.builtin.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|not|and|or|concat|artifact|output|param)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|not|and|or|concat|resource|artifact|output|param)(?![A-Za-z0-9_?!+*/<>=.-])"
     },
     "named-run": {
       "match": "(?<=\\()(run)[ \t]+([A-Za-z_][A-Za-z0-9_-]*)[ \t]+([A-Za-z_][A-Za-z0-9_?!+*/<>=.-]*)",
@@ -107,7 +107,7 @@
     },
     "form": {
       "name": "keyword.other.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|run-file|run|bash|return|until|seq|parallel|if|log|fail|set|adapter|optional)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|include|run-file|run|bash|return|until|seq|parallel|if|log|fail|set|adapter|optional)(?![A-Za-z0-9_?!+*/<>=.-])"
     },
     "symbol": {
       "name": "variable.other.symbol.dfl",

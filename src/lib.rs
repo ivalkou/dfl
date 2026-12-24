@@ -8,6 +8,7 @@ pub mod format;
 pub mod interp;
 pub mod journal;
 pub mod json;
+mod loader;
 pub mod parser;
 pub mod report;
 pub mod runner;
@@ -28,7 +29,10 @@ pub fn check_source(source: &str) -> Result<Program> {
 
 /// Validates a workflow using the selected adapter's option compatibility rules.
 pub fn check_source_for_adapter(source: &str, codex: bool) -> Result<Program> {
-    let program = parse_program(source)?;
-    validate::validate_for_adapter(&program, codex)?;
-    Ok(program)
+    loader::load(source, None, Some(codex))
+}
+
+/// Resolve includes and resources relative to the source file, then validate it.
+pub fn check_source_at(source: &str, path: &std::path::Path, codex: bool) -> Result<Program> {
+    loader::load(source, Some(path), Some(codex))
 }

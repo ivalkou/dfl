@@ -1,7 +1,8 @@
 # DFL v1 language reference
 
-One UTF-8 `.dfl` file defines one workflow. Start with `(dfl 1)`. Declare agents
-with `agent` and invoke them with `run`. Statements execute in file order unless
+A UTF-8 `.dfl` source defines one workflow or one agent library. Start a
+workflow with `(dfl 1)`. Declare agents with `agent` or import them with
+`include`. Invoke them with `run`. Statements execute in file order unless
 a control-flow form specifies otherwise. Workflow statements do not prompt for input.
 The CLI provides [interactive session controls](runtime.md#interactive-sessions)
 outside the language.
@@ -15,6 +16,7 @@ commands, see the [runtime reference](runtime.md).
 | --- | --- |
 | Write a file | [First workflow](#first-workflow) · [Header](#program-and-header) · [Strings and comments](#lexical-syntax) · [Block strings](#block-strings) |
 | Pass data | [Parameters and templates](#parameters-and-templates) · [Step outputs](#step-outputs) · [Files and artifacts](#paths-and-workspaces) |
+| Share agents | [Libraries and include](#libraries-and-include) · [Static agent text](#static-agent-text) |
 | Define an agent | [Agent options](#agent-declarations) · [Models](#model-profiles) · [Tools and MCP](#tools-and-mcp) · [Skills](#skills) · [Flags](#adapter-flags) |
 | Run a step | [run](#run) · [bash](#bash) · [run-file](#run-file) · [return](#return) |
 | Control execution | [seq](#seq) · [parallel](#parallel) · [if](#if) · [until and :on-limit](#until) |
@@ -76,16 +78,96 @@ Unknown keys, duplicate keys and missing values are parse errors.
 
 | Header key | Value and effect |
 | --- | --- |
+| `:type` | Symbol `workflow` (default) or `library`. The header determines the type, not the file name or location. |
+| `:hidden` | Boolean `#t` or `#f` (default). `#t` hides a workflow from the launch picker only. |
 | `:name`, `:description`, `:author` | Nonblank strings shown by `dfl info` and the picker. No expansion or effect on execution. |
 | `:params` | A list of `(name [:default "value"] [:description "text"])` declarations. Omit for open mode. |
 | `:workspace` | Existing directory relative to the base workspace. See [Paths](#paths-and-workspaces). |
 | `:log-dir` | Log root relative to the base workspace. See [precedence](runtime.md#path-and-log-resolution). |
 
-After the header, every top-level form is either an agent declaration or a
-statement. Agents may appear before or after statements; all declared agents
-are visible to every statement in the file. The validator requires at least
-one statement (a file with only agent declarations is invalid). Agent names
-must be non-empty, unique, and declared only at top level.
+A workflow needs at least one statement. It can also contain top-level `agent`
+and `include` declarations in any order. DFL resolves and validates all
+of them before the first statement, even those after a step. Hidden workflows
+still work with explicit `run`, `exec` and `run-file` paths. Visibility does not
+restrict access or hide sessions.
+
+A library starts with `(dfl 1 :type library)`. Only `:name`, `:description` and
+`:author` may accompany `:type`. This metadata stays in the library. Supply
+at least one `agent` or `include` and no statements. A library of just includes is valid. You cannot run a library, even in a dry run.
+
+## Libraries and include
+
+Save this as `lib/review.dfl` next to a UTF-8 file named `rules.md`:
+
+```scheme
+(dfl 1 :type library)
+(agent reviewer
+  :instructions (concat (resource "rules.md") "\nCite the affected lines."))
+```
+
+In the workflow, import the agent with the prefix `qa`:
+
+```scheme
+(dfl 1)
+(include (qa "lib/review.dfl"))
+(run qa.reviewer "Check the current diff for regressions.")
+(return (output "qa.reviewer"))
+```
+
+`include` is a top-level declaration, not a step or expression. Supply one or
+more items. A string imports every agent unchanged. A pair puts a prefix
+(one nonempty symbol without dots) **before** the path. There is no `:as` key.
+You can mix both forms:
+
+```scheme
+(include
+  "lib/common.dfl"
+  (qa "lib/review.dfl"))
+```
+
+Each item works like a separate include. Libraries export all local and
+imported agents. If `team.dfl` contains the mixed include above, then
+`(include (team "team.dfl"))` gives `team.qa.reviewer`. Outer prefixes
+come first. The final name
+identifies the agent in validation, calls, logs and the adapter environment.
+It is also the default [output key](#step-outputs): use
+`{{output:team.qa.reviewer}}`, `{{output?:team.qa.reviewer}}` or
+`(output "team.qa.reviewer")`. An explicit step name replaces only the key.
+
+- Declare each local name once. In one file, do not give different libraries
+  the same explicit prefix. There are no overrides or selective imports.
+- Repeated imports under the same final name count once if they reach the
+  same original declaration (canonical file and original agent name), even
+  through different libraries. Different declarations under one final name
+  conflict, even with identical text. Different prefixes can expose the same
+  agent under several names.
+- Only libraries can be imported, never workflows or configs. DFL rejects
+  cycles by canonical path regardless of prefix. Each path from the entry
+  file can have at most 16 include edges, separate from the `run-file` limit.
+- Only [run-file](#run-file) executes another workflow. DFL loads the child's
+  own declarations before its first step. It inherits no agents from the parent.
+
+### Static agent text
+
+In local or imported agents, `:system-prompt`, `:instructions` and
+`:restrictions` accept ordinary or block strings, `(resource "path")`, or
+`(concat part ...)` with one or more such values, including nested `concat`.
+DFL joins the parts without separators. Each final option must be nonblank.
+DFL reads resources as UTF-8 at load or check time, preserving trailing
+newlines. It neither parses the content as DFL nor expands templates.
+Runtime expressions such as `read-file`, `param`, `output` and `artifact`
+are invalid here. Conversely, `resource` is not a runtime expression.
+
+Resolve each include from the directory of the file containing it and each
+resource from the directory of the file declaring the agent, even after
+re-export. If a source is a symlink, use the directory of its canonical target.
+Both require nonempty literal
+relative paths without `..`, `~` or placeholders. DFL does not search or expand
+globs. Targets must be existing regular files inside the declaring file's
+directory after canonicalization. Includes require `.dfl`; resources can have
+any extension. Imports do not change the bases for workspaces, `run-file`,
+skills, reads or writes. **Review libraries and resources before use:** they
+can change agent settings and instructions.
 
 ## Parameters and templates
 
@@ -106,7 +188,7 @@ for `--param prompt=TEXT`. Supplying the same name twice is an error.
 | `:params ()` | No parameters, including `prompt`. Output placeholders still work. |
 | `:params ((topic) (tone :default "neutral"))` | Only the declared names. `topic` is required. An explicit empty string counts as supplied. |
 
-Parameter names, placeholder names, `--param` names, and `run-file` parameter
+Parameter names, parameter placeholders, `--param` names, and `run-file` parameter
 keys use the grammar `[A-Za-z_][A-Za-z0-9_-]*`; the name `on-fail` is reserved
 and invalid as a parameter name. `:params` declaration names must be symbols;
 CLI and `run-file` names are validated separately.
@@ -148,8 +230,8 @@ Placeholders are recognized by scanning for `{{` followed by the next `}}`
 whose enclosed text is either:
 
 - a valid parameter name (not `on-fail`) — `{{name}}`; or
-- `output:` or `output?:` followed by a valid parameter-name grammar identifier
-  — `{{output:name}}` (required) or `{{output?:name}}` (optional).
+- `output:` or `output?:` followed by an output name, including a prefixed
+  agent name — `{{output:qa.reviewer}}` or `{{output?:qa.reviewer}}`.
 
 Any other content, including invalid names and unmatched or unclosed
 delimiters, remains literal text. Parameter placeholders must resolve to a
@@ -193,9 +275,9 @@ value replaces the previous one, even for lists.
 
 | Option | Value | Rules and semantics |
 | --- | --- | --- |
-| `:system-prompt` | string | Must not be empty after trimming if present. Supplies the base instructions for Pi or Codex. Not template-expanded. |
-| `:instructions` | string | What to do on every call. Literal text; must not be empty after trimming. |
-| `:restrictions` | string | What to avoid on every call. Literal text; must not be empty after trimming. |
+| `:system-prompt` | [static text](#static-agent-text) | Must not be empty after trimming if present. Supplies the base instructions for Pi or Codex. Not template-expanded. |
+| `:instructions` | [static text](#static-agent-text) | What to do on every call. Literal text; must not be empty after trimming. |
+| `:restrictions` | [static text](#static-agent-text) | What to avoid on every call. Literal text; must not be empty after trimming. |
 | `:model` | model-ref | Model-profile reference with optional thinking override (see [Model profiles](#model-profiles)). |
 | `:workspace` | string | Relative path of the agent working directory, resolved inside the program workspace and required to exist at run time. |
 | `:tools` | list of tool names/patterns | Allowed Pi tools. Absent: Pi defaults; empty list: no tools (`--no-tools`). Entries must be non-empty and must not start with `+` or `-`. |
@@ -658,8 +740,9 @@ run. DFL checks confinement when the function uses the resulting path.
 Names share a single namespace in each file. Agent names must be nonblank
 symbols. Every explicit `run`, `bash` or `run-file` name must be unique in the
 file, must not match any agent name (even its own), and must match
-`[A-Za-z_][A-Za-z0-9_-]*` other than `on-fail`. Use this same pattern for
-agent names you want to reference in templates.
+`[A-Za-z_][A-Za-z0-9_-]*` other than `on-fail`. An output template also accepts a symbol prefix, a dot and an agent symbol.
+The agent symbol may itself contain dots. For names that conflict with template
+delimiters, use an explicit step name or the `output` expression.
 
 - `{{output:name}}` in a template and `(output "name")` in an expression require
   a value. A successful step may still produce no value, for example when
@@ -797,7 +880,8 @@ stopped. `fail` is not a journaled step, so resuming a run that stopped at an
 explicit `fail` reaches the same `fail` again. Recovery is at-least-once:
 filesystem changes are not rolled back, and an interrupted agent step runs
 again from the beginning. Completed agent outputs are restored from the
-journal for replay.
+journal for replay. Resume checks the contents and canonical targets of
+loaded libraries and resources, including those from child workflows.
 
 ## Example: review loop
 
@@ -907,12 +991,14 @@ style but preserves the value.
 
 This appendix summarizes the forms above. In this notation, `?` means optional,
 `*` means zero or more, and `+` means one or more. The semantic rules above
-also apply. In particular a program needs a statement, a `run` needs a
+also apply. In particular a workflow needs a statement, a `run` needs a
 prompt and an `until` loop needs a positive limit.
 
 ```ebnf
 program      = "(dfl" "1" header-opt* ")" top* ;
-header-opt   = ":workspace" string
+header-opt   = ":type" ("workflow" | "library")
+             | ":hidden" ("#t" | "#f")
+             | ":workspace" string
              | ":log-dir" string
              | ":name" string
              | ":description" string
@@ -920,14 +1006,17 @@ header-opt   = ":workspace" string
              | ":params" "(" param-decl* ")" ;
 param-decl   = "(" symbol param-opt* ")" ;
 param-opt    = ":default" string | ":description" string ;
-top          = agent | stmt ;
+top          = agent | include | stmt ;
+include      = "(" "include" include-item+ ")" ;
+include-item = string | "(" symbol string ")" ;
 ```
 
 ```ebnf
 agent        = "(" "agent" symbol agent-opt* ")" ;
-agent-opt    = ":system-prompt" string
-             | ":instructions" string
-             | ":restrictions" string
+agent-text   = string | "(" "resource" string ")" | "(" "concat" agent-text+ ")" ;
+agent-opt    = ":system-prompt" agent-text
+             | ":instructions" agent-text
+             | ":restrictions" agent-text
              | ":model" model-ref
              | ":workspace" string
              | ":tools" "(" tool* ")"
