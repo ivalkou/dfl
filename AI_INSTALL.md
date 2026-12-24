@@ -12,17 +12,43 @@ See [workflow examples](examples/), the [language](docs/language.md), and
 2. From the repository root, install and verify DFL:
 
    ```sh
-   cargo install --path . --root "$HOME/.local" --force
+   make install
    "$HOME/.local/bin/dfl" version
    "$HOME/.local/bin/dfl" --help
    "$HOME/.local/bin/dfl" check examples/hello.dfl --config examples/init.dfl --adapter pi
    "$HOME/.local/bin/dfl" check examples/hello.dfl --config examples/init.dfl --adapter codex
    ```
 
-   These checks do not start Pi or Codex. Stop and report any failure.
-3. If `dfl` is not on `PATH`, use the full path or run
-   `export PATH="$HOME/.local/bin:$PATH"` in this shell. Suggest that line
-   to the user; do not silently change shell startup files.
+   For a first installation, `make install` includes the [authoring skill](#install-the-authoring-skill).
+   For updates or CLI-only requests, use `make install-cli` instead. Without
+   Make, run `cargo install --path . --root "$HOME/.local" --force` and copy
+   the skill separately for a first installation unless the user opted out.
+   For a custom root, pass `PREFIX="$HOME/tools"` to Make or change Cargo’s
+   `--root` to `"$HOME/tools"`. Substitute
+   `"$HOME/tools/bin/dfl"` in the checks. Bare `make` only prints help.
+   Install [VS Code support](editors/vscode/README.md#install) separately if
+   requested. These checks do not start Pi or Codex. Stop on failure.
+3. If `dfl` is not on `PATH`, use the full path for verification. Suggest a
+   session-only command for the user’s shell: `set -gx PATH "$HOME/.local/bin" $PATH`
+   for Fish or `export PATH="$HOME/.local/bin:$PATH"` for Bash, Zsh or sh.
+   If the shell is unknown, ask before suggesting a command. Do not edit
+   shell startup files without permission.
+
+## Update an existing installation
+
+1. In the DFL checkout, run `git status --short --branch`. Stop if there are
+   local changes or the branch is not `master` tracking `origin/master`.
+   Do not reset or stash the user's changes.
+2. Locate the installed binary with `command -v dfl`. Confirm the installation
+   prefix if the path is ambiguous. Run `git pull --ff-only` and stop on failure.
+3. Read the updated [changelog](CHANGELOG.md) and this guide. Explain any
+   required migration before replacing the binary. Follow the [binary install
+   steps](#install-the-binary) with the existing prefix, then run the installed
+   `dfl version` and `dfl doctor` with the intended adapter as described in
+   [Verify the active config](#verify-the-active-config). Report warnings and errors.
+4. Check existing workflows as described below. Do not overwrite the user's
+   configuration, copied skills or starter workflows. A skill linked to this
+   checkout does not need to be copied again.
 
 ## Check existing workflows after an upgrade
 
@@ -62,10 +88,22 @@ even with `--config`. Editor rulers do not set the formatter width.
 
 ## Install the starter workflows
 
-From the checkout root, install the [four workflows](examples/workflows/)
-**and their library**. Both patch workflows use `(include "lib/patch.dfl")`.
-DFL resolves that path from the workflow, not from the project you run it in.
-Review the sources first. Copy the library before checking the workflows.
+Only install the [four workflows](examples/workflows/) when requested.
+Review them and their shared library first. Both patch workflows resolve
+`lib/patch.dfl` relative to their own files. From the checkout root, run:
+
+```sh
+make install-workflows
+```
+
+Use `make install install-workflows` to install the CLI, skill and workflows together.
+The workflow target copies missing files to `~/.dfl/workflows` regardless of
+`PREFIX`. It skips identical files and rejects conflicts and destination
+symlinks before copying. Stop on failure and ask before replacing anything.
+For each installed or unchanged path, run `dfl fmt --check --width 80 FILE`,
+`dfl check FILE` and `dfl info FILE`. Use the installed binary’s full path if needed.
+
+Without Make, run this alternative in a POSIX shell with `dfl` on `PATH`:
 
 ```sh
 (
@@ -106,13 +144,19 @@ command for `check` (required for features, optional for bugs). It runs on
 the host, once per attempt, up to three times. Review the working tree before
 committing.
 
-## Install the authoring skill (optional)
+## Install the authoring skill
 
-Copy the entire [dfl skill directory](.agents/skills/dfl/) to
+`make install` and `make install-skill` link the full skill directory from this
+checkout to `~/.agents/skills/dfl`, independent of `PREFIX`. Keep the checkout
+in place. Report any skipped destination. Do not redirect an existing link or
+overwrite a copy. Verify `SKILL.md` and `references/{authoring,language,runtime}.md`
+are present for a new installation.
+
+Without Make or for a standalone copy, copy the entire [dfl skill directory](.agents/skills/dfl/) to
 `~/.agents/skills/dfl/` or to `.agents/skills/dfl/` in the target project.
 Keep `SKILL.md` and the `references/` directory together. The skill includes the
-authoring checklist, language reference and runtime reference. It needs no
-checkout after installation. Do not overwrite an existing installation or
+authoring checklist, language reference and runtime reference. A standalone
+copy needs no checkout after installation. Do not overwrite an existing installation or
 follow an existing destination symlink without checking with the user.
 
 ## Select an adapter
@@ -223,9 +267,18 @@ can override its timeout with `:timeout`.
 
 ## Verify the active config
 
-From the repository root, substitute the actual path and run the checks for
-each intended adapter. First check the configured selection without a CLI or
-environment adapter override. If you created or edited the config, run
+Run [`dfl doctor`](docs/runtime.md#dfl-doctor) in the intended environment,
+even if there is no config file. If the user selects an adapter per launch,
+use `dfl doctor --adapter pi` or `dfl doctor --adapter codex` to match that
+launch. Without a configured adapter or external command, DFL defaults to Pi.
+Doctor checks the local setup without running commands or writing files.
+Report warnings even when it exits `0`. It does
+not verify sign-in, model availability or actual writes.
+
+If you use a config file, substitute its path and run these checks from the
+repository root in a POSIX shell. Run only the dry-run lines for the intended
+adapters. First check the configured selection without a CLI or environment
+adapter override. If you created or edited the config, run
 `dfl fmt "$cfg"` after setting `cfg` and before `dfl check`.
 
 ```sh

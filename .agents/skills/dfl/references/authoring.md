@@ -321,13 +321,16 @@ dfl info brief.dfl
 - Config checks validate section commands and flags, the selected adapter
   and its global model reference. CLI or environment adapter overrides also
   apply to the target config. Workflow checks use the startup selection.
+- `dfl doctor --config init.dfl --adapter pi` checks local setup, not workflow
+  files. Select the intended adapter. Report warnings even on exit `0`; the
+  check does not verify credentials, model availability or actual writes.
 - `dfl version` reports the CLI package version, not the `(dfl 1)` language version.
 - `dfl check` validates `bash` command presence, `:timeout` syntax, `:env`
   names/duplicates, template placeholders, output-name uniqueness, `fail`
   message presence, and `(param ...)` names/declarations; it cannot execute
   the shell command.
 - `fmt` sorts items within each `include` without loading dependencies.
-  `check` validates all nested libraries and resources. Check children separately. Static checks do not resolve skills, load
+  `check` validates all nested libraries and resources. Check children separately. `check` does not resolve skills, load
   children, build agent arguments or validate the legacy `:pi-command` tail.
 
 ### Preview the steps

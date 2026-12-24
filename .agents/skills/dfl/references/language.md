@@ -8,7 +8,8 @@ The CLI provides [interactive session controls](runtime.md#interactive-sessions)
 outside the language.
 
 This is the language specification. For `init.dfl`, CLI flags, logs and adapter
-commands, see the [runtime reference](runtime.md).
+commands, see the [runtime reference](runtime.md). Use [`dfl doctor`](runtime.md#dfl-doctor)
+to check the local setup and `dfl check` to validate a source file.
 
 ## Find a form
 

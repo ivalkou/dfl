@@ -15,6 +15,7 @@ use dfl::report::OutputFormat;
 use dfl::runner::{DryRunRunner, SubprocessRunner};
 use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
 
+mod doctor;
 mod fmt_cli;
 mod history;
 mod launch;
@@ -48,7 +49,8 @@ fn run_cli() -> Result<()> {
     if command == "fmt" {
         return fmt_cli::run(&args[1..]);
     }
-    if command != "check"
+    if command != "doctor"
+        && command != "check"
         && command != "run"
         && command != "exec"
         && command != "info"
@@ -56,7 +58,7 @@ fn run_cli() -> Result<()> {
     {
         return Err(Error::parse(
             format!(
-                "unknown command '{command}'; available commands: check, fmt, run, exec, info, resume, and version"
+                "unknown command '{command}'; available commands: check, doctor, fmt, run, exec, info, resume, and version"
             ),
             None,
         ));
@@ -155,6 +157,32 @@ fn run_cli() -> Result<()> {
 
     console::set_verbose(verbose_arg);
 
+    if command == "doctor" {
+        if file.is_some()
+            || pi_command_arg.is_some()
+            || codex_command_arg.is_some()
+            || agent_command_arg.is_some()
+            || log_dir_arg.is_some()
+            || prompt_arg.is_some()
+            || !cli_params.is_empty()
+            || dry_run_arg
+            || verbose_arg
+        {
+            return Err(Error::parse(
+                "doctor accepts only --workspace, --config, --adapter, and --output",
+                None,
+            ));
+        }
+        if !doctor::run(
+            workspace_arg,
+            config_arg.as_deref(),
+            adapter_arg.as_deref(),
+            output_arg,
+        )? {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if command == "resume" {
         if config_arg.is_some()
             || adapter_arg.is_some()
@@ -256,40 +284,10 @@ fn run_cli() -> Result<()> {
         .filter(|value| !value.trim().is_empty());
     let adapter_override = adapter_arg.or(env_adapter);
     let config = select_adapter(&config, adapter_override.as_deref())?;
-    let effective_agent_command = if config.adapter.is_none() {
-        agent_command_arg
-            .or_else(|| {
-                env::var("DFL_AGENT_CMD")
-                    .ok()
-                    .filter(|value| !value.trim().is_empty())
-            })
-            .or_else(|| config.agent_command.clone())
-    } else {
-        None
-    };
+    let effective_agent_command = external_command(&config, agent_command_arg);
     let codex = config.adapter.as_deref() == Some("codex");
     let codex_tokens = if codex && command != "check" {
-        let executable = codex_command_arg
-            .or_else(|| {
-                env::var("DFL_CODEX_CMD")
-                    .ok()
-                    .filter(|value| !value.is_empty())
-            })
-            .or_else(|| config.codex_command().map(str::to_owned))
-            .unwrap_or_else(|| "codex".to_string());
-        if executable.is_empty()
-            || executable.starts_with('-')
-            || executable.contains(char::is_whitespace)
-            || executable.contains('\0')
-        {
-            return Err(Error::config(
-                "Codex command must be a single executable without arguments",
-                None,
-            ));
-        }
-        let mut tokens = vec![executable];
-        tokens.extend_from_slice(config.codex_flags());
-        Some(tokens)
+        Some(codex_tokens(&config, codex_command_arg)?)
     } else {
         None
     };
@@ -397,24 +395,11 @@ fn run_cli() -> Result<()> {
                 ));
             }
             let pi_tokens = if codex_tokens.is_none() && effective_agent_command.is_none() {
-                let pi_command = pi_command_arg
-                    .or_else(|| {
-                        env::var("DFL_PI_CMD")
-                            .ok()
-                            .filter(|value| !value.trim().is_empty())
-                    })
-                    .or(config.pi_command);
-                let mut tokens = if let Some(raw) = pi_command.as_deref() {
-                    parse_command_line(raw)?
-                } else {
-                    vec![env::var("PI_BIN")
-                        .ok()
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or_else(|| "pi".to_string())]
-                };
-                tokens.extend(config.pi_flags);
-                validate_pi_command(&tokens)?;
-                Some(tokens)
+                Some(pi_tokens(
+                    config.pi_command,
+                    config.pi_flags,
+                    pi_command_arg,
+                )?)
             } else {
                 None
             };
@@ -829,6 +814,69 @@ fn print_program_info(path: &Path, program: &Program) {
     }
 }
 
+fn external_command(config: &Config, agent_command_arg: Option<String>) -> Option<String> {
+    if config.adapter.is_none() {
+        agent_command_arg
+            .or_else(|| {
+                env::var("DFL_AGENT_CMD")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .or_else(|| config.agent_command.clone())
+    } else {
+        None
+    }
+}
+
+fn pi_tokens(
+    command: Option<String>,
+    flags: Vec<String>,
+    pi_command_arg: Option<String>,
+) -> Result<Vec<String>> {
+    let pi_command = pi_command_arg
+        .or_else(|| {
+            env::var("DFL_PI_CMD")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .or(command);
+    let mut tokens = if let Some(raw) = pi_command.as_deref() {
+        parse_command_line(raw)?
+    } else {
+        vec![env::var("PI_BIN")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "pi".to_string())]
+    };
+    tokens.extend(flags);
+    validate_pi_command(&tokens)?;
+    Ok(tokens)
+}
+
+fn codex_tokens(config: &Config, codex_command_arg: Option<String>) -> Result<Vec<String>> {
+    let executable = codex_command_arg
+        .or_else(|| {
+            env::var("DFL_CODEX_CMD")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })
+        .or_else(|| config.codex_command().map(str::to_owned))
+        .unwrap_or_else(|| "codex".to_string());
+    if executable.is_empty()
+        || executable.starts_with('-')
+        || executable.contains(char::is_whitespace)
+        || executable.contains('\0')
+    {
+        return Err(Error::config(
+            "Codex command must be a single executable without arguments",
+            None,
+        ));
+    }
+    let mut tokens = vec![executable];
+    tokens.extend_from_slice(config.codex_flags());
+    Ok(tokens)
+}
+
 fn select_adapter(config: &Config, override_name: Option<&str>) -> Result<Config> {
     let selected = override_name.or(config.adapter.as_deref());
     let name = selected.unwrap_or("pi");
@@ -868,6 +916,8 @@ DFL — Dark Factory Language
 
 Usage:
   dfl version
+  dfl doctor [--workspace <dir>] [--config <path>] [--adapter pi|codex]
+             [--output <text|jsonl>]
   dfl check <file.dfl> [--config <path>] [--adapter pi|codex]
   dfl fmt [--width N] [--config <path>] [--check] <file.dfl>...
   dfl fmt [--width N] [--config <path>] --stdout <file.dfl>
@@ -890,6 +940,7 @@ Usage:
                      [--output <text|jsonl>]
 
 Commands:
+  doctor inspect local settings, executables and directories without running agents
   check  parse and validate a DFL workflow, library, or config file
   fmt    format workflows, libraries, or configs in place.
          --width N skips config and overrides :format-width (default 80).
@@ -920,9 +971,9 @@ Commands:
   --adapter selects pi (default) or codex. --pi-command overrides the pi
   command line; --codex-command sets one executable without arguments or
   whitespace. --agent-command is used only without an explicit adapter.
-  --output selects the stdout format for run and resume: text (default,
+  --output selects the stdout format for run, resume and doctor: text (default,
   human-readable) or jsonl (one JSON event object per line, flushed
-  immediately). Diagnostics and errors always go to stderr; exit codes are
+  immediately). Doctor reports checks on stdout. CLI errors go to stderr; exit codes are
   0 (ok), 1 (error), or 130 (interrupted by SIGINT/SIGTERM).
   --verbose disables console truncation in text mode (terminal-width line
   limit, tool output omission, pi stderr tail, dry-run prompt fields); jsonl
@@ -947,7 +998,7 @@ Prompt and parameters:
 Config:
   --config <path> or $DFL_CONFIG, otherwise
   $XDG_CONFIG_HOME/dfl/init.dfl or ~/.config/dfl/init.dfl.
-  check, run, exec and fmt without --width load the DFL config at startup.
+  doctor, check, run, exec and fmt without --width load the DFL config at startup.
 
 Environment:
   DFL_ADAPTER         overrides :adapter from the config

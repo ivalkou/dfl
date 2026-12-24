@@ -1,5 +1,30 @@
 # Changelog
 
+See the [versioning policy](#versioning-policy) for release and compatibility rules.
+
+## Unreleased
+
+## 0.3.0 — 2026-12-24
+
+### Added
+
+- Run `make verify` to check formatting, lint and run tests, or `make sync-docs`
+  to refresh the bundled skill references. Bare `make` now prints help.
+
+- `make install` now installs the CLI and links the DFL authoring skill.
+  Use `make install-cli` or `make install-skill` to install just one component.
+- `make install-workflows` copies the starter workflows and their shared
+  library without replacing existing files.
+- `dfl version` prints the package version without loading configuration.
+- [`dfl doctor`](docs/runtime.md#dfl-doctor) checks the local setup without
+  running commands or writing files. It supports color in terminals and
+  JSONL output for scripts.
+
+### Compatibility
+
+Existing workflows still use `(dfl 1)`. For a CLI-only installation, use
+`make install-cli` instead of `make install`. Existing skill paths are preserved.
+
 ## 0.2.0 — 2026-12-24
 
 ### Added
@@ -24,3 +49,35 @@
 Keep `(dfl 1)`. Existing workflows need no changes. Retries default to zero.
 External agent commands receive contract instructions in `DFL_AGENT_PROMPT`
 but do not support automatic corrections.
+
+## Versioning policy
+
+DFL uses `MAJOR.MINOR.PATCH`. Bump the version once per release, not once
+per change. Use the highest applicable bump and reset lower numbers to zero.
+
+| Change | Before 1.0 | From 1.0 onward |
+| --- | --- | --- |
+| Compatible fix, performance improvement or display change | Patch | Patch |
+| New compatible feature, such as a CLI command or an optional language form | Minor | Minor |
+| Incompatible change to a public contract | Minor, with migration notes | Major, with migration notes |
+
+Documentation, tests and internal refactoring alone do not require a release.
+A deprecation that preserves behavior is a minor change. Removing the deprecated
+behavior is a breaking change. Release `1.0.0` only when the maintainers explicitly
+commit to stable public contracts.
+
+Public contracts include accepted workflows and libraries, configuration,
+CLI arguments and exit codes, documented machine-readable output, adapter
+interfaces and the ability to resume saved runs. For example, adding a new
+optional JSONL field is compatible. Renaming a required field, changing a
+workflow default in a way that changes existing behavior, or dropping support
+for existing journals is breaking. Terminal colors and spacing are not a
+machine-readable interface.
+
+List breaking changes under **Breaking changes** and explain how to migrate
+before users upgrade. If existing runs cannot resume, say so explicitly.
+
+The package version printed by `dfl version` is separate from the language
+header and journal format. Keep `(dfl 1)` for compatible language additions.
+Use a new language version for incompatible syntax or semantics. Change
+`JOURNAL_VERSION` only for an incompatible journal format change.

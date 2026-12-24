@@ -5,7 +5,7 @@ resume a run. See the [language specification](language.md) for workflow
 syntax and semantics.
 
 - **Configure:** [init.dfl](#configuration-initdfl) · [Precedence](#config-lookup-and-precedence) · [Models](#model-profiles-and-defaults) · [Timeouts](#timeouts)
-- **Launch:** [CLI flags](#cli) · [Format](#dfl-fmt) · [Check](#dfl-check) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Session controls](#interactive-sessions) · [Resume](#dfl-resume) · [Workflow picker](#interactive-workflow-picker)
+- **Launch:** [CLI flags](#cli) · [Format](#dfl-fmt) · [Doctor](#dfl-doctor) · [Check](#dfl-check) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Session controls](#interactive-sessions) · [Resume](#dfl-resume) · [Workflow picker](#interactive-workflow-picker)
 - **Inspect:** [Paths](#path-and-log-resolution) · [Logs](#logs-and-run-directories) · [Run events](#runjsonl-schema) · [Journal](#journaljsonl-schema) · [Agent environment](#agent-environment) · [Bash environment](#bash-environment)
 - **Read output:** [Console](#console-and-machine-readable-output) · [Tools](#tool-calls) · [Final response](#final-response-and-diagnostics) · [Dry-run preview](#dry-run-preview) · [JSONL events](#jsonl-events)
 - **Choose an adapter:** [Option comparison](#agent-options-by-adapter) · [Pi](#built-in-pi-adapter) · [Codex](#built-in-codex-adapter) · [External command](#external-command-adapter-agent-command)
@@ -13,7 +13,8 @@ syntax and semantics.
 ## Exit status
 
 DFL writes diagnostics in English to stderr. Errors start with `error:` and
-include the phase, line and column when available.
+include the phase, line and column when available. The [doctor report](#dfl-doctor)
+goes to stdout, including checks that report errors.
 
 | Code | Meaning |
 | --- | --- |
@@ -147,7 +148,8 @@ Configuration path:
 `check`, `run` and `exec` load the startup config first. `fmt` does the same
 unless you supply `--width`. A missing file selected by `--config` or
 `$DFL_CONFIG` is an error. If the default file is missing, DFL uses built-in
-defaults. A config parse or evaluation error aborts the command.
+defaults. A config parse or evaluation error aborts these commands.
+`doctor` uses the same lookup rules and reports configuration errors as checks.
 
 `info` and `resume` never load configuration. `resume` restores the effective adapter,
 model profiles, agent defaults, agent and bash timeouts, log directory, and
@@ -195,6 +197,7 @@ Commands:
 - [`dfl fmt`](#dfl-fmt) — format workflows, libraries or configuration files.
 - `dfl version` — print `dfl <package-version>` to stdout and exit with status 0.
   This command takes no arguments and does not load configuration.
+- [`dfl doctor`](#dfl-doctor) — check the local setup without a workflow.
 - `dfl check <file.dfl> ...` — validate a workflow, library or config.
 - `dfl info <file.dfl>` — show source type, metadata and workflow visibility and parameters.
 - `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the
@@ -215,7 +218,8 @@ For single-value flags, a repeated flag keeps the last value; duplicate
 value. `--prompt <text>` sets the special `prompt` parameter; using it
 together with `--param prompt=...` is a duplicate-parameter error. `--workspace` and `--log-dir` expand a leading `~`/`~/` using `HOME`.
 
-Flag applicability ([`fmt`](#dfl-fmt) accepts only `--config` from this table):
+Flag applicability (see [`doctor`](#dfl-doctor) for its separate flag list;
+[`fmt`](#dfl-fmt) accepts only `--config` from this table):
 
 | Flag / value | `check` | `run` | `exec` | `info` | `resume` |
 | --- | --- | --- | --- | --- | --- |
@@ -238,7 +242,7 @@ it starts the interactive workflow picker. `resume` requires a `<run_id>`
 unless it starts the session picker. It accepts only `--workspace`, `--verbose`, and `--output` in addition to
 help. `exec` accepts the same launch flags as `run` except `--dry-run`,
 `--verbose`, and `--output`, which are rejected. `--output`
-is supported by `run` and `resume`; its default is `text`, and `jsonl` selects
+is supported by `run`, `resume` and `doctor`; its default is `text`, and `jsonl` selects
 NDJSON stdout output. `--verbose` is supported by `run` (including `--dry-run`)
 and `resume`. It expands text output and stderr excerpts, but does not
 change JSONL events. `check`, `exec` and `info` reject it.
@@ -298,6 +302,43 @@ it does not resolve paths, load resources or inline imports.
 formatting, but an unknown form can still format successfully. Listing a config
 as an input does not select it as the startup config. DFL does not run workflow
 steps. Run `dfl check` separately for validation.
+
+### `dfl doctor`
+
+```text
+dfl doctor [--workspace <dir>] [--config <path>] [--adapter pi|codex] [--output text|jsonl]
+```
+
+Check the local setup without a workflow. DFL takes no file argument, runs
+no commands, makes no network requests and writes no files or directories.
+
+- DFL reports the config path and its source, checks syntax and defaults,
+  and checks model profiles and `:agent-vars`. A missing default config is
+  informational. A missing explicitly selected config is an error. Missing
+  model profiles produce a warning.
+- DFL checks executable lookup on `PATH` and execute permissions for the active
+  and configured built-in adapters. An unavailable executable is an error for
+  the active adapter and a warning for an inactive one. For an external
+  `sh -c` command, DFL checks only `sh`, not the command contents. The report
+  names environment overrides without printing raw command values.
+- DFL checks the workspace (default: current directory), `.dfl/runs`, any
+  overridden log root and the optional [workflow directories](#interactive-workflow-picker).
+  Like the picker, DFL looks for project workflows under the launch directory,
+  not `--workspace`. Missing optional directories are informational.
+
+These checks cannot confirm credentials, model availability or whether
+writes will succeed. Use `dfl check` separately to validate a workflow.
+
+The default report is text. With `--output jsonl`, stdout contains one JSON
+object per check followed by one summary. For example:
+
+```jsonl
+{"type":"check","section":"models","name":"pi","status":"warning","message":"No model profiles configured."}
+{"type":"summary","errors":0,"warnings":1}
+```
+
+Check statuses are `ok`, `info`, `warning` and `error`. The summary counts
+are numbers. Exit status is `1` if any check reports an error, otherwise `0`.
 
 ### `dfl check`
 
@@ -1156,7 +1197,8 @@ no logs.
 
 ### JSONL events
 
-`--output jsonl` is accepted by `run` and `resume`. It writes NDJSON to
+For the separate diagnostic format, see [`dfl doctor`](#dfl-doctor).
+On `run` and `resume`, `--output jsonl` writes NDJSON to
 stdout: one JSON object per line, UTF-8, LF-terminated, flushed after each
 line. Stdout contains only NDJSON event objects: no colors, no decorative
 markers, no console prefixes, and no agent stdout; stderr is used for

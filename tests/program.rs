@@ -133,6 +133,150 @@ fn run_with_config(
     )
 }
 
+fn doctor(dir: &TempDir) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dfl"));
+    cmd.arg("doctor")
+        .current_dir(&dir.path)
+        .env_clear()
+        .env("HOME", &dir.path)
+        .env("PATH", &dir.path);
+    cmd
+}
+
+#[test]
+fn doctor_is_static_and_distinguishes_active_and_inactive_commands() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("doctor-static");
+    let proxy = dir.path.join("proxy");
+    fs::write(&proxy, "#!/bin/sh\n: > invoked\n").unwrap();
+    fs::set_permissions(&proxy, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(dir.path.join("blocked"), "not executable").unwrap();
+    fs::write(
+        dir.path.join("init.dfl"),
+        r#"(dfl 1)
+        (adapter pi :command "missing" :models ((fast "a") (default "b") (smart "c")))
+        (adapter codex :command "blocked")
+        (set :agent-vars (model "smart" thinking "high"))"#,
+    )
+    .unwrap();
+    let mut cmd = doctor(&dir);
+    cmd.env("DFL_CONFIG", "init.dfl")
+        .env("DFL_PI_CMD", "proxy --offline")
+        .env("DFL_ADAPTER", "codex")
+        .args(["--output", "jsonl"]);
+    let failed = cmd.output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    let output = cmd.args(["--adapter", "pi"]).output().unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("--offline"));
+    let events: Vec<_> = text
+        .lines()
+        .map(|line| dfl::json::parse_json_line(line).unwrap())
+        .collect();
+    let summary = events.last().unwrap();
+    assert_eq!(summary.get("type").unwrap().as_str(), Some("summary"));
+    assert_eq!(summary.get("errors").unwrap().as_u64(), Some(0));
+    assert_eq!(summary.get("warnings").unwrap().as_u64(), Some(2));
+    assert!(events.iter().any(|e| e
+        .get("message")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .ends_with("/proxy")));
+    assert!(text.contains("default, fast, smart"));
+    assert!(!dir.path.join("invoked").exists());
+    assert!(!dir.path.join(".dfl").exists());
+}
+
+#[test]
+fn doctor_defaults_and_external_command_are_read_only() {
+    let dir = TempDir::new("doctor-external");
+    let output = doctor(&dir)
+        .env("PATH", "/bin")
+        .env("DFL_AGENT_CMD", "echo private-token > invoked")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        !text.contains('\x1b'),
+        "piped doctor output must not use ANSI"
+    );
+    assert!(text.contains("built-in defaults"));
+    assert!(text.contains("external (sh)"));
+    assert!(text.contains("DFL_AGENT_CMD"));
+    assert!(!text.contains("private-token"));
+    assert!(!text.contains("codex"));
+    assert_eq!(fs::read_dir(&dir.path).unwrap().count(), 0);
+}
+
+#[test]
+fn doctor_distinguishes_unset_and_empty_path() {
+    let dir = TempDir::new("doctor-path");
+    let mut cmd = doctor(&dir);
+    cmd.env_remove("PATH").env("DFL_AGENT_CMD", "exit 1");
+    assert!(cmd.output().unwrap().status.success());
+    assert_eq!(cmd.env("PATH", "").output().unwrap().status.code(), Some(1));
+}
+
+#[test]
+fn doctor_reports_independent_failures_and_redacts_config_errors() {
+    let dir = TempDir::new("doctor-invalid");
+    fs::write(dir.path.join("bad.dfl"), "(dfl 1) (set :private-token 0)").unwrap();
+    for config in ["missing.dfl", "bad.dfl"] {
+        let output = doctor(&dir)
+            .args([
+                "--config",
+                config,
+                "--workspace",
+                "missing",
+                "--output",
+                "jsonl",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(config));
+        assert!(text.contains("\"errors\":2"), "{text}");
+        assert!(!text.contains("private-token"));
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn doctor_resolves_workspace_and_rejects_bad_defaults_and_flags() {
+    let dir = TempDir::new("doctor-workspace");
+    fs::create_dir(dir.path.join("project")).unwrap();
+    fs::write(dir.path.join("project/logs"), "file").unwrap();
+    fs::write(
+        dir.path.join("init.dfl"),
+        r#"(dfl 1)
+        (set :log-dir "logs") (set :pi-command "/bin/sh")
+        (set :models ((fast "a") (default "b") (smart "c")))
+        (set :agent-vars (model "other"))"#,
+    )
+    .unwrap();
+    let output = doctor(&dir)
+        .args(["--workspace", "project", "--config", "init.dfl"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Unknown default profile"));
+    assert!(text.contains("project/logs"));
+    assert!(text.contains("project workflows"));
+    assert!(!text.contains("project/.dfl/workflows"));
+    assert!(text.contains("Errors: 2"), "{text}");
+    for arg in ["file.dfl", "--verbose", "--dry-run", "--probe"] {
+        let output = doctor(&dir).arg(arg).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+    }
+}
+
 #[test]
 fn version_prints_package_version_without_loading_config() {
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))

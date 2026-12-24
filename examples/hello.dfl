@@ -1,4 +1,5 @@
 ;; Check the installed CLI: dfl version
+;; Check the local setup without running an agent: dfl doctor
 ;; First agent call: dfl exec examples/hello.dfl
 (dfl 1
   :name "Project introduction"

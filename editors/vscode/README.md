@@ -16,11 +16,11 @@ From the repository root:
 make install-vscode
 ```
 
-This symlinks `editors/vscode` to
-`~/.vscode/extensions/dfl.dfl-0.2.0`, or to
-`~/.vscode-oss/extensions/dfl.dfl-0.2.0` when `~/.vscode-oss` exists (Code -
-OSS/VSCodium). Reload VS Code (`Developer: Reload Window`) and open any `.dfl`
-file.
+This creates a `dfl.dfl-<version>` symlink to `editors/vscode`. Make reads
+`version` from `editors/vscode/package.json`, not from the CLI. The default
+location is `~/.vscode/extensions`, or `~/.vscode-oss/extensions` when
+`~/.vscode-oss` exists. Reload VS Code (`Developer: Reload Window`) and open
+any `.dfl` file.
 
 For remote, portable, or custom extension directories, override
 `VSCODE_EXTENSIONS`:
@@ -32,19 +32,18 @@ make install-vscode VSCODE_EXTENSIONS="$HOME/.vscode-oss/extensions"
 Manual install without `make`:
 
 ```sh
+version=$(awk -F '"' '/^[[:space:]]*"version"[[:space:]]*:/ {print $4; exit}' editors/vscode/package.json)
 mkdir -p ~/.vscode/extensions
-ln -sfn "$PWD/editors/vscode" ~/.vscode/extensions/dfl.dfl-0.2.0
+ln -sfn "$PWD/editors/vscode" "$HOME/.vscode/extensions/dfl.dfl-${version:?}"
 ```
 
-To uninstall, remove the symlink and reload VS Code:
-
-```sh
-rm ~/.vscode/extensions/dfl.dfl-0.2.0
-```
+To uninstall, remove only the `dfl.dfl-<version>` symlink that points to
+this checkout and reload VS Code. After an upgrade, check for stale links.
 
 ## Format a document
 
 Run `dfl version` in the integrated terminal to check the CLI on `PATH`.
+Run `dfl doctor` there to check the local setup without running a workflow.
 
 Make sure the VS Code extension host can find `dfl` on its PATH. In a trusted
 workspace, use **Format Document** to run `dfl fmt --stdin` on the current text.

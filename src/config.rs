@@ -34,6 +34,7 @@ pub const DEFAULT_BASH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AdapterSection {
+    declared: bool,
     command: Option<String>,
     flags: Option<Vec<String>>,
     models: Option<ModelProfiles>,
@@ -430,6 +431,7 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
                 } else {
                     &mut config.codex
                 };
+                target.declared = true;
                 if section.models.is_some() {
                     target.models.clone_from(&section.models);
                 }
@@ -514,6 +516,19 @@ impl Config {
         self.models = section.models.clone().unwrap_or_default();
         self.pi_command.clone_from(&self.pi.command);
         self.pi_flags = self.pi.flags.clone().unwrap_or_default();
+    }
+
+    pub fn adapter_configured(&self, name: &str) -> bool {
+        let section = if name == "codex" {
+            &self.codex
+        } else {
+            &self.pi
+        };
+        self.adapter.as_deref() == Some(name)
+            || section.declared
+            || section.command.is_some()
+            || section.flags.is_some()
+            || section.models.is_some()
     }
 
     pub fn codex_command(&self) -> Option<&str> {

@@ -290,6 +290,28 @@ Each file starts with `(dfl 1)`. The header can include options:
   agent so that nested `dfl` runs do not write logs inside the parent run's
   log directory.
 
+## Versioning and releases
+
+- Follow the [versioning policy](CHANGELOG.md#versioning-policy). Record
+  user-visible changes under `Unreleased` in the same change. Do not bump
+  versions, create a release commit, tag or push as part of normal development.
+  A request to commit or push is not a request to release.
+- When asked to prepare a release, choose one bump for all changes since the
+  last release. Flag any incompatibility and describe the migration. Confirm
+  the target before a breaking release or the first stable release.
+- Use `Cargo.toml` as the source of truth. Update the package version there
+  and let Cargo refresh the `dfl` entry in `Cargo.lock`. The skill and VS Code
+  extension have independent versions. Bump `metadata.version` in
+  `.agents/skills/dfl/SKILL.md` or `version` in `editors/vscode/package.json`
+  only for changes to that component. Do not hardcode versions in install paths.
+  Do not change the lockfile format, Rust toolchain requirement, language
+  header or journal version just to match the package version.
+- Move the released entries under `## X.Y.Z — YYYY-MM-DD` using the release
+  date. Keep an empty `## Unreleased` above it. Run the development checks
+  below, verify `dfl version` after installation and check the bundled versions
+  and install paths. If tagging is requested, tag the release commit `vX.Y.Z`.
+  Never move a published tag or reuse a released number.
+
 ## Development rules
 
 - **Rust standard library only.** Do not add crates without an explicit
@@ -305,12 +327,17 @@ Each file starts with `(dfl 1)`. The header can include options:
   two-space indentation. All modes target 80 columns by default. In `init.dfl`,
   `(set :format-width 100)` sets a positive integer target (last value wins).
   `--width N` skips all settings, even with `--config`.
-- After making changes, always run:
-  ```sh
-  cargo fmt
-  cargo clippy --all-targets -- -D warnings
-  cargo test
-  ```
+- Run Make targets from the repository root. Bare `make` prints help only.
+  Use Cargo directly for individual builds and tests. Use `cargo run -- doctor`
+  to check the working tree rather than an older installed binary.
+- Edit `docs/language.md` and `docs/runtime.md` as the originals. Before running
+  `make sync-docs`, check for independent edits in both skill copies. Reconcile
+  them first: the target overwrites both copies, not the originals.
+- After changes, run `cargo fmt`, then `make verify`. Verification checks formatting,
+  runs Clippy with warnings as errors and runs all tests. It does not fix files,
+  sync docs or install anything. Without Make, run `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings` and `cargo test`. Fix failures and
+  repeat verification before pushing.
 - Put unit tests in the modules and integration tests in `tests/program.rs`.
   When changing behavior, add or update tests, including negative cases.
 - An external AI agent writes workflows using `.agents/skills/dfl/SKILL.md`
@@ -323,13 +350,25 @@ Each file starts with `(dfl 1)`. The header can include options:
   `language.md` and `runtime.md` from `docs/` in `.agents/skills/dfl/references/`
   (tests compare both copies with their originals), `editors/emacs/dfl-mode.el`,
   `editors/nvim/`, `editors/vscode/`, and the tests.
-- After making changes, install the binary locally with
-  `cargo install --path . --root "$HOME/.local" --force`.
+- After verification, use `make install` for the CLI and authoring skill.
+  `make install-skill` links the entire skill directory to `~/.agents/skills/dfl`
+  independently of `PREFIX`. Review skipped paths; never replace a user copy
+  or redirect an existing link without permission. For CLI-only updates, use
+  `make install-cli` (`cargo install --path . --root "$HOME/.local" --force`). To use a different
+  root, pass `make install PREFIX="/path/to/root"` and verify the resulting
+  `/path/to/root/bin/dfl version`. `PREFIX` is not the `bin` directory.
+- Only install starter workflows on request. Run `make install-workflows`
+  separately or `make install install-workflows` for both CLI and starters.
+  The destination is `~/.dfl/workflows`, independent of `PREFIX`. On conflict,
+  compare files and ask before replacing anything. Follow the checks in
+  [AI_INSTALL.md](AI_INSTALL.md#install-the-starter-workflows).
 - The user's Neovim highlighting files are in `~/.config/nvim` (`ftdetect/`,
   `ftplugin/`, `queries/dfl`, and `lua/plugins/dfl.lua`). The repository copies
   are in `editors/nvim/`. Update both locations when changing language keywords.
 - The declarative VS Code extension (TextMate grammar) is in `editors/vscode/`.
-  Install it locally with `make install-vscode`. Update the grammar when
-  changing language keywords.
+  Install it locally with `make install-vscode`. For a custom location, pass
+  `VSCODE_EXTENSIONS="/path/to/extensions"` on the Make command line. This
+  links to the checkout; do not overwrite unrelated installations. Update the
+  grammar when changing language keywords.
 - Intentionally deferred: budgets, templates, LSP, and a custom
   Tree-sitter grammar. Do not implement these without a request.

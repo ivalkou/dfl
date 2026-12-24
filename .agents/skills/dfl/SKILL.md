@@ -68,7 +68,8 @@ Before you write a workflow, separate the role from the assignment:
 
 ## Format and check the result
 
-Use `dfl version` to identify the installed CLI when diagnosing compatibility issues.
+Use `dfl version` to identify the installed CLI. For setup issues, run
+[`dfl doctor`](references/runtime.md#dfl-doctor) without a workflow file.
 
 Use `dfl` or substitute `cargo run --` from the DFL repository root.
 

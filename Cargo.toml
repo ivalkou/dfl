@@ -1,12 +1,14 @@
 [package]
 name = "dfl"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.70"
 description = "DFL (Dark Factory Language) — S-expression DSL for orchestrating AI agents"
 keywords = ["dsl", "scheme", "agents", "orchestration"]
 categories = ["command-line-utilities"]
 license = "MIT"
+repository = "https://github.com/ivalkou/dfl"
+readme = "README.md"
 authors = ["Ivan Valkou"]
 
 [lib]
