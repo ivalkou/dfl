@@ -15,12 +15,11 @@
 ;;   dfl run examples/param-fail.dfl --workspace /tmp/dfl-param-fail \
 ;;     --param mode=blocked
 
-(agent writer
-  :prompt "Mode {{mode}}: create status.txt with the text: mode ok."
-  :writes ("status.txt"))
+(agent writer)
 
 (if (equal? (param "mode") "ok")
   (seq
     (log "mode ok")
-    (run writer))
+    (run writer "Mode {{mode}}: create status.txt with the text: mode ok."
+      :writes ("status.txt")))
   (fail "unsupported mode; pass --param mode=ok"))

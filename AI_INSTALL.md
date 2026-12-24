@@ -23,6 +23,15 @@ See [workflow examples](examples/), the [language](docs/language.md), and
    `export PATH="$HOME/.local/bin:$PATH"` in this shell. Suggest that line
    to the user; do not silently change shell startup files.
 
+## Check existing workflows after an upgrade
+
+Older workflows with prompts on agents no longer parse. Check them with
+`dfl check <file.dfl>` and ask before editing. Keep settings such as `:workspace`
+on the agent. Move the prompt string (without `:prompt`), `:reads` and `:writes`
+to each call, for example `(run writer "Draft a note." :writes ("note.md"))`.
+An unnamed call keeps the agent's output key. See [run](docs/language.md#run)
+for independent results. Check each changed file again, including children.
+
 ## Install the starter workflows
 
 For a standard installation, copy the [four developer workflows](examples/workflows/)

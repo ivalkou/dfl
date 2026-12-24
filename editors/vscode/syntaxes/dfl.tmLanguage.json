@@ -25,6 +25,9 @@
       "include": "#builtin"
     },
     {
+      "include": "#named-run"
+    },
+    {
       "include": "#form"
     },
     {
@@ -80,6 +83,14 @@
     "builtin": {
       "name": "support.function.builtin.dfl",
       "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|not|and|or|concat|artifact|output|param)(?![A-Za-z0-9_?!+*/<>=.-])"
+    },
+    "named-run": {
+      "match": "(?<=\\()(run)[ \t]+([A-Za-z_][A-Za-z0-9_-]*)[ \t]+([A-Za-z_][A-Za-z0-9_?!+*/<>=.-]*)",
+      "captures": {
+        "1": { "name": "keyword.other.dfl" },
+        "2": { "name": "variable.other.output.dfl" },
+        "3": { "name": "entity.name.function.agent.dfl" }
+      }
     },
     "form": {
       "name": "keyword.other.dfl",

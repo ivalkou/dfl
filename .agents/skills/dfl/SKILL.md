@@ -31,10 +31,22 @@ Example `summary.dfl` for either built-in adapter:
 
 ```scheme
 (dfl 1 :params ((prompt :description "Text to summarize")))
-(agent writer :prompt "Summarize in one sentence: {{prompt}}")
-(run writer)
+(agent writer
+  :instructions "Preserve the source meaning. Do not add unsupported claims.")
+(run writer "Summarize in one sentence: {{prompt}}")
 (return (output "writer"))
 ```
+
+Before you write a workflow, separate the role from the assignment:
+
+- **Agent:** Put the working method, limits and quality criteria in `:instructions`
+  if they still apply when the task changes. A name alone does not define a role.
+  Use a bare declaration only when the defaults are intentional.
+- **Run:** Give the current task, inputs, destination and any output format that
+  later steps check. Keep placeholders here, not in `:instructions`. Declare
+  file dependencies with `:reads` and `:writes`.
+- Reuse one agent when only the assignment changes. Use `(run brief writer "...")`
+  to save a separate answer as `brief`.
 
 ## Check the result
 

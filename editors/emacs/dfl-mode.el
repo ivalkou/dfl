@@ -17,9 +17,11 @@
     "and" "or" "concat" "artifact" "output" "param"))
 
 (defconst dfl-keyword-args
-  '(":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"
+  ;; A run takes a positional prompt. :prompt is a generic run-file argument.
+  '(":reads" ":writes" ":on-fail"
+    ":system-prompt" ":instructions" ":model"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
-    ":on-limit" ":on-fail" ":workspace" ":log-dir" ":models" ":agent-vars"
+    ":on-limit" ":workspace" ":log-dir" ":models" ":agent-vars"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout"
     ":name" ":description" ":author" ":params" ":default"))
 

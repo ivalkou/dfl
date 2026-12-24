@@ -34,7 +34,7 @@ pub struct ParamSpec {
     pub span: Span,
 }
 
-/// The base directory of a path declared by an agent.
+/// The base directory of a path declared by a run statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentPathKind {
     /// Relative to the agent working directory.
@@ -43,7 +43,7 @@ pub enum AgentPathKind {
     Artifact(String),
 }
 
-/// A file path declared by an agent.
+/// A file path declared by a run statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentPath {
     pub kind: AgentPathKind,
@@ -353,6 +353,7 @@ impl ModelRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSpec {
     pub name: String,
+    /// Populated from the run statement at invocation time, like reads and writes.
     pub prompt: String,
     /// Replaces pi's base system prompt.
     pub system_prompt: Option<String>,
@@ -392,7 +393,12 @@ pub struct Stmt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StmtKind {
     Run {
+        /// Defaults to the agent name when omitted.
+        name: Option<String>,
         agent: String,
+        prompt: String,
+        reads: Vec<AgentPath>,
+        writes: Vec<AgentPath>,
         on_fail: Option<Box<Stmt>>,
     },
     /// Run another `.dfl` file with named parameters (the legacy positional
@@ -459,7 +465,7 @@ pub enum ExprKind {
     Str(String),
     /// Returns the path of a run-scoped artifact file as a string.
     Artifact(String),
-    /// Returns the captured final text output of a previously run agent.
+    /// Returns a previously captured step output.
     Output(String),
     /// Reads an effective workflow parameter value by name.
     Param(String),

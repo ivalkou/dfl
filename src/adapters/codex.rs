@@ -631,10 +631,13 @@ mod tests {
     use super::*;
 
     fn agent() -> AgentSpec {
-        crate::parser::parse_program(r#"(dfl 1) (agent test :prompt "DFL task") (run test)"#)
-            .unwrap()
-            .agents
-            .remove(0)
+        let mut agent =
+            crate::parser::parse_program(r#"(dfl 1) (agent test) (run test "DFL task")"#)
+                .unwrap()
+                .agents
+                .remove(0);
+        agent.prompt = "DFL task".into();
+        agent
     }
 
     #[test]

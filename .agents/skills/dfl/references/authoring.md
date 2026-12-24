@@ -10,10 +10,12 @@ and Codex capture the final answer.
 
 ```scheme
 (dfl 1 :name "Brief" :params ((topic :description "Subject of the brief")))
-(agent writer :prompt "Draft a paragraph about {{topic}}.")
-(agent editor :prompt "Shorten this draft: {{output:writer}}")
-(run writer)
-(run editor)
+(agent writer
+  :instructions "Write for readers who are new to the subject. Define technical terms.")
+(agent editor
+  :instructions "Remove repetition. Preserve the facts and qualifications.")
+(run writer "Draft a paragraph about {{topic}}.")
+(run editor "Shorten this draft: {{output:writer}}")
 (return (output "editor"))
 ```
 
@@ -26,8 +28,24 @@ and Codex capture the final answer.
   for independent branches, `if` for a choice and `until` with a positive
   `:max` for bounded retries. Use `log` for progress. There is no `generate`.
 - Write each option once. The parser rejects duplicate `:codex-flags` keys,
-  header keys, parameters, `:on-fail` and `bash` options. Most other agent
+  header keys, parameters, `run` and `bash` options. Most other agent
   options and duplicate `until` options currently take the last value.
+
+## Separate the role from the assignment
+
+Read each declaration without its calls. Can you tell how the agent works?
+If the role matters, describe its method, limits and evidence requirements in
+`:instructions`. A bare declaration is valid when the defaults are enough.
+Do not add filler instructions just to make a declaration longer.
+
+Then read each prompt. Keep the specific request, parameters, previous results,
+file destinations and workflow decisions there. For example, “Verify each finding
+against the source” belongs to a reviewer. “Start review.md with APPROVED or
+REVISE” belongs to the call if the workflow branches on that line. DFL does not
+expand placeholders in `:instructions`.
+
+If two roles differ only in the question or output file, use two named calls
+of one agent. Use separate agents when their methods or permissions differ.
 
 ## Declare inputs
 
@@ -53,12 +71,19 @@ and Codex capture the final answer.
 
 ## Pass text or files between steps
 
-- After `(run writer)`, use `{{output:writer}}` in later prompts, `bash`
+- Keep `:workspace` and other reusable settings on `agent`. Put the nonblank
+  prompt string (no `:prompt` keyword), `:reads`, `:writes` and `:on-fail` on
+  each `run`. Only the prompt is required after the agent name.
+- After `(run writer "Draft a note.")`, use `{{output:writer}}` in later prompts, `bash`
   commands, `:env` values or `run-file` arguments. Use `(output "writer")`
   in expressions. Missing or empty output fails a required reference;
   `{{output?:writer}}` expands to an empty string instead.
-- Outputs belong to the current file. The last successful run of each agent
-  sets its output. DFL does not capture external `:agent-command` output.
+- To keep independent answers, name calls: `(run intro writer "Write an intro.")`
+  sets only `intro`, not `writer`. Explicit names must be unique across `run`,
+  `bash` and `run-file` and cannot match agent names. Read sibling results only
+  after `parallel` finishes. Use separate file paths for concurrent writes.
+- Outputs belong to the current file. The last success for a given name
+  replaces its previous value. DFL does not capture external `:agent-command` output.
   Omitting `:writes` does not prevent file changes.
 - Paths inside `.dfl` files (`:workspace`, `:log-dir`, `:reads`, `:writes`,
   `:skills`, `run-file` targets, artifacts, `exists?`/`read-file` paths) are
@@ -123,7 +148,7 @@ parent's outputs. Recursion is forbidden; nesting is limited to 16 levels.
   Recognized placeholders in `return` are invalid; use expressions such as
   `(output "name")`. The parent captures the value by naming the step:
   `(run-file result "child.dfl" ...)`; the name shares the output namespace
-  with agents and named `bash` steps and is used as `{{output:result}}` /
+  with agents, named `run` and named `bash` steps and is used as `{{output:result}}` /
   `(output "result")`. A child without an executed `return`, or with an
   empty/whitespace value, succeeds with no output (required references fail
   at runtime, optional ones expand empty). `return` is not allowed inside

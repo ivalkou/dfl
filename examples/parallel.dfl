@@ -8,30 +8,28 @@
 ;;   mkdir -p /tmp/dfl-parallel
 ;;   dfl run examples/parallel.dfl --workspace /tmp/dfl-parallel
 ;;
-;; The security and performance agents run concurrently. Each branch handles
-;; errors with :on-fail. The reporter runs only if both reports exist and
-;; security.md starts with STATUS: approved.
+;; Both branches call the same auditor with separate prompts and files.
+;; Each handles its own errors. The reporter uses any available replies
+;; only after both branches finish and the file checks pass.
 
-(agent security
-  :prompt "Review project security and write the report to security.md. \
-           Start with STATUS: approved or STATUS: rejected."
-  :writes ((artifact "security.md")))
-
-(agent performance
-  :prompt "Assess performance and write the report to performance.md."
-  :writes ((artifact "performance.md")))
-
-(agent reporter
-  :prompt "Summarize security.md and performance.md in summary.md."
-  :reads ((artifact "security.md") (artifact "performance.md"))
-  :writes ((artifact "summary.md")))
+(agent auditor)
+(agent reporter)
 
 (parallel
-  (run security :on-fail (log "security audit failed"))
-  (run performance :on-fail (log "performance audit failed")))
+  (run security auditor "Review project security and write the report to security.md. \
+      Start with STATUS: approved or STATUS: rejected. Reply with the main finding."
+    :writes ((artifact "security.md"))
+    :on-fail (log "security audit failed"))
+  (run performance auditor "Assess performance and write the report to performance.md. \
+      Reply with the main finding."
+    :writes ((artifact "performance.md"))
+    :on-fail (log "performance audit failed")))
 
 (if (and (exists? (artifact "security.md"))
          (exists? (artifact "performance.md"))
          (starts-with? (read-file (artifact "security.md")) "STATUS: approved"))
-  (run reporter)
+  (run reporter "Summarize both reports in summary.md. Auditor notes: \
+      Security: {{output?:security}}. Performance: {{output?:performance}}."
+    :reads ((artifact "security.md") (artifact "performance.md"))
+    :writes ((artifact "summary.md")))
   (log "audit reports are incomplete or not approved"))

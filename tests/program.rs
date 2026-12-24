@@ -78,24 +78,21 @@ impl AgentRunner for MockRunner {
 const LOOP_PROGRAM: &str = r#"
 (dfl 1)
 
-(agent planner
-  :prompt "plan"
-  :writes ("plan.md"))
-(agent coder
-  :prompt "code"
-  :reads ("plan.md")
-  :writes ("task.md" "src/"))
-(agent reviewer
-  :prompt "review"
-  :reads ("plan.md" "task.md" "src/")
-  :writes ("review.md"))
+(agent planner)
+(agent coder)
+(agent reviewer)
 
-(run planner)
+(run planner "plan"
+  :writes ("plan.md"))
 (until (and (exists? "review.md")
               (starts-with? (read-file "review.md") "STATUS: approved"))
   :max 5
-  (run coder)
-  (run reviewer))
+  (run coder "code"
+  :reads ("plan.md")
+  :writes ("task.md" "src/"))
+  (run reviewer "review"
+  :reads ("plan.md" "task.md" "src/")
+  :writes ("review.md")))
 "#;
 
 fn assert_described(program: &dfl::ast::Program, file: &str) {
@@ -267,8 +264,8 @@ fn missing_declared_output_is_an_error() {
     let temp = TempDir::new("missing-output");
     let source = r#"
         (dfl 1)
-        (agent a :prompt "x" :writes ("out.md"))
-        (run a)
+        (agent a)
+        (run a "x" :writes ("out.md"))
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = EmptyRunner;
@@ -281,8 +278,8 @@ fn missing_declared_input_is_an_error() {
     let temp = TempDir::new("missing-input");
     let source = r#"
         (dfl 1)
-        (agent a :prompt "x" :reads ("missing.md") :writes ("out.md"))
-        (run a)
+        (agent a)
+        (run a "x" :reads ("missing.md") :writes ("out.md"))
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = EmptyRunner;
@@ -326,18 +323,16 @@ impl AgentRunner for ArtifactRunner {
 
 const ARTIFACT_PROGRAM: &str = r#"
 (dfl 1)
-(agent planner
-  :prompt "plan"
+(agent planner)
+(agent coder)
+(run planner "plan"
   :writes ((artifact "plan.md")))
-(agent coder
-  :prompt "code"
-  :reads ((artifact "plan.md"))
-  :writes ((artifact "review.md") "task.md"))
-(run planner)
 (until (and (exists? (artifact "review.md"))
               (starts-with? (read-file (artifact "review.md")) "STATUS: approved"))
   :max 2
-  (run coder))
+  (run coder "code"
+  :reads ((artifact "plan.md"))
+  :writes ((artifact "review.md") "task.md")))
 "#;
 
 #[test]
@@ -398,8 +393,8 @@ fn stale_artifacts_do_not_satisfy_checks() {
 
     let read_source = r#"
         (dfl 1)
-        (agent a :prompt "x" :reads ((artifact "review.md")))
-        (run a)
+        (agent a)
+        (run a "x" :reads ((artifact "review.md")))
     "#;
     let program = parse_program(read_source).unwrap();
     let mut runner = EmptyRunner;
@@ -409,8 +404,8 @@ fn stale_artifacts_do_not_satisfy_checks() {
 
     let write_source = r#"
         (dfl 1)
-        (agent a :prompt "x" :writes ((artifact "review.md")))
-        (run a)
+        (agent a)
+        (run a "x" :writes ((artifact "review.md")))
     "#;
     let program = parse_program(write_source).unwrap();
     let mut runner = EmptyRunner;
@@ -426,10 +421,9 @@ fn default_logs_live_inside_run_dir() {
         (dfl 1)
         (agent a
           :instructions "Follow the rules."
-          :model ("default" "high")
-          :prompt "x"
+          :model ("default" "high"))
+        (run a "x"
           :writes ("out.md" "logdir.txt" "mode.txt" "instructions.txt" "model.txt" "thinking.txt"))
-        (run a)
     "#;
     let program = parse_program(source).unwrap();
     let command = concat!(
@@ -497,7 +491,7 @@ fn nested_dfl_run_does_not_inherit_parent_log_dir() {
     let parent = temp.path.join("parent.dfl");
     fs::write(
         &parent,
-        "(dfl 1)\n(agent worker :prompt \"x\" :writes (\"out.txt\"))\n(run worker)\n",
+        "(dfl 1)\n(agent worker)\n(run worker \"x\" :writes (\"out.txt\"))\n",
     )
     .unwrap();
     let nested = format!(
@@ -555,12 +549,12 @@ fn nested_dfl_run_does_not_inherit_parent_log_dir() {
 
 #[test]
 fn instructions_are_validated() {
-    let empty = "(dfl 1)\n(agent a :prompt \"x\" :instructions \" \")\n(run a)\n";
+    let empty = "(dfl 1)\n(agent a :instructions \" \")\n(run a \"x\")\n";
     assert!(dfl::check_source(empty).is_err());
-    let wrong_type = "(dfl 1)\n(agent a :prompt \"x\" :instructions #t)\n(run a)\n";
+    let wrong_type = "(dfl 1)\n(agent a :instructions #t)\n(run a \"x\")\n";
     assert!(parse_program(wrong_type).is_err());
     let program = parse_program(
-        "(dfl 1)\n(agent a :prompt \"x\" :instructions \"Role\" :model (\"m\" \"max\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :instructions \"Role\" :model (\"m\" \"max\"))\n(run a \"x\")\n",
     )
     .unwrap();
     assert_eq!(program.agents[0].instructions.as_deref(), Some("Role"));
@@ -577,14 +571,14 @@ fn instructions_are_validated() {
     );
 
     for bad in [
-        "(dfl 1)\n(agent a :prompt \"x\" :model \" \")\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :model (\"m\" \"ultra\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :model (\"m\" \"high\" \"extra\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :model ())\n(run a)\n",
+        "(dfl 1)\n(agent a :model \" \")\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :model (\"m\" \"ultra\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :model (\"m\" \"high\" \"extra\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :model ())\n(run a \"x\")\n",
     ] {
         assert!(dfl::check_source(bad).is_err(), "source: {bad}");
     }
-    let wrong_type = "(dfl 1)\n(agent a :prompt \"x\" :model 3)\n(run a)\n";
+    let wrong_type = "(dfl 1)\n(agent a :model 3)\n(run a \"x\")\n";
     assert!(parse_program(wrong_type).is_err());
 }
 
@@ -606,8 +600,8 @@ fn generate_form_is_rejected() {
 fn artifact_paths_must_be_safe() {
     let bad_reads = r#"
         (dfl 1)
-        (agent a :prompt "x" :reads ((artifact "../review.md")))
-        (run a)
+        (agent a)
+        (run a "x" :reads ((artifact "../review.md")))
     "#;
     assert!(dfl::check_source(bad_reads).is_err());
     let bad_expr = r#"
@@ -662,20 +656,18 @@ fn external_prompt_expands_in_agents_and_run_file() {
         temp.path.join("child.dfl"),
         r#"
 (dfl 1)
-(agent worker
-  :prompt "Child: {{prompt}}"
+(agent worker)
+(run worker "Child: {{prompt}}"
   :reads ((artifact "in.md"))
   :writes ((artifact "out.md")))
-(run worker)
 "#,
     )
     .unwrap();
     let source = r#"
 (dfl 1)
-(agent setup
-  :prompt "setup"
+(agent setup)
+(run setup "setup"
   :writes ((artifact "in.md")))
-(run setup)
 (run-file "child.dfl" "do {{prompt}}")
 "#;
     let program = parse_program(source).unwrap();
@@ -697,8 +689,8 @@ fn missing_external_prompt_is_an_error() {
     let temp = TempDir::new("missing-prompt");
     let source = r#"
         (dfl 1)
-        (agent a :prompt "Task: {{prompt}}")
-        (run a)
+        (agent a)
+        (run a "Task: {{prompt}}")
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = EmptyRunner;
@@ -750,8 +742,8 @@ fn root_self_include_is_rejected_before_reexecution() {
     let temp = TempDir::new("root-cycle");
     let source = r#"
         (dfl 1)
-        (agent step :prompt "x")
-        (run step)
+        (agent step)
+        (run step "x")
         (run-file "root.dfl" "x")
     "#;
     let root = temp.path.join("root.dfl");
@@ -796,8 +788,8 @@ fn symlink_escapes_are_rejected() {
 
     let write_escape = r#"
         (dfl 1)
-        (agent a :prompt "x" :writes ("link/out.md"))
-        (run a)
+        (agent a)
+        (run a "x" :writes ("link/out.md"))
     "#;
     let program = parse_program(write_escape).unwrap();
     let mut runner = EmptyRunner;
@@ -823,8 +815,8 @@ fn symlink_escapes_are_rejected() {
 
     let workspace_escape = r#"
         (dfl 1)
-        (agent a :prompt "x" :workspace "link")
-        (run a)
+        (agent a :workspace "link")
+        (run a "x")
     "#;
     let program = parse_program(workspace_escape).unwrap();
     let mut runner = EmptyRunner;
@@ -853,8 +845,8 @@ fn symlink_escapes_are_rejected() {
     fs::write(outside.join("stolen.md"), "x").unwrap();
     let artifact_escape = r#"
         (dfl 1)
-        (agent a :prompt "x" :writes ((artifact "out.md")))
-        (run a)
+        (agent a)
+        (run a "x" :writes ((artifact "out.md")))
     "#;
     let program = parse_program(artifact_escape).unwrap();
     let mut runner = SymlinkArtifactRunner {
@@ -938,12 +930,12 @@ fn default_log_file_symlinks_are_rejected() {
         (
             "001-agent.jsonl",
             Some("true"),
-            "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n",
+            "(dfl 1)\n(agent a)\n(run a \"x\")\n",
         ),
         (
             "001-agent.stderr.log",
             Some("true"),
-            "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n",
+            "(dfl 1)\n(agent a)\n(run a \"x\")\n",
         ),
     ];
     for (index, (log_file, command, source)) in cases.into_iter().enumerate() {
@@ -1003,11 +995,11 @@ fn file_log_symlink_escape_is_rejected() {
 fn tilde_paths_are_rejected() {
     for source in [
         r#"(dfl 1)
-            (agent a :prompt "x" :reads ("~/in.md"))
-            (run a)"#,
+            (agent a)
+            (run a "x" :reads ("~/in.md"))"#,
         r#"(dfl 1)
-            (agent a :prompt "x" :writes ((artifact "~/out.md")))
-            (run a)"#,
+            (agent a)
+            (run a "x" :writes ((artifact "~/out.md")))"#,
         r#"(dfl 1)
             (if (exists? (artifact "~/x"))
               (log "x"))"#,
@@ -1047,8 +1039,8 @@ fn run_log_starts_before_statements_and_prestep_failures() {
     let temp_fail = TempDir::new("log-start-fail");
     let source = r#"
         (dfl 1)
-        (agent a :prompt "x" :reads ("missing.md"))
-        (run a)
+        (agent a)
+        (run a "x" :reads ("missing.md"))
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = SubprocessRunner::new(None, None);
@@ -1105,10 +1097,9 @@ fn relative_workspace_artifact_predicates_work() {
     fs::create_dir_all(&abs).unwrap();
     let source = r#"
         (dfl 1)
-        (agent coder
-          :prompt "x"
+        (agent coder)
+        (run coder "x"
           :writes ((artifact "review.md")))
-        (run coder)
         (until (and (exists? (artifact "review.md"))
                     (starts-with? (read-file (artifact "review.md")) "STATUS: approved"))
           :max 1
@@ -1130,20 +1121,20 @@ fn predicates_support_or_concat_and_short_circuit() {
     fs::write(temp.path.join("public.md"), "STATUS: approved\nnotes\n").unwrap();
     let source = r#"
         (dfl 1)
-        (agent trap :prompt "x" :writes ("never.md"))
+        (agent trap)
         (if (and #t (contains? (read-file "public.md") (concat "STAT" "US")))
           (log "ok")
-          (run trap))
+          (run trap "x" :writes ("never.md")))
         (if (or (exists? "missing.md")
                 (starts-with? (read-file "public.md") "STATUS: approved"))
           (log "ok")
-          (run trap))
+          (run trap "x" :writes ("never.md")))
         (if (equal? (exists? "public.md") #t)
           (log "ok")
-          (run trap))
+          (run trap "x" :writes ("never.md")))
         (if (not (or #f (exists? "missing.md")))
           (log "ok")
-          (run trap))
+          (run trap "x" :writes ("never.md")))
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = EmptyRunner;
@@ -1155,10 +1146,9 @@ fn dry_run_checks_reads_but_not_writes() {
     let temp = TempDir::new("dry-run");
     let source = r#"
         (dfl 1)
-        (agent a
-          :prompt "x"
+        (agent a)
+        (run a "x"
           :writes ("out.md"))
-        (run a)
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = DryRunRunner::default();
@@ -1167,11 +1157,10 @@ fn dry_run_checks_reads_but_not_writes() {
 
     let missing_read = r#"
         (dfl 1)
-        (agent a
-          :prompt "x"
+        (agent a)
+        (run a "x"
           :reads ("missing.md")
           :writes ("out.md"))
-        (run a)
     "#;
     let program = parse_program(missing_read).unwrap();
     let mut runner = DryRunRunner::default();
@@ -1234,9 +1223,9 @@ fn adapter_selection_switches_commands_and_profiles_in_dry_run() {
     fs::write(
         &program,
         r#"(dfl 1)
-(agent worker :model smart :prompt "task" :tools ("read") :exclude-tools ("bash")
+(agent worker :model smart :tools ("read") :exclude-tools ("bash")
   :pi-flags ("--offline"))
-(run worker)"#,
+(run worker "task")"#,
     )
     .unwrap();
     let dry_run = |args: &[&str], env_cmd: Option<&str>| {
@@ -1300,7 +1289,7 @@ fn adapter_sections_allow_omitted_options_and_legacy_pi_config() {
     let temp = TempDir::new("adapter-options");
     let config = temp.path.join("init.dfl");
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1) (agent a :prompt \"task\") (run a)").unwrap();
+    fs::write(&program, "(dfl 1) (agent a) (run a \"task\")").unwrap();
     fs::write(&config, "(dfl 1) (adapter pi) (adapter codex)").unwrap();
     let output = cli_run(&program, &temp.path, None, &config)
         .args(["--adapter", "codex", "--dry-run"])
@@ -1321,7 +1310,7 @@ fn adapter_sections_allow_omitted_options_and_legacy_pi_config() {
     .unwrap();
     fs::write(
         &program,
-        r#"(dfl 1) (agent a :model default :prompt "task") (run a)"#,
+        r#"(dfl 1) (agent a :model default) (run a "task")"#,
     )
     .unwrap();
     let output = cli_run(&program, &temp.path, None, &config)
@@ -1339,11 +1328,11 @@ fn codex_workflow(workspace: &Path) -> Command {
     codex_program(
         workspace,
         r#"(dfl 1)
-(agent writer :model smart :prompt "write" :tools ("read") :exclude-tools ("bash")
+(agent writer :model smart :tools ("read") :exclude-tools ("bash")
   :pi-flags ("--offline"))
-(agent reviewer :model smart :prompt "review {{output:writer}}" :tools ())
-(run writer)
-(run reviewer)"#,
+(agent reviewer :model smart :tools ())
+(run writer "write")
+(run reviewer "review {{output:writer}}")"#,
     )
 }
 
@@ -1478,8 +1467,8 @@ fn codex_interrupt_during_mcp_discovery_bypasses_on_fail_and_resumes() {
     let mut child = codex_program(
         &temp.path,
         r#"(dfl 1)
-(agent writer :model smart :prompt "write")
-(run writer :on-fail (bash "touch recovered"))"#,
+(agent writer :model smart)
+(run writer "write" :on-fail (bash "touch recovered"))"#,
     )
     .stdout(Stdio::null())
     .stderr(Stdio::null())
@@ -1560,7 +1549,7 @@ fn both_adapters_reject_missing_skill_paths() {
     let temp = TempDir::new("missing-skill-path");
     let mut command = codex_program(
         &temp.path,
-        r#"(dfl 1) (agent a :prompt "task" :skills ("missing/path")) (run a)"#,
+        r#"(dfl 1) (agent a :skills ("missing/path")) (run a "task")"#,
     );
     command.arg("--dry-run");
     for adapter in ["pi", "codex"] {
@@ -1625,10 +1614,10 @@ fn codex_explicit_skills_disable_discovery_and_select_skill_in_prompt() {
     let mut command = codex_program_with_script(
         &temp.path,
         r#"(dfl 1)
-(agent empty :prompt "task" :skills ())
-(agent selected :prompt "task" :skills ("skills/foo"))
-(agent automatic :prompt "task")
-(run empty) (run selected) (run automatic)"#,
+(agent empty :skills ())
+(agent selected :skills ("skills/foo"))
+(agent automatic)
+(run empty "task") (run selected "task") (run automatic "task")"#,
         RECORD_CODEX,
     );
     let output = command.output().unwrap();
@@ -1673,8 +1662,8 @@ fn agent_codex_flags_apply_only_to_codex_exec() {
     let mut command = codex_program_with_script(
         &temp.path,
         r#"(dfl 1)
-(agent a :prompt "task" :codex-flags ("--no-subagents" "--strict-config"))
-(run a)"#,
+(agent a :codex-flags ("--no-subagents" "--strict-config"))
+(run a "task")"#,
         RECORD_CODEX,
     );
     let output = command.output().unwrap();
@@ -1703,7 +1692,7 @@ fn agent_codex_flags_reject_adapter_owned_and_conflicting_flags() {
         (r#""--model" "other""#, "--model"),
         (r#""--subagents" "--no-subagents""#, "conflict"),
     ] {
-        let source = format!(r#"(dfl 1) (agent a :prompt "task" :codex-flags ({flags})) (run a)"#);
+        let source = format!(r#"(dfl 1) (agent a :codex-flags ({flags})) (run a "task")"#);
         let error = parse_program(&source).unwrap_err().to_string();
         assert!(error.contains(expected), "{flags}: {error}");
     }
@@ -1718,9 +1707,9 @@ fn codex_isolates_each_agent_home_and_cleans_up_after_success_and_failure() {
             let mut command = codex_program_with_script(
                 &temp.path,
                 r#"(dfl 1)
-(agent writer :prompt "write")
-(agent reviewer :prompt "review")
-(run writer) (run reviewer)"#,
+(agent writer)
+(agent reviewer)
+(run writer "write") (run reviewer "review")"#,
                 RECORD_CODEX,
             );
             let home = temp.path.join("codex-home").canonicalize().unwrap();
@@ -1788,8 +1777,8 @@ fn codex_ignores_pi_tool_conflicts_but_pi_rejects_them() {
     let mut command = codex_program(
         &temp.path,
         r#"(dfl 1)
-(agent writer :model smart :prompt "write" :tools () :mcp ("docs") :pi-flags ("--no-extensions"))
-(run writer)"#,
+(agent writer :model smart :tools () :mcp ("docs") :pi-flags ("--no-extensions"))
+(run writer "write")"#,
     );
     fs::write(
         temp.path.join("inventory.json"),
@@ -1808,6 +1797,59 @@ fn codex_ignores_pi_tool_conflicts_but_pi_rejects_them() {
     assert_eq!(
         fs::read_to_string(temp.path.join("calls.log")).unwrap(),
         "writer|write\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn named_parallel_runs_keep_identity_and_separate_outputs() {
+    let temp = TempDir::new("named-parallel");
+    let program = temp.path.join("workflow.dfl");
+    let config = temp.path.join("init.dfl");
+    let stub = temp.path.join("fake-pi");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(agent reviewer)
+(parallel
+  (run facts reviewer "facts" :writes ("facts"))
+  (run style reviewer "style" :writes ("style")))
+(run reviewer "{{output:facts}}-{{output:style}}" :reads ("facts" "style") :writes ("facts-style"))
+(return (output "reviewer"))"#,
+    )
+    .unwrap();
+    write_executable(
+        &stub,
+        r#"#!/bin/sh
+set -eu
+[ "$DFL_AGENT_NAME" = reviewer ]
+[ "$DFL_AGENT_WRITES" = "$PWD/$DFL_AGENT_PROMPT" ]
+case "$DFL_AGENT_PROMPT" in
+  facts|style) [ -z "$DFL_AGENT_READS" ] ;;
+  facts-style) [ "$DFL_AGENT_READS" = "$PWD/facts
+$PWD/style" ] ;;
+  *) exit 1 ;;
+esac
+printf '%s' "$DFL_AGENT_PROMPT" > "$DFL_AGENT_WRITES"
+printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
+printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$DFL_AGENT_PROMPT"
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#,
+    );
+    let output = cli_run(&program, &temp.path, None, &config)
+        .args(["--adapter", "pi", "--pi-command"])
+        .arg(stub)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path.join("facts-style")).unwrap(),
+        "facts-style"
     );
 }
 
@@ -1836,10 +1878,9 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
             (agent worker
               :instructions "You are a careful worker."
               :model ("default" "high")
-              :prompt "do task"
-              :tools ("read" "write")
+              :tools ("read" "write"))
+            (run worker "do task"
               :writes ("out.md"))
-            (run worker)
         "#,
     )
     .unwrap();
@@ -1887,10 +1928,9 @@ printf ok > out.md
         &program,
         r#"
             (dfl 1)
-            (agent writer
-              :prompt "x"
+            (agent writer)
+            (run writer "x"
               :writes ("out.md"))
-            (run writer)
         "#,
     )
     .unwrap();
@@ -2015,7 +2055,7 @@ printf ok > out.md
     let program = temp.path.join("task.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(agent writer :prompt \"x\" :writes (\"out.md\"))\n(run writer)\n",
+        "(dfl 1)\n(agent writer)\n(run writer \"x\" :writes (\"out.md\"))\n",
     )
     .unwrap();
 
@@ -2108,12 +2148,12 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         temp.path.join("child.dfl"),
         r#"
             (dfl 1)
-            (agent a :prompt "x" :writes ("a.md"))
-            (agent b :prompt "y" :model ("large" "max") :writes ("b.md"))
-            (agent c :prompt "z" :model "large" :writes ("c.md"))
-            (run a)
-            (run b)
-            (run c)
+            (agent a)
+            (agent b :model ("large" "max"))
+            (agent c :model "large")
+            (run a "x" :writes ("a.md"))
+            (run b "y" :writes ("b.md"))
+            (run c "z" :writes ("c.md"))
         "#,
     )
     .unwrap();
@@ -2188,7 +2228,7 @@ fn unknown_model_profile_is_rejected() {
     let program = temp.path.join("program.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(agent a :prompt \"x\" :model (\"missing\" \"high\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :model (\"missing\" \"high\"))\n(run a \"x\")\n",
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
@@ -2218,7 +2258,7 @@ fn model_reference_without_models_warns_and_falls_back() {
     let program = temp.path.join("program.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(agent a :prompt \"x\" :model (\"fast\" \"high\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :model (\"fast\" \"high\"))\n(run a \"x\")\n",
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
@@ -2261,7 +2301,7 @@ fn agent_vars_model_without_models_warns_and_falls_back() {
     )
     .unwrap();
     let program = temp.path.join("program.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
         .arg("run")
         .arg(&program)
@@ -2298,7 +2338,7 @@ fn cli_check_reports_model_profile_warnings_and_errors() {
     let open_program = temp.path.join("open.dfl");
     fs::write(
         &open_program,
-        "(dfl 1)\n(agent a :prompt \"x\" :model \"missing\")\n(run a)\n",
+        "(dfl 1)\n(agent a :model \"missing\")\n(run a \"x\")\n",
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
@@ -2402,21 +2442,19 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
               :exclude-tools ("bash" "mcp__*")
               :mcp ("docs")
               :skills ("skill-a" "skill-b")
-              :pi-flags ("--no-approve" "--offline")
-              :prompt "task")
-            (agent plain :prompt "plain")
+              :pi-flags ("--no-approve" "--offline"))
+            (agent plain)
             (agent none
               :tools ()
               :mcp ()
-              :skills ()
-              :prompt "none")
-            (agent mcp_only :mcp ("docs") :prompt "mcp")
-            (agent mcp_hyphen :mcp ("my-server") :prompt "mcp-hyphen")
-            (run full)
-            (run plain)
-            (run none)
-            (run mcp_only)
-            (run mcp_hyphen)
+              :skills ())
+            (agent mcp_only :mcp ("docs"))
+            (agent mcp_hyphen :mcp ("my-server"))
+            (run full "task")
+            (run plain "plain")
+            (run none "none")
+            (run mcp_only "mcp")
+            (run mcp_hyphen "mcp-hyphen")
         "#,
     )
     .unwrap();
@@ -2484,30 +2522,30 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
 #[test]
 fn context_and_tool_options_are_validated() {
     for bad in [
-        "(dfl 1)\n(agent a :prompt \"x\" :system-prompt \" \")\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :mcp (\"bad name\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :mcp (\"mcp*\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :mcp (\"my-server\" \"my_server\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :tools () :mcp (\"docs\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :mcp () :tools (\"mcp__docs__*\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :tools (\"+codemode\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :exclude-tools (\"-write\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :mcp (\"docs\") :pi-flags (\"--no-extensions\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :skills (\"../secret\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--mode\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--list-models\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--skill\" \"x\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--provider\"))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :exclude-tools (\"\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :system-prompt \" \")\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :mcp (\"bad name\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :mcp (\"mcp*\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :mcp (\"my-server\" \"my_server\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :tools () :mcp (\"docs\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :mcp () :tools (\"mcp__docs__*\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :tools (\"+codemode\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :exclude-tools (\"-write\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :mcp (\"docs\") :pi-flags (\"--no-extensions\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :skills (\"../secret\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :pi-flags (\"\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :pi-flags (\"--mode\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :pi-flags (\"--list-models\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :pi-flags (\"--skill\" \"x\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :pi-flags (\"--provider\"))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :exclude-tools (\"\"))\n(run a \"x\")\n",
     ] {
         assert!(dfl::check_source(bad).is_err(), "source: {bad}");
     }
     for bad_type in [
-        "(dfl 1)\n(agent a :prompt \"x\" :tools \"read\")\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :mcp #t)\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :skills (\"a\" 3))\n(run a)\n",
-        "(dfl 1)\n(agent a :prompt \"x\" :pi-flags (\"--x\" 3))\n(run a)\n",
+        "(dfl 1)\n(agent a :tools \"read\")\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :mcp #t)\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :skills (\"a\" 3))\n(run a \"x\")\n",
+        "(dfl 1)\n(agent a :pi-flags (\"--x\" 3))\n(run a \"x\")\n",
     ] {
         assert!(parse_program(bad_type).is_err(), "source: {bad_type}");
     }
@@ -2517,8 +2555,7 @@ fn context_and_tool_options_are_validated() {
 fn missing_skill_path_is_reported() {
     let temp = TempDir::new("missing-skill");
     let program =
-        parse_program("(dfl 1)\n(agent a :prompt \"x\" :skills (\"missing-skill\"))\n(run a)\n")
-            .unwrap();
+        parse_program("(dfl 1)\n(agent a :skills (\"missing-skill\"))\n(run a \"x\")\n").unwrap();
     let mut runner = dfl::interp::NoopRunner;
     let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
     assert!(
@@ -2537,7 +2574,7 @@ fn skill_name_validation_accepts_reference_and_escaped_path() {
         r#":skills ("./skill:foo")"#,
         r#":skills ("skills/writer")"#,
     ] {
-        let source = format!("(dfl 1)\n(agent a :prompt \"x\" {good})\n(run a)\n");
+        let source = format!("(dfl 1)\n(agent a {good})\n(run a \"x\")\n");
         dfl::check_source(&source).unwrap_or_else(|err| panic!("{good}: {}", err.message));
     }
     for bad in [
@@ -2548,7 +2585,7 @@ fn skill_name_validation_accepts_reference_and_escaped_path() {
         "skill:a--b".to_string(),
         format!("skill:{}", "a".repeat(65)),
     ] {
-        let source = format!("(dfl 1)\n(agent a :prompt \"x\" :skills (\"{bad}\"))\n(run a)\n");
+        let source = format!("(dfl 1)\n(agent a :skills (\"{bad}\"))\n(run a \"x\")\n");
         let err = dfl::check_source(&source).unwrap_err();
         assert!(
             err.message.contains("invalid skill name"),
@@ -2585,8 +2622,8 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     fs::write(
         &program,
         r#"(dfl 1)
-(agent a :prompt "x" :skills ("skill:reviewer" "./skill:foo"))
-(run a)
+(agent a :skills ("skill:reviewer" "./skill:foo"))
+(run a "x")
 "#,
     )
     .unwrap();
@@ -2651,7 +2688,7 @@ fn skill_name_resolves_from_home_root() {
     let program = temp.path.join("task.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(agent a :prompt \"x\" :skills (\"skill:global-skill\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :skills (\"skill:global-skill\"))\n(run a \"x\")\n",
     )
     .unwrap();
     let output = cli_run(&program, &workspace, None, &config)
@@ -2706,7 +2743,7 @@ fn skill_name_errors_are_reported_before_agent_run() {
     let missing = temp.path.join("missing.dfl");
     fs::write(
         &missing,
-        "(dfl 1)\n(agent a :prompt \"x\" :skills (\"skill:foo\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :skills (\"skill:foo\"))\n(run a \"x\")\n",
     )
     .unwrap();
     let output = cli_run(&missing, &workspace, None, &config)
@@ -2733,7 +2770,7 @@ fn skill_name_errors_are_reported_before_agent_run() {
     let duplicate = temp.path.join("duplicate.dfl");
     fs::write(
         &duplicate,
-        "(dfl 1)\n(agent a :prompt \"x\" :skills (\"skill:duplicate\"))\n(run a)\n",
+        "(dfl 1)\n(agent a :skills (\"skill:duplicate\"))\n(run a \"x\")\n",
     )
     .unwrap();
     let output = cli_run(&duplicate, &workspace, None, &config)
@@ -2754,7 +2791,7 @@ fn skill_name_errors_are_reported_before_agent_run() {
 fn pi_adapter_rejects_invalid_jsonl() {
     let temp = TempDir::new("pi-jsonl");
     let stub = temp.path.join("fake-pi");
-    let program = parse_program("(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    let program = parse_program("(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
 
     let session = r#"#!/bin/sh
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
@@ -2867,9 +2904,8 @@ fn dry_run_renders_effective_pi_argv() {
               :mcp ("docs")
               :skills ("skill-a")
               :pi-flags ("--no-approve")
-              :model ("default" "high")
-              :prompt "do")
-            (run a)
+              :model ("default" "high"))
+            (run a "do")
         "#,
     )
     .unwrap();
@@ -2916,7 +2952,7 @@ fn dry_run_renders_effective_pi_argv() {
 fn provider_flag_requires_model_in_dry_run() {
     let temp = TempDir::new("provider-model");
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"do\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"do\")\n").unwrap();
     let config = temp.path.join("init.dfl");
     fs::write(
         &config,
@@ -2968,7 +3004,7 @@ fn provider_flag_requires_model_in_dry_run() {
     // No provider flag: a system prompt literally equal to "--provider" is not a flag.
     fs::write(
         &program,
-        "(dfl 1)\n(agent a :system-prompt \"--provider\" :prompt \"do\")\n(run a)\n",
+        "(dfl 1)\n(agent a :system-prompt \"--provider\")\n(run a \"do\")\n",
     )
     .unwrap();
     fs::write(&config, "(dfl 1)\n(set :adapter \"pi\")\n").unwrap();
@@ -2987,7 +3023,7 @@ fn mcp_with_no_extensions_is_rejected() {
     let program = temp.path.join("task.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(agent a :mcp (\"docs\") :prompt \"do\")\n(run a)\n",
+        "(dfl 1)\n(agent a :mcp (\"docs\"))\n(run a \"do\")\n",
     )
     .unwrap();
     let config = temp.path.join("init.dfl");
@@ -3034,10 +3070,9 @@ fn cli_flags_env_and_config_precedence() {
         &program,
         r#"
             (dfl 1)
-            (agent writer
-              :prompt "Task: {{prompt}}"
+            (agent writer)
+            (run writer "Task: {{prompt}}"
               :writes ("out.md" "prompt.txt"))
-            (run writer)
         "#,
     )
     .unwrap();
@@ -3090,10 +3125,9 @@ fn cli_flags_env_and_config_precedence() {
         &fallback_program,
         r#"
             (dfl 1 :workspace "config-ws")
-            (agent writer
-              :prompt "x"
+            (agent writer)
+            (run writer "x"
               :writes ("env.txt"))
-            (run writer)
         "#,
     )
     .unwrap();
@@ -3171,14 +3205,12 @@ fn workspaces_can_be_overridden_for_file_and_agent() {
     let source = r#"
         (dfl 1 :workspace "work")
         (agent a
-          :prompt "x"
-          :workspace "agent"
+          :workspace "agent")
+        (agent b)
+        (run a "x"
           :writes ("out.txt"))
-        (agent b
-          :prompt "y"
+        (run b "y"
           :writes ("other.txt"))
-        (run a)
-        (run b)
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = WorkspaceRunner {
@@ -3205,10 +3237,9 @@ fn missing_agent_workspace_is_an_error() {
     let source = r#"
         (dfl 1 :workspace "work")
         (agent a
-          :prompt "x"
-          :workspace "missing"
+          :workspace "missing")
+        (run a "x"
           :writes ("out.txt"))
-        (run a)
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = WorkspaceRunner {
@@ -3227,8 +3258,8 @@ fn workspace_paths_must_stay_inside_base() {
     assert!(dfl::check_source(bad_file).is_err());
     let bad_agent = r#"
         (dfl 1)
-        (agent a :prompt "x" :workspace "/tmp" :writes ("o.txt"))
-        (run a)
+        (agent a :workspace "/tmp")
+        (run a "x" :writes ("o.txt"))
     "#;
     assert!(dfl::check_source(bad_agent).is_err());
 }
@@ -3290,8 +3321,8 @@ fn named_params_expand_in_agents_and_run_file() {
         temp.path.join("child.dfl"),
         r#"
 (dfl 1)
-(agent worker :prompt "service={{service}} env={{env}}")
-(run worker)
+(agent worker)
+(run worker "service={{service}} env={{env}}")
 "#,
     )
     .unwrap();
@@ -3315,8 +3346,8 @@ fn named_params_are_not_expanded_recursively() {
     let temp = TempDir::new("params-non-recursive");
     let source = r#"
         (dfl 1)
-        (agent worker :prompt "value={{service}}")
-        (run worker)
+        (agent worker)
+        (run worker "value={{service}}")
     "#;
     let program = parse_program(source).unwrap();
     let mut params = dfl::ast::Params::new();
@@ -3332,8 +3363,8 @@ fn missing_named_param_is_an_error() {
     let temp = TempDir::new("params-missing");
     let source = r#"
         (dfl 1)
-        (agent a :prompt "Task: {{missing}}")
-        (run a)
+        (agent a)
+        (run a "Task: {{missing}}")
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = RecordingRunner::new(None, true);
@@ -3361,24 +3392,24 @@ fn run_file_params_and_on_fail_options_are_validated() {
 
     let unknown_run_key = r#"
         (dfl 1)
-        (agent a :prompt "x")
-        (run a :bogus (log "x"))
+        (agent a)
+        (run a "x" :bogus (log "x"))
     "#;
     let err = dfl::check_source(unknown_run_key).unwrap_err();
     assert!(err.message.contains("unknown key"));
 
     let duplicate_on_fail = r#"
         (dfl 1)
-        (agent a :prompt "x")
-        (run a :on-fail (log "x") :on-fail (log "y"))
+        (agent a)
+        (run a "x" :on-fail (log "x") :on-fail (log "y"))
     "#;
     let err = dfl::check_source(duplicate_on_fail).unwrap_err();
     assert!(err.message.contains("duplicate :on-fail"));
 
     let bad_fallback = r#"
         (dfl 1)
-        (agent a :prompt "x")
-        (run a :on-fail (run missing))
+        (agent a)
+        (run a "x" :on-fail (run missing "fallback"))
     "#;
     let err = dfl::check_source(bad_fallback).unwrap_err();
     assert!(err.message.contains("not declared"));
@@ -3389,10 +3420,10 @@ fn on_fail_runs_fallback_and_continues() {
     let temp = TempDir::new("on-fail");
     let source = r#"
         (dfl 1)
-        (agent fail :prompt "x")
-        (agent ok :prompt "y")
-        (run fail :on-fail (log "recovered"))
-        (run ok)
+        (agent fail)
+        (agent ok)
+        (run fail "x" :on-fail (log "recovered"))
+        (run ok "y")
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = RecordingRunner::new(Some("fail"), true);
@@ -3405,8 +3436,8 @@ fn on_fail_catches_missing_declared_output() {
     let temp = TempDir::new("on-fail-output");
     let source = r#"
         (dfl 1)
-        (agent a :prompt "x" :writes ("out.md"))
-        (run a :on-fail (log "missing output handled"))
+        (agent a)
+        (run a "x" :writes ("out.md") :on-fail (log "missing output handled"))
         (log "continued")
     "#;
     let program = parse_program(source).unwrap();
@@ -3419,8 +3450,8 @@ fn on_fail_fallback_failure_is_propagated() {
     let temp = TempDir::new("on-fail-fallback");
     let source = r#"
         (dfl 1)
-        (agent fail :prompt "x")
-        (run fail :on-fail (run fail))
+        (agent fail)
+        (run fail "x" :on-fail (run fail "x"))
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = RecordingRunner::new(Some("fail"), true);
@@ -3478,10 +3509,10 @@ fn parallel_runs_branches_concurrently() {
     let temp = TempDir::new("parallel");
     let source = r#"
         (dfl 1)
-        (agent a :prompt "x")
-        (agent b :prompt "y")
-        (agent c :prompt "z")
-        (parallel (run a) (run b) (run c))
+        (agent a)
+        (agent b)
+        (agent c)
+        (parallel (run a "x") (run b "y") (run c "z"))
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = ParallelRunner {
@@ -3507,9 +3538,9 @@ fn parallel_waits_for_all_branches_and_reports_error() {
     let temp = TempDir::new("parallel-error");
     let source = r#"
         (dfl 1)
-        (agent bad :prompt "x")
-        (agent good :prompt "y")
-        (parallel (run bad) (run good))
+        (agent bad)
+        (agent good)
+        (parallel (run bad "x") (run good "y"))
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = ParallelRunner {
@@ -3532,9 +3563,9 @@ fn parallel_reports_first_error_in_source_order() {
     let temp = TempDir::new("parallel-error-order");
     let source = r#"
         (dfl 1)
-        (agent first_bad :prompt "x")
-        (agent second_bad :prompt "y")
-        (parallel (run first_bad) (run second_bad))
+        (agent first_bad)
+        (agent second_bad)
+        (parallel (run first_bad "x") (run second_bad "y"))
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = ParallelRunner {
@@ -3557,11 +3588,11 @@ fn read_file_and_string_predicates_work() {
     fs::write(temp.path.join("kind.md"), "BUG\n").unwrap();
     let source = r#"
         (dfl 1)
-        (agent trap :prompt "x" :writes ("never.md"))
-        (if (equal? (read-file "kind.md") "BUG\n") (log "equal") (run trap))
-        (if (equal? (exists? "kind.md") #t) (log "equal-bool") (run trap))
-        (if (starts-with? (read-file "kind.md") "BU") (log "prefix") (run trap))
-        (if (contains? (read-file "kind.md") "UG") (log "sub") (run trap))
+        (agent trap)
+        (if (equal? (read-file "kind.md") "BUG\n") (log "equal") (run trap "x" :writes ("never.md")))
+        (if (equal? (exists? "kind.md") #t) (log "equal-bool") (run trap "x" :writes ("never.md")))
+        (if (starts-with? (read-file "kind.md") "BU") (log "prefix") (run trap "x" :writes ("never.md")))
+        (if (contains? (read-file "kind.md") "UG") (log "sub") (run trap "x" :writes ("never.md")))
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = EmptyRunner;
@@ -3605,11 +3636,7 @@ fn cli_param_flag_expands_placeholders() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("param.dfl");
-    fs::write(
-        &program,
-        "(dfl 1)\n(agent a :prompt \"Task: {{task}}\")\n(run a)\n",
-    )
-    .unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"Task: {{task}}\")\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
         .arg("run")
         .arg(&program)
@@ -3654,7 +3681,7 @@ fn run_file_params_handle_empty_equals_and_errors() {
     let temp = TempDir::new("params-edge");
     fs::write(
         temp.path.join("child.dfl"),
-        "(dfl 1)\n(agent worker :prompt \"s=[{{service}}] t={{token}}\")\n(run worker)\n",
+        "(dfl 1)\n(agent worker)\n(run worker \"s=[{{service}}] t={{token}}\")\n",
     )
     .unwrap();
     let source = "(dfl 1)\n(run-file \"child.dfl\" :service \"\" :token \"a=b\")\n";
@@ -3693,12 +3720,12 @@ fn read_file_accepts_artifact_paths() {
     let temp = TempDir::new("read-file-artifact");
     let source = r##"
         (dfl 1)
-        (agent planner :prompt "plan" :writes ((artifact "plan.md")))
-        (agent trap :prompt "x" :writes ("never.md"))
-        (run planner)
+        (agent planner)
+        (agent trap)
+        (run planner "plan" :writes ((artifact "plan.md")))
         (if (equal? (read-file (artifact "plan.md")) "# plan\n")
           (log "ok")
-          (run trap))
+          (run trap "x" :writes ("never.md")))
     "##;
     let program = parse_program(source).unwrap();
     let mut runner = ArtifactRunner {
@@ -3733,9 +3760,9 @@ fn subprocess_runner_handles_parallel_steps_and_logs() {
     let temp = TempDir::new("parallel-subprocess");
     let source = r#"
         (dfl 1)
-        (agent a :prompt "a" :writes ("a.out"))
-        (agent b :prompt "b" :writes ("b.out"))
-        (parallel (run a) (run b))
+        (agent a)
+        (agent b)
+        (parallel (run a "a" :writes ("a.out")) (run b "b" :writes ("b.out")))
     "#;
     let program = parse_program(source).unwrap();
     let command = "sleep 0.05; : > \"$DFL_AGENT_NAME.out\"".to_string();
@@ -3792,11 +3819,7 @@ fn cli_param_flag_validates_names_and_duplicates() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("param.dfl");
-    fs::write(
-        &program,
-        "(dfl 1)\n(agent a :prompt \"Value: {{a}}\")\n(run a)\n",
-    )
-    .unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"Value: {{a}}\")\n").unwrap();
     let run = |extra: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
         command
@@ -3843,10 +3866,9 @@ fn optional_reads_allow_missing_files() {
     let temp = TempDir::new("optional-reads");
     let source = r#"
         (dfl 1)
-        (agent a
-          :prompt "x"
+        (agent a)
+        (run a "x"
           :reads ("present.md" (optional "review.md") (optional (artifact "review.md"))))
-        (run a)
     "#;
     fs::write(temp.path.join("present.md"), "ok\n").unwrap();
     let program = parse_program(source).unwrap();
@@ -3863,16 +3885,16 @@ fn optional_reads_allow_missing_files() {
 fn optional_reads_are_validated_and_writes_reject_optional() {
     let bad_escape = r#"
         (dfl 1)
-        (agent a :prompt "x" :reads ((optional "../escape")))
-        (run a)
+        (agent a)
+        (run a "x" :reads ((optional "../escape")))
     "#;
     let err = dfl::check_source(bad_escape).unwrap_err();
     assert!(err.message.contains(".."), "{}", err.message);
 
     let bad_write = r#"
         (dfl 1)
-        (agent a :prompt "x" :writes ((optional "out.md")))
-        (run a)
+        (agent a)
+        (run a "x" :writes ((optional "out.md")))
     "#;
     let err = dfl::check_source(bad_write).unwrap_err();
     assert!(
@@ -3883,17 +3905,17 @@ fn optional_reads_are_validated_and_writes_reject_optional() {
 
     for bad in [
         r#"(dfl 1)
-           (agent a :prompt "x" :reads ((optional)))
-           (run a)"#,
+           (agent a)
+           (run a "x" :reads ((optional)))"#,
         r#"(dfl 1)
-           (agent a :prompt "x" :reads ((optional "a" "b")))
-           (run a)"#,
+           (agent a)
+           (run a "x" :reads ((optional "a" "b")))"#,
         r#"(dfl 1)
-           (agent a :prompt "x" :reads ((optional (optional "a"))))
-           (run a)"#,
+           (agent a)
+           (run a "x" :reads ((optional (optional "a"))))"#,
         r#"(dfl 1)
-           (agent a :prompt "x" :reads ((optional 1)))
-           (run a)"#,
+           (agent a)
+           (run a "x" :reads ((optional 1)))"#,
     ] {
         assert!(dfl::check_source(bad).is_err(), "should reject: {bad}");
     }
@@ -3906,11 +3928,10 @@ fn optional_reads_are_omitted_from_resolved_agent_reads_until_present() {
     fs::write(temp.path.join("present.md"), "ok\n").unwrap();
     let source = r#"
         (dfl 1)
-        (agent a
-          :prompt "x"
+        (agent a)
+        (run a "x"
           :reads ("present.md" (optional "review.md"))
           :writes ("out.txt"))
-        (run a)
     "#;
     let command = "printf '%s' \"$DFL_AGENT_READS\" > reads.txt; : > out.txt".to_string();
 
@@ -3945,10 +3966,10 @@ fn existing_optional_artifact_is_passed_to_runner_and_logged() {
     let temp = TempDir::new("optional-artifact-env");
     let source = r#"
         (dfl 1)
-        (agent setup :prompt "s" :writes ((artifact "review.md")))
-        (agent coder :prompt "c" :reads ((optional (artifact "review.md"))) :writes ("out.txt"))
-        (run setup)
-        (run coder)
+        (agent setup)
+        (agent coder)
+        (run setup "s" :writes ((artifact "review.md")))
+        (run coder "c" :reads ((optional (artifact "review.md"))) :writes ("out.txt"))
     "#;
     let command = "if [ \"$DFL_AGENT_NAME\" = setup ]; then : > \"$DFL_ARTIFACTS_DIR/review.md\"; else printf '%s' \"$DFL_AGENT_READS\" > reads.txt; : > out.txt; fi".to_string();
     let program = parse_program(source).unwrap();
@@ -3986,8 +4007,8 @@ fn optional_reads_reject_symlink_escapes() {
     symlink(outside.join("secret.md"), work.join("leak.md")).unwrap();
     let source = r#"
         (dfl 1)
-        (agent a :prompt "x" :reads ((optional "leak.md")))
-        (run a)
+        (agent a)
+        (run a "x" :reads ((optional "leak.md")))
     "#;
     let program = parse_program(source).unwrap();
     let mut runner = EmptyRunner;
@@ -4013,10 +4034,10 @@ fn optional_reads_reject_symlink_escapes() {
     }
     let artifact_source = r#"
         (dfl 1)
-        (agent setup :prompt "s")
-        (agent coder :prompt "c" :reads ((optional (artifact "leak.md"))))
-        (run setup)
-        (run coder)
+        (agent setup)
+        (agent coder)
+        (run setup "s")
+        (run coder "c" :reads ((optional (artifact "leak.md"))))
     "#;
     let program = parse_program(artifact_source).unwrap();
     let mut runner = SymlinkOptionalArtifactRunner {
@@ -4037,10 +4058,9 @@ fn header_metadata_and_param_contract_are_parsed_and_validated() {
   :params (
     (service :description "Service name")
     (env :default "dev" :description "Environment")))
-(agent worker
-  :prompt "{{service}} in {{env}}"
+(agent worker)
+(run worker "{{service}} in {{env}}"
   :writes ("out.txt"))
-(run worker)
 "#;
     let program = dfl::check_source(source).expect("metadata and params must validate");
     assert_eq!(program.name.as_deref(), Some("report"));
@@ -4058,8 +4078,8 @@ fn header_metadata_and_param_contract_are_parsed_and_validated() {
     dfl::check_source(
         r#"
 (dfl 1 :params ((a)))
-(agent worker :prompt "keep {{not valid}} literal and {{a}}{{a}} and {{unclosed {{a}}")
-(run worker)
+(agent worker)
+(run worker "keep {{not valid}} literal and {{a}}{{a}} and {{unclosed {{a}}")
 "#,
     )
     .expect("invalid placeholder name is not a placeholder");
@@ -4111,7 +4131,7 @@ fn invalid_header_metadata_and_param_contracts_are_rejected() {
         ),
         ("(dfl 1 :params (()))\n(log \"x\")\n", "dfl :params entry"),
         (
-            "(dfl 1 :params ((a)))\n(agent w :prompt \"{{b}}\")\n(run w)\n",
+            "(dfl 1 :params ((a)))\n(agent w)\n(run w \"{{b}}\")\n",
             "placeholder {{b}} is not declared",
         ),
         (
@@ -4119,7 +4139,7 @@ fn invalid_header_metadata_and_param_contracts_are_rejected() {
             "placeholder {{b}} is not declared",
         ),
         (
-            "(dfl 1 :params ())\n(agent w :prompt \"{{a}}\")\n(run w)\n",
+            "(dfl 1 :params ())\n(agent w)\n(run w \"{{a}}\")\n",
             "placeholder {{a}} is not declared",
         ),
     ];
@@ -4145,8 +4165,8 @@ fn declared_params_are_checked_and_defaults_applied_before_steps() {
   :params (
     (service :description "Service")
     (env :default "dev" :description "Environment")))
-(agent worker :prompt "service={{service}} env={{env}}")
-(run worker)
+(agent worker)
+(run worker "service={{service}} env={{env}}")
 "#;
     let program = parse_program(source).unwrap();
 
@@ -4189,8 +4209,7 @@ fn declared_params_are_checked_and_defaults_applied_before_steps() {
     );
 
     let empty_contract =
-        parse_program("(dfl 1 :params ())\n(agent worker :prompt \"static\")\n(run worker)")
-            .unwrap();
+        parse_program("(dfl 1 :params ())\n(agent worker)\n(run worker \"static\")").unwrap();
     let mut runner = RecordingRunner::new(None, true);
     let err =
         run_program_with_prompt(&empty_contract, &temp.path, &mut runner, Some("x")).unwrap_err();
@@ -4212,8 +4231,8 @@ fn run_file_checks_child_param_contract_before_body() {
     (service :description "Service")
     (owner :description "Owner")
     (env :default "dev" :description "Environment")))
-(agent worker :prompt "service={{service}} owner={{owner}} env={{env}}")
-(run worker)
+(agent worker)
+(run worker "service={{service}} owner={{owner}} env={{env}}")
 "#,
     )
     .unwrap();
@@ -4435,8 +4454,8 @@ fn cli_reports_step_lifecycle_and_run_summary() {
         &program,
         r#"
             (dfl 1)
-            (agent writer :prompt "x" :writes ("out.md"))
-            (run writer)
+            (agent writer)
+            (run writer "x" :writes ("out.md"))
         "#,
     )
     .unwrap();
@@ -4486,7 +4505,7 @@ fn cli_reports_failed_steps_and_done_summary() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let logs = temp.path.join("logs");
 
     let output = cli_run(&program, &temp.path, Some(&logs), &config)
@@ -4520,7 +4539,7 @@ fn cli_reports_failed_steps_and_done_summary() {
     let pre_step = temp.path.join("pre-step.dfl");
     fs::write(
         &pre_step,
-        "(dfl 1)\n(agent a :prompt \"x\" :reads (\"missing.md\"))\n(run a)\n",
+        "(dfl 1)\n(agent a)\n(run a \"x\" :reads (\"missing.md\"))\n",
     )
     .unwrap();
     let pre_logs = temp.path.join("pre-logs");
@@ -4540,7 +4559,7 @@ fn cli_reports_failed_steps_and_done_summary() {
     let fallback = temp.path.join("fallback.dfl");
     fs::write(
         &fallback,
-        "(dfl 1)\n(agent a :prompt \"x\")\n(run a :on-fail (log \"recovered\"))\n",
+        "(dfl 1)\n(agent a)\n(run a \"x\" :on-fail (log \"recovered\"))\n",
     )
     .unwrap();
     let fallback_logs = temp.path.join("fallback-logs");
@@ -4574,10 +4593,10 @@ fn dry_run_reports_step_numbers_preserving_fields() {
         &program,
         r#"
             (dfl 1)
-            (agent a :prompt "first")
-            (agent b :prompt "second")
-            (run a)
-            (run b)
+            (agent a)
+            (agent b)
+            (run a "first")
+            (run b "second")
         "#,
     )
     .unwrap();
@@ -4619,10 +4638,10 @@ fn dry_run_skips_failed_step_number_before_next_visible_step() {
         &program,
         r#"
             (dfl 1)
-            (agent bad :prompt "bad" :mcp ("docs"))
-            (agent good :prompt "good")
-            (run bad :on-fail (log "ignored"))
-            (run good)
+            (agent bad :mcp ("docs"))
+            (agent good)
+            (run bad "bad" :on-fail (log "ignored"))
+            (run good "good")
         "#,
     )
     .unwrap();
@@ -4653,7 +4672,7 @@ fn pi_adapter_does_not_wait_for_background_stdout_holder() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let session = r#"{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}"#;
     let settled = r#"{"type":"agent_settled","aborted":false}"#;
     let stub = temp.path.join("fake-pi");
@@ -4713,7 +4732,7 @@ fn cli_reports_run_stats_for_pi_adapter() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
@@ -4755,11 +4774,7 @@ fn cli_tool_events_include_indented_detail_and_jsonl_field() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(
-        &program,
-        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n",
-    )
-    .unwrap();
+    fs::write(&program, "(dfl 1)\n(agent worker)\n(run worker \"x\")\n").unwrap();
     let workspace = fs::canonicalize(&temp.path).unwrap();
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
@@ -4828,11 +4843,7 @@ fn cli_tool_output_caps_lines_and_verbose_expands() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(
-        &program,
-        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n",
-    )
-    .unwrap();
+    fs::write(&program, "(dfl 1)\n(agent worker)\n(run worker \"x\")\n").unwrap();
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
@@ -4887,11 +4898,7 @@ fn cli_tool_calls_render_pi_style() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(
-        &program,
-        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n",
-    )
-    .unwrap();
+    fs::write(&program, "(dfl 1)\n(agent worker)\n(run worker \"x\")\n").unwrap();
     let workspace = fs::canonicalize(&temp.path).unwrap();
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
@@ -4945,9 +4952,9 @@ fn cli_parallel_steps_have_distinct_numbers() {
         &program,
         r#"
             (dfl 1)
-            (agent a :prompt "x")
-            (agent b :prompt "y")
-            (parallel (run a) (run b))
+            (agent a)
+            (agent b)
+            (parallel (run a "x") (run b "y"))
         "#,
     )
     .unwrap();
@@ -5006,8 +5013,8 @@ fn pi_adapter_streams_tools_and_attributes_output() {
         &program,
         r#"
             (dfl 1)
-            (agent worker :prompt "x" :writes ("out.md"))
-            (run worker)
+            (agent worker)
+            (run worker "x" :writes ("out.md"))
         "#,
     )
     .unwrap();
@@ -5139,7 +5146,7 @@ fn pi_adapter_keeps_summary_on_nonzero_exit_and_hides_it_on_invalid_stream() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let session = r#"{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}"#;
     let tool = r#"{"type":"tool_execution_end","toolName":"read","isError":false}"#;
     let message = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"bye"}]}}"#;
@@ -5222,8 +5229,8 @@ fn cli_reports_run_file_depth_and_single_done_summary() {
         temp.path.join("child.dfl"),
         r#"
             (dfl 1)
-            (agent a :prompt "x")
-            (run a)
+            (agent a)
+            (run a "x")
             (until (exists? "never") :max 2 :on-limit (log "limit") (log "tick"))
         "#,
     )
@@ -5304,11 +5311,7 @@ fn cli_jsonl_events_are_unaffected_by_verbose() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(
-        &program,
-        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n",
-    )
-    .unwrap();
+    fs::write(&program, "(dfl 1)\n(agent worker)\n(run worker \"x\")\n").unwrap();
     let long_command = "x".repeat(120);
     let stub = temp.path.join("fake-pi");
     let script = format!(
@@ -5370,7 +5373,7 @@ fn cli_dry_run_nested_agents_are_indented() {
     fs::write(&config, "(dfl 1)\n").unwrap();
     fs::write(
         temp.path.join("child.dfl"),
-        "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n",
+        "(dfl 1)\n(agent a)\n(run a \"x\")\n",
     )
     .unwrap();
     let parent = temp.path.join("parent.dfl");
@@ -5418,7 +5421,7 @@ fn cli_parallel_pi_tools_are_tagged_with_step_and_agent() {
     let program = temp.path.join("task.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(agent a :prompt \"x\")\n(agent b :prompt \"y\")\n(parallel (run a) (run b))\n",
+        "(dfl 1)\n(agent a)\n(agent b)\n(parallel (run a \"x\") (run b \"y\"))\n",
     )
     .unwrap();
     let release = temp.path.join("release");
@@ -5540,7 +5543,7 @@ fn cli_parallel_pi_tools_live_blocks_stay_grouped_in_pty() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent w :prompt \"x\")\n(run w)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent w)\n(run w \"x\")\n").unwrap();
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
@@ -5613,7 +5616,7 @@ fn cli_long_bash_input_wraps_in_pty() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent w :prompt \"x\")\n(run w)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent w)\n(run w \"x\")\n").unwrap();
     let command = format!("echo {}", "x".repeat(140));
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
@@ -5659,7 +5662,7 @@ fn cli_final_response_wraps_words_in_pty() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent w :prompt \"x\")\n(run w)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent w)\n(run w \"x\")\n").unwrap();
     let final_text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
     let stub = temp.path.join("fake-pi");
     let script = format!(
@@ -5726,7 +5729,7 @@ fn cli_resume_verbose_shows_full_tool_output() {
     let program = temp.path.join("task.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(agent w :prompt \"x\" :writes (\"out.txt\"))\n(run w)\n",
+        "(dfl 1)\n(agent w)\n(run w \"x\" :writes (\"out.txt\"))\n",
     )
     .unwrap();
     let stub = temp.path.join("fake-pi");
@@ -5770,7 +5773,7 @@ fn cli_failed_run_shows_resume_command_only_when_needed() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
 
     let ok_output = cli_run(&program, &temp.path, None, &config)
         .arg("--agent-command")
@@ -5835,8 +5838,8 @@ fn cli_until_reports_iterations_until_condition() {
         &program,
         r#"
             (dfl 1)
-            (agent a :prompt "x")
-            (until (exists? "go") :max 3 (run a))
+            (agent a)
+            (until (exists? "go") :max 3 (run a "x"))
         "#,
     )
     .unwrap();
@@ -6239,7 +6242,7 @@ fn cli_output_rejects_invalid_and_non_run_usage() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
 
     let missing = cli_run(&program, &temp.path, None, &config)
         .arg("--output")
@@ -6290,11 +6293,7 @@ fn cli_output_jsonl_reports_successful_pi_run() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(
-        &program,
-        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n",
-    )
-    .unwrap();
+    fs::write(&program, "(dfl 1)\n(agent worker)\n(run worker \"x\")\n").unwrap();
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
@@ -6408,7 +6407,7 @@ fn cli_output_jsonl_escapes_agent_text() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let stub = temp.path.join("fake-pi");
     let script = r#"#!/bin/sh
 printf '%s\n' '{"type":"session","version":3}'
@@ -6448,7 +6447,7 @@ fn final_markdown_stays_raw_in_pipes_and_jsonl() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let markdown = "# Heading\n**bold** `code`\n- item\n```\nlet x = 1;\n```";
     let json_text = markdown.replace('\n', "\\n");
     let stub = temp.path.join("fake-pi");
@@ -6508,7 +6507,7 @@ fn cli_output_jsonl_reports_step_failure_and_early_errors() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let logs = temp.path.join("logs");
     let output = cli_run(&program, &temp.path, Some(&logs), &config)
         .arg("--agent-command")
@@ -6551,7 +6550,7 @@ fn cli_output_jsonl_reports_step_failure_and_early_errors() {
     let missing_param = temp.path.join("param.dfl");
     fs::write(
         &missing_param,
-        "(dfl 1 :params ((need)))\n(agent a :prompt \"{{need}}\")\n(run a)\n",
+        "(dfl 1 :params ((need)))\n(agent a)\n(run a \"{{need}}\")\n",
     )
     .unwrap();
     let output = cli_run(
@@ -6582,7 +6581,7 @@ fn cli_output_jsonl_redirects_external_agent_stdout() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let command = "printf agent-out; printf agent-err >&2";
     let logs = temp.path.join("logs");
     let output = cli_run(&program, &temp.path, Some(&logs), &config)
@@ -6635,7 +6634,7 @@ fn cli_text_mode_pipes_do_not_emit_title_osc() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let output = cli_run(&program, &temp.path, Some(&temp.path.join("logs")), &config)
         .arg("--agent-command")
         .arg("printf agent-out; printf agent-err >&2")
@@ -6662,7 +6661,7 @@ fn cli_jsonl_mode_pipes_do_not_emit_title_osc() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let output = cli_run(&program, &temp.path, Some(&temp.path.join("logs")), &config)
         .arg("--agent-command")
         .arg(":")
@@ -6693,7 +6692,7 @@ fn dry_run_pipes_do_not_emit_title_osc() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let output = cli_run(&program, &temp.path, None, &config)
         .arg("--dry-run")
         .output()
@@ -6720,8 +6719,8 @@ fn cli_output_jsonl_reports_log_until_and_run_file_events() {
         temp.path.join("child.dfl"),
         r#"
             (dfl 1)
-            (agent a :prompt "x")
-            (run a)
+            (agent a)
+            (run a "x")
             (log "tick")
             (log "tick")
             (until (exists? "never") :max 2 :on-limit (log "limit") (log "loop"))
@@ -6793,9 +6792,9 @@ fn cli_output_jsonl_parallel_events_are_valid() {
         &program,
         r#"
             (dfl 1)
-            (agent a :prompt "x")
-            (agent b :prompt "y")
-            (parallel (run a) (run b))
+            (agent a)
+            (agent b)
+            (parallel (run a "x") (run b "y"))
         "#,
     )
     .unwrap();
@@ -6865,24 +6864,22 @@ fn cli_output_jsonl_dry_run_emits_structured_events() {
         &program,
         r#"
             (dfl 1)
-            (agent minimal
-              :prompt "line one
-line two")
+            (agent minimal)
             (agent full
-              :prompt "full prompt
-second line"
               :system-prompt "sys prompt"
               :instructions "inst"
-              :reads ("in.md")
-              :writes ("out.md")
               :tools ()
               :exclude-tools ("bash")
               :mcp ()
               :skills ()
               :pi-flags ("--offline"))
-            (run minimal)
+            (run minimal "line one
+line two")
             (log "dry log")
-            (run full)
+            (run full "full prompt
+second line"
+              :reads ("in.md")
+              :writes ("out.md"))
         "#,
     )
     .unwrap();
@@ -7008,7 +7005,7 @@ fn cli_output_jsonl_streams_events_before_completion() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(agent a)\n(run a \"x\")\n").unwrap();
     let session = r#"{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}"#;
     let tool = r#"{"type":"tool_execution_end","toolName":"read","isError":false}"#;
     let message = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#;
@@ -7184,21 +7181,17 @@ fn agent_outputs_pass_between_agents_without_files() {
     let source = r#"
         (dfl 1)
         (agent writer
-          :prompt "write {{output?:fixer}}"
           :tools ())
         (agent reviewer
-          :prompt "review:\n{{output:writer}}\nprev:\n{{output?:fixer}}"
           :tools ())
         (agent fixer
-          :prompt "fix:\n{{output:reviewer}}"
           :tools ())
         (agent reporter
-          :prompt "report:\n{{output:writer}}\n---\n{{output:reviewer}}\n---\n{{output:fixer}}"
           :tools ())
-        (run writer)
-        (run reviewer)
-        (run fixer)
-        (run reporter)
+        (run writer "write {{output?:fixer}}")
+        (run reviewer "review:\n{{output:writer}}\nprev:\n{{output?:fixer}}")
+        (run fixer "fix:\n{{output:reviewer}}")
+        (run reporter "report:\n{{output:writer}}\n---\n{{output:reviewer}}\n---\n{{output:fixer}}")
     "#;
     let program = dfl::check_source(source).unwrap();
     let mut runner = TextOutputRunner::new();
@@ -7251,16 +7244,14 @@ fn agent_output_condition_drives_until_loop() {
     let source = r#"
         (dfl 1)
         (agent reviewer
-          :prompt "review {{output?:fixer}}"
           :tools ())
         (agent fixer
-          :prompt "fix {{output:reviewer}}"
           :tools ())
         (until (starts-with? (output "reviewer") "STATUS: approved")
           :max 3
-          (run reviewer)
+          (run reviewer "review {{output?:fixer}}")
           (if (not (starts-with? (output "reviewer") "STATUS: approved"))
-            (run fixer)))
+            (run fixer "fix {{output:reviewer}}")))
     "#;
     let program = dfl::check_source(source).unwrap();
     let mut runner = LoopOutputRunner {
@@ -7326,11 +7317,11 @@ fn agent_output_overwrites_on_success_and_survives_failed_rerun() {
     let temp = TempDir::new("agent-output-overwrite");
     let overwrite_source = r#"
         (dfl 1)
-        (agent a :prompt "a")
-        (agent b :prompt "use {{output:a}}")
-        (run a)
-        (run a)
-        (run b)
+        (agent a)
+        (agent b)
+        (run a "a")
+        (run a "a")
+        (run b "use {{output:a}}")
     "#;
     let program = dfl::check_source(overwrite_source).unwrap();
     let mut runner = SequenceOutputRunner::new(false);
@@ -7339,11 +7330,11 @@ fn agent_output_overwrites_on_success_and_survives_failed_rerun() {
 
     let failure_source = r#"
         (dfl 1)
-        (agent a :prompt "a")
-        (agent b :prompt "use {{output:a}}")
-        (run a)
-        (run a :on-fail (log "caught"))
-        (run b)
+        (agent a)
+        (agent b)
+        (run a "a")
+        (run a "a" :on-fail (log "caught"))
+        (run b "use {{output:a}}")
     "#;
     let program = dfl::check_source(failure_source).unwrap();
     let mut runner = SequenceOutputRunner::new(true);
@@ -7356,8 +7347,8 @@ fn empty_agent_output_is_an_error_only_when_used() {
     let temp = TempDir::new("agent-output-empty");
     let unused_source = r#"
         (dfl 1)
-        (agent a :prompt "x")
-        (run a)
+        (agent a)
+        (run a "x")
     "#;
     let program = dfl::check_source(unused_source).unwrap();
     let mut runner = RecordingRunner::new(None, false);
@@ -7365,10 +7356,10 @@ fn empty_agent_output_is_an_error_only_when_used() {
 
     let optional_source = r#"
         (dfl 1)
-        (agent a :prompt "x")
-        (agent b :prompt "before{{output?:a}}after")
-        (run a)
-        (run b)
+        (agent a)
+        (agent b)
+        (run a "x")
+        (run b "before{{output?:a}}after")
     "#;
     let program = dfl::check_source(optional_source).unwrap();
     let mut runner = RecordingRunner::new(None, false);
@@ -7380,10 +7371,10 @@ fn empty_agent_output_is_an_error_only_when_used() {
 
     let required_source = r#"
         (dfl 1)
-        (agent a :prompt "x")
-        (agent b :prompt "use {{output:a}}")
-        (run a)
-        (run b)
+        (agent a)
+        (agent b)
+        (run a "x")
+        (run b "use {{output:a}}")
     "#;
     let program = dfl::check_source(required_source).unwrap();
     let mut runner = RecordingRunner::new(None, false);
@@ -7392,8 +7383,8 @@ fn empty_agent_output_is_an_error_only_when_used() {
 
     let expression_source = r#"
         (dfl 1)
-        (agent a :prompt "x")
-        (run a)
+        (agent a)
+        (run a "x")
         (if (starts-with? (output "a") "x") (log "yes"))
     "#;
     let program = dfl::check_source(expression_source).unwrap();
@@ -7413,15 +7404,15 @@ fn run_file_receives_parent_output_as_parameter() {
         temp.path.join("child.dfl"),
         r#"
             (dfl 1)
-            (agent b :prompt "child: {{value}}")
-            (run b)
+            (agent b)
+            (run b "child: {{value}}")
         "#,
     )
     .unwrap();
     let source = r#"
         (dfl 1)
-        (agent a :prompt "parent")
-        (run a)
+        (agent a)
+        (run a "parent")
         (run-file "child.dfl" :value "{{output:a}}")
     "#;
     let program = dfl::check_source(source).unwrap();
@@ -7443,10 +7434,10 @@ fn pi_agent_output_is_captured_and_passed_to_next_prompt() {
         &program,
         r#"
 (dfl 1)
-(agent writer :prompt "Writer task" :tools ())
-(agent critic :prompt "Critic got:\n{{output:writer}}" :tools ())
-(run writer)
-(run critic)
+(agent writer :tools ())
+(agent critic :tools ())
+(run writer "Writer task")
+(run critic "Critic got:\n{{output:writer}}")
 "#,
     )
     .unwrap();
@@ -7499,10 +7490,10 @@ fn cli_output_reference_with_external_command_is_an_error() {
         &program,
         r#"
 (dfl 1)
-(agent a :prompt "first")
-(agent b :prompt "second {{output:a}}")
-(run a)
-(run b)
+(agent a)
+(agent b)
+(run a "first")
+(run b "second {{output:a}}")
 "#,
     )
     .unwrap();
@@ -7528,11 +7519,11 @@ fn cli_dry_run_renders_output_placeholders() {
         &program,
         r#"
 (dfl 1)
-(agent writer :prompt "Writer task")
-(agent critic :prompt "Critic got {{output:writer}}\nmore")
-(run writer)
+(agent writer)
+(agent critic)
+(run writer "Writer task")
 (if (starts-with? (output "writer") "STATUS: approved") (log "yes"))
-(run critic)
+(run critic "Critic got {{output:writer}}\nmore")
 "#,
     )
     .unwrap();
@@ -7885,8 +7876,8 @@ fn cli_resume_skips_completed_bash_and_restores_its_output() {
         r#"
         (dfl 1)
         (bash count "n=$(cat count 2>/dev/null || echo 0); n=$((n+1)); echo $n > count; printf 'v%s' \"$n\"")
-        (agent gate :prompt "gate")
-        (run gate)
+        (agent gate)
+        (run gate "gate")
         (bash "printf '%s' \"{{output:count}}\" > final.txt")
         "#,
     )
@@ -8044,8 +8035,8 @@ fn cli_agent_timeout_kills_external_process_group() {
     fs::write(
         &program,
         r#"(dfl 1)
-(agent worker :prompt "x")
-(run worker)
+(agent worker)
+(run worker "x")
 "#,
     )
     .unwrap();
@@ -8126,8 +8117,8 @@ fn cli_agent_timeout_pi_adapter_preserves_partial_logs_and_cleans_group() {
     fs::write(
         &program,
         r#"(dfl 1)
-(agent worker :prompt "x")
-(run worker)
+(agent worker)
+(run worker "x")
 "#,
     )
     .unwrap();
@@ -8231,8 +8222,8 @@ fn cli_agent_timeout_allows_fast_steps() {
     fs::write(
         &external_program,
         r#"(dfl 1)
-(agent writer :prompt "x" :writes ("external.txt"))
-(run writer)
+(agent writer)
+(run writer "x" :writes ("external.txt"))
 "#,
     )
     .unwrap();
@@ -8257,8 +8248,8 @@ fn cli_agent_timeout_allows_fast_steps() {
     fs::write(
         &pi_program,
         r#"(dfl 1)
-(agent writer :prompt "x" :writes ("pi.txt"))
-(run writer)
+(agent writer)
+(run writer "x" :writes ("pi.txt"))
 "#,
     )
     .unwrap();
@@ -8294,8 +8285,8 @@ fn cli_resume_preserves_original_agent_timeout() {
     fs::write(
         &program,
         r#"(dfl 1)
-(agent worker :prompt "x")
-(run worker)
+(agent worker)
+(run worker "x")
 "#,
     )
     .unwrap();
@@ -8348,13 +8339,13 @@ fn cli_agent_timeout_is_per_invocation_in_parallel_and_seq() {
     fs::write(
         &program,
         r#"(dfl 1)
-(agent slow :prompt "s")
-(agent quick :prompt "q" :writes ("quick.txt"))
-(agent after :prompt "a" :writes ("after.txt"))
+(agent slow)
+(agent quick)
+(agent after)
 (parallel
-  (run slow :on-fail (log "slow timed out"))
-  (run quick))
-(run after)
+  (run slow "s" :on-fail (log "slow timed out"))
+  (run quick "q" :writes ("quick.txt")))
+(run after "a" :writes ("after.txt"))
 "#,
     )
     .unwrap();
@@ -8440,10 +8431,10 @@ fn cli_resume_skips_completed_steps_and_retries_failed_step() {
     fs::write(
         &program,
         r#"(dfl 1)
-(agent one :prompt "one" :writes ("one.txt"))
-(agent two :prompt "two" :reads ("one.txt") :writes ("two.txt"))
-(run one)
-(run two)
+(agent one)
+(agent two)
+(run one "one" :writes ("one.txt"))
+(run two "two" :reads ("one.txt") :writes ("two.txt"))
 "#,
     )
     .unwrap();
@@ -8531,10 +8522,10 @@ fn cli_resume_after_interrupt_replays_from_interrupted_step() {
     fs::write(
         &program,
         r#"(dfl 1)
-(agent one :prompt "one" :writes ("one.txt"))
-(agent two :prompt "two" :writes ("two.txt"))
-(run one)
-(run two)
+(agent one)
+(agent two)
+(run one "one" :writes ("one.txt"))
+(run two "two" :writes ("two.txt"))
 "#,
     )
     .unwrap();
@@ -8629,16 +8620,16 @@ fn cli_resume_preserves_if_decisions_and_until_iterations() {
     fs::write(
         &program,
         r#"(dfl 1)
-(agent chosen :prompt "c" :writes ("chosen.txt"))
-(agent other :prompt "o" :writes ("other.txt"))
-(agent iter :prompt "i" :writes ("iter.txt"))
-(agent finish :prompt "f" :writes ("finish.txt"))
+(agent chosen)
+(agent other)
+(agent iter)
+(agent finish)
 (if (exists? "flag")
-    (run chosen)
-    (run other))
+    (run chosen "c" :writes ("chosen.txt"))
+    (run other "o" :writes ("other.txt")))
 (until (exists? "done.txt") :max 2
-  (run iter)
-  (run finish))
+  (run iter "i" :writes ("iter.txt"))
+  (run finish "f" :writes ("finish.txt")))
 "#,
     )
     .unwrap();
@@ -8696,10 +8687,10 @@ fn cli_resume_skips_completed_run_file_and_parallel_branches() {
     fs::write(
         temp.path.join("child.dfl"),
         r#"(dfl 1)
-(agent c1 :prompt "c1" :writes ("c1.txt"))
-(agent c2 :prompt "c2" :writes ("c2.txt"))
-(run c1)
-(run c2)
+(agent c1)
+(agent c2)
+(run c1 "c1" :writes ("c1.txt"))
+(run c2 "c2" :writes ("c2.txt"))
 "#,
     )
     .unwrap();
@@ -8707,10 +8698,10 @@ fn cli_resume_skips_completed_run_file_and_parallel_branches() {
     fs::write(
         &program,
         r#"(dfl 1)
-(agent pa :prompt "pa" :writes ("pa.txt"))
-(agent pb :prompt "pb" :writes ("pb.txt"))
+(agent pa)
+(agent pb)
 (run-file "child.dfl")
-(parallel (run pa) (run pb))
+(parallel (run pa "pa" :writes ("pa.txt")) (run pb "pb" :writes ("pb.txt")))
 "#,
     )
     .unwrap();
@@ -8765,8 +8756,7 @@ fn cli_resume_uses_header_workspace_locator_and_rejects_changed_source() {
     let workspace = temp.path.join("sub");
     fs::create_dir_all(&workspace).unwrap();
     let program = temp.path.join("task.dfl");
-    let source =
-        "(dfl 1 :workspace \"sub\")\n(agent one :prompt \"x\" :writes (\"out.txt\"))\n(run one)\n";
+    let source = "(dfl 1 :workspace \"sub\")\n(agent one)\n(run one \"x\" :writes (\"out.txt\"))\n";
     fs::write(&program, source).unwrap();
     let calls = temp.path.join("calls.log");
     let stub = temp.path.join("agent.sh");
@@ -8830,11 +8820,11 @@ fn cli_resume_does_not_retry_caught_on_fail_step() {
     fs::write(
         &program,
         r#"(dfl 1)
-(agent bad :prompt "bad" :writes ("bad.txt"))
-(agent fallback :prompt "fb" :writes ("fb.txt"))
-(agent after :prompt "after" :writes ("after.txt"))
-(run bad :on-fail (run fallback))
-(run after)
+(agent bad)
+(agent fallback)
+(agent after)
+(run bad "bad" :writes ("bad.txt") :on-fail (run fallback "fb" :writes ("fb.txt")))
+(run after "after" :writes ("after.txt"))
 "#,
     )
     .unwrap();
@@ -8902,10 +8892,10 @@ fn cli_resume_restores_agent_outputs_for_later_prompts() {
     fs::write(
         &program,
         r#"(dfl 1)
-(agent one :prompt "make" :tools () :writes ("one.txt"))
-(agent two :prompt "use {{output:one}}" :tools () :writes ("two.txt"))
-(run one)
-(run two)
+(agent one :tools ())
+(agent two :tools ())
+(run draft one "make" :writes ("one.txt"))
+(run two "use {{output:draft}}" :writes ("two.txt"))
 "#,
     )
     .unwrap();
@@ -8958,9 +8948,9 @@ fn run_file_return_value_is_available_to_parent() {
         temp.path.join("child.dfl"),
         r#"
             (dfl 1)
-            (agent writer :prompt "write")
+            (agent writer)
             (run-file inner "grand.dfl")
-            (run writer)
+            (run writer "write")
             (return (concat "[" (output "inner") ":" (output "writer") "]"))
         "#,
     )
@@ -8968,8 +8958,8 @@ fn run_file_return_value_is_available_to_parent() {
     let source = r#"
         (dfl 1)
         (run-file result "child.dfl")
-        (agent reporter :prompt "got {{output:result}}")
-        (run reporter)
+        (agent reporter)
+        (run reporter "got {{output:result}}")
     "#;
     let program = dfl::check_source(source).unwrap();
     let mut runner = TextOutputRunner::new();
@@ -8991,16 +8981,16 @@ fn run_file_early_return_skips_remaining_statements() {
         r#"
             (dfl 1)
             (return "early")
-            (agent writer :prompt "never")
-            (run writer)
+            (agent writer)
+            (run writer "never")
         "#,
     )
     .unwrap();
     let source = r#"
         (dfl 1)
         (run-file result "child.dfl")
-        (agent reporter :prompt "{{output:result}}")
-        (run reporter)
+        (agent reporter)
+        (run reporter "{{output:result}}")
     "#;
     let program = dfl::check_source(source).unwrap();
     let mut runner = TextOutputRunner::new();
@@ -9016,14 +9006,14 @@ fn run_file_without_return_is_success_without_output() {
     let temp = TempDir::new("run-file-no-return");
     fs::write(
         temp.path.join("child.dfl"),
-        "(dfl 1)\n(agent writer :prompt \"x\")\n(run writer)\n",
+        "(dfl 1)\n(agent writer)\n(run writer \"x\")\n",
     )
     .unwrap();
     let optional = r#"
         (dfl 1)
         (run-file result "child.dfl")
-        (agent reporter :prompt "pre{{output?:result}}post")
-        (run reporter)
+        (agent reporter)
+        (run reporter "pre{{output?:result}}post")
     "#;
     let program = dfl::check_source(optional).unwrap();
     let mut runner = TextOutputRunner::new();
@@ -9039,8 +9029,8 @@ fn run_file_without_return_is_success_without_output() {
     let required = r#"
         (dfl 1)
         (run-file result "child.dfl")
-        (agent reporter :prompt "{{output:result}}")
-        (run reporter)
+        (agent reporter)
+        (run reporter "{{output:result}}")
     "#;
     let program = dfl::check_source(required).unwrap();
     let mut runner = TextOutputRunner::new();
@@ -9069,8 +9059,8 @@ fn run_file_return_expression_reads_file() {
     let source = r#"
         (dfl 1)
         (run-file result "child.dfl")
-        (agent reporter :prompt "{{output:result}}")
-        (run reporter)
+        (agent reporter)
+        (run reporter "{{output:result}}")
     "#;
     let program = dfl::check_source(source).unwrap();
     let mut runner = TextOutputRunner::new();
@@ -9115,15 +9105,15 @@ fn run_file_empty_return_removes_previous_output() {
     let temp = TempDir::new("run-file-return-empty-clears");
     fs::write(
         temp.path.join("child.dfl"),
-        "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n(return (read-file \"val.txt\"))\n",
+        "(dfl 1)\n(agent a)\n(run a \"x\")\n(return (read-file \"val.txt\"))\n",
     )
     .unwrap();
     let source = r#"
         (dfl 1)
         (until (exists? "never") :max 2 :on-limit (log "limit")
           (run-file result "child.dfl"))
-        (agent b :prompt "x{{output?:result}}y")
-        (run b)
+        (agent b)
+        (run b "x{{output?:result}}y")
     "#;
     let program = dfl::check_source(source).unwrap();
     let mut runner = ReturnLoopRunner {
@@ -9141,7 +9131,7 @@ fn failed_run_file_preserves_previous_output() {
     let temp = TempDir::new("run-file-return-failure-preserves");
     fs::write(
         temp.path.join("child.dfl"),
-        "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n(return (read-file \"val.txt\"))\n",
+        "(dfl 1)\n(agent a)\n(run a \"x\")\n(return (read-file \"val.txt\"))\n",
     )
     .unwrap();
     let source = r#"
@@ -9149,8 +9139,8 @@ fn failed_run_file_preserves_previous_output() {
         (until (exists? "never") :max 2 :on-limit (log "limit")
           (run-file result "child.dfl" :on-fail (log "caught"))
           (bash seen "printf '%s' '[{{output?:result}}]'"))
-        (agent b :prompt "{{output:seen}}")
-        (run b)
+        (agent b)
+        (run b "{{output:seen}}")
     "#;
     let program = dfl::check_source(source).unwrap();
     let mut runner = ReturnLoopRunner {
@@ -9274,8 +9264,8 @@ fn cli_resume_restores_named_run_file_return_output() {
         r#"
             (dfl 1)
             (run-file result "child.dfl")
-            (agent gate :prompt "gate")
-            (run gate)
+            (agent gate)
+            (run gate "gate")
             (bash "printf '%s' \"{{output:result}}\" > final.txt")
         "#,
     )
@@ -9319,12 +9309,12 @@ fn return_inside_until_stops_loop_and_program() {
     let temp = TempDir::new("return-until");
     let source = r#"
         (dfl 1)
-        (agent a :prompt "a")
-        (agent b :prompt "b")
+        (agent a)
+        (agent b)
         (until (exists? "never") :max 3 :on-limit (log "limit")
-          (run a)
+          (run a "a")
           (return "done"))
-        (run b)
+        (run b "b")
     "#;
     let program = dfl::check_source(source).unwrap();
     let mut runner = TextOutputRunner::new();
@@ -9344,16 +9334,16 @@ fn return_in_on_fail_fallback_returns_to_parent() {
         r#"
             (dfl 1)
             (bash "false" :on-fail (return "fallback"))
-            (agent writer :prompt "never")
-            (run writer)
+            (agent writer)
+            (run writer "never")
         "#,
     )
     .unwrap();
     let source = r#"
         (dfl 1)
         (run-file result "child.dfl")
-        (agent reporter :prompt "{{output:result}}")
-        (run reporter)
+        (agent reporter)
+        (run reporter "{{output:result}}")
     "#;
     let program = dfl::check_source(source).unwrap();
     let mut runner = TextOutputRunner::new();
@@ -9374,11 +9364,11 @@ fn dry_run_returns_placeholder_and_stops_program() {
         temp.path.join("child.dfl"),
         r#"
             (dfl 1)
-            (agent a :prompt "x")
-            (run a)
+            (agent a)
+            (run a "x")
             (return (output "a"))
-            (agent b :prompt "never")
-            (run b)
+            (agent b)
+            (run b "never")
         "#,
     )
     .unwrap();
@@ -9605,8 +9595,8 @@ fn fail_in_parallel_and_in_on_fail_fallback_is_fatal() {
     let fallback = dfl::check_source(
         r#"
         (dfl 1)
-        (agent a :prompt "x" :writes ("out.md"))
-        (run a :on-fail (fail "fallback stop"))
+        (agent a)
+        (run a "x" :writes ("out.md") :on-fail (fail "fallback stop"))
         "#,
     )
     .unwrap();
@@ -9744,7 +9734,7 @@ fn cli_exec_keeps_stdout_clean_for_agents_and_errors() {
     let program = temp.path.join("task.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(agent a :prompt \"x\")\n(run a)\n(return \"done\")\n",
+        "(dfl 1)\n(agent a)\n(run a \"x\")\n(return \"done\")\n",
     )
     .unwrap();
     let output = cli_exec(&program, &temp.path, &config)
@@ -9824,7 +9814,7 @@ fn cli_exec_suppresses_pi_console_output() {
     let program = temp.path.join("task.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(agent worker :prompt \"x\")\n(run worker)\n(return (concat \"pi:\" (output \"worker\")))\n",
+        "(dfl 1)\n(agent worker)\n(run worker \"x\")\n(return (concat \"pi:\" (output \"worker\")))\n",
     )
     .unwrap();
     let stub = temp.path.join("fake-pi");

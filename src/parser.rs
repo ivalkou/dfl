@@ -203,13 +203,10 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         .get(1)
         .ok_or_else(|| Error::parse("agent: name is required", Some(span)))?;
     let name = as_symbol(name_sexp, "agent: name")?.to_string();
-    let mut prompt: Option<String> = None;
     let mut system_prompt: Option<String> = None;
     let mut instructions: Option<String> = None;
     let mut model: Option<ModelRef> = None;
     let mut workspace: Option<String> = None;
-    let mut reads = Vec::new();
-    let mut writes = Vec::new();
     let mut tools: Option<Vec<String>> = None;
     let mut exclude_tools = Vec::new();
     let mut mcp: Option<Vec<String>> = None;
@@ -222,7 +219,7 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         let kw_sexp = &items[i];
         let kw = kw_sexp.keyword().ok_or_else(|| {
             Error::parse(
-                "agent: expected key :prompt, :system-prompt, :instructions, :model, :workspace, :reads, :writes, :tools, :exclude-tools, :mcp, :skills, :pi-flags, or :codex-flags",
+                "agent: expected key :system-prompt, :instructions, :model, :workspace, :tools, :exclude-tools, :mcp, :skills, :pi-flags, or :codex-flags",
                 Some(kw_sexp.span),
             )
         })?;
@@ -230,7 +227,12 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
             Error::parse(format!("agent: key :{kw} has no value"), Some(kw_sexp.span))
         })?;
         match kw {
-            "prompt" => prompt = Some(as_string(value, "agent :prompt")?.to_string()),
+            "prompt" | "reads" | "writes" => {
+                return Err(Error::parse(
+                    format!("agent: :{kw} is not allowed here; supply the prompt and paths on run"),
+                    Some(kw_sexp.span),
+                ));
+            }
             "system-prompt" => {
                 system_prompt = Some(as_string(value, "agent :system-prompt")?.to_string())
             }
@@ -239,8 +241,6 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
             }
             "model" => model = Some(parse_model_ref(value, "agent :model")?),
             "workspace" => workspace = Some(as_string(value, "agent :workspace")?.to_string()),
-            "reads" => reads = parse_path_list(value, "agent :reads", true)?,
-            "writes" => writes = parse_path_list(value, "agent :writes", false)?,
             "tools" => tools = Some(parse_tool_list(value, "agent :tools")?),
             "exclude-tools" => exclude_tools = parse_tool_list(value, "agent :exclude-tools")?,
             "mcp" => mcp = Some(parse_tool_list(value, "agent :mcp")?),
@@ -272,18 +272,16 @@ fn parse_agent(items: &[Sexp], span: Span) -> Result<AgentSpec> {
         i += 2;
     }
 
-    let prompt = prompt.ok_or_else(|| Error::parse("agent: :prompt is required", Some(span)))?;
-
     Ok(AgentSpec {
         name,
-        prompt,
+        prompt: String::new(),
         system_prompt,
         instructions,
         model,
         vars: AgentVars::default(),
         workspace,
-        reads,
-        writes,
+        reads: Vec::new(),
+        writes: Vec::new(),
         tools,
         exclude_tools,
         mcp,
@@ -303,20 +301,7 @@ fn parse_stmt_node(sexp: &Sexp) -> Result<Stmt> {
 fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
     let head = head_symbol(items, "statement", span)?;
     match head {
-        "run" => {
-            if items.len() < 2 {
-                return Err(Error::parse(
-                    "run: expected (run <agent> [:on-fail <statement>])",
-                    Some(span),
-                ));
-            }
-            let agent = as_symbol(&items[1], "run: agent name")?.to_string();
-            let on_fail = parse_on_fail_options(items, 2, "run")?;
-            Ok(Stmt {
-                kind: StmtKind::Run { agent, on_fail },
-                span,
-            })
-        }
+        "run" => parse_run(items, span),
         "run-file" => {
             if items.len() < 2 {
                 return Err(Error::parse(
@@ -595,39 +580,68 @@ fn parse_bash_env(sexp: &Sexp) -> Result<Vec<(String, String)>> {
     Ok(env)
 }
 
-fn parse_on_fail_options(items: &[Sexp], start: usize, form: &str) -> Result<Option<Box<Stmt>>> {
+fn parse_run(items: &[Sexp], span: Span) -> Result<Stmt> {
+    const USAGE: &str = r#"run: expected (run [name] <agent> "prompt" [:reads (...)] [:writes (...)] [:on-fail <statement>])"#;
+    if items.len() < 3 {
+        return Err(Error::parse(USAGE, Some(span)));
+    }
+    let (name, agent_index) = if matches!(items[2].kind, SexpKind::Symbol(_)) {
+        (
+            Some(as_symbol(&items[1], "run: output name")?.to_string()),
+            2,
+        )
+    } else {
+        (None, 1)
+    };
+    let agent = as_symbol(&items[agent_index], "run: agent name")?.to_string();
+    let prompt = items
+        .get(agent_index + 1)
+        .ok_or_else(|| Error::parse(USAGE, Some(span)))?;
+    let prompt = as_string(prompt, "run: prompt")?.to_string();
+    let mut reads = None;
+    let mut writes = None;
     let mut on_fail = None;
-    let mut i = start;
+    let mut i = agent_index + 2;
     while i < items.len() {
-        let kw_sexp = &items[i];
-        let kw = kw_sexp.keyword().ok_or_else(|| {
-            Error::parse(
-                format!("{form}: expected keyword :on-fail"),
-                Some(kw_sexp.span),
-            )
-        })?;
-        if kw != "on-fail" {
-            return Err(Error::parse(
-                format!("{form}: unknown key :{kw}"),
-                Some(kw_sexp.span),
-            ));
+        let key = &items[i];
+        let kw = key
+            .keyword()
+            .ok_or_else(|| Error::parse(USAGE, Some(key.span)))?;
+        let value = items
+            .get(i + 1)
+            .ok_or_else(|| Error::parse(format!("run: key :{kw} has no value"), Some(key.span)))?;
+        match kw {
+            "reads" if reads.is_none() => reads = Some(parse_path_list(value, "run :reads", true)?),
+            "writes" if writes.is_none() => {
+                writes = Some(parse_path_list(value, "run :writes", false)?)
+            }
+            "on-fail" if on_fail.is_none() => on_fail = Some(Box::new(parse_stmt_node(value)?)),
+            "reads" | "writes" | "on-fail" => {
+                return Err(Error::parse(
+                    format!("run: duplicate :{kw}"),
+                    Some(key.span),
+                ));
+            }
+            _ => {
+                return Err(Error::parse(
+                    format!("run: unknown key :{kw}"),
+                    Some(key.span),
+                ))
+            }
         }
-        if on_fail.is_some() {
-            return Err(Error::parse(
-                format!("{form}: duplicate :on-fail"),
-                Some(kw_sexp.span),
-            ));
-        }
-        let value = items.get(i + 1).ok_or_else(|| {
-            Error::parse(
-                format!("{form}: key :on-fail has no value"),
-                Some(kw_sexp.span),
-            )
-        })?;
-        on_fail = Some(Box::new(parse_stmt_node(value)?));
         i += 2;
     }
-    Ok(on_fail)
+    Ok(Stmt {
+        kind: StmtKind::Run {
+            name,
+            agent,
+            prompt,
+            reads: reads.unwrap_or_default(),
+            writes: writes.unwrap_or_default(),
+            on_fail,
+        },
+        span,
+    })
 }
 
 fn parse_until(items: &[Sexp], span: Span) -> Result<Stmt> {
@@ -731,13 +745,13 @@ fn parse_expr(sexp: &Sexp) -> Result<Expr> {
             if name == "output" {
                 if items.len() != 2 {
                     return Err(Error::parse(
-                        "output: expected (output \"agent\")",
+                        "output: expected (output \"name\")",
                         Some(span),
                     ));
                 }
-                let agent = as_string(&items[1], "output: agent name")?.to_string();
+                let name = as_string(&items[1], "output: name")?.to_string();
                 return Ok(Expr {
-                    kind: ExprKind::Output(agent),
+                    kind: ExprKind::Output(name),
                     span,
                 });
             }
@@ -1042,6 +1056,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_run_invocation_fields() {
+        let program = parse_program(
+            r#"
+            (dfl 1)
+            (agent worker :workspace "sub")
+            (run result worker "review" :reads ((optional (artifact "draft")))
+                 :writes ("notes") :on-fail (run worker "retry"))
+        "#,
+        )
+        .unwrap();
+        let spec = &program.agents[0];
+        assert_eq!(spec.workspace.as_deref(), Some("sub"));
+        assert!(spec.prompt.is_empty() && spec.reads.is_empty() && spec.writes.is_empty());
+        let StmtKind::Run {
+            name,
+            agent,
+            prompt,
+            reads,
+            writes,
+            on_fail,
+        } = &program.body[0].kind
+        else {
+            panic!("expected run");
+        };
+        assert_eq!(name.as_deref(), Some("result"));
+        assert_eq!(agent, "worker");
+        assert_eq!(prompt, "review");
+        assert_eq!(reads, &[AgentPath::artifact("draft".into(), true)]);
+        assert_eq!(writes, &[AgentPath::workspace("notes".into(), false)]);
+        assert!(matches!(
+            &on_fail.as_ref().unwrap().kind,
+            StmtKind::Run { name: None, .. }
+        ));
+    }
+
+    #[test]
+    fn rejects_old_or_malformed_invocations() {
+        for form in [
+            r#"(agent a :prompt "x")"#,
+            "(agent a :reads ())",
+            "(agent a :writes ())",
+            "(run a)",
+            "(run result a)",
+            "(run a 42)",
+            r#"(run a "x" :workspace "sub")"#,
+            r#"(run a "x" :reads () :reads ())"#,
+            r#"(run a "x" :writes () :writes ())"#,
+            r#"(run a "x" :writes ((optional "missing")))"#,
+            r#"(run a "x" :on-fail (return) :on-fail (return))"#,
+        ] {
+            assert!(parse_program(&format!("(dfl 1) {form}")).is_err(), "{form}");
+        }
+    }
+
+    #[test]
     fn parses_example_file() {
         let source = include_str!("../examples/feature-with-review.dfl");
         let program = parse_program(source).unwrap();
@@ -1176,11 +1245,11 @@ mod tests {
     fn parses_until_options() {
         let source = r#"
             (dfl 1)
-            (agent a :prompt "x" :writes ("out.md"))
+            (agent a)
             (until (exists? "out.md")
               :max 3
               :on-limit (log "limit")
-              (run a))
+              (run a "x" :writes ("out.md")))
         "#;
         let program = parse_program(source).unwrap();
         match &program.body[0].kind {

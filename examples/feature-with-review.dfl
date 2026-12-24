@@ -26,30 +26,28 @@
 ;; input check stops the dry run before the coder starts.
 
 (agent planner
-  :instructions "You are the planner. Write a concrete, step-by-step implementation plan."
-  :prompt "Task: {{task}}.\n\nWrite the implementation plan to plan.md."
-  :writes ((artifact "plan.md")))
+  :instructions "You are the planner. Write a concrete, step-by-step implementation plan.")
 
 (agent coder
   :instructions "Implement the plan in src/ and record your steps in task.md. \
-                 Address the feedback in review.md if it exists."
-  :prompt "Task: {{task}}.\n\nImplement plan.md in src/ and write task.md."
-  :reads ((artifact "plan.md") (optional (artifact "review.md")))
-  :writes ((artifact "task.md") "src/"))
+                 Address the feedback in review.md if it exists.")
 
 (agent reviewer
   :instructions "Review the code against plan.md and task.md. Start review.md with \
                  exactly STATUS: approved or STATUS: changes-requested on the first line. \
                  Put your findings on the following lines."
-  :model "smart"
-  :prompt "Task: {{task}}.\n\nReview this iteration against plan.md and task.md and write review.md."
-  :reads ((artifact "plan.md") (artifact "task.md") "src/")
-  :writes ((artifact "review.md")))
+  :model "smart")
 
-(run planner)
+(run planner "Task: {{task}}.\n\nWrite the implementation plan to plan.md."
+  :writes ((artifact "plan.md")))
 (until (and (exists? (artifact "review.md"))
             (starts-with? (read-file (artifact "review.md")) "STATUS: approved"))
   :max 5
   :on-limit (log "Review did not pass after five attempts")
-  (run coder)
-  (run reviewer))
+  (run coder "Task: {{task}}.\n\nImplement plan.md in src/ and write task.md."
+    :reads ((artifact "plan.md") (optional (artifact "review.md")))
+    :writes ((artifact "task.md") "src/"))
+  (run reviewer
+    "Task: {{task}}.\n\nReview this iteration against plan.md and task.md and write review.md."
+    :reads ((artifact "plan.md") (artifact "task.md") "src/")
+    :writes ((artifact "review.md"))))

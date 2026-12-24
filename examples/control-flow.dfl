@@ -13,20 +13,19 @@
 ;; The second if logs the result. A separate if tests string expressions
 ;; with literals, independently of model output.
 
-(agent writer
-  :prompt "Create note.md in the current directory with the text: Draft note."
-  :writes ("note.md"))
+(agent writer)
 
-(agent reviser
-  :prompt "The approval status is missing from note.md. Add the line STATUS: approved."
-  :reads ("note.md")
-  :writes ("note.md"))
+(agent reviser)
 
 (seq
-  (run writer)
+  (run writer "Create note.md in the current directory with the text: Draft note."
+    :writes ("note.md"))
   (if (and (exists? "note.md")
            (not (contains? (read-file "note.md") "STATUS: approved")))
-    (run reviser))
+    (run reviser
+      "The approval status is missing from note.md. Add the line STATUS: approved."
+      :reads ("note.md")
+      :writes ("note.md")))
   (if (or (equal? (concat "STATUS: " "rejected") "STATUS: approved")
           (contains? (concat "STATUS: " "approved") "approved"))
     (log "string expressions matched")

@@ -110,6 +110,16 @@ impl AgentRunner for DryRunRunner {
     }
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
+        self.run_with_name(agent, workspace, &agent.name)
+    }
+
+    fn run_with_name(
+        &self,
+        agent: &AgentSpec,
+        workspace: &Path,
+        name: &str,
+    ) -> Result<Option<String>> {
+        let label = console::agent_label(name, &agent.name);
         let flags = match &self.pi_tokens {
             Some(tokens) => Some((tokens, agent_flags(tokens, agent)?)),
             None => None,
@@ -126,7 +136,7 @@ impl AgentRunner for DryRunRunner {
             "{indent}{} {}  step {step}  {}  {} {}",
             console::cyan(console::marker_step_start()),
             console::bold("dry-run"),
-            console::bold_cyan(&agent.name),
+            console::bold_cyan(&label),
             console::dim("workspace"),
             console::dim(&workspace.display().to_string())
         ));
@@ -270,8 +280,9 @@ impl AgentRunner for DryRunRunner {
             let reads: Vec<String> = agent.reads.iter().map(ToString::to_string).collect();
             let writes: Vec<String> = agent.writes.iter().map(ToString::to_string).collect();
             format!(
-                "{{\"type\":\"dry_run\",\"step\":{step},\"agent\":{},\"workspace\":{},\"argv\":{},\"reads\":{},\"writes\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"pi_flags\":{},\"codex_flags\":{},\"prompt\":{}}}",
+                "{{\"type\":\"dry_run\",\"step\":{step},\"agent\":{},\"name\":{},\"workspace\":{},\"argv\":{},\"reads\":{},\"writes\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"pi_flags\":{},\"codex_flags\":{},\"prompt\":{}}}",
                 json_string(&agent.name),
+                json_string(name),
                 json_string(&workspace.display().to_string()),
                 json_optional_list(argv.as_deref()),
                 json_string_array(&reads),
@@ -1411,6 +1422,16 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
+        self.run_with_name(agent, workspace, &agent.name)
+    }
+
+    fn run_with_name(
+        &self,
+        agent: &AgentSpec,
+        workspace: &Path,
+        name: &str,
+    ) -> Result<Option<String>> {
+        let label = console::agent_label(name, &agent.name);
         if cancel::is_cancelled() {
             return Err(Error::interrupted(format!(
                 "agent '{}' interrupted",
@@ -1435,7 +1456,7 @@ impl AgentRunner for SubprocessRunner {
         let writes = Self::resolve_paths(&agent.writes, workspace, &run_dirs)?;
         let (step, run_log, step_log) = self.prepare_step("agent")?;
         let title_enabled = console::title_enabled(self.output_format.is_text());
-        let _title_step = console::begin_step_title(title_enabled, step, &agent.name);
+        let _title_step = console::begin_step_title(title_enabled, step, &label);
         let run_dir = self.run_dir()?;
         let step_log_text = step_log.display().to_string();
         let skills_log = agent
@@ -1443,11 +1464,12 @@ impl AgentRunner for SubprocessRunner {
             .as_ref()
             .map(|_| agent.resolved_skills.as_slice());
         let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"workspace\":{},\"prompt\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"agent\",\"agent\":{},\"name\":{},\"workspace\":{},\"prompt\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
             unix_millis(),
             json_string(&self.run_id),
             step,
             json_string(&agent.name),
+            json_string(name),
             json_string(&workspace.display().to_string()),
             json_string(&agent.prompt),
             json_string(agent.system_prompt.as_deref().unwrap_or("")),
@@ -1468,7 +1490,7 @@ impl AgentRunner for SubprocessRunner {
             "{indent}{} {}  {}",
             console::cyan(console::marker_step_start()),
             console::bold(&format!("step {step}")),
-            console::bold_cyan(&agent.name)
+            console::bold_cyan(&label)
         );
         if let Some(model) = &agent.vars.model {
             step_start_line.push_str(&format!("  {} {model}", console::dim("model")));
@@ -1482,9 +1504,10 @@ impl AgentRunner for SubprocessRunner {
             console::dim(&workspace.display().to_string())
         ));
         let step_start_event = format!(
-            "{{\"type\":\"step_start\",\"run_id\":{},\"step\":{step},\"agent\":{},\"workspace\":{},\"model\":{},\"thinking\":{}}}",
+            "{{\"type\":\"step_start\",\"run_id\":{},\"step\":{step},\"agent\":{},\"name\":{},\"workspace\":{},\"model\":{},\"thinking\":{}}}",
             json_string(&self.run_id),
             json_string(&agent.name),
+            json_string(name),
             json_string(&workspace.display().to_string()),
             json_optional_string(agent.vars.model.as_deref()),
             json_optional_string(agent.vars.thinking.as_deref()),
@@ -1684,7 +1707,7 @@ impl AgentRunner for SubprocessRunner {
             "{indent}{} {}  {}  {}",
             styled_marker,
             console::bold(&format!("step {step}")),
-            console::bold_cyan(&agent.name),
+            console::bold_cyan(&label),
             console::dim(&console::format_duration(duration))
         );
         report::emit_line(self.output_format, &step_end_text, || {
@@ -1693,9 +1716,10 @@ impl AgentRunner for SubprocessRunner {
                 Err(err) => json_string(&err.message),
             };
             format!(
-                "{{\"type\":\"step_end\",\"run_id\":{},\"step\":{step},\"agent\":{},\"ok\":{},\"duration_ms\":{duration_ms},\"error\":{}}}",
+                "{{\"type\":\"step_end\",\"run_id\":{},\"step\":{step},\"agent\":{},\"name\":{},\"ok\":{},\"duration_ms\":{duration_ms},\"error\":{}}}",
                 json_string(&self.run_id),
                 json_string(&agent.name),
+                json_string(name),
                 result.is_ok(),
                 error,
             )

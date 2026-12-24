@@ -27,8 +27,7 @@
   :mcp ()
   :skills ()
   :pi-flags ("--no-context-files")
-  :codex-flags ("--no-subagents")
-  :prompt "Create context.txt with one line: Context controls work."
-  :writes ("context.txt"))
+  :codex-flags ("--no-subagents"))
 
-(run writer)
+(run writer "Create context.txt with one line: Context controls work."
+  :writes ("context.txt"))

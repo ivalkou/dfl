@@ -3,51 +3,26 @@
   :params ((task :description "Feature and acceptance criteria")
            (check :description "Trusted Bash verification command, e.g. cargo test or npm test")))
 
-;; On a retry, investigate the previous findings against the current code.
 (agent researcher
-  :reads ((optional (artifact "changes.md")) (optional (artifact "check.log"))
-          (optional (artifact "review.md")))
-  :writes ((artifact "research.md"))
-  :prompt "Task: {{task}}
-Trace the affected code, callers, existing tests and project conventions.
-On retries, read changes.md, check.log and review.md in $DFL_ARTIFACTS_DIR.
-Trace the cause of each remaining problem and flag incorrect assumptions.
-Replace only $DFL_ARTIFACTS_DIR/research.md. Cite paths, constraints, reusable
-components and compatibility risks. Do not change project files.")
+  :instructions "Trace the affected code, callers, tests and project conventions. Identify \
+                 incorrect assumptions and the causes of unresolved problems. Cite paths, \
+                 constraints, reusable components and compatibility risks. Do not edit project files.")
 
 (agent planner
-  :reads ((artifact "research.md") (optional (artifact "review.md"))
-          (optional (artifact "changes.md")) (optional (artifact "check.log")))
-  :writes ((artifact "plan.md"))
-  :prompt "Task: {{task}}\nVerification command: {{check}}
-Read $DFL_ARTIFACTS_DIR/research.md and verify relevant assumptions in the code.
-On retries, compare the previous plan.md with changes.md, review.md and check.log.
-Keep the original acceptance criteria, mark completed work and revise the steps
-for unresolved findings. Replace only $DFL_ARTIFACTS_DIR/plan.md. List affected
-files, specific tests and non-goals. Do not change project files.")
+  :instructions "Verify assumptions against the code. Preserve the acceptance criteria. \
+                 List affected files, specific tests and non-goals. Mark completed work and \
+                 revise the steps for unresolved findings. Do not edit project files.")
 
-;; On retries the developer sees the previous review and the actual check log.
 (agent developer
-  :reads ((artifact "plan.md") (optional (artifact "review.md"))
-          (optional (artifact "check.log")))
-  :writes ((artifact "changes.md"))
-  :instructions "Preserve unrelated changes. Do not commit, push or weaken checks."
-  :prompt "Task: {{task}}
-Read plan.md in $DFL_ARTIFACTS_DIR. On retries read review.md and check.log there.
-Implement the plan and add tests for the acceptance criteria.
-Address outstanding findings. DFL runs the check. Replace $DFL_ARTIFACTS_DIR/changes.md
-with a summary of the cumulative patch, affected paths, tests and remaining risks.")
+  :instructions "Implement the plan and add tests for the acceptance criteria. Preserve unrelated \
+                 changes. Do not commit, push or weaken checks. Summarize the cumulative patch, \
+                 affected paths, tests and remaining risks.")
 
 (agent reviewer
-  :reads ((artifact "plan.md") (artifact "changes.md") (artifact "check.log"))
-  :writes ((artifact "review.md"))
-  :prompt "Task: {{task}}\nCheck: {{check}}\nResult: {{output:check}}
-Read plan.md, changes.md and check.log in $DFL_ARTIFACTS_DIR. Inspect the actual
-source and tests independently. Check the acceptance criteria and compatibility.
-Write only $DFL_ARTIFACTS_DIR/review.md. Start with APPROVED on its own line only
-if the check passed and no blocking issues remain; otherwise start with REVISE.
-Follow with evidence or concrete fixes with paths and line numbers. Summarize
-that verdict and the most important findings in your final response.")
+  :instructions "Inspect the source and tests independently. Check the acceptance criteria \
+                 and compatibility. Cite evidence or specific fixes with paths and line numbers. \
+                 Summarize the verdict and the most important findings in your response. \
+                 Do not edit project files.")
 
 ;; Both gates must pass on the same attempt. Keep the final evidence on failure.
 (until (and (equal? (output "check") "PASS")
@@ -55,9 +30,25 @@ that verdict and the most important findings in your final response.")
   :max 3
   :on-limit (fail "Three attempts exhausted. Inspect review.md and check.log in the run artifacts.")
   ;; Revisit both the evidence and the plan before changing the code again.
-  (run researcher)
-  (run planner)
-  (run developer)
+  (run researcher "Investigate this feature: {{task}}
+On retries, read changes.md, check.log and review.md in $DFL_ARTIFACTS_DIR.
+Replace only $DFL_ARTIFACTS_DIR/research.md."
+    :reads ((optional (artifact "changes.md")) (optional (artifact "check.log"))
+            (optional (artifact "review.md")))
+    :writes ((artifact "research.md")))
+  (run planner "Plan this feature: {{task}}
+Verification command: {{check}}
+Use research.md in $DFL_ARTIFACTS_DIR. On retries, compare the previous plan.md
+with changes.md, review.md and check.log there. Replace only $DFL_ARTIFACTS_DIR/plan.md."
+    :reads ((artifact "research.md") (optional (artifact "review.md"))
+            (optional (artifact "changes.md")) (optional (artifact "check.log")))
+    :writes ((artifact "plan.md")))
+  (run developer "Implement this feature: {{task}}
+Use plan.md in $DFL_ARTIFACTS_DIR. On retries, address findings from review.md
+and check.log there. DFL runs the check. Replace $DFL_ARTIFACTS_DIR/changes.md with your report."
+    :reads ((artifact "plan.md") (optional (artifact "review.md"))
+            (optional (artifact "check.log")))
+    :writes ((artifact "changes.md")))
 
   ;; Iterations share artifacts. Require a fresh review after each attempt.
   (bash check "rm -f -- \"$DFL_ARTIFACTS_DIR/review.md\" || exit 1
@@ -67,7 +58,14 @@ that verdict and the most important findings in your final response.")
                  echo FAIL
                fi"
     :env (("CHECK" "{{check}}")) :timeout "10m")
-  (run reviewer))
+  (run reviewer "Review this feature: {{task}}
+Check: {{check}}
+Result: {{output:check}}
+Read plan.md, changes.md and check.log in $DFL_ARTIFACTS_DIR.
+Write only $DFL_ARTIFACTS_DIR/review.md. Use APPROVED as the first line only if
+the check passed and no blocking issues remain. Otherwise use REVISE."
+    :reads ((artifact "plan.md") (artifact "changes.md") (artifact "check.log"))
+    :writes ((artifact "review.md"))))
 
 (log "Checks and review passed. Inspect the working tree before committing.")
 (return (read-file (artifact "review.md")))

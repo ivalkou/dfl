@@ -2,30 +2,29 @@
   :description "Trace a behavior, cross-check it against tests and report evidence without editing code."
   :params ((question :description "What do you want to understand about this project?")))
 
-;; Follow the implementation and the documented contract independently.
-(agent trace
-  :writes ((artifact "trace.md"))
-  :prompt "Question: {{question}}
-Write only $DFL_ARTIFACTS_DIR/trace.md. Do not edit the project. Trace the relevant entry points,
-branches and side effects. Cite file paths, symbols and lines for each claim.
-Identify any part of the execution path you cannot establish.")
+(agent investigator
+  :instructions "Trace entry points, branches and side effects without editing the project. \
+                 Cite paths, symbols and line numbers. Identify gaps in the trace.")
 
-(agent contract
-  :writes ((artifact "contract.md"))
-  :prompt "Question: {{question}}
-Write only $DFL_ARTIFACTS_DIR/contract.md. Do not edit the project.
-Read tests, fixtures and documentation. Find concrete
-examples, edge cases and gaps in coverage. Cite paths and test names. Distinguish
-what a test asserts from what the documentation promises. Do not run code.")
+(agent auditor
+  :instructions "Compare tests and fixtures with the documentation. Distinguish what tests \
+                 assert from what the documentation promises. Identify edge cases and gaps \
+                 in coverage. Cite paths and test names. Do not run code or edit the project.")
 
 (agent analyst
-  :reads ((artifact "trace.md") (artifact "contract.md"))
-  :prompt "Answer this question: {{question}}
-Read trace.md and contract.md in $DFL_ARTIFACTS_DIR.
-Check conflicting claims against the source. Lead with the answer, then give
-a short evidence trail, remaining uncertainties and one way to verify each.
-Do not edit files or claim that you ran tests.")
+  :instructions "Check conflicting claims against the source. Give the answer first, \
+                 then the evidence. For each uncertainty, explain how to resolve it. \
+                 Do not edit files or claim that you ran tests.")
 
-(parallel (run trace) (run contract))
-(run analyst)
+(parallel
+  (run trace investigator "Trace the behavior in this question: {{question}}
+Write only $DFL_ARTIFACTS_DIR/trace.md."
+    :writes ((artifact "trace.md")))
+  (run contract auditor "What behavior do tests and documentation establish for this question: {{question}}
+Write only $DFL_ARTIFACTS_DIR/contract.md."
+    :writes ((artifact "contract.md"))))
+
+(run analyst "Answer this question: {{question}}
+Use trace.md and contract.md in $DFL_ARTIFACTS_DIR."
+  :reads ((artifact "trace.md") (artifact "contract.md")))
 (return (output "analyst"))

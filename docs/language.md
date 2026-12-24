@@ -30,11 +30,10 @@ second agent and returns the edited text.
 ```scheme
 (dfl 1 :params ((topic :default "Rust")))
 
-(agent writer :prompt "Explain {{topic}} in two sentences.")
-(agent editor :prompt "Shorten this draft: {{output:writer}}")
-
-(run writer)
-(run editor)
+(agent writer)
+(agent editor)
+(run writer "Explain {{topic}} in two sentences.")
+(run editor "Shorten this draft: {{output:writer}}")
 (return (output "editor"))
 ```
 
@@ -63,8 +62,8 @@ literals. There are no variables, user functions, macros, `define`, `lambda`,
   :params ((component :description "Component name")
            (format :default "Markdown")))
 
-(agent writer :prompt "Write {{format}} notes for {{component}}.")
-(run writer)
+(agent writer)
+(run writer "Write {{format}} notes for {{component}}.")
 ```
 
 The first form must be `(dfl 1 ...)`. The version is the integer `1`. All header
@@ -88,10 +87,10 @@ must be non-empty, unique, and declared only at top level.
 
 ```scheme
 (dfl 1 :params ((topic) (tone :default "neutral")))
-(agent writer :prompt "Explain {{topic}} in a {{tone}} tone.")
+(agent writer)
 (if (equal? (param "topic") "")
     (fail "Provide a non-empty topic.")
-    (run writer))
+    (run writer "Explain {{topic}} in a {{tone}} tone."))
 ```
 
 Pass `--param topic=Rust` on the command line. `--prompt TEXT` is shorthand
@@ -129,7 +128,7 @@ missing required values. A child workflow checks its own inputs.
 
 Template expansion applies only to:
 
-- agent `:prompt` strings, using the current scope's effective parameters and
+- `run` prompt strings, using the current scope's effective parameters and
   captured outputs;
 - `bash` command strings and `:env` values, using the current scope's
   effective parameters and captured outputs; and
@@ -158,27 +157,37 @@ valid. Replacement is not recursive: inserted values are not scanned again.
 ```scheme
 (agent reviewer
   :model (smart "high")
-  :instructions "Check facts. Do not edit the draft."
-  :prompt "Review draft.md. Write your findings to the declared artifact."
+  :instructions "Check facts and cite evidence. Do not edit the draft.")
+(run reviewer "Review draft.md. Write your findings to $DFL_ARTIFACTS_DIR/review.md."
   :reads ("draft.md" (optional "style.md"))
   :writes ((artifact "review.md")))
 ```
 
 An agent declaration does not start a process. Use [run](#run) to invoke it.
-The name must be a unique, nonblank symbol. Only `:prompt` is required.
+
+**Would the rule still apply to a different assignment?** If so, put it in
+`:instructions`. For example, a reviewer must cite evidence and must not edit
+the draft. The [run](#run) prompt identifies the draft and the requested report.
+Keep parameters, previous outputs and any exact verdict that a later step checks
+in the prompt. DFL expands templates in the prompt, not in `:instructions`.
+
+`(agent reviewer)` is valid. It uses the defaults. The name alone does not tell
+the model how to review or restrict what it can do.
+
+The name must be a unique, nonblank symbol. All agent options are optional.
+Keep reusable settings here, including `:workspace`. DFL rejects `:prompt`,
+`:reads` and `:writes` on `agent`. Move the prompt string (without the
+`:prompt` keyword) and file lists to each `run` that needs them.
 Unknown keys, missing values and wrong types are parse errors. Do not repeat
 options: duplicate `:codex-flags` is a parse error; for other options, the last
 value replaces the previous one, even for lists.
 
 | Option | Value | Rules and semantics |
 | --- | --- | --- |
-| `:prompt` | string | Required. Must not be empty after trimming. Template-expanded for each run (parameters and captured outputs). |
 | `:system-prompt` | string | Must not be empty after trimming if present. Supplies the base instructions for Pi or Codex. Not template-expanded. |
 | `:instructions` | string | Must not be empty after trimming if present. Appended persistent role/system instructions. Not template-expanded. |
 | `:model` | model-ref | Model-profile reference with optional thinking override (see [Model profiles](#model-profiles)). |
 | `:workspace` | string | Relative path of the agent working directory, resolved inside the program workspace and required to exist at run time. |
-| `:reads` | list of read-path | Declared inputs, resolved relative to the agent workspace or the current run's artifacts directory. Checked before the agent runs. |
-| `:writes` | list of path | Declared outputs, resolved the same way. Checked after the agent completes, except in dry-run. `(optional ...)` is not allowed here. |
 | `:tools` | list of tool names/patterns | Allowed Pi tools. Absent: Pi defaults; empty list: no tools (`--no-tools`). Entries must be non-empty and must not start with `+` or `-`. |
 | `:exclude-tools` | list of tool names/patterns | Passed as Pi tool exclusions after the allowlist. Same non-empty/no-modifier rules. |
 | `:mcp` | list of server names | Allowlist of MCP servers (see MCP rules below). Each name must be non-empty and contain only `[A-Za-z0-9_-]`. |
@@ -194,8 +203,10 @@ See the [adapter comparison](runtime.md#agent-options-by-adapter).
 ### Model profiles
 
 ```scheme
-(agent draft :model fast :prompt "Draft a summary.")
-(agent review :model ("smart" "high") :prompt "Check {{output:draft}}.")
+(agent draft :model fast)
+(run draft "Draft a summary.")
+(agent review :model ("smart" "high"))
+(run review "Check {{output:draft}}.")
 ```
 
 `:model` refers to a named profile from the startup configuration (`:models`
@@ -237,8 +248,8 @@ See [the runtime reference](runtime.md) for profile configuration and CLI/env pr
 (agent researcher
   :tools ("read")
   :exclude-tools ("bash")
-  :mcp ("docs")
-  :prompt "Check the local guide against the documentation server.")
+  :mcp ("docs"))
+(run researcher "Check the local guide against the documentation server.")
 ```
 
 **Codex ignores `:tools` and `:exclude-tools`.** Even `:tools ()` leaves tools
@@ -272,8 +283,8 @@ For **Pi**:
 
 ```scheme
 (agent reviewer
-  :skills ("skill:editor" "skills/fact-check")
-  :prompt "Review the draft for factual errors.")
+  :skills ("skill:editor" "skills/fact-check"))
+(run reviewer "Review the draft for factual errors.")
 ```
 
 - Omit `:skills` for default discovery. Use `:skills ()` to suppress the automatic catalog.
@@ -294,8 +305,8 @@ For **Pi**:
 ```scheme
 (agent reviewer
   :pi-flags ("--offline")
-  :codex-flags ("--no-subagents")
-  :prompt "Review the changes.")
+  :codex-flags ("--no-subagents"))
+(run reviewer "Review the changes.")
 ```
 
 DFL checks both lists even if the selected adapter ignores one. Pi ignores
@@ -336,16 +347,24 @@ without a `(dfl 1 ...)` header are fragments.
 
 ### run
 
-`(run agent [:on-fail statement])`
+`(run [name] agent "prompt" [:reads (...)] [:writes (...)] [:on-fail statement])`
 
 ```scheme
-(agent writer :prompt "Write a one-line greeting.")
-(run writer)
+(agent writer)
+(run writer "Write a one-line greeting.")
 (return (output "writer"))
 ```
 
-Runs an agent declared in this file. DFL resolves the model, workspace, skills
-and prompt. It checks `:reads` before launch and `:writes` after success.
+The agent must be declared in this file. Each call requires a nonblank prompt
+string. DFL expands [templates](#parameters-and-templates) when it executes the
+call. The optional name selects the [output](#step-outputs), not the agent.
+For example, `(run greeting writer "Say hello.")` produces `greeting` instead of
+`writer`. It does not change the agent's identity, settings or workspace.
+
+Each call can declare its own [paths](#paths-and-workspaces). DFL checks
+`:reads` before launch and `:writes` after success (except in a dry run).
+Use `(optional ...)` only in `:reads`. Options may appear in any order.
+DFL rejects duplicate options.
 Missing required files fail the step. An absent [optional input](#paths-and-workspaces)
 is checked for confinement but omitted from the resolved inputs. The dry-run
 preview shows all declared paths, including missing optional inputs.
@@ -443,7 +462,7 @@ If evaluating a child's return fails, the parent can catch the failure.
 
 ```scheme
 (if (exists? "draft.md")
-    (seq (log "Reviewing draft") (run reviewer))
+    (seq (log "Reviewing draft") (run reviewer "Review draft.md."))
     (log "No draft"))
 ```
 
@@ -457,11 +476,12 @@ in sequence.
 
 ```scheme
 (dfl 1)
-(agent facts :prompt "List the main facts about SQLite.")
-(agent risks :prompt "List the risks of using SQLite.")
-(agent editor :prompt "Combine these notes: {{output:facts}} / {{output:risks}}")
-(parallel (run facts) (run risks))
-(run editor)
+(agent researcher)
+(agent editor)
+(parallel
+  (run facts researcher "List the main facts about SQLite.")
+  (run risks researcher "List the risks of using SQLite."))
+(run editor "Combine these notes: {{output:facts}} / {{output:risks}}")
 (return (output "editor"))
 ```
 
@@ -469,8 +489,13 @@ Starts one thread per branch and waits for every branch. Supply at least one
 branch. If several fail, DFL reports the first error in source order, not the
 first to finish. Step numbers can vary between runs.
 
-Branches cannot see each other's outputs until they join. They share the
-workspace, artifacts, scratch space and logs. Use separate file paths:
+Each branch starts with the outputs available before `parallel`. It sees its
+own updates, not updates from siblings. At the join, DFL merges only changed
+keys in source order. If several branches successfully run the same agent
+without naming the calls, the last such branch in source order determines its
+output, regardless of completion order. Use distinct names as above to keep both.
+
+Branches share the workspace, artifacts, scratch space and logs. Use separate file paths:
 DFL does not synchronize writes. A branch may [fail](#fail) but not [return](#return).
 
 ### if
@@ -494,11 +519,11 @@ if the file does not exist. Use [seq](#seq) to group statements.
 
 ```scheme
 (dfl 1)
-(agent check :prompt "Reply OK if ready. Previous answer: {{output?:check}}")
+(agent check)
 (until (equal? (output "check") "OK")
   :max 3
   :on-limit (fail "Not ready after three attempts")
-  (run check))
+  (run check "Reply OK if ready. Previous answer: {{output?:check}}"))
 ```
 
 Runs the body **before** testing the condition, even if it is already true.
@@ -582,7 +607,7 @@ execution. There is no implicit conversion between strings and booleans.
 | `(or e...)` | at least 1 bool | bool | Left-to-right disjunction with short-circuiting. |
 | `(concat s...)` | at least 1 string | string | Concatenates all arguments. |
 | `(artifact "path")` | 1 literal relative path | string | Absolute path inside this run's artifacts directory. The file need not exist. |
-| `(output "name")` | 1 literal output name | string | Required value from an agent, named `bash` or named `run-file`. See [availability](#output-availability). |
+| `(output "name")` | 1 literal output name | string | Required value from `run`, named `bash` or named `run-file`. See [availability](#output-availability). |
 | `(param "name")` | 1 literal parameter name | string | Effective [parameter](#parameters-and-templates), including defaults. An empty string is valid. |
 
 Only `exists?` and `read-file` accept computed paths. For example,
@@ -593,20 +618,22 @@ run. DFL checks confinement when the function uses the resulting path.
 
 | Producer | Output name | Value |
 | --- | --- | --- |
-| `(run writer)` | `writer` | Final assistant text. Pi joins text blocks with newlines. Codex uses the last-message file. An external `:agent-command` does not capture an answer. |
+| `(run writer "Draft a guide.")` | `writer` | Final assistant text. Pi joins text blocks with newlines. Codex uses the last-message file. An external `:agent-command` does not capture an answer. |
+| `(run draft writer "Draft a guide.")` | `draft` | Same capture rules. Does not update `writer`. |
 | `(bash version "git --version")` | `version` | UTF-8 stdout without trailing CR or LF. Invalid UTF-8 fails capture. The Bash stdout log retains the raw bytes. |
 | `(run-file summary "child.dfl")` | `summary` | The string returned by the child. No other child outputs are visible to the parent. |
 
 ```scheme
 (dfl 1)
 (bash version "git --version")
-(agent writer :prompt "Explain this version string: {{output:version}}")
-(run writer)
+(agent writer)
+(run writer "Explain this version string: {{output:version}}")
 (return (concat (output "version") ": " (output "writer")))
 ```
 
 Names share a single namespace in each file. Agent names must be nonblank
-symbols. Named `bash` and `run-file` steps must use unique names matching
+symbols. Every explicit `run`, `bash` or `run-file` name must be unique in the
+file, must not match any agent name (even its own), and must match
 `[A-Za-z_][A-Za-z0-9_-]*` other than `on-fail`. Use this same pattern for
 agent names you want to reference in templates.
 
@@ -615,7 +642,9 @@ agent names you want to reference in templates.
   its answer is blank. A required read then fails at runtime.
 - `{{output?:name}}` expands to an empty string when no value exists. The
   producer must still be declared. This is useful on the first loop iteration.
-- A successful repeat replaces the previous output, including clearing it
+- Unnamed calls to the same agent share its output. Use distinct names to
+  keep results independent, especially in [parallel](#parallel).
+- A successful repeat replaces the previous output under that name, clearing it
   when the new result is blank. A failed step does not overwrite the previous
   value. Each child starts with an empty output map. To send a parent's value
   to a child, pass it as a [run-file](#run-file) argument.
@@ -644,12 +673,10 @@ not have run.
 
 ```scheme
 (dfl 1 :workspace "project")
-(agent writer
-  :workspace "docs"
+(agent writer :workspace "docs")
+(run writer "Turn notes.md into guide.md. Use review notes if available."
   :reads ("notes.md" (optional (artifact "review.md")))
-  :writes ("guide.md")
-  :prompt "Turn notes.md into guide.md. Use review notes if available.")
-(run writer)
+  :writes ("guide.md"))
 ```
 
 With `--workspace /work`, the agent reads `/work/project/docs/notes.md` and
@@ -684,8 +711,8 @@ Three workspace levels are distinguished:
 | Header `(dfl 1 :workspace ...)` | Base workspace | Relative, no `..`/`~`/absolute; confined to base; must exist as a directory. |
 | Header `(dfl 1 :log-dir ...)` | Base workspace | Relative, no `..`/`~`/absolute; confined to base. Full log root precedence is in [the runtime reference](runtime.md). |
 | Agent `:workspace` | Program workspace | Relative, no `..`/`~`/absolute; confined to program workspace; must exist as a directory. |
-| Agent `:reads` / `:writes` ordinary strings | Agent workspace | Relative, no `..`/`~`/absolute; confined to agent workspace. |
-| Agent `:reads` / `:writes` `(artifact "p")` | Current run's `artifacts/` directory | Relative, no `..`/`~`/absolute; confined to artifacts directory. |
+| `run` `:reads` / `:writes` ordinary strings | Agent workspace | Relative, no `..`/`~`/absolute; confined to agent workspace. |
+| `run` `:reads` / `:writes` `(artifact "p")` | Current run's `artifacts/` directory | Relative, no `..`/`~`/absolute; confined to artifacts directory. |
 | Predicate / `read-file` path | Current program workspace | Relative, no `..`; confined to program workspace. Absolute only inside current run's `artifacts/` directory. |
 | `run-file` target | Current program workspace | Relative, no `..`/`~`/absolute, must end in `.dfl`; confined to program workspace. |
 | Agent `:skills` paths | Agent workspace | Relative, no `..`/`~`/absolute; must exist; confined to agent workspace. |
@@ -701,7 +728,7 @@ environment, or configuration are the documented exception: they may be
 absolute or outside the workspace and are not confined ([the runtime reference](runtime.md)).
 
 The current run's artifacts directory is
-`<program_workspace>/.dfl/runs/<run_id>/artifacts/`. `(artifact "p")` in agent
+`<program_workspace>/.dfl/runs/<run_id>/artifacts/`. `(artifact "p")` in `run`
 paths or expressions refers to `<artifacts>/p`. `tmp/` is available through
 `DFL_TMP_DIR` for scratch files and is not validated.
 
@@ -757,16 +784,14 @@ the workflow instead of publishing an unapproved draft.
 ```scheme
 (dfl 1 :params ((topic :default "SQLite indexes")))
 
-(agent writer
-  :prompt "Write a short guide to {{topic}}. Previous review: {{output?:reviewer}}")
-(agent reviewer
-  :prompt "Reply APPROVED if the draft is clear. Otherwise explain what to fix. Draft: {{output:writer}}")
+(agent writer)
+(agent reviewer)
 
 (until (equal? (output "reviewer") "APPROVED")
   :max 3
   :on-limit (fail "Draft not approved")
-  (run writer)
-  (run reviewer))
+  (run writer "Write a short guide to {{topic}}. Previous review: {{output?:reviewer}}")
+  (run reviewer "Reply APPROVED if the draft is clear. Otherwise explain what to fix. Draft: {{output:writer}}"))
 
 (return (output "writer"))
 ```
@@ -783,7 +808,7 @@ Lists, atoms and delimiters:
 
 - Lists: `(` forms `)`; an unclosed list or unmatched `)` is a parse error.
 - Symbols: any atom token that is not classified as another literal.
-- Keywords: `:` followed by a non-empty name, for example `:prompt`. An empty
+- Keywords: `:` followed by a non-empty name, for example `:reads`. An empty
   keyword `:` is a parse error.
 - Strings: double-quoted strings with escapes `\n`, `\t`, `\r`, `\\`, `\"`,
   and `\0`. A literal newline inside a string is part of the string value.
@@ -801,8 +826,8 @@ characters and the line ending from the value. A lone CR after `\` is a parse
 error. Spaces before the backslash are ordinary characters and are preserved:
 
 ```scheme
-(agent writer
-  :prompt "First line \
+(agent writer)
+(run writer "First line \
            continues here")
 ;; value: "First line continues here"
 ```
@@ -811,7 +836,7 @@ error. Spaces before the backslash are ordinary characters and are preserved:
 
 This appendix summarizes the forms above. In this notation, `?` means optional,
 `*` means zero or more, and `+` means one or more. The semantic rules above
-also apply. In particular a program needs a statement, an agent needs a
+also apply. In particular a program needs a statement, a `run` needs a
 prompt and an `until` loop needs a positive limit.
 
 ```ebnf
@@ -829,13 +854,10 @@ top          = agent | stmt ;
 
 ```ebnf
 agent        = "(" "agent" symbol agent-opt* ")" ;
-agent-opt    = ":prompt" string
-             | ":system-prompt" string
+agent-opt    = ":system-prompt" string
              | ":instructions" string
              | ":model" model-ref
              | ":workspace" string
-             | ":reads" "(" read-path* ")"
-             | ":writes" "(" path* ")"
              | ":tools" "(" tool* ")"
              | ":exclude-tools" "(" tool* ")"
              | ":mcp" "(" server* ")"
@@ -851,7 +873,10 @@ server       = symbol | string ;
 
 ```ebnf
 stmt         = run | run-file | log | fail | bash | return | seq | parallel | if | until ;
-run          = "(" "run" symbol on-fail? ")" ;
+run          = "(" "run" symbol? symbol string run-opt* ")" ;
+run-opt      = ":reads" "(" read-path* ")"
+             | ":writes" "(" path* ")"
+             | on-fail ;
 run-file     = "(" "run-file" symbol? string string? (param | on-fail)* ")" ;
 return       = "(" "return" expr? ")" ;
 param        = keyword string ;

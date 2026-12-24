@@ -47,4 +47,6 @@ rm ~/.vscode/extensions/dfl.dfl-0.1.0
 The extension covers comments (`;`), double-quoted strings with escapes and
 line continuations, `{{...}}` templates, keywords (`:name`), booleans (`#t`,
 `#f`), integers, built-in functions, forms, symbols, and parentheses. It does
-not provide an LSP, diagnostics, or a Tree-sitter grammar.
+not provide an LSP, diagnostics, or a Tree-sitter grammar. In a named call
+such as `(run draft writer "Write a summary.")`, the grammar distinguishes
+the result `draft` from the agent `writer`.

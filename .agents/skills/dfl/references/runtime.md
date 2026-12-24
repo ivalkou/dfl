@@ -575,7 +575,7 @@ prompts, instructions, commands and environment values.
 | --- | --- |
 | `run_start` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
 | `run_resume` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
-| `step_start` | Agent step: `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` (`""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if absent, `[]` if explicitly empty, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path). Bash step: `ts`, `run_id`, `step`, `kind` (`"bash"`), `name` (output name string or `null`), `command` (template-expanded command), `workspace`, `timeout_secs` (effective positive integer seconds), `env` (JSON object of the effective environment additions/overrides, including `DFL_*` and `:env` values), `step_log` (absolute stdout log path). |
+| `step_start` | Agent step: `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `name` (result name, defaults to `agent`), `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` (`""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if absent, `[]` if explicitly empty, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path). Bash step: `ts`, `run_id`, `step`, `kind` (`"bash"`), `name` (output name string or `null`), `command` (template-expanded command), `workspace`, `timeout_secs` (effective positive integer seconds), `env` (JSON object of the effective environment additions/overrides, including `DFL_*` and `:env` values), `step_log` (absolute stdout log path). |
 | `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"` or `"bash"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`). Bash steps also include `exit_code` (integer exit code, or `null` when no exit status was obtained, for example on spawn failure, timeout, or interruption). |
 
 `run_start` is written once when a fresh run starts (real runs only); each
@@ -628,14 +628,14 @@ optional values are set as empty strings, not omitted.
 
 | Variable | Value |
 | --- | --- |
-| `DFL_AGENT_NAME` | Agent name. |
-| `DFL_AGENT_PROMPT` | Template-expanded agent prompt. |
+| `DFL_AGENT_NAME` | Declared agent name, not the optional `run` result name. |
+| `DFL_AGENT_PROMPT` | Template-expanded prompt from the current `run`. |
 | `DFL_AGENT_SYSTEM_PROMPT` | `:system-prompt` value, or empty. |
 | `DFL_AGENT_INSTRUCTIONS` | `:instructions` value, or empty. |
 | `DFL_AGENT_MODEL` | Resolved concrete model from the selected profile, or empty. |
 | `DFL_AGENT_THINKING` | Resolved thinking level, or empty. |
-| `DFL_AGENT_READS` | Resolved absolute input paths, one per line; missing optional reads are omitted. |
-| `DFL_AGENT_WRITES` | Resolved absolute output paths, one per line. |
+| `DFL_AGENT_READS` | Resolved absolute `:reads` paths for this call, one per line; missing optional reads are omitted. |
+| `DFL_AGENT_WRITES` | Resolved absolute `:writes` paths for this call, one per line. |
 | `DFL_AGENT_TOOLS` | Raw `:tools` values joined by `,`, or empty when absent/empty. |
 | `DFL_AGENT_EXCLUDE_TOOLS` | Raw `:exclude-tools` values joined by `,`, or empty. |
 | `DFL_AGENT_MCP` | Raw `:mcp` server names joined by `,`, or empty when absent/empty. |
@@ -656,7 +656,12 @@ optional values are set as empty strings, not omitted.
 DFL does not add `DFL_LOG_DIR` to the agent environment. An existing value
 in the parent environment remains inherited and can affect nested DFL runs.
 `DFL_STEP_LOG` and `DFL_RUN_LOG` are log destinations, not an output protocol.
-DFL captures agent output only with Pi and Codex.
+DFL captures agent output only with Pi and Codex. For example,
+`(run draft writer "Summarize the changes.")` stores the result under `draft`.
+Without an explicit name the key is `writer`. Replay restores the same key.
+In both cases the adapter prompt and the `agent` field in events identify
+`writer`. The agent supplies the workspace and settings. Each [run](language.md#run)
+supplies its own prompt and file lists, even in parallel.
 
 ## Bash environment
 
@@ -1006,13 +1011,13 @@ contract.
 | --- | --- |
 | `run_start` | `run_id`, `logs`, `artifacts`, `workspace` |
 | `run_resume` | `run_id`, `logs`, `artifacts`, `workspace` |
-| `step_start` | `run_id`, `step`, `agent`, `workspace`, `model`, `thinking` |
+| `step_start` | `run_id`, `step`, `agent`, `name` (result name, defaults to `agent`), `workspace`, `model`, `thinking` |
 | `bash_start` | `run_id`, `step`, `name` (string or `null`), `command`, `workspace`, `timeout_secs` |
 | `bash_end` | `run_id`, `step`, `name` (string or `null`), `ok`, `duration_ms`, `exit_code` (number or `null`), `error` (string or `null`) |
 | `tool` | `run_id`, `step`, `agent`, `tool`, `ok`, `detail` (`null` when no detail) |
 | `agent_final` | `run_id`, `step`, `agent`, `text` (only emitted when non-empty; raw final text from Pi or Codex, never Markdown-rendered or control-sanitized) |
 | `trace` | `run_id`, `step`, `agent`, `step_log` |
-| `step_end` | `run_id`, `step`, `agent`, `ok`, `duration_ms`, `error` |
+| `step_end` | `run_id`, `step`, `agent`, `name` (same as `step_start`), `ok`, `duration_ms`, `error` |
 | `log` | `run_id`, `message` (raw message text, without a console marker prefix) |
 | `until` | `run_id`, `iteration`, `max` |
 | `run_file` | `run_id`, `name` (string or `null`), `target`, `depth` |
@@ -1051,7 +1056,7 @@ or conflicting Codex flags, produce no
 share the dry-run `step` counter. End of stream is EOF and exit status is the
 result. A `dry_run` event has fields:
 
-`type`, `step`, `agent`, `workspace`, `argv` (`null` for an external command;
+`type`, `step`, `agent`, `name` (result name, defaults to `agent`), `workspace`, `argv` (`null` for an external command;
 Pi executable and flags without `-- <prompt>`; Codex executable and static
 `exec` arguments including the final `-`, with the [preview placeholders](#dry-run-preview)),
 `reads`, `writes`, `system_prompt`, `instructions`, `model`, `thinking`,
@@ -1124,7 +1129,7 @@ Output files (you must create them):
 Artifacts directory: <absolute artifacts_dir>
 Scratch directory (intermediate files, not validated): <absolute tmp_dir>
 
-<expanded agent prompt>
+<expanded run prompt>
 ```
 
 ### Pi events and usage

@@ -528,8 +528,8 @@ mod tests {
                    (zeta :description "first")
                    (alpha :default "fallback" :description "second")
                    (middle :description "third")))
-               (agent a :prompt "{{zeta}} {{alpha}} {{middle}}")
-               (run a)"#,
+               (agent a)
+               (run a "{{zeta}} {{alpha}} {{middle}}")"#,
         )
     }
 
@@ -726,7 +726,7 @@ mod tests {
         let required = candidate(
             "required",
             "needs input",
-            "(dfl 1 :params ((name)))\n(agent a :prompt \"{{name}}\")\n(run a)",
+            "(dfl 1 :params ((name)))\n(agent a)\n(run a \"{{name}}\")",
         );
         let (outcome, output) = run_dialog(&[required], &Params::new(), "1\n\nval\n");
         let SelectionOutcome::Selected(selection) = outcome else {
@@ -744,7 +744,7 @@ mod tests {
         let required = candidate(
             "spaces",
             "needs input",
-            "(dfl 1 :params ((name)))\n(agent a :prompt \"{{name}}\")\n(run a)",
+            "(dfl 1 :params ((name)))\n(agent a)\n(run a \"{{name}}\")",
         );
         let (outcome, _) = run_dialog(&[required], &Params::new(), "1\n  keep me  \r\n");
         let SelectionOutcome::Selected(selection) = outcome else {

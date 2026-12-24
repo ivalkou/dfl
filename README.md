@@ -22,20 +22,13 @@ Save this as `feature.dfl` in the root of a clean DFL checkout:
 (agent developer
   :model (default "medium")
   :tools ("read" "edit" "write")
-  :reads ("Cargo.toml" "src/main.rs" "tests/program.rs" (optional (artifact "tests.log")))
-  :writes ("src/main.rs" "tests/program.rs")
-  :instructions "Keep the patch focused. Do not commit. DFL runs the tests."
-  :prompt "{{task}} Add an integration test. On retries, fix the failures in
-           tests.log and address this review: {{output?:reviewer}}")
+  :instructions "Keep the patch focused. Do not commit. DFL runs the tests.")
 
 ;; The reviewer gets the actual patch and test log, not the developer's summary.
 (agent reviewer
   :model (smart "high")
   :tools ("read")
-  :reads ((artifact "changes.diff") (artifact "tests.log"))
-  :instructions "Review only. Do not edit files."
-  :prompt "Task: {{task}}. Check changes.diff and tests.log. Verify the behavior
-           and regression test. Reply with exactly APPROVED or list specific fixes.")
+  :instructions "Review only. Do not edit files.")
 
 ;; Check both results after each attempt. Stop after three unsuccessful passes.
 (until (and (equal? (output "tests") "PASS")
@@ -44,7 +37,10 @@ Save this as `feature.dfl` in the root of a clean DFL checkout:
   :on-limit (fail "Tests or review still failing. Inspect the working tree and test log.")
 
   ;; 1. Implement the feature or address the previous review.
-  (run developer)
+  (run developer "{{task}} Add an integration test. On retries, fix the failures in
+      tests.log and address this review: {{output?:reviewer}}"
+    :reads ("Cargo.toml" "src/main.rs" "tests/program.rs" (optional (artifact "tests.log")))
+    :writes ("src/main.rs" "tests/program.rs"))
 
   ;; 2. Capture the patch against HEAD, including changes from earlier attempts.
   (bash "git diff HEAD -- src/main.rs tests/program.rs > \"$DFL_ARTIFACTS_DIR/changes.diff\"")
@@ -59,7 +55,9 @@ Save this as `feature.dfl` in the root of a clean DFL checkout:
     :timeout "5m")
 
   ;; 4. Review this attempt. Feedback goes back to the developer on the next pass.
-  (run reviewer))
+  (run reviewer "Task: {{task}}. Check changes.diff and tests.log. Verify the behavior
+      and regression test. Reply with exactly APPROVED or list specific fixes."
+    :reads ((artifact "changes.diff") (artifact "tests.log"))))
 
 ;; 5. Leave the patch uncommitted for a human to inspect.
 (log "Tests passed and review approved. Inspect the patch with git diff HEAD.")
@@ -78,6 +76,30 @@ git diff HEAD
 Use `--adapter codex` instead for Codex. **Only Pi enforces the tool lists.**
 The `default` and `smart` profiles come from [your configuration](examples/init.dfl).
 Without a model list, DFL warns and uses the CLI's default model.
+
+## Reuse an agent
+
+Use `agent` to describe **how the agent works**. Put rules that apply to every
+assignment in `:instructions`. Use [run](docs/language.md#run) to say **what to
+do this time** and specify the inputs and expected files.
+Give each call a name before the agent to keep its answer separate:
+
+```scheme
+(dfl 1)
+(agent reviewer
+  :tools ("read")
+  :instructions "Cite a file and line for each finding. Do not edit files.")
+(parallel
+  (run api reviewer "Check the public API for breaking changes.")
+  (run tests reviewer "Identify gaps in test coverage."))
+(return (concat (output "api") "\n" (output "tests")))
+```
+
+Both calls use `reviewer`. Without an explicit name, a call replaces the
+agent's previous answer on success. Explicit names must be unique across
+`run`, `bash` and `run-file` and cannot match agent names. To migrate older
+files, move the `:prompt` value (without the keyword), `:reads` and `:writes`
+from each declaration to its calls. The old syntax is no longer accepted.
 
 ## You don't have to write DFL yourself
 

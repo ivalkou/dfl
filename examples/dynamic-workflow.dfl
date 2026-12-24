@@ -30,24 +30,24 @@
 
 (agent generator
   :skills ("skill:dfl")
-  :tools ("read" "write" "edit" "bash")
-  :writes ((artifact "generated.dfl"))
-  :prompt "Topic for the generated workflow: {{topic}}.\n\n\
-           Follow the dfl skill to write a DFL workflow.\n\n\
-           Create only the generated.dfl artifact at the path in DFL_AGENT_WRITES.\n\n\
-           Requirements for the generated workflow:\n\
-           - Start with (dfl 1 :name \"generated-briefing\" :description \"...\").\n\
-           - Declare topic as a required string parameter in :params.\n\
-           - Define two agents, researcher and writer, each with :tools ().\n\
-           - Have researcher outline the topic and writer turn the outline \
-           into a short, structured answer.\n\
-           - Use the topic placeholder in double braces in both agent prompts \
-           (see the dfl skill for template syntax).\n\
-           - Use (run researcher), then (run writer), then (return (output \"writer\")).\n\
-           - Run dfl check on the file and fix any errors before finishing.\n\n\
-           Reply only with a short confirmation that the file is ready.")
+  :tools ("read" "write" "edit" "bash"))
 
-(run generator)
+(run generator "Topic for the generated workflow: {{topic}}.\n\n\
+    Follow the dfl skill to write a DFL workflow.\n\n\
+    Create only the generated.dfl artifact at the path in DFL_AGENT_WRITES.\n\n\
+    Requirements for the generated workflow:\n\
+    - Start with (dfl 1 :name \"generated-briefing\" :description \"...\").\n\
+    - Declare topic as a required string parameter in :params.\n\
+    - Define two agents, researcher and writer, each with :tools ().\n\
+    - Have researcher outline the topic and writer turn the outline \
+    into a short, structured answer.\n\
+    - Use the topic placeholder in double braces in both run prompts \
+    (see the dfl skill for template syntax).\n\
+    - Use (run researcher \"...\"), then (run writer \"...\") with the researcher output, \
+    then (return (output \"writer\")).\n\
+    - Run dfl check on the file and fix any errors before finishing.\n\n\
+    Reply only with a short confirmation that the file is ready."
+  :writes ((artifact "generated.dfl")))
 
 ;; Copy the artifact to a stable path relative to the program workspace
 ;; so run-file can find it.

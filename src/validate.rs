@@ -1,6 +1,6 @@
 //! Static validation of the DFL AST.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::ast::{
     is_valid_param_name, is_valid_skill_name, parse_template, skill_name_reference, AgentSpec,
@@ -63,29 +63,19 @@ pub(crate) fn validate_for_adapter(program: &Program, codex: bool) -> Result<()>
             .collect::<HashSet<_>>()
     });
 
-    let mut agent_names = HashSet::new();
-    let mut agents: HashMap<&str, &AgentSpec> = HashMap::new();
+    let mut agents = HashSet::new();
     for agent in &program.agents {
         validate_agent(agent, codex)?;
-        if !agent_names.insert(agent.name.as_str()) {
+        if !agents.insert(agent.name.as_str()) {
             return Err(Error::validate(
                 format!("agent '{}' is declared more than once", agent.name),
                 Some(agent.span),
             ));
         }
-        agents.insert(agent.name.as_str(), agent);
     }
-    let mut output_names: HashSet<String> = agents.keys().map(|name| (*name).to_string()).collect();
+    let mut output_names: HashSet<String> = agents.iter().map(|name| (*name).to_string()).collect();
     for stmt in &program.body {
         collect_output_names(stmt, &mut output_names)?;
-    }
-    for agent in &program.agents {
-        check_output_template_declarations(
-            &agent.prompt,
-            &output_names,
-            &format!("agent '{}': :prompt", agent.name),
-            agent.span,
-        )?;
     }
 
     let mut available = HashSet::new();
@@ -141,7 +131,7 @@ fn insert_output_name(
     if !output_names.insert(name.to_string()) {
         return Err(Error::validate(
             format!(
-                "{form}: output name '{name}' is already used by an agent, bash step, or run-file"
+                "{form}: output name '{name}' is already used by an agent, run, bash, or run-file"
             ),
             Some(span),
         ));
@@ -167,7 +157,10 @@ fn collect_output_names(stmt: &Stmt, output_names: &mut HashSet<String>) -> Resu
                 collect_output_names(fallback, output_names)?;
             }
         }
-        StmtKind::Run { on_fail, .. } => {
+        StmtKind::Run { name, on_fail, .. } => {
+            if let Some(name) = name {
+                insert_output_name(name, "run", stmt.span, output_names)?;
+            }
             if let Some(fallback) = on_fail {
                 collect_output_names(fallback, output_names)?;
             }
@@ -235,14 +228,6 @@ fn validate_params(params: &[ParamSpec]) -> Result<()> {
 
 fn validate_template_placeholders(program: &Program, params: &[ParamSpec]) -> Result<()> {
     let declared: HashSet<&str> = params.iter().map(|param| param.name.as_str()).collect();
-    for agent in &program.agents {
-        check_template_placeholders(
-            &agent.prompt,
-            &declared,
-            &format!("agent '{}': :prompt", agent.name),
-            agent.span,
-        )?;
-    }
     for stmt in &program.body {
         check_stmt_placeholders(stmt, &declared)?;
     }
@@ -270,7 +255,10 @@ fn check_template_placeholders(
 
 fn check_stmt_placeholders(stmt: &Stmt, declared: &HashSet<&str>) -> Result<()> {
     match &stmt.kind {
-        StmtKind::Run { on_fail, .. } => {
+        StmtKind::Run {
+            prompt, on_fail, ..
+        } => {
+            check_template_placeholders(prompt, declared, "run: prompt", stmt.span)?;
             if let Some(fallback) = on_fail {
                 check_stmt_placeholders(fallback, declared)?;
             }
@@ -344,12 +332,6 @@ fn validate_agent(agent: &AgentSpec, codex: bool) -> Result<()> {
             Some(agent.span),
         ));
     }
-    if agent.prompt.trim().is_empty() {
-        return Err(Error::validate(
-            format!("agent '{}': :prompt must not be empty", agent.name),
-            Some(agent.span),
-        ));
-    }
     if let Some(system_prompt) = &agent.system_prompt {
         if system_prompt.trim().is_empty() {
             return Err(Error::validate(
@@ -380,21 +362,6 @@ fn validate_agent(agent: &AgentSpec, codex: bool) -> Result<()> {
             &format!("agent '{}': :workspace", agent.name),
             agent.span,
         )?;
-    }
-    for path in &agent.reads {
-        validate_agent_path(path.path(), "reads", &agent.name, agent.span)?;
-    }
-    for path in &agent.writes {
-        if path.optional {
-            return Err(Error::validate(
-                format!(
-                    "agent '{}': (optional ...) is only allowed in :reads",
-                    agent.name
-                ),
-                Some(agent.span),
-            ));
-        }
-        validate_agent_path(path.path(), "writes", &agent.name, agent.span)?;
     }
     if let Some(tools) = &agent.tools {
         for tool in tools {
@@ -687,28 +654,47 @@ fn expr_template_span(expr: &Expr) -> Option<Span> {
 /// normally (it always returns or fails, so statements after it are unreachable).
 fn validate_stmt(
     stmt: &Stmt,
-    agents: &HashMap<&str, &AgentSpec>,
+    agents: &HashSet<&str>,
     outputs: &HashSet<String>,
     available: &mut HashSet<String>,
     declared_params: Option<&HashSet<&str>>,
 ) -> Result<bool> {
     match &stmt.kind {
-        StmtKind::Run { agent, on_fail } => {
-            let spec = agents.get(agent.as_str()).ok_or_else(|| {
-                Error::validate(
+        StmtKind::Run {
+            name,
+            agent,
+            prompt,
+            reads,
+            writes,
+            on_fail,
+        } => {
+            if !agents.contains(agent.as_str()) {
+                return Err(Error::validate(
                     format!("run: agent '{agent}' is not declared in this file"),
                     Some(stmt.span),
-                )
-            })?;
-            check_template_outputs(
-                &spec.prompt,
-                outputs,
-                available,
-                &format!("agent '{}': :prompt", agent),
-                spec.span,
-            )?;
+                ));
+            }
+            if prompt.trim().is_empty() {
+                return Err(Error::validate(
+                    "run: prompt must not be empty",
+                    Some(stmt.span),
+                ));
+            }
+            for path in reads {
+                validate_agent_path(path.path(), "reads", agent, stmt.span)?;
+            }
+            for path in writes {
+                if path.optional {
+                    return Err(Error::validate(
+                        "run: (optional ...) is only allowed in :reads",
+                        Some(stmt.span),
+                    ));
+                }
+                validate_agent_path(path.path(), "writes", agent, stmt.span)?;
+            }
+            check_template_outputs(prompt, outputs, available, "run: prompt", stmt.span)?;
             let mut success_available = available.clone();
-            success_available.insert(agent.clone());
+            success_available.insert(name.as_ref().unwrap_or(agent).clone());
             if let Some(fallback) = on_fail {
                 let mut fallback_available = available.clone();
                 let fallback_terminates = validate_stmt(
@@ -1042,7 +1028,7 @@ fn validate_stmt(
 fn expect_bool(
     expr: &Expr,
     what: &str,
-    agents: &HashMap<&str, &AgentSpec>,
+    agents: &HashSet<&str>,
     outputs: &HashSet<String>,
     available: &HashSet<String>,
     declared_params: Option<&HashSet<&str>>,
@@ -1059,7 +1045,7 @@ fn expect_bool(
 
 fn validate_expr(
     expr: &Expr,
-    agents: &HashMap<&str, &AgentSpec>,
+    agents: &HashSet<&str>,
     outputs: &HashSet<String>,
     available: &HashSet<String>,
     declared_params: Option<&HashSet<&str>>,
@@ -1266,7 +1252,7 @@ fn expect_arg_type(
     arg: &Expr,
     expected: ExprType,
     func: &str,
-    agents: &HashMap<&str, &AgentSpec>,
+    agents: &HashSet<&str>,
     outputs: &HashSet<String>,
     available: &HashSet<String>,
     declared_params: Option<&HashSet<&str>>,
@@ -1292,28 +1278,6 @@ fn type_name(ty: ExprType) -> &'static str {
     }
 }
 
-fn check_output_template_declarations(
-    template: &str,
-    outputs: &HashSet<String>,
-    what: &str,
-    span: Span,
-) -> Result<()> {
-    for part in parse_template(template) {
-        if let TemplatePart::Output { name, optional } = part {
-            if !outputs.contains(name) {
-                return Err(Error::validate(
-                    format!(
-                        "{what}: placeholder {} references undeclared output '{name}' (no agent, bash step, or run-file declares it)",
-                        output_placeholder(name, optional)
-                    ),
-                    Some(span),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 fn check_template_outputs(
     template: &str,
     outputs: &HashSet<String>,
@@ -1326,7 +1290,7 @@ fn check_template_outputs(
             if !outputs.contains(name) {
                 return Err(Error::validate(
                     format!(
-                        "{what}: placeholder {} references undeclared output '{name}' (no agent, bash step, or run-file declares it)",
+                        "{what}: placeholder {} references undeclared output '{name}'",
                         output_placeholder(name, optional)
                     ),
                     Some(span),
@@ -1335,7 +1299,7 @@ fn check_template_outputs(
             if !optional && !available.contains(name) {
                 return Err(Error::validate(
                     format!(
-                        "{what}: placeholder {} requires output of agent, bash, or run-file '{name}', which has not run yet",
+                        "{what}: placeholder {} requires output '{name}', but its producer has not run yet",
                         output_placeholder(name, optional)
                     ),
                     Some(span),
@@ -1372,8 +1336,7 @@ mod tests {
     fn codex_flags_are_checked_for_both_adapters() {
         for codex in [false, true] {
             let check = |flags: &str| {
-                let source =
-                    format!(r#"(dfl 1) (agent a :prompt "x" :codex-flags {flags}) (run a)"#);
+                let source = format!(r#"(dfl 1) (agent a :codex-flags {flags}) (run a "x")"#);
                 crate::check_source_for_adapter(&source, codex)
             };
             check("()").unwrap();
@@ -1406,7 +1369,7 @@ mod tests {
             r#":mcp ("docs") :pi-flags ("--no-extensions")"#,
             r#":tools ("mcp__docs__*") :pi-flags ("-ne")"#,
         ] {
-            let source = format!(r#"(dfl 1) (agent a :prompt "x" {options}) (run a)"#);
+            let source = format!(r#"(dfl 1) (agent a {options}) (run a "x")"#);
             crate::check_source_for_adapter(&source, true).unwrap();
             assert!(crate::check_source(&source).is_err(), "{options}");
         }
@@ -1416,7 +1379,7 @@ mod tests {
             r#":mcp ("bad name")"#,
             r#":pi-flags ("--no-tools")"#,
         ] {
-            let source = format!(r#"(dfl 1) (agent a :prompt "x" {options}) (run a)"#);
+            let source = format!(r#"(dfl 1) (agent a {options}) (run a "x")"#);
             assert!(
                 crate::check_source_for_adapter(&source, true).is_err(),
                 "{options}"
@@ -1477,8 +1440,8 @@ mod tests {
     fn missing_max_is_rejected() {
         let source = r#"
             (dfl 1)
-            (agent a :prompt "x" :writes ("o.md"))
-            (until (exists? "o.md") (run a))
+            (agent a)
+            (until (exists? "o.md") (run a "x" :writes ("o.md")))
         "#;
         let err = validate_source(source).unwrap_err();
         assert!(err.message.contains(":max"));
@@ -1488,8 +1451,8 @@ mod tests {
     fn unknown_agent_is_rejected() {
         let source = r#"
             (dfl 1)
-            (agent a :prompt "x" :writes ("o.md"))
-            (run b)
+            (agent a)
+            (run b "x")
         "#;
         let err = validate_source(source).unwrap_err();
         assert!(err.message.contains("not declared"));
@@ -1499,8 +1462,8 @@ mod tests {
     fn condition_must_be_bool() {
         let source = r#"
             (dfl 1)
-            (agent a :prompt "x" :writes ("o.md"))
-            (if "nope" (run a))
+            (agent a)
+            (if "nope" (run a "x" :writes ("o.md")))
         "#;
         let err = validate_source(source).unwrap_err();
         assert!(err.message.contains("boolean"));
@@ -1510,11 +1473,68 @@ mod tests {
     fn path_escape_is_rejected() {
         let source = r#"
             (dfl 1)
-            (agent a :prompt "x" :writes ("../evil.txt"))
-            (run a)
+            (agent a)
+            (run a "x" :writes ("../evil.txt"))
         "#;
         let err = validate_source(source).unwrap_err();
         assert!(err.message.contains(".."));
+    }
+
+    #[test]
+    fn named_runs_publish_only_their_own_outputs() {
+        validate_source(
+            r#"
+            (dfl 1 :params ((topic)))
+            (agent a)
+            (parallel (run left a "{{topic}}") (run right a "second"))
+            (run a "{{output:left}} {{output:right}}")
+            (run a "revise {{output:a}}")
+            (return (concat (output "a") (output "left") (output "right")))
+        "#,
+        )
+        .unwrap();
+        for (body, expected) in [
+            (
+                r#"(run left a "x") (return (output "a"))"#,
+                "has not produced output",
+            ),
+            (
+                r#"(parallel (run left a "x") (run right a "{{output:left}}"))"#,
+                "has not run yet",
+            ),
+            (
+                r#"(run left a "x" :on-fail (log "skip")) (run a "{{output:left}}")"#,
+                "has not run yet",
+            ),
+            (
+                r#"(run left a "x" :on-fail (run a "{{missing}}"))"#,
+                "not declared in (dfl :params)",
+            ),
+            (r#"(run left a "  ")"#, "prompt must not be empty"),
+            (
+                r#"(run left a "x" :reads ((optional (artifact "../bad"))))"#,
+                "..",
+            ),
+        ] {
+            let err = validate_source(&format!("(dfl 1 :params ()) (agent a) {body}")).unwrap_err();
+            assert!(err.message.contains(expected), "{body}: {err}");
+        }
+    }
+
+    #[test]
+    fn explicit_run_names_share_the_output_namespace() {
+        for other in [
+            "(agent result)",
+            r#"(run result a "again")"#,
+            r#"(bash result "echo x")"#,
+            r#"(run-file result "child.dfl")"#,
+        ] {
+            let err = validate_source(&format!(r#"(dfl 1) (agent a) (run result a "x") {other}"#))
+                .unwrap_err();
+            assert!(err.message.contains("already used"), "{other}: {err}");
+        }
+        let err = validate_source(r#"(dfl 1) (agent a) (run on-fail a "x")"#).unwrap_err();
+        assert!(err.message.contains("invalid output name"));
     }
 
     #[test]
@@ -1522,22 +1542,22 @@ mod tests {
         validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (agent b :prompt "{{output:a}}|{{output?:c}}")
-                (agent c :prompt "c")
-                (run a)
-                (run b)
-                (run c)
+                (agent a)
+                (agent b)
+                (agent c)
+                (run a "a")
+                (run b "{{output:a}}|{{output?:c}}")
+                (run c "c")
             "#,
         )
         .unwrap();
         validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (agent b :prompt "{{output?:a}}")
-                (run b)
-                (run a)
+                (agent a)
+                (agent b)
+                (run b "{{output?:a}}")
+                (run a "a")
             "#,
         )
         .unwrap();
@@ -1545,8 +1565,8 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "{{output:b}}")
-                (run a)
+                (agent a)
+                (run a "{{output:b}}")
             "#,
         )
         .unwrap_err();
@@ -1555,10 +1575,10 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (agent b :prompt "{{output:a}}")
-                (run b)
-                (run a)
+                (agent a)
+                (agent b)
+                (run b "{{output:a}}")
+                (run a "a")
             "#,
         )
         .unwrap_err();
@@ -1567,7 +1587,7 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
+                (agent a)
                 (if (starts-with? (output "a") "x") (log "y"))
             "#,
         )
@@ -1589,35 +1609,35 @@ mod tests {
         validate_source(
             r#"
                 (dfl 1)
-                (agent reviewer :prompt "r")
-                (agent fixer :prompt "{{output:reviewer}}")
+                (agent reviewer)
+                (agent fixer)
                 (until (starts-with? (output "reviewer") "STATUS: approved")
                   :max 3
-                  (run reviewer)
+                  (run reviewer "r")
                   (if (not (starts-with? (output "reviewer") "STATUS: approved"))
-                    (run fixer)))
+                    (run fixer "{{output:reviewer}}")))
             "#,
         )
         .unwrap();
         validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (agent b :prompt "b")
-                (agent c :prompt "{{output:a}}{{output:b}}")
-                (if #t (seq (run a) (run b)) (seq (run a) (run b)))
-                (run c)
+                (agent a)
+                (agent b)
+                (agent c)
+                (if #t (seq (run a "a") (run b "b")) (seq (run a "a") (run b "b")))
+                (run c "{{output:a}}{{output:b}}")
             "#,
         )
         .unwrap();
         validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (agent b :prompt "b")
-                (agent c :prompt "{{output:a}}{{output:b}}")
-                (parallel (run a) (run b))
-                (run c)
+                (agent a)
+                (agent b)
+                (agent c)
+                (parallel (run a "a") (run b "b"))
+                (run c "{{output:a}}{{output:b}}")
             "#,
         )
         .unwrap();
@@ -1625,10 +1645,10 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (agent b :prompt "{{output:a}}")
-                (if #t (run a))
-                (run b)
+                (agent a)
+                (agent b)
+                (if #t (run a "a"))
+                (run b "{{output:a}}")
             "#,
         )
         .unwrap_err();
@@ -1637,9 +1657,9 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (agent b :prompt "{{output:a}}")
-                (parallel (run a) (run b))
+                (agent a)
+                (agent b)
+                (parallel (run a "a") (run b "{{output:a}}"))
             "#,
         )
         .unwrap_err();
@@ -1664,8 +1684,8 @@ mod tests {
         validate_source(
             r#"
                 (dfl 1)
-                (agent reader :prompt "read {{output?:later}}")
-                (run reader)
+                (agent reader)
+                (run reader "read {{output?:later}}")
                 (bash later "printf later")
                 (if (equal? (output "later") "later") (log "yes"))
             "#,
@@ -1744,7 +1764,7 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
+                (agent a)
                 (bash a "echo")
             "#,
         )
@@ -1779,7 +1799,7 @@ mod tests {
         validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
+                (agent a)
                 (run-file result "child.dfl")
                 (if (exists? "x") (return))
                 (if (exists? "x")
@@ -1792,8 +1812,8 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (run a)
+                (agent a)
+                (run a "a")
                 (return (exists? "x"))
             "#,
         )
@@ -1807,8 +1827,8 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (run a)
+                (agent a)
+                (run a "a")
                 (return "{{output:a}}")
             "#,
         )
@@ -1822,8 +1842,8 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (run a)
+                (agent a)
+                (run a "a")
                 (return (output "a"))
                 (return (output "a"))
             "#,
@@ -1834,7 +1854,7 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
+                (agent a)
                 (return (output "a"))
             "#,
         )
@@ -1856,8 +1876,8 @@ mod tests {
             let source = format!(
                 r#"
                     (dfl 1)
-                    (agent a :prompt "a")
-                    (run a)
+                    (agent a)
+                    (run a "a")
                     (return {expr})
                 "#
             );
@@ -1876,8 +1896,8 @@ mod tests {
             r#"
                 (dfl 1)
                 (return "done")
-                (agent a :prompt "a")
-                (run a)
+                (agent a)
+                (run a "a")
             "#,
         )
         .unwrap();
@@ -1885,8 +1905,8 @@ mod tests {
             r#"
                 (dfl 1)
                 (return "done")
-                (agent a :prompt "a")
-                (run a)
+                (agent a)
+                (run a "a")
                 (return (output "a"))
             "#,
         )
@@ -1903,11 +1923,11 @@ mod tests {
         validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (agent b :prompt "b")
+                (agent a)
+                (agent b)
                 (if (exists? "x")
-                    (seq (run a) (return (output "a")))
-                    (run b))
+                    (seq (run a "a") (return (output "a")))
+                    (run b "b"))
                 (if (equal? (output "b") "x") (log "yes"))
             "#,
         )
@@ -1915,11 +1935,11 @@ mod tests {
         validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (agent b :prompt "b")
+                (agent a)
+                (agent b)
                 (if (exists? "x")
-                    (run b)
-                    (seq (run a) (return (output "a"))))
+                    (run b "b")
+                    (seq (run a "a") (return (output "a"))))
                 (if (equal? (output "b") "x") (log "yes"))
             "#,
         )
@@ -1928,8 +1948,8 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (if (exists? "x") (run a))
+                (agent a)
+                (if (exists? "x") (run a "a"))
                 (return (output "a"))
             "#,
         )
@@ -1973,8 +1993,8 @@ mod tests {
             r#"
                 (dfl 1)
                 (run-file result "child.dfl")
-                (agent b :prompt "{{output:result}}")
-                (run b)
+                (agent b)
+                (run b "{{output:result}}")
             "#,
         )
         .unwrap();
@@ -1982,7 +2002,7 @@ mod tests {
         for source in [
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
+                (agent a)
                 (run-file a "child.dfl")
             "#,
             r#"
@@ -2018,18 +2038,18 @@ mod tests {
         validate_source(
             r#"
                 (dfl 1)
-                (agent c :prompt "{{output:result}}")
+                (agent c)
                 (run-file result "child.dfl" :on-fail (return "fallback"))
-                (run c)
+                (run c "{{output:result}}")
             "#,
         )
         .unwrap();
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent c :prompt "c")
+                (agent c)
                 (run-file result "child.dfl" :on-fail (log "caught"))
-                (run c)
+                (run c "c")
                 (if (equal? (output "result") "x") (log "yes"))
             "#,
         )
@@ -2114,8 +2134,8 @@ mod tests {
         validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (if (exists? "x") (fail "blocked") (run a))
+                (agent a)
+                (if (exists? "x") (fail "blocked") (run a "a"))
                 (if (equal? (output "a") "ok") (log "ok"))
             "#,
         )
@@ -2124,8 +2144,8 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (if (exists? "x") (seq (run a) (fail "blocked")))
+                (agent a)
+                (if (exists? "x") (seq (run a "a") (fail "blocked")))
                 (if (equal? (output "a") "ok") (log "ok"))
             "#,
         )
@@ -2139,7 +2159,7 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
+                (agent a)
                 (fail "stop")
                 (return (output "a"))
             "#,
@@ -2166,8 +2186,8 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
-                (parallel (fail "stop") (run a))
+                (agent a)
+                (parallel (fail "stop") (run a "a"))
                 (return (output "a"))
             "#,
         )
@@ -2181,10 +2201,10 @@ mod tests {
         validate_source(
             r#"
                 (dfl 1)
-                (agent a :prompt "a")
+                (agent a)
                 (if (exists? "x")
-                    (parallel (fail "stop") (run a))
-                    (run a))
+                    (parallel (fail "stop") (run a "a"))
+                    (run a "a"))
                 (if (equal? (output "a") "ok") (log "ok"))
             "#,
         )

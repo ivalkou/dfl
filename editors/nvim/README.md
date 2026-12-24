@@ -1,4 +1,10 @@
-# DFL sessions in Neovim
+# DFL in Neovim
+
+In `(run draft writer "Write summary.md." :writes ("summary.md"))`, `draft`
+is the output name and `writer` is the agent. The prompt is positional.
+The query still highlights `:prompt` as a named `run-file` parameter.
+
+## Sessions
 
 On supported macOS and Linux systems, use `:terminal dfl resume` to browse sessions in the current workspace.
 Press `i` to send keys to DFL. Use the arrow keys to select a run and Enter

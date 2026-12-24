@@ -1,6 +1,6 @@
 //! DFL interpreter: AST traversal, agent execution, and predicate evaluation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
@@ -111,6 +111,16 @@ pub trait AgentRunner: Send + Sync {
     fn finish_run(&self, _result: &Result<()>) {}
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>>;
+
+    /// Run with the effective output name, keeping the agent's identity intact.
+    fn run_with_name(
+        &self,
+        agent: &AgentSpec,
+        workspace: &Path,
+        _name: &str,
+    ) -> Result<Option<String>> {
+        self.run(agent, workspace)
+    }
 }
 
 /// Runs a program without a known source file; root-file cycle detection is
@@ -645,6 +655,7 @@ fn exec_program(
         run_dirs,
         params,
         outputs: HashMap::new(),
+        updated_outputs: HashSet::new(),
         models,
         default_vars,
         depth,
@@ -663,6 +674,8 @@ struct ExecCtx<'a> {
     run_dirs: &'a RunDirs,
     params: &'a Params,
     outputs: HashMap<String, String>,
+    // Only merge names written in a parallel branch, including cleared outputs.
+    updated_outputs: HashSet<String>,
     models: &'a ModelProfiles,
     default_vars: &'a AgentVars,
     depth: usize,
@@ -819,13 +832,14 @@ fn check_cancel() -> Result<()> {
     }
 }
 
-fn insert_output(agent: &str, output: Option<String>, ctx: &mut ExecCtx<'_>) {
+fn insert_output(name: &str, output: Option<String>, ctx: &mut ExecCtx<'_>) {
+    ctx.updated_outputs.insert(name.to_string());
     match output {
         Some(output) if !output.trim().is_empty() => {
-            ctx.outputs.insert(agent.to_string(), output);
+            ctx.outputs.insert(name.to_string(), output);
         }
         _ => {
-            ctx.outputs.remove(agent);
+            ctx.outputs.remove(name);
         }
     }
 }
@@ -870,22 +884,32 @@ fn return_preview_text(text: &str) -> String {
 fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
     check_cancel()?;
     match &stmt.kind {
-        StmtKind::Run { agent, on_fail } => {
+        StmtKind::Run {
+            name,
+            agent,
+            prompt,
+            reads,
+            writes,
+            on_fail,
+        } => {
+            let name = name.as_deref().unwrap_or(agent);
+            let run =
+                |ctx: &ExecCtx<'_>| exec_run(agent, name, prompt, reads, writes, ctx, stmt.span);
             let journal = ctx.journal;
             let result = if let Some(journal) = journal {
                 match journal.leaf(addr) {
                     Some(LeafOutcome::Ok { output }) => {
-                        insert_output(agent, output, ctx);
+                        insert_output(name, output, ctx);
                         Ok(())
                     }
                     Some(LeafOutcome::Failed { error }) => {
                         Err(Error::runtime(error, Some(stmt.span)))
                     }
-                    None => match exec_run(agent, ctx, stmt.span) {
+                    None => match run(ctx) {
                         Ok(output) => {
                             let output = output.filter(|text| !text.trim().is_empty());
                             journal.record_leaf_ok(addr, output.as_deref())?;
-                            insert_output(agent, output, ctx);
+                            insert_output(name, output, ctx);
                             Ok(())
                         }
                         Err(err) => {
@@ -897,9 +921,9 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                     },
                 }
             } else {
-                match exec_run(agent, ctx, stmt.span) {
+                match run(ctx) {
                     Ok(output) => {
-                        insert_output(agent, output, ctx);
+                        insert_output(name, output, ctx);
                         Ok(())
                     }
                     Err(err) => Err(err),
@@ -1126,7 +1150,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
             let runner = ctx.runner;
             let journal = ctx.journal;
             let base_stack = ctx.stack.clone();
-            let base_outputs = ctx.outputs.clone();
+            let base_outputs = &ctx.outputs;
             let span = stmt.span;
             let mut results = Vec::with_capacity(body.len());
             std::thread::scope(|scope| {
@@ -1138,6 +1162,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                         run_dirs,
                         params,
                         outputs: base_outputs.clone(),
+                        updated_outputs: HashSet::new(),
                         models,
                         default_vars,
                         depth,
@@ -1157,25 +1182,27 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                             )),
                             Err(err) => Err(err),
                         };
-                        (result, branch.outputs)
+                        result.map(|()| (branch.updated_outputs, branch.outputs))
                     }));
                 }
                 for handle in handles {
                     results.push(match handle.join() {
                         Ok(result) => result,
-                        Err(_) => (
-                            Err(Error::runtime("parallel: branch panicked", Some(span))),
-                            HashMap::new(),
-                        ),
+                        Err(_) => Err(Error::runtime("parallel: branch panicked", Some(span))),
                     });
                 }
             });
             let mut first_error = None;
             let mut interrupted_error = None;
-            let mut merged = base_outputs;
-            for (result, branch_outputs) in results {
+            let mut merged = HashMap::new();
+            for result in results {
                 match result {
-                    Ok(()) => merged.extend(branch_outputs),
+                    Ok((updated, mut outputs)) => {
+                        for name in updated {
+                            let value = outputs.remove(&name);
+                            merged.insert(name, value);
+                        }
+                    }
                     Err(err) if err.is_interrupted() => {
                         if interrupted_error.is_none() {
                             interrupted_error = Some(err);
@@ -1191,7 +1218,9 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
             match interrupted_error.or(first_error) {
                 Some(err) => Err(err),
                 None => {
-                    ctx.outputs = merged;
+                    for (name, output) in merged {
+                        insert_output(&name, output, ctx);
+                    }
                     Ok(Flow::Continue)
                 }
             }
@@ -1323,7 +1352,15 @@ fn handle_on_fail(
     }
 }
 
-fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<Option<String>> {
+fn exec_run(
+    agent: &str,
+    name: &str,
+    prompt: &str,
+    reads: &[AgentPath],
+    writes: &[AgentPath],
+    ctx: &ExecCtx<'_>,
+    span: Span,
+) -> Result<Option<String>> {
     let mut spec = ctx
         .agents
         .iter()
@@ -1352,8 +1389,10 @@ fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<Option<Str
         console::stderr_line(&console::stderr_warning_line(&warning));
     }
     spec.vars = vars;
+    spec.reads = reads.to_vec();
+    spec.writes = writes.to_vec();
     spec.prompt = expand_template(
-        &spec.prompt,
+        prompt,
         ctx.params,
         &ctx.outputs,
         ctx.runner.is_dry_run(),
@@ -1416,7 +1455,7 @@ fn exec_run(agent: &str, ctx: &mut ExecCtx<'_>, span: Span) -> Result<Option<Str
         }
     }
     let _indent_guard = console::set_indent(ctx.indent);
-    let output = ctx.runner.run(&spec, &agent_workspace)?;
+    let output = ctx.runner.run_with_name(&spec, &agent_workspace, name)?;
 
     if !ctx.runner.is_dry_run() {
         for path in &spec.writes {
@@ -1660,7 +1699,7 @@ fn eval_expr(
             Some(text) => Ok(Value::Str(text.clone())),
             None if dry_run => Ok(Value::Str(format!("<output:{name}>"))),
             None => Err(Error::runtime(
-                format!("output: agent '{name}' has not produced output"),
+                format!("output: '{name}' has not produced output"),
                 Some(expr.span),
             )),
         },
@@ -1958,6 +1997,32 @@ impl AgentRunner for CountingRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_merges_only_updated_results_including_blank_replacements() {
+        struct Echo;
+        impl AgentRunner for Echo {
+            fn run(&self, agent: &AgentSpec, _: &Path) -> Result<Option<String>> {
+                assert_eq!(agent.name, "worker");
+                Ok(Some(agent.prompt.clone()))
+            }
+        }
+        let program = parse_program(
+            r#"(dfl 1)
+               (agent worker)
+               (run worker "old")
+               (parallel (run worker "new") (run right worker "{{output:worker}}"))
+               (parallel (run worker "{{output?:left}}") (run left worker "{{output:worker}}"))
+               (run check worker "{{output:left}}:{{output:right}}:{{output?:worker}}")
+               (if (not (equal? (output "check") "new:old:")) (fail "wrong outputs"))"#,
+        )
+        .unwrap();
+        let workspace = env::temp_dir().join(format!("dfl-parallel-{}", new_run_id()));
+        fs::create_dir(&workspace).unwrap();
+        let result = run_program(&program, &workspace, &mut Echo);
+        fs::remove_dir_all(&workspace).unwrap();
+        result.unwrap();
+    }
 
     #[test]
     fn return_preview_escapes_and_caps_values() {

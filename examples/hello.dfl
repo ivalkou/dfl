@@ -13,8 +13,7 @@
 ;;   dfl run examples/hello.dfl --dry-run
 
 (agent writer
-  :instructions "Create only the requested files. Leave everything else unchanged."
-  :prompt "Create hello.txt in the current directory with the text: Hello from DFL!"
-  :writes ("hello.txt"))
+  :instructions "Create only the requested files. Leave everything else unchanged.")
 
-(run writer)
+(run writer "Create hello.txt in the current directory with the text: Hello from DFL!"
+  :writes ("hello.txt"))

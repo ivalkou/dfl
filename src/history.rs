@@ -432,12 +432,12 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<String> {
         let kind = event.get("kind").and_then(Json::as_str).unwrap_or("step");
         match event.get("type").and_then(Json::as_str) {
             Some("step_start") => {
-                let name = event
-                    .get("agent")
-                    .or_else(|| event.get("name"))
-                    .and_then(Json::as_str)
-                    .unwrap_or(kind);
-                names.insert(step, clean(name, false));
+                let name = event.get("name").and_then(Json::as_str);
+                let label = match event.get("agent").and_then(Json::as_str) {
+                    Some(agent) => console::agent_label(name.unwrap_or(agent), agent),
+                    None => name.unwrap_or(kind).to_string(),
+                };
+                names.insert(step, clean(&label, false));
             }
             Some("step_end") => {
                 let name = names.remove(&step).unwrap_or_else(|| clean(kind, false));

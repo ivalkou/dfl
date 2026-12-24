@@ -23,21 +23,19 @@
 ;; input check stops the dry run before the coder starts.
 
 (agent planner
-  :instructions "You are the planner. Write a concrete, step-by-step implementation plan."
-  :prompt "Task: {{prompt}}\n\nWrite the plan to plan.md."
-  :writes ((artifact "plan.md")))
+  :instructions "You are the planner. Write a concrete, step-by-step implementation plan.")
 
 (agent coder
-  :instructions "Implement the plan in src/ and record your steps in task.md."
-  :prompt "Task: {{prompt}}\n\n\
-           Read the plan.md artifact at the absolute path in DFL_AGENT_READS. \
-           Its directory is also available as DFL_ARTIFACTS_DIR. \
-           Implement the plan in src/ and write task.md."
+  :instructions "Implement the plan in src/ and record your steps in task.md.")
+
+(run planner "Task: {{prompt}}\n\nWrite the plan to plan.md."
+  :writes ((artifact "plan.md")))
+(run coder "Task: {{prompt}}\n\n\
+    Read the plan.md artifact at the absolute path in DFL_AGENT_READS. \
+    Its directory is also available as DFL_ARTIFACTS_DIR. \
+    Implement the plan in src/ and write task.md."
   :reads ((artifact "plan.md"))
   :writes ((artifact "task.md") "src/"))
-
-(run planner)
-(run coder)
 
 ;; Final statement returns the coder's final text to a parent run-file.
 ;; When this file is run directly at the root, the value is not published.

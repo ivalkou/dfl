@@ -38,10 +38,7 @@ Each file starts with `(dfl 1)`. The header can include options:
   :system-prompt "Basic rules."
   :instructions "Carry out the task carefully."
   :model ("review" "high")
-  :prompt "..."
   :workspace "agent-sub"
-  :reads ("in.md" (artifact "plan.md"))
-  :writes ("out.md" (artifact "review.md"))
   :tools ("read" "write")
   :exclude-tools ("bash")
   :mcp ("docs")
@@ -49,7 +46,9 @@ Each file starts with `(dfl 1)`. The header can include options:
   :pi-flags ("--no-context-files")
   :codex-flags ("--no-subagents" "--strict-config"))
 
-(run writer)
+(run draft writer "Write out.md and review.md using in.md and plan.md."
+  :reads ("in.md" (artifact "plan.md"))
+  :writes ("out.md" (artifact "review.md")))
 ```
 
 - Strings support the escape sequences `\n`, `\t`, `\r`, `\\`, `\"`, and `\0`.
@@ -59,7 +58,8 @@ Each file starts with `(dfl 1)`. The header can include options:
   wrap long strings for readability.
 - Declare agents and steps (`run`, `run-file`, `log`, `bash`, `return`, `seq`,
   `parallel`, `if`, `until`) at the top level of the file.
-- `agent` requires `:prompt`. All other options are optional:
+- `agent` declares reusable settings. All options are optional. Keep
+  `:workspace` here. Reject `:prompt`, `:reads` and `:writes` on `agent`.
   - `:system-prompt` replaces the Pi system prompt (`--system-prompt`) and
     does not expand `{{prompt}}`. DFL appends `:instructions` through
     `--append-system-prompt` (`DFL_AGENT_INSTRUCTIONS`).
@@ -110,21 +110,25 @@ Each file starts with `(dfl 1)`. The header can include options:
     section also accepts these flags in `:flags`. Duplicate or conflicting
     switches are prohibited both within and across the two lists.
 - Supply an external prompt with `dfl run file.dfl --prompt <text>` on the CLI
-  or `(run-file "other.dfl" ["prompt"])` in DFL. In prompt strings (`agent
-  :prompt` and `run-file`), DFL replaces `{{prompt}}` with the external prompt.
+  or `(run-file "other.dfl" ["prompt"])` in DFL. In `run` prompts
+  and `run-file` arguments, DFL replaces `{{prompt}}` with the external prompt.
   Using the placeholder without supplying a prompt is a runtime error.
-- After a successful run, DFL stores the agent's final text in memory under
-  the agent's name. In prompts and `run-file` arguments, use `{{output:agent}}`
-  for required output or `{{output?:agent}}` for optional output (empty if no
-  output is available yet). In expressions, use `(output "agent")`.
+- Use `(run [name] agent "prompt" [:reads (...)] [:writes (...)] [:on-fail statement])`.
+  Each call requires a nonblank prompt. Its output key defaults to the agent
+  name. Explicit names must be unique across `run`, `bash` and `run-file` in
+  the file and cannot match any agent name. They never change the agent's
+  identity. Use distinct names for independent calls, including in parallel.
+- Refer to the result by its key: `{{output:draft}}` for required text,
+  `{{output?:draft}}` for optional text (empty if absent) or `(output "draft")`
+  in expressions.
   DFL does not write outputs to separate files but saves them in `journal.jsonl`
   for resumption. The journal can contain sensitive model text. DFL does not
   expand outputs recursively. An agent's output is visible only after the agent
   runs in the current file. Each `run-file` has its own namespace. The parent
-  can pass its output as an argument. A later successful run replaces the
-  previous output; a failed run does not. Empty output is valid if nothing
+  can pass its output as an argument. A later success with the same key
+  replaces its output; a failed run does not. Empty output is valid if nothing
   references it. DFL does not capture output from an external `:agent-command`.
-  A dry run substitutes `<output:agent>` for unavailable output.
+  A dry run substitutes `<output:draft>` for unavailable output.
 - `run-file` runs another `.dfl` file with the same `run_id`, `artifacts`, `tmp`,
   and logs. The path must be relative to the current program's directory and
   must not contain `..`. Recursion and nesting deeper than 16 are prohibited.

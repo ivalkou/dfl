@@ -874,8 +874,8 @@ Commands:
          open a completed run read-only. Esc pauses execution, Enter resumes
          a pause, and Ctrl+C stops execution or closes a read-only result.
          Execution exits automatically on success (0) or failure (1).
-  run    execute a DFL file; --prompt and --param expand {{{{name}}}} in agent
-         :prompt, bash command/:env values, and run-file parameter values,
+  run    execute a DFL file; --prompt and --param expand {{{{name}}}} in run
+         prompts, bash command/:env values, and run-file parameter values,
          and define values read by (param \"name\") in expressions.
          Without a file, list workflows from <cwd>/.dfl/workflows and
          ~/.dfl/workflows on stderr
@@ -908,7 +908,7 @@ Working directory:
 Prompt and parameters:
   --prompt <text> sets the special `prompt` parameter;
   --param name=value passes a named workflow parameter (repeatable).
-  {{{{name}}}} in agent :prompt, bash command/:env values, and run-file
+  {{{{name}}}} in run prompts, bash command/:env values, and run-file
   parameter values is replaced with the corresponding parameter; missing
   parameters are errors.
   If the file declares (dfl 1 :params (...)), missing required and unknown

@@ -910,6 +910,14 @@ pub fn final_response_block(text: &str, indent: &str, step: usize, agent: &str) 
     )
 }
 
+pub fn agent_label(name: &str, agent: &str) -> String {
+    if name == agent {
+        agent.to_string()
+    } else {
+        format!("{name} ({agent})")
+    }
+}
+
 /// Saved leaves have an ordinal but no reliable agent or execution step ID.
 pub fn saved_output_block(text: &str, ordinal: usize) -> String {
     let width = if VERBOSE.load(Ordering::Relaxed) {

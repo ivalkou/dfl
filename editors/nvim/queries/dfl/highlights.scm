@@ -12,12 +12,13 @@
     "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
     "and" "or" "concat" "artifact" "output" "param"))
 
-; Keyword arguments such as :prompt, :model, :reads, :writes, :workspace.
+; A run takes a positional prompt. :prompt is a generic run-file argument.
 ((symbol) @property
   (#any-of? @property
-    ":prompt" ":system-prompt" ":instructions" ":model" ":reads" ":writes"
+    ":reads" ":writes" ":on-fail"
+    ":system-prompt" ":instructions" ":model"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
-    ":on-limit" ":on-fail" ":timeout" ":env" ":workspace" ":log-dir" ":models" ":agent-vars"
+    ":on-limit" ":timeout" ":env" ":workspace" ":log-dir" ":models" ":agent-vars"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
     ":name" ":description" ":author" ":params" ":default"))
 

@@ -24,8 +24,7 @@
 ;;   cat /tmp/dfl-file-options/app/sub/hello.txt
 
 (agent writer
-  :workspace "sub"
-  :prompt "Create hello.txt in the current directory with the text: Hello from DFL!"
-  :writes ("hello.txt"))
+  :workspace "sub")
 
-(run writer)
+(run writer "Create hello.txt in the current directory with the text: Hello from DFL!"
+  :writes ("hello.txt"))

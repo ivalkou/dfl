@@ -235,7 +235,7 @@ with Session("resume") as tty:
 # A nested run in the adapter's background process group must finish without
 # reading the foreground session's keys.
 Path("inner.dfl").write_text('(dfl 1)\n(log "inner-result")\n')
-Path("outer.dfl").write_text('(dfl 1)\n(agent nested :prompt "test")\n(run nested)\n')
+Path("outer.dfl").write_text('(dfl 1)\n(agent nested)\n(run nested "test")\n')
 command = f"{shlex.quote(sys.argv[1])} run inner.dfl --config init.dfl && touch returned"
 with Session("run", "outer.dfl", "--config", "init.dfl", "--agent-command", command) as tty:
     tty.wait(Path("returned").exists, "nested run to exit without input")
@@ -253,9 +253,9 @@ with Session("run", "inner.dfl", "--config", "init.dfl", "--output", "jsonl") as
 # The two streams share the same colored step labels. Only the compact
 # terminal view shortens tool errors, not the trace or verbose output.
 Path("parallel.dfl").write_text('''(dfl 1)
-(agent left :prompt "test")
-(agent right :prompt "test")
-(parallel (run left) (run right))
+(agent left)
+(agent right)
+(parallel (run left "test") (run right "test"))
 ''')
 message = "building\nERROR[E01]: mismatch\nlocation: " + "x" * 240 + "\nextra detail\nlast detail"
 events = [

@@ -23,8 +23,7 @@
 ;; The picker asks for service and env. Press Enter to accept "dev" for env,
 ;; or enter q or send EOF to cancel.
 
-(agent reporter
-  :prompt "Prepare a report on the {{service}} service in the {{env}} environment."
-  :writes ("service-report.md"))
+(agent reporter)
 
-(run reporter)
+(run reporter "Prepare a report on the {{service}} service in the {{env}} environment."
+  :writes ("service-report.md"))

@@ -19,7 +19,7 @@
 ;;
 ;; :model ("smart" "high") overrides the profile's configured thinking. A
 ;; missing profile with no :models configured still requests high thinking.
-;; {{output:writer}} is required after (run writer) and fails if no output
+;; {{output:writer}} is required after the writer runs and fails if no output
 ;; exists. {{output?:writer}} in writer's own prompt is optional: before the
 ;; first successful run there is no previous writer output, so it expands to
 ;; an empty string; after a repeat run it would show the previous output.
@@ -28,19 +28,17 @@
 
 (agent writer
   :model "default"
-  :tools ()
-  :prompt "Write a short two-sentence explanation of {{topic}}. \
-           Previous writer output, if any: {{output?:writer}}. \
-           Return only the explanation.")
+  :tools ())
 
 (agent critic
   :model ("smart" "high")
-  :tools ()
-  :prompt "Critique this explanation of {{topic}}:\n\n\
-           {{output:writer}}\n\n\
-           Return a short approval or a concrete correction.")
+  :tools ())
 
-(run writer)
+(run writer "Write a short two-sentence explanation of {{topic}}. \
+    Previous writer output, if any: {{output?:writer}}. \
+    Return only the explanation.")
 (if (not (equal? (output "writer") ""))
-  (run critic)
+  (run critic "Critique this explanation of {{topic}}:\n\n\
+      {{output:writer}}\n\n\
+      Return a short approval or a concrete correction.")
   (log "writer returned no output"))
