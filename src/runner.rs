@@ -120,6 +120,9 @@ impl AgentRunner for DryRunRunner {
         name: &str,
     ) -> Result<Option<String>> {
         let label = console::agent_label(name, &agent.name);
+        if agent.retries > 0 && self.pi_tokens.is_none() && self.codex_tokens.is_none() {
+            return Err(unsupported_retries(agent));
+        }
         let flags = match &self.pi_tokens {
             Some(tokens) => Some((tokens, agent_flags(tokens, agent)?)),
             None => None,
@@ -149,6 +152,13 @@ impl AgentRunner for DryRunRunner {
         } else if let Some(args) = &codex_args {
             let argv = format_pi_argv(&args[0], &args[1..], self.verbose);
             lines.push(format!("{indent}  {} {argv}", console::dim("codex argv:")));
+        }
+        if agent.retries > 0 {
+            lines.push(format!(
+                "{indent}  {} {}",
+                console::dim("retries:"),
+                agent.retries
+            ));
         }
         if !agent.reads.is_empty() {
             lines.push(format!(
@@ -280,7 +290,8 @@ impl AgentRunner for DryRunRunner {
             let reads: Vec<String> = agent.reads.iter().map(ToString::to_string).collect();
             let writes: Vec<String> = agent.writes.iter().map(ToString::to_string).collect();
             format!(
-                "{{\"type\":\"dry_run\",\"step\":{step},\"agent\":{},\"name\":{},\"workspace\":{},\"argv\":{},\"reads\":{},\"writes\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"pi_flags\":{},\"codex_flags\":{},\"prompt\":{}}}",
+                "{{\"type\":\"dry_run\",\"step\":{step},\"retries\":{},\"agent\":{},\"name\":{},\"workspace\":{},\"argv\":{},\"reads\":{},\"writes\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"pi_flags\":{},\"codex_flags\":{},\"prompt\":{}}}",
+                agent.retries,
                 json_string(&agent.name),
                 json_string(name),
                 json_string(&workspace.display().to_string()),
@@ -1009,7 +1020,19 @@ impl SubprocessRunner {
     }
 }
 
+fn unsupported_retries(agent: &AgentSpec) -> Error {
+    Error::runtime(
+        ":retries requires native Pi or Codex sessions; external agent commands are unsupported",
+        Some(agent.span),
+    )
+}
+
 impl AgentRunner for SubprocessRunner {
+    fn contract_error(&self, event: &str) -> Result<()> {
+        self.prepare_run()?;
+        self.append_line(&self.run_dir()?.join("run.jsonl"), event)
+    }
+
     fn uses_codex(&self) -> bool {
         matches!(self.command, Some(RunnerCommand::Codex(_)))
     }
@@ -1436,6 +1459,9 @@ impl AgentRunner for SubprocessRunner {
             )));
         }
         let command = self.configured_command()?;
+        if agent.retries > 0 && matches!(command, RunnerCommand::Shell(_)) {
+            return Err(unsupported_retries(agent));
+        }
         let run_dirs = {
             let state = self
                 .state
@@ -2013,6 +2039,21 @@ fn unix_millis() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_retries_are_rejected_before_launch_and_in_preview() {
+        let mut agent = crate::parser::parse_program(r#"(dfl 1) (agent test) (run test "task")"#)
+            .unwrap()
+            .agents
+            .remove(0);
+        agent.retries = 1;
+        let external = SubprocessRunner::new(Some("exit 1".into()), None);
+        let preview = DryRunRunner::new(None);
+        for runner in [&external as &dyn AgentRunner, &preview] {
+            let err = runner.run(&agent, Path::new(".")).unwrap_err();
+            assert!(err.message.contains(":retries") && err.message.contains("external"));
+        }
+    }
 
     #[test]
     fn shell_quotes_paths_with_spaces_and_metacharacters() {

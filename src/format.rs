@@ -269,7 +269,9 @@ impl Printer {
             let keyword = item.keyword();
             let has_comment = self.source[end..item.span.start].contains(&';');
             let header = match head {
-                Some("agent" | "adapter" | "dfl" | "set") => i == 1,
+                Some("agent" | "adapter" | "dfl" | "set" | "spec" | "section" | "validate") => {
+                    i == 1
+                }
                 Some("run" | "bash" | "run-file") => i <= 2 && item.symbol().is_some(),
                 _ => false,
             };
@@ -400,6 +402,16 @@ mod tests {
             stable(r#"(include "z" :as qa "a")"#),
             "(include \"z\" :as qa \"a\")\n"
         );
+    }
+
+    #[test]
+    fn contracts_keep_headings_and_names_in_headers() {
+        let source = r#"(spec report :format markdown :title "Report" :sections ((section "Summary" :nonempty #t :instructions "List all unresolved items in the project.")))
+(validate report (artifact "report.md") :on-fail (fail "Invalid project report"))"#;
+        let printed = stable(source);
+        assert!(printed.contains("(spec report\n"));
+        assert!(printed.contains("(section \"Summary\"\n"));
+        assert!(printed.contains("(validate report"));
     }
 
     #[test]

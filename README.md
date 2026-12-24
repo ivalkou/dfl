@@ -4,6 +4,8 @@ DFL lets you put a development workflow in a file and run it from the terminal.
 Agents edit and review code. Shell commands run your checks. You decide which
 results count as success, what to retry and when to stop.
 
+See the [changelog](CHANGELOG.md) for release notes.
+
 ## Example: implement a CLI flag, test it and review the diff
 
 Suppose you want to add `dfl --version` to this Rust project. A coding agent
@@ -161,10 +163,34 @@ dfl check examples/include.dfl
 dfl exec examples/include.dfl --param task="Explain the CLI changes"
 ```
 
-Start a library with `(dfl 1 :type library)`. It can contain `agent` and
+Start a library with `(dfl 1 :type library)`. It can contain `agent`, `spec` and
 `include` declarations but no steps. The launch picker skips libraries and
 [workflows with `:hidden #t`](examples/include-hidden.dfl). You can still
 run a hidden workflow by path or call it with `run-file`.
+
+## Check a Markdown handoff
+
+Bind a [document contract](docs/language.md#document-contracts) to a file or
+artifact. DFL adds the rules to the task and checks the result before the next
+step. This example allows one correction in the same Pi or Codex conversation:
+
+```scheme
+(dfl 1)
+(spec summary
+  :format markdown
+  :title "Summary"
+  :sections ((section "Key points" :min-items 2)))
+(agent writer)
+(run writer "Summarize notes.md."
+  :reads ("notes.md")
+  :writes ((file "summary.md" :spec summary))
+  :retries 1)
+```
+
+To check an existing file without a model, replace the agent and call with
+`(validate summary "summary.md")`. DFL checks the title, sections and items,
+not the accuracy of the summary. `dfl check` checks the workflow, not the file.
+See the [shared review contracts](examples/README.md#check-a-review).
 
 ## You don't have to write DFL yourself
 

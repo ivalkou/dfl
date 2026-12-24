@@ -62,7 +62,23 @@ impl CodexAdapter {
         let deadline = AgentDeadline::new(&agent.name, agent_timeout);
         let mut args = agent_args(&self.tokens, agent, Some(&temp.0))?;
         let files = skill_files(agent)?;
-        let config = AgentConfig::new(&temp, envs, agent.skills.is_none())?;
+        let mut session = super::Session::open(agent)?;
+        let config = AgentConfig::new(&temp, envs, agent.skills.is_none(), session.as_ref())?;
+        if let Some((session, id)) = session
+            .as_mut()
+            .and_then(|s| s.id.clone().map(|id| (s, id)))
+        {
+            session.verify(
+                &thread_path(&config.home, &id)?,
+                &id,
+                workspace,
+                false,
+                false,
+            )?;
+            // Profile, subagent and other exec-only switches precede resume.
+            let end = args.len() - 1;
+            args.splice(end..end, ["resume".into(), id]);
+        }
         let servers = list_mcp(
             config.command(&self.tokens[0], envs),
             workspace,
@@ -73,7 +89,7 @@ impl CodexAdapter {
         args.splice(1..1, overrides);
 
         let mut prompt = build_agent_prompt(agent, reads, writes, run_dirs);
-        if !files.is_empty() {
+        if !agent.correction && !files.is_empty() {
             prompt = format!("Use only the following skills. Read the relevant SKILL.md files before using them:\n{}\n\n{prompt}", files.join("\n"));
         }
         let stdin = temp.write("prompt", &prompt)?;
@@ -88,7 +104,10 @@ impl CodexAdapter {
             PiStreamSummary::new(step, &agent.name, run_id, workspace, output_format, verbose)
                 .with_live_output(console::live_output_enabled());
         let mut summary = CodexStream::new(display, temp.0.join("last-message"));
-        execute(
+        if let Some(session) = &session {
+            session.start()?;
+        }
+        let answer = execute(
             command,
             "codex",
             &mut summary,
@@ -99,8 +118,54 @@ impl CodexAdapter {
             &deadline,
             stats,
             on_stats,
-        )
+        );
+        if let Some(mut session) = session {
+            let saved = session.finish(
+                summary.thread_id.as_deref(),
+                workspace,
+                false,
+                answer.is_ok(),
+                |id| thread_path(&config.home, id),
+            );
+            if answer.is_ok() {
+                saved?;
+            }
+        }
+        answer
     }
+}
+
+// A thread name is not an identity. Codex accepts both names and UUIDs, so
+// require an exact UUID and its local rollout before invoking exec resume.
+fn thread_path(home: &Path, id: &str) -> Result<PathBuf> {
+    if id.len() != 36
+        || !id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+    {
+        return Err(super::session_error());
+    }
+    let root = home.join("sessions");
+    if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+        return Err(super::session_error());
+    }
+    let suffix = format!("-{id}.jsonl");
+    let mut pending = vec![(root, 0)];
+    while let Some((dir, depth)) = pending.pop() {
+        for entry in fs::read_dir(&dir).map_err(|e| file_error(&dir, e))? {
+            let entry = entry.map_err(|e| file_error(&dir, e))?;
+            let kind = entry
+                .file_type()
+                .map_err(|e| file_error(&entry.path(), e))?;
+            if depth < 3 && kind.is_dir() {
+                pending.push((entry.path(), depth + 1));
+            } else if kind.is_file() && entry.file_name().to_string_lossy().ends_with(&suffix) {
+                return Ok(entry.path());
+            }
+        }
+    }
+    Err(super::session_error())
 }
 
 pub(crate) fn dry_argv(tokens: &[String], agent: &AgentSpec) -> Result<Vec<String>> {
@@ -125,6 +190,9 @@ fn toml_string(value: &str) -> String {
 fn agent_args(tokens: &[String], agent: &AgentSpec, dir: Option<&Path>) -> Result<Vec<String>> {
     let mut args =
         Vec::from(["exec", "--json", "--ephemeral", "--skip-git-repo-check"].map(String::from));
+    if agent.retries > 0 {
+        args.retain(|arg| arg != "--ephemeral");
+    }
     validate_codex_flags(&agent.codex_flags, false)
         .map_err(|message| Error::runtime(message, Some(agent.span)))?;
     let start = args.len();
@@ -327,7 +395,12 @@ struct AgentConfig {
     profile: Option<String>,
 }
 impl AgentConfig {
-    fn new(temp: &Scratch, envs: &[(String, String)], discover: bool) -> Result<Self> {
+    fn new(
+        temp: &Scratch,
+        envs: &[(String, String)],
+        discover: bool,
+        session: Option<&super::Session<'_>>,
+    ) -> Result<Self> {
         let original = envs
             .iter()
             .find(|(k, _)| k == "CODEX_HOME")
@@ -339,7 +412,7 @@ impl AgentConfig {
             })
             .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".codex")));
         let mut bytes = Vec::new();
-        let mut home = temp.0.join("home");
+        let mut home = session.map_or(temp.0.as_path(), |s| s.dir).join("home");
         let mut profile = None;
         if let Some(original) = &original {
             let source = original.join("config.toml");
@@ -362,6 +435,64 @@ impl AgentConfig {
                         .to_string_lossy()
                         .trim_start_matches('.')
                 ));
+            }
+        }
+        // A temporary home holds the rollouts themselves. With file login,
+        // Codex owns the history in its normal home; recreate only the private
+        // profile, under the same name, without copying credentials.
+        if let Some(session) = session {
+            let marker = session.dir.join("codex-config");
+            let home_str = home.to_str().ok_or_else(super::session_error)?;
+            if session.id.is_some() || marker.exists() {
+                if !fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file()) {
+                    return Err(super::session_error());
+                }
+                let saved = fs::read_to_string(&marker).map_err(|e| file_error(&marker, e))?;
+                let (name, previous_home) =
+                    saved.split_once('\n').ok_or_else(super::session_error)?;
+                if previous_home != home_str || name.is_empty() != profile.is_none() {
+                    return Err(super::session_error());
+                }
+                let path = session.dir.join("profile.toml");
+                if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                    || fs::read(&path).map_err(|e| file_error(&path, e))? != bytes
+                {
+                    return Err(Error::runtime(
+                        "Codex configuration changed during session",
+                        None,
+                    ));
+                }
+                if profile.is_none() {
+                    let config = home.join("config.toml");
+                    if !fs::symlink_metadata(&home).is_ok_and(|m| m.is_dir())
+                        || !fs::symlink_metadata(&config).is_ok_and(|m| m.is_file())
+                        || fs::read(&config).map_err(|e| file_error(&config, e))? != bytes
+                    {
+                        return Err(super::session_error());
+                    }
+                    return Ok(Self { home, profile });
+                }
+                if !name.starts_with("dfl-")
+                    || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    return Err(super::session_error());
+                }
+                profile = Some(name.to_string());
+            } else {
+                let path = session.dir.join("profile.toml");
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .and_then(|mut file| file.write_all(&bytes))
+                    .map_err(|e| file_error(&path, e))?;
+                let data = format!("{}\n{home_str}", profile.as_deref().unwrap_or_default());
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&marker)
+                    .and_then(|mut file| file.write_all(data.as_bytes()))
+                    .map_err(|e| file_error(&marker, e))?;
             }
         }
         if profile.is_none() {
@@ -479,6 +610,7 @@ struct CodexStream {
     display: PiStreamSummary,
     last_message: PathBuf,
     phase: Phase,
+    thread_id: Option<String>,
     line: usize,
 }
 
@@ -492,6 +624,7 @@ impl CodexStream {
             display,
             last_message,
             phase: Phase::Initial,
+            thread_id: None,
             line: 0,
         }
     }
@@ -592,7 +725,10 @@ impl Stream for CodexStream {
                         .unwrap_or("unknown error")
                 ));
             }
-            "thread.started" if self.phase == Phase::Initial => self.phase = Phase::Thread,
+            "thread.started" if self.phase == Phase::Initial => {
+                self.thread_id = string(&value, "thread_id").map(str::to_owned);
+                self.phase = Phase::Thread;
+            }
             "turn.started" if self.phase == Phase::Thread => self.phase = Phase::Turn,
             "item.started" | "item.updated" | "item.completed"
                 if matches!(self.phase, Phase::Thread | Phase::Turn) =>

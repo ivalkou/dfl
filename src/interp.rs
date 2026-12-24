@@ -14,7 +14,9 @@ use crate::ast::{
 };
 use crate::cancel;
 use crate::console;
+use crate::contracts::Checks;
 use crate::error::{Error, Result};
+use crate::journal::RetryTurn;
 use crate::journal::{
     extend_addr, Journal, JournalMeta, JournalSetup, LeafOutcome, RunLock, JOURNAL_FILE,
 };
@@ -58,6 +60,11 @@ pub struct BashRequest<'a> {
 }
 
 pub trait AgentRunner: Send + Sync {
+    /// Append a structured document violation independently of adapter steps.
+    fn contract_error(&self, _event: &str) -> Result<()> {
+        Ok(())
+    }
+
     /// Codex ignores Pi tool and extension settings when applying MCP policy.
     fn uses_codex(&self) -> bool {
         false
@@ -443,6 +450,12 @@ fn run_program_with_source(
             )
         })?;
     }
+    let canonical_artifacts = ensure_confined_path(
+        &program_workspace,
+        &artifacts_dir,
+        Some(program.span),
+        "artifacts directory",
+    )?;
     let canonical_source = source_file
         .map(|source| {
             fs::canonicalize(source).map_err(|err| {
@@ -586,6 +599,7 @@ fn run_program_with_source(
         runner,
         &effective_params,
         &run_dirs,
+        &canonical_artifacts,
         models,
         default_vars,
         0,
@@ -644,6 +658,7 @@ fn exec_program(
     runner: &dyn AgentRunner,
     params: &Params,
     run_dirs: &RunDirs,
+    canonical_artifacts: &Path,
     models: &ModelProfiles,
     default_vars: &AgentVars,
     depth: usize,
@@ -661,8 +676,10 @@ fn exec_program(
     }
     let mut ctx = ExecCtx {
         agents: &program.agents,
+        specs: &program.specs,
         workspace: program_workspace,
         run_dirs,
+        canonical_artifacts,
         params,
         outputs: HashMap::new(),
         updated_outputs: HashSet::new(),
@@ -680,8 +697,10 @@ fn exec_program(
 
 struct ExecCtx<'a> {
     agents: &'a [AgentSpec],
+    specs: &'a [crate::ast::DocumentSpec],
     workspace: &'a Path,
     run_dirs: &'a RunDirs,
+    canonical_artifacts: &'a Path,
     params: &'a Params,
     outputs: HashMap<String, String>,
     // Only merge names written in a parallel branch, including cleared outputs.
@@ -894,53 +913,48 @@ fn return_preview_text(text: &str) -> String {
 fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
     check_cancel()?;
     match &stmt.kind {
-        StmtKind::Run {
-            name,
-            agent,
-            prompt,
-            reads,
-            writes,
-            on_fail,
-        } => {
-            let name = name.as_deref().unwrap_or(agent);
-            let run =
-                |ctx: &ExecCtx<'_>| exec_run(agent, name, prompt, reads, writes, ctx, stmt.span);
+        StmtKind::Run { on_fail, .. } | StmtKind::Validate { on_fail, .. } => {
             let journal = ctx.journal;
-            let result = if let Some(journal) = journal {
-                match journal.leaf(addr) {
-                    Some(LeafOutcome::Ok { output }) => {
-                        insert_output(name, output, ctx);
-                        Ok(())
-                    }
-                    Some(LeafOutcome::Failed { error }) => {
-                        Err(Error::runtime(error, Some(stmt.span)))
-                    }
-                    None => match run(ctx) {
-                        Ok(output) => {
-                            let output = output.filter(|text| !text.trim().is_empty());
-                            journal.record_leaf_ok(addr, output.as_deref())?;
-                            insert_output(name, output, ctx);
-                            Ok(())
+            let result = match journal.and_then(|j| j.leaf(addr)) {
+                Some(LeafOutcome::Ok { output }) => Ok(output),
+                Some(LeafOutcome::Failed { error }) => Err(Error::runtime(error, Some(stmt.span))),
+                None => {
+                    let mut turn = journal.and_then(|j| j.retry_turn(addr));
+                    let result = match &stmt.kind {
+                        StmtKind::Validate { path, .. } => {
+                            checks(ctx, ctx.workspace, stmt.span, "")
+                                .validate(path)
+                                .map(|_| None)
                         }
-                        Err(err) => {
-                            if on_fail.is_some() && !err.is_interrupted() {
-                                journal.record_leaf_failed(addr, &err.message)?;
+                        _ => exec_run(stmt, addr, ctx, &mut turn),
+                    };
+                    if let Some(journal) = journal {
+                        match &result {
+                            Ok(output) => journal.record_leaf_ok(
+                                addr,
+                                output.as_deref().filter(|s| !s.trim().is_empty()),
+                            )?,
+                            Err(err) if err.is_interrupted() => return Err(err.clone()),
+                            Err(err) if on_fail.is_some() || turn.is_some() => {
+                                journal.record_leaf_failed(addr, &err.message)?
                             }
-                            Err(err)
+                            Err(_) => {}
                         }
-                    },
-                }
-            } else {
-                match run(ctx) {
-                    Ok(output) => {
-                        insert_output(name, output, ctx);
-                        Ok(())
                     }
-                    Err(err) => Err(err),
+                    if let Some(turn) = turn {
+                        turn.remove(ctx.run_dirs);
+                    }
+                    result
                 }
             };
+            let result = result.map(|output| {
+                if let StmtKind::Run { name, agent, .. } = &stmt.kind {
+                    insert_output(name.as_deref().unwrap_or(agent), output, ctx);
+                }
+                Flow::Continue
+            });
             handle_on_fail(
-                result.map(|_| Flow::Continue),
+                result,
                 on_fail.as_deref(),
                 &extend_addr(addr, "on-fail"),
                 ctx,
@@ -1149,8 +1163,10 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
         StmtKind::Seq { body } => exec_body(body, addr, ctx),
         StmtKind::Parallel { body } => {
             let agents = ctx.agents;
+            let specs = ctx.specs;
             let workspace = ctx.workspace;
             let run_dirs = ctx.run_dirs;
+            let canonical_artifacts = ctx.canonical_artifacts;
             let params = ctx.params;
             let models = ctx.models;
             let default_vars = ctx.default_vars;
@@ -1168,8 +1184,10 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
                 for (index, child) in body.iter().enumerate() {
                     let mut branch = ExecCtx {
                         agents,
+                        specs,
                         workspace,
                         run_dirs,
+                        canonical_artifacts,
                         params,
                         outputs: base_outputs.clone(),
                         updated_outputs: HashSet::new(),
@@ -1362,15 +1380,43 @@ fn handle_on_fail(
     }
 }
 
+fn checks<'a>(ctx: &'a ExecCtx<'_>, workspace: &'a Path, span: Span, agent: &'a str) -> Checks<'a> {
+    Checks {
+        runner: ctx.runner,
+        run_id: ctx.run_id,
+        dirs: ctx.run_dirs,
+        canonical_artifacts: ctx.canonical_artifacts,
+        workspace,
+        specs: ctx.specs,
+        source: ctx
+            .stack
+            .last()
+            .map_or(Path::new("<workflow>"), |p| p.as_path()),
+        span,
+        agent,
+    }
+}
+
 fn exec_run(
-    agent: &str,
-    name: &str,
-    prompt: &str,
-    reads: &[AgentPath],
-    writes: &[AgentPath],
+    stmt: &Stmt,
+    addr: &str,
     ctx: &ExecCtx<'_>,
-    span: Span,
+    turn: &mut Option<RetryTurn>,
 ) -> Result<Option<String>> {
+    let StmtKind::Run {
+        agent,
+        name,
+        prompt,
+        reads,
+        writes,
+        retries,
+        ..
+    } = &stmt.kind
+    else {
+        unreachable!()
+    };
+    let span = stmt.span;
+    let name = name.as_deref().unwrap_or(agent);
     let mut spec = ctx
         .agents
         .iter()
@@ -1460,36 +1506,83 @@ fn exec_run(
         }
         None => Vec::new(),
     };
-    for path in &spec.reads {
-        let full = resolve_agent_path(path, &agent_workspace, ctx.run_dirs, Some(span))?;
-        if !path.optional && !full.exists() {
-            return Err(Error::runtime(
-                format!(
-                    "agent '{}': declared input '{}' does not exist",
-                    spec.name, path
-                ),
-                Some(span),
-            ));
-        }
+    spec.retries = *retries;
+    let checks = checks(ctx, &agent_workspace, span, agent);
+    if spec.prompt.trim().is_empty() && reads.iter().chain(writes).any(|p| p.spec.is_some()) {
+        return Err(Error::runtime(
+            "run: expanded task prompt must not be blank",
+            Some(span),
+        ));
+    }
+    // A replay of the initial turn must not start a replacement conversation.
+    if turn
+        .as_ref()
+        .is_some_and(|t| t.feedback.is_none() && t.native_id.is_none())
+    {
+        return Err(Error::runtime(
+            "cannot verify the original native retry session",
+            Some(span),
+        ));
     }
     let _indent_guard = console::set_indent(ctx.indent);
-    let output = ctx.runner.run_with_name(&spec, &agent_workspace, name)?;
-
-    if !ctx.runner.is_dry_run() {
-        for path in &spec.writes {
-            let full = resolve_agent_path(path, &agent_workspace, ctx.run_dirs, Some(span))?;
-            if !full.exists() {
-                return Err(Error::runtime(
-                    format!(
-                        "agent '{}' finished but did not create declared output '{}'",
-                        spec.name, path
-                    ),
-                    Some(span),
-                ));
+    loop {
+        check_cancel()?;
+        let description = checks.before(reads, writes)?;
+        if *retries > 0 && !ctx.runner.is_dry_run() && turn.is_none() {
+            let initial = RetryTurn::create(ctx.run_dirs, &agent_workspace, *retries)?;
+            if let Some(journal) = ctx.journal {
+                if let Err(err) = journal.record_retry(addr, &initial) {
+                    initial.remove(ctx.run_dirs);
+                    return Err(err);
+                }
+            }
+            *turn = Some(initial);
+        }
+        if let Some(current) = turn.as_ref() {
+            current.verify(ctx.run_dirs, &agent_workspace, *retries)?;
+            spec.session_dir = Some(current.session_dir.clone());
+            spec.correction = current.feedback.is_some();
+        }
+        if let Some(feedback) = turn.as_ref().and_then(|current| current.feedback.as_ref()) {
+            spec.prompt.clone_from(feedback);
+        } else {
+            spec.prompt.push_str(&description);
+        }
+        let result = ctx.runner.run_with_name(&spec, &agent_workspace, name);
+        // The adapter can recover an ID even from an interrupted initial turn.
+        // Pin it before propagating interruption or checking the first output.
+        if let Some(current) = turn
+            .as_mut()
+            .filter(|t| t.feedback.is_none() && t.native_id.is_none())
+        {
+            let id = match current.read_native_id(ctx.run_dirs) {
+                Err(_) if result.is_err() => return result,
+                other => other?,
+            };
+            if let Some(id) = id {
+                if let Some(journal) = ctx.journal {
+                    journal.record_native_id(addr, &id)?;
+                }
+                current.native_id = Some(id);
             }
         }
+        let output = result?;
+        if ctx.runner.is_dry_run() {
+            return Ok(output);
+        }
+        let remaining = turn.as_ref().map_or(0, |current| current.remaining);
+        let Some(feedback) = checks.after(writes, remaining)? else {
+            return Ok(output);
+        };
+        let current = turn
+            .as_mut()
+            .expect("only a private session has a retry budget");
+        current.remaining -= 1;
+        current.feedback = Some(feedback);
+        if let Some(journal) = ctx.journal {
+            journal.record_retry(addr, current)?;
+        }
     }
-    Ok(output)
 }
 
 fn exec_bash(
@@ -1652,6 +1745,7 @@ fn exec_run_file(
         ctx.runner,
         &child_params,
         ctx.run_dirs,
+        ctx.canonical_artifacts,
         ctx.models,
         ctx.default_vars,
         depth,
@@ -1844,6 +1938,17 @@ fn ensure_confined(
     span: Option<Span>,
     what: &str,
 ) -> Result<PathBuf> {
+    confined_path(base, candidate, rel, span, what, false)
+}
+
+fn confined_path(
+    base: &Path,
+    candidate: &Path,
+    rel: &str,
+    span: Option<Span>,
+    what: &str,
+    compare_aliases: bool,
+) -> Result<PathBuf> {
     let canonical_base = fs::canonicalize(base).map_err(|err| {
         Error::runtime(
             format!(
@@ -1854,7 +1959,7 @@ fn ensure_confined(
         )
     })?;
     let mut probe = candidate.to_path_buf();
-    loop {
+    let resolved = loop {
         match fs::symlink_metadata(&probe) {
             Ok(_) => {
                 let canonical_probe = fs::canonicalize(&probe).map_err(|err| {
@@ -1866,7 +1971,13 @@ fn ensure_confined(
                         span,
                     ));
                 }
-                break;
+                // Only contract comparisons need the canonical prefix for a
+                // missing file. Preserve the declared path for adapter variables.
+                break if compare_aliases {
+                    canonical_probe.join(candidate.strip_prefix(&probe).unwrap())
+                } else {
+                    candidate.to_path_buf()
+                };
             }
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 if !probe.pop() {
@@ -1883,7 +1994,7 @@ fn ensure_confined(
                 ))
             }
         }
-    }
+    };
     match fs::symlink_metadata(candidate) {
         Ok(_) => {
             if !candidate.exists() {
@@ -1903,7 +2014,7 @@ fn ensure_confined(
             }
             Ok(canonical)
         }
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(candidate.to_path_buf()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(resolved),
         Err(err) => Err(Error::runtime(
             format!("{what}: cannot inspect path '{rel}': {err}"),
             span,
@@ -1969,6 +2080,23 @@ pub(crate) fn resolve_agent_path(
 /// Resolves a relative path inside `workspace` and rejects lexical or
 /// symlink-based escapes from that base directory.
 pub fn resolve_in_workspace(workspace: &Path, rel: &str, span: Option<Span>) -> Result<PathBuf> {
+    resolve_relative(workspace, rel, span, false)
+}
+
+pub(crate) fn resolve_contract_path(
+    workspace: &Path,
+    rel: &str,
+    span: Option<Span>,
+) -> Result<PathBuf> {
+    resolve_relative(workspace, rel, span, true)
+}
+
+fn resolve_relative(
+    workspace: &Path,
+    rel: &str,
+    span: Option<Span>,
+    compare_aliases: bool,
+) -> Result<PathBuf> {
     let path = Path::new(rel);
     if path.is_absolute() || rel.starts_with('/') || rel.starts_with('\\') || rel.starts_with('~') {
         return Err(Error::runtime(
@@ -1983,7 +2111,7 @@ pub fn resolve_in_workspace(workspace: &Path, rel: &str, span: Option<Span>) -> 
         ));
     }
     let candidate = workspace.join(path);
-    ensure_confined(workspace, &candidate, rel, span, "path")
+    confined_path(workspace, &candidate, rel, span, "path", compare_aliases)
 }
 
 /// A no-op runner convenient for tests and simple embeddings.
@@ -2058,6 +2186,287 @@ mod tests {
         let result = run_program(&program, &workspace, &mut Echo);
         fs::remove_dir_all(&workspace).unwrap();
         result.unwrap();
+    }
+
+    #[cfg(unix)]
+    fn start_retry_test(source: &str, workspace: &Path, runner: &mut dyn AgentRunner) -> Error {
+        use crate::config::{DEFAULT_AGENT_TIMEOUT, DEFAULT_BASH_TIMEOUT};
+        let root = workspace.join("source.dfl");
+        fs::write(&root, source).unwrap();
+        run_program_from_file_with_config_and_params_and_journal(
+            &parse_program(source).unwrap(),
+            workspace,
+            runner,
+            &Params::new(),
+            &root,
+            &ModelProfiles::new(),
+            &AgentVars::default(),
+            JournalSetup {
+                root_fingerprint: crate::journal::fingerprint_bytes(source.as_bytes()),
+                pi_tokens: Some(vec!["pi".into()]),
+                codex_tokens: None,
+                agent_command: None,
+                log_root: None,
+                log_base: None,
+                agent_timeout: DEFAULT_AGENT_TIMEOUT,
+                bash_timeout: DEFAULT_BASH_TIMEOUT,
+            },
+        )
+        .unwrap_err()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn correction_replays_the_pending_turn_and_skips_completed_validation() {
+        use std::sync::Mutex;
+        struct Retry(Mutex<Vec<(PathBuf, String)>>);
+        impl AgentRunner for Retry {
+            fn run_id(&self) -> Option<&str> {
+                Some("test")
+            }
+            fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
+                let session = agent.session_dir.clone().unwrap();
+                assert!(session.is_dir());
+                let mut calls = self.0.lock().unwrap();
+                assert_eq!(agent.correction, !calls.is_empty());
+                calls.push((session, agent.prompt.clone()));
+                match calls.len() {
+                    1 => {
+                        assert!(agent.prompt.starts_with("Draft\n\nDocument contracts:"));
+                        assert_eq!(agent.prompt.matches("{{prompt}}").count(), 1);
+                        fs::remove_file(workspace.join("prior")).unwrap();
+                        Ok(Some("not final".into()))
+                    }
+                    2 => Err(Error::interrupted("stop")),
+                    3 => {
+                        assert_eq!(calls[0].0, calls[2].0);
+                        assert_eq!(calls[1], calls[2]);
+                        assert!(agent.prompt.contains("missing"));
+                        assert!(!agent.prompt.contains("Draft"));
+                        fs::write(workspace.join("doc"), "# Title\n## Goal").unwrap();
+                        Ok(Some("final".into()))
+                    }
+                    _ => panic!("unexpected extra turn"),
+                }
+            }
+        }
+        let source = r#"(dfl 1)
+            (spec s :format markdown :title "Title" :sections ((section "Goal" :instructions "{{prompt}}")))
+            (agent worker)
+            (validate s "prior")
+            (run worker "Draft" :writes ((file "doc" :spec s) (file "./doc" :spec s)) :retries 1
+                :on-fail (fail "interrupt must not run handler"))
+            (if (not (equal? (output "worker") "final")) (fail "wrong output"))"#;
+        let program = parse_program(source).unwrap();
+        let workspace = env::temp_dir().join(format!("dfl-retry-{}", new_run_id()));
+        fs::create_dir(&workspace).unwrap();
+        fs::write(workspace.join("prior"), "# Title\n## Goal").unwrap();
+        let mut runner = Retry(Mutex::new(vec![]));
+        let err = start_retry_test(source, &workspace, &mut runner);
+        assert!(err.is_interrupted(), "{err}");
+        let path = workspace.join(".dfl/runs/test/journal.jsonl");
+        let journal = Journal::load(&path).unwrap();
+        let records = fs::read_to_string(&path).unwrap();
+        assert!(records.contains("\"remaining\":0"));
+        assert!(!records.contains("not final"));
+        resume_program_from_file(&program, &mut runner, journal).unwrap();
+        assert!(!runner.0.lock().unwrap()[0].0.exists());
+        fs::remove_dir_all(&workspace).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_retry_failure_survives_repeated_resume() {
+        struct Native {
+            mode: &'static str,
+            calls: std::sync::Mutex<Vec<PathBuf>>,
+        }
+        impl AgentRunner for Native {
+            fn run_id(&self) -> Option<&str> {
+                Some("test")
+            }
+            fn run(&self, agent: &AgentSpec, _: &Path) -> Result<Option<String>> {
+                let session = agent.session_dir.as_ref().unwrap();
+                let mut calls = self.calls.lock().unwrap();
+                calls.push(session.clone());
+                assert!(calls.len() <= 2);
+                if self.mode == "no marker" {
+                    return Err(Error::interrupted("before identity"));
+                }
+                if !agent.correction {
+                    fs::write(session.join("session.id"), "original").unwrap();
+                    if self.mode == "initial" {
+                        return Err(Error::interrupted("initial with identity"));
+                    }
+                } else if self.mode != "exhausted" {
+                    return Err(Error::interrupted("pending correction"));
+                }
+                Ok(None)
+            }
+        }
+        let source = r#"(dfl 1)
+            (spec s :format markdown :title "Title" :sections ((section "Goal")))
+            (agent worker)
+            (run worker "Draft" :writes ((file "doc" :spec s)) :retries 1)"#;
+        let program = parse_program(source).unwrap();
+        for mode in ["no marker", "exhausted", "initial", "changed", "removed"] {
+            let workspace = env::temp_dir().join(format!("dfl-retry-{}", new_run_id()));
+            fs::create_dir(&workspace).unwrap();
+            let mut runner = Native {
+                mode,
+                calls: std::sync::Mutex::new(vec![]),
+            };
+            let err = start_retry_test(source, &workspace, &mut runner);
+            assert_eq!(err.is_interrupted(), mode != "exhausted");
+            let path = workspace.join(".dfl/runs/test/journal.jsonl");
+            let calls = runner.calls.lock().unwrap().clone();
+            match mode {
+                "initial" | "changed" => {
+                    assert!(fs::read_to_string(&path)
+                        .unwrap()
+                        .contains(r#""native_id":"original""#));
+                    fs::write(calls[0].join("session.id"), "replacement").unwrap();
+                }
+                "removed" => fs::remove_dir_all(&calls[0]).unwrap(),
+                _ => {}
+            }
+            let mut first = None;
+            for _ in 0..2 {
+                let journal = Journal::load(&path).unwrap();
+                let err = resume_program_from_file(&program, &mut runner, journal).unwrap_err();
+                assert!(
+                    err.message.contains(if mode == "exhausted" {
+                        "missing"
+                    } else {
+                        "session"
+                    }),
+                    "{err}"
+                );
+                assert_eq!(first.get_or_insert(err.message.clone()), &err.message);
+                assert_eq!(*runner.calls.lock().unwrap(), calls);
+            }
+            fs::remove_dir_all(workspace).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unbound_artifacts_keep_lexical_paths_through_an_internal_dfl_link() {
+        #[derive(Default)]
+        struct Inspect(std::sync::OnceLock<RunDirs>);
+        impl AgentRunner for Inspect {
+            fn configure_run(&self, dirs: &RunDirs) {
+                self.0.set(dirs.clone()).unwrap();
+            }
+            fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
+                let dirs = self.0.get().unwrap();
+                assert!(dirs.run_dir.starts_with(workspace.join(".dfl/runs")));
+                assert_eq!(dirs.artifacts_dir, dirs.run_dir.join("artifacts"));
+                let target = resolve_agent_path(&agent.writes[0], workspace, dirs, None)?;
+                assert_eq!(target, dirs.artifacts_dir.join("doc"));
+                fs::write(&target, "draft").unwrap();
+                Ok(Some(target.display().to_string()))
+            }
+        }
+        let program = parse_program(
+            r#"(dfl 1)
+            (agent worker)
+            (run worker "Draft" :writes ((artifact "doc")))
+            (if (not (equal? (artifact "doc") (output "worker"))) (fail "wrong artifact path"))"#,
+        )
+        .unwrap();
+        let workspace = env::temp_dir().join(format!("dfl-unbound-{}", new_run_id()));
+        fs::create_dir_all(workspace.join("state")).unwrap();
+        std::os::unix::fs::symlink("state", workspace.join(".dfl")).unwrap();
+        run_program(&program, &workspace, &mut Inspect::default()).unwrap();
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn contracted_artifacts_accept_an_internal_dfl_link_but_not_redirection() {
+        use std::os::unix::fs::symlink;
+        struct Redirect(bool);
+        impl AgentRunner for Redirect {
+            fn run_id(&self) -> Option<&str> {
+                Some("test")
+            }
+            fn run(&self, _: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
+                let base = workspace.join(".dfl/runs/test/artifacts");
+                if self.0 {
+                    fs::rename(&base, base.with_file_name("moved")).unwrap();
+                    symlink("moved", &base).unwrap();
+                }
+                fs::write(base.join("doc"), "# Title\n## Goal").unwrap();
+                Ok(None)
+            }
+        }
+        let program = parse_program(
+            r#"(dfl 1)
+            (spec s :format markdown :title "Title" :sections ((section "Goal")))
+            (agent worker)
+            (run worker "Draft" :writes ((artifact "doc" :spec s)))"#,
+        )
+        .unwrap();
+        let workspace = env::temp_dir().join(format!("dfl-artifacts-{}", new_run_id()));
+        fs::create_dir_all(workspace.join("state")).unwrap();
+        symlink("state", workspace.join(".dfl")).unwrap();
+        run_program(&program, &workspace, &mut Redirect(false)).unwrap();
+        let err = run_program(&program, &workspace, &mut Redirect(true)).unwrap_err();
+        assert!(err.message.contains("path base"), "{err}");
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn conflicts_on_missing_outputs_under_aliased_directories_prevent_launch() {
+        let program = parse_program(
+            r#"(dfl 1)
+            (spec first :format markdown :title "T" :sections ((section "X")))
+            (spec second :format markdown :title "T" :sections ((section "X")))
+            (agent a)
+            (run a "test" :writes ((file "dir/doc" :spec first) (file "link/doc" :spec second)))"#,
+        )
+        .unwrap();
+        let workspace = env::temp_dir().join(format!("dfl-alias-{}", new_run_id()));
+        fs::create_dir_all(workspace.join("dir")).unwrap();
+        std::os::unix::fs::symlink("dir", workspace.join("link")).unwrap();
+        assert_eq!(
+            resolve_in_workspace(&workspace, "link/doc", None).unwrap(),
+            workspace.join("link/doc")
+        );
+        let mut runner = CountingRunner::default();
+        let err = run_program(&program, &workspace, &mut runner).unwrap_err();
+        fs::remove_dir_all(&workspace).unwrap();
+        assert!(err.message.contains("conflicting specs"), "{err}");
+    }
+
+    #[test]
+    fn bound_optional_read_inherits_required_alias_and_logs_once() {
+        struct Never(std::sync::Mutex<Vec<String>>);
+        impl AgentRunner for Never {
+            fn contract_error(&self, event: &str) -> Result<()> {
+                self.0.lock().unwrap().push(event.to_owned());
+                Ok(())
+            }
+            fn run(&self, _: &AgentSpec, _: &Path) -> Result<Option<String>> {
+                panic!("must not launch on a missing required input")
+            }
+        }
+        let program = parse_program(r#"(dfl 1)
+            (spec s :format markdown :title "T" :sections ((section "X")))
+            (agent a)
+            (run a "test" :reads ("./x" (optional (file "x" :spec s)) (optional (file "x" :spec s))))"#).unwrap();
+        let workspace = env::temp_dir().join(format!("dfl-read-{}", new_run_id()));
+        fs::create_dir(&workspace).unwrap();
+        let mut runner = Never(std::sync::Mutex::new(vec![]));
+        let err = run_program(&program, &workspace, &mut runner).unwrap_err();
+        fs::remove_dir_all(&workspace).unwrap();
+        assert!(err.message.contains("missing"));
+        let events = runner.0.into_inner().unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].contains("\"phase\":\"read\""));
+        assert!(events[0].contains("\"line\":null"));
     }
 
     #[test]

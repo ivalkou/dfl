@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    is_valid_param_name, is_valid_skill_name, parse_template, skill_name_reference, AgentSpec,
-    Expr, ExprKind, ParamSpec, Program, Stmt, StmtKind, TemplatePart,
+    is_valid_param_name, is_valid_skill_name, parse_template, skill_name_reference, AgentPath,
+    AgentSpec, Expr, ExprKind, ParamSpec, Program, Stmt, StmtKind, TemplatePart,
 };
 use crate::error::{Error, Result};
 use crate::sexp::Span;
@@ -43,9 +43,9 @@ pub(crate) fn validate_with_origins(
                 Some(step.span),
             ));
         }
-        if program.agents.is_empty() {
+        if program.agents.is_empty() && program.specs.is_empty() {
             return Err(Error::validate(
-                "a library must contain at least one agent or include",
+                "a library must contain at least one agent, spec or include",
                 Some(program.span),
             ));
         }
@@ -86,6 +86,21 @@ pub(crate) fn validate_with_origins(
             .collect::<HashSet<_>>()
     });
 
+    let mut specs = HashSet::new();
+    for spec in &program.specs {
+        if spec.name.contains('\0') {
+            return Err(Error::validate(
+                "spec name must not contain NUL",
+                Some(spec.span),
+            ));
+        }
+        if !specs.insert(spec.name.as_str()) {
+            return Err(Error::validate(
+                format!("spec '{}' is declared more than once", spec.name),
+                Some(spec.span),
+            ));
+        }
+    }
     let mut agents = HashSet::new();
     for agent in &program.agents {
         validate_agent(agent, codex)?;
@@ -102,7 +117,7 @@ pub(crate) fn validate_with_origins(
         .map(|agent| (agent.name.clone(), origin(agent)))
         .collect();
     for stmt in &program.body {
-        collect_output_names(stmt, &mut origins)?;
+        check_declarations(stmt, &mut origins, &specs)?;
     }
     let output_names = origins.into_keys().collect();
 
@@ -168,14 +183,47 @@ fn insert_output_name(
     validate_output_name(name, form, span)
 }
 
-fn collect_output_names(stmt: &Stmt, output_names: &mut HashMap<String, String>) -> Result<()> {
+fn check_bindings(paths: &[AgentPath], specs: &HashSet<&str>, span: Span) -> Result<()> {
+    let mut bound = HashMap::new();
+    for path in paths {
+        let Some(name) = &path.spec else { continue };
+        let location = Some(path.span.unwrap_or(span));
+        if path.path().contains('\0') {
+            return Err(Error::validate(
+                "contract path must not contain NUL",
+                location,
+            ));
+        }
+        if !specs.contains(name.as_str()) {
+            return Err(Error::validate(format!("unknown spec '{name}'"), location));
+        }
+        if let Some(first) = bound.insert(&path.kind, name) {
+            if first != name {
+                return Err(Error::validate(
+                    format!(
+                        "conflicting specs '{first}' and '{name}' for path '{}'",
+                        path.path()
+                    ),
+                    location,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_declarations(
+    stmt: &Stmt,
+    output_names: &mut HashMap<String, String>,
+    specs: &HashSet<&str>,
+) -> Result<()> {
     match &stmt.kind {
         StmtKind::Bash { name, on_fail, .. } => {
             if let Some(name) = name {
                 insert_output_name(name, "bash", stmt.span, output_names)?;
             }
             if let Some(fallback) = on_fail {
-                collect_output_names(fallback, output_names)?;
+                check_declarations(fallback, output_names, specs)?;
             }
         }
         StmtKind::RunFile { name, on_fail, .. } => {
@@ -183,21 +231,35 @@ fn collect_output_names(stmt: &Stmt, output_names: &mut HashMap<String, String>)
                 insert_output_name(name, "run-file", stmt.span, output_names)?;
             }
             if let Some(fallback) = on_fail {
-                collect_output_names(fallback, output_names)?;
+                check_declarations(fallback, output_names, specs)?;
             }
         }
-        StmtKind::Run { name, on_fail, .. } => {
+        StmtKind::Validate { path, on_fail } => {
+            check_bindings(std::slice::from_ref(path), specs, stmt.span)?;
+            if let Some(fallback) = on_fail {
+                check_declarations(fallback, output_names, specs)?;
+            }
+        }
+        StmtKind::Run {
+            name,
+            reads,
+            writes,
+            on_fail,
+            ..
+        } => {
+            check_bindings(reads, specs, stmt.span)?;
+            check_bindings(writes, specs, stmt.span)?;
             if let Some(name) = name {
                 insert_output_name(name, "run", stmt.span, output_names)?;
             }
             if let Some(fallback) = on_fail {
-                collect_output_names(fallback, output_names)?;
+                check_declarations(fallback, output_names, specs)?;
             }
         }
         StmtKind::Log { .. } | StmtKind::Fail { .. } | StmtKind::Return { .. } => {}
         StmtKind::Seq { body } | StmtKind::Parallel { body } => {
             for child in body {
-                collect_output_names(child, output_names)?;
+                check_declarations(child, output_names, specs)?;
             }
         }
         StmtKind::If {
@@ -205,17 +267,17 @@ fn collect_output_names(stmt: &Stmt, output_names: &mut HashMap<String, String>)
             else_branch,
             ..
         } => {
-            collect_output_names(then_branch, output_names)?;
+            check_declarations(then_branch, output_names, specs)?;
             if let Some(otherwise) = else_branch {
-                collect_output_names(otherwise, output_names)?;
+                check_declarations(otherwise, output_names, specs)?;
             }
         }
         StmtKind::Until { on_limit, body, .. } => {
             if let Some(limit) = on_limit {
-                collect_output_names(limit, output_names)?;
+                check_declarations(limit, output_names, specs)?;
             }
             for child in body {
-                collect_output_names(child, output_names)?;
+                check_declarations(child, output_names, specs)?;
             }
         }
     }
@@ -284,6 +346,11 @@ fn check_template_placeholders(
 
 fn check_stmt_placeholders(stmt: &Stmt, declared: &HashSet<&str>) -> Result<()> {
     match &stmt.kind {
+        StmtKind::Validate { on_fail, .. } => {
+            if let Some(fallback) = on_fail {
+                check_stmt_placeholders(fallback, declared)?;
+            }
+        }
         StmtKind::Run {
             prompt, on_fail, ..
         } => {
@@ -631,7 +698,8 @@ fn validate_dfl_target(target: &str, form: &str, span: Span) -> Result<()> {
 fn stmt_return_span(stmt: &Stmt) -> Option<Span> {
     match &stmt.kind {
         StmtKind::Return { .. } => Some(stmt.span),
-        StmtKind::Run { on_fail, .. }
+        StmtKind::Validate { on_fail, .. }
+        | StmtKind::Run { on_fail, .. }
         | StmtKind::RunFile { on_fail, .. }
         | StmtKind::Bash { on_fail, .. } => on_fail.as_deref().and_then(stmt_return_span),
         StmtKind::Log { .. } | StmtKind::Fail { .. } => None,
@@ -694,6 +762,26 @@ fn validate_stmt(
     declared_params: Option<&HashSet<&str>>,
 ) -> Result<bool> {
     match &stmt.kind {
+        StmtKind::Validate { path, on_fail } => {
+            if path.optional || path.spec.is_none() || path.path().trim().is_empty() {
+                return Err(Error::validate(
+                    "validate: expected a required, nonempty path and a spec",
+                    Some(stmt.span),
+                ));
+            }
+            validate_artifact_path(path.path(), "validate: path", stmt.span)?;
+            if let Some(fallback) = on_fail {
+                // The success branch produces no output; fallback outputs are not guaranteed.
+                validate_stmt(
+                    fallback,
+                    agents,
+                    outputs,
+                    &mut available.clone(),
+                    declared_params,
+                )?;
+            }
+            Ok(false)
+        }
         StmtKind::Run {
             name,
             agent,
@@ -701,6 +789,7 @@ fn validate_stmt(
             reads,
             writes,
             on_fail,
+            ..
         } => {
             if !agents.contains(agent.as_str()) {
                 return Err(Error::validate(
@@ -715,7 +804,7 @@ fn validate_stmt(
                 ));
             }
             for path in reads {
-                validate_agent_path(path.path(), "reads", agent, stmt.span)?;
+                validate_agent_path(path.path(), "reads", agent, path.span.unwrap_or(stmt.span))?;
             }
             for path in writes {
                 if path.optional {
@@ -724,7 +813,7 @@ fn validate_stmt(
                         Some(stmt.span),
                     ));
                 }
-                validate_agent_path(path.path(), "writes", agent, stmt.span)?;
+                validate_agent_path(path.path(), "writes", agent, path.span.unwrap_or(stmt.span))?;
             }
             check_template_outputs(prompt, outputs, available, "run: prompt", stmt.span)?;
             let mut success_available = available.clone();
@@ -1365,6 +1454,48 @@ fn output_placeholder(name: &str, optional: bool) -> String {
 mod tests {
     use super::*;
     use crate::parser::parse_program;
+
+    #[test]
+    fn contracts_are_checked_even_in_unreached_statements() {
+        let prefix = r#"(dfl 1 :params ()) (agent a)
+            (spec a :title "T" :format markdown :sections ((section "One")))
+            (spec b :title "U" :format markdown :sections ((section "Two")))"#;
+        let workflow = format!(
+            r#"{prefix}
+            (run a "Rewrite" :retries 2
+              :reads ((optional (file "p" :spec a)) "p" (file "p" :spec a) (artifact "p" :spec b))
+              :writes ((file "p" :spec b)))
+            (validate b "p" :on-fail (fail "Invalid"))"#
+        );
+        let program = crate::check_source(&workflow).unwrap();
+        let StmtKind::Run {
+            reads,
+            writes,
+            retries,
+            ..
+        } = &program.body[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(*retries, 2);
+        assert!(reads[0].optional);
+        assert_eq!(reads[0].spec.as_deref(), Some("a"));
+        assert_eq!(writes[0].spec.as_deref(), Some("b"));
+        for stmt in [
+            r#"(run a "x" :reads ((optional (file "p" :spec unknown))))"#,
+            r#"(run a "x" :reads ((file "p" :spec a) (optional (file "p" :spec b))))"#,
+            r#"(run a "x" :writes ((artifact "p" :spec a) (artifact "p" :spec b)))"#,
+            r#"(run a "x" :writes ((file "../doc" :spec a)))"#,
+            r#"(validate unknown "p" :on-fail (return))"#,
+            r#"(validate a (artifact "/p"))"#,
+            r#"(validate a "p" :on-fail (run a "{{unknown}}"))"#,
+            r#"(validate a "p" :on-fail (run a a "x"))"#,
+            r#"(parallel (validate a "p" :on-fail (return)))"#,
+        ] {
+            let err = crate::check_source(&format!("{prefix}\n(if #f {stmt})")).unwrap_err();
+            assert_eq!(err.span.unwrap().line, 4, "{stmt}: {err}");
+        }
+    }
 
     #[test]
     fn codex_flags_are_checked_for_both_adapters() {

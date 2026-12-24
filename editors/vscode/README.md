@@ -17,8 +17,8 @@ make install-vscode
 ```
 
 This symlinks `editors/vscode` to
-`~/.vscode/extensions/dfl.dfl-0.1.0`, or to
-`~/.vscode-oss/extensions/dfl.dfl-0.1.0` when `~/.vscode-oss` exists (Code -
+`~/.vscode/extensions/dfl.dfl-0.2.0`, or to
+`~/.vscode-oss/extensions/dfl.dfl-0.2.0` when `~/.vscode-oss` exists (Code -
 OSS/VSCodium). Reload VS Code (`Developer: Reload Window`) and open any `.dfl`
 file.
 
@@ -33,13 +33,13 @@ Manual install without `make`:
 
 ```sh
 mkdir -p ~/.vscode/extensions
-ln -sfn "$PWD/editors/vscode" ~/.vscode/extensions/dfl.dfl-0.1.0
+ln -sfn "$PWD/editors/vscode" ~/.vscode/extensions/dfl.dfl-0.2.0
 ```
 
 To uninstall, remove the symlink and reload VS Code:
 
 ```sh
-rm ~/.vscode/extensions/dfl.dfl-0.1.0
+rm ~/.vscode/extensions/dfl.dfl-0.2.0
 ```
 
 ## Format a document

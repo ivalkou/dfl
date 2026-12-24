@@ -16,12 +16,218 @@ use crate::error::{Error, Result};
 use crate::interp::RunDirs;
 use pi::PiStats;
 
+// The interpreter owns the private directory and its lifetime. Only resume a
+// session whose native header and streamed identity agree with the saved ID.
+struct Session<'a> {
+    dir: &'a Path,
+    id: Option<String>,
+    prefix: Option<(usize, String)>,
+    correction: bool,
+}
+
+fn session_error() -> Error {
+    Error::runtime(
+        "missing or inconsistent native agent session; cannot continue",
+        None,
+    )
+}
+
+impl<'a> Session<'a> {
+    fn open(agent: &'a AgentSpec) -> Result<Option<Self>> {
+        if agent.retries == 0 && !agent.correction {
+            return Ok(None);
+        }
+        let dir = agent.session_dir.as_deref().ok_or_else(session_error)?;
+        if !dir.is_absolute() || !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+            return Err(session_error());
+        }
+        let marker = dir.join("session.id");
+        let id = match fs::symlink_metadata(&marker) {
+            Ok(m) if m.is_file() => Some(fs::read_to_string(marker).map_err(|_| session_error())?),
+            Err(e) if !agent.correction && e.kind() == ErrorKind::NotFound => None,
+            _ => return Err(session_error()),
+        };
+        if id.is_none()
+            && !matches!(fs::symlink_metadata(dir.join("started")), Err(e) if e.kind() == ErrorKind::NotFound)
+        {
+            return Err(session_error());
+        }
+        let prefix = if id.is_some() {
+            let path = dir.join("history.pin");
+            if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                return Err(session_error());
+            }
+            let saved = fs::read_to_string(path).map_err(|_| session_error())?;
+            let (len, hash) = saved.split_once(':').ok_or_else(session_error)?;
+            Some((len.parse().map_err(|_| session_error())?, hash.to_owned()))
+        } else {
+            None
+        };
+        Ok(Some(Self {
+            dir,
+            id,
+            prefix,
+            correction: agent.correction,
+        }))
+    }
+
+    // A crash before we learn the native ID must not permit a second launch.
+    fn start(&self) -> Result<()> {
+        if self.id.is_none() {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(self.dir.join("started"))
+                .map_err(|_| session_error())?;
+        }
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        id: Option<&str>,
+        workspace: &Path,
+        pi: bool,
+        completed: bool,
+        locate: impl FnOnce(&str) -> Result<PathBuf>,
+    ) -> Result<()> {
+        if !completed && self.id.is_some() {
+            return Ok(());
+        }
+        let id = id.filter(|id| !id.is_empty()).ok_or_else(session_error)?;
+        self.verify(&locate(id)?, id, workspace, pi, completed)?;
+        if let Some(expected) = &self.id {
+            if expected != id {
+                return Err(session_error());
+            }
+        } else {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(self.dir.join("session.id"))
+                .and_then(|mut file| file.write_all(id.as_bytes()))
+                .map_err(|e| Error::runtime(format!("cannot save native session ID: {e}"), None))?;
+        }
+        let (len, hash) = self.prefix.as_ref().ok_or_else(session_error)?;
+        let tmp = self.dir.join("history.pin.tmp");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut file| write!(file, "{len}:{hash}"))
+            .and_then(|_| fs::rename(tmp, self.dir.join("history.pin")))
+            .map_err(|_| session_error())
+    }
+
+    // Native histories are append-only, including compaction and interrupted
+    // turns. Verify the saved bytes before launch, then require a fresh exchange
+    // after that boundary before publishing a successful turn.
+    fn verify(
+        &mut self,
+        path: &Path,
+        id: &str,
+        workspace: &Path,
+        pi: bool,
+        completed: bool,
+    ) -> Result<()> {
+        use crate::journal::fingerprint_bytes;
+        use crate::json::{parse_json_line, Json};
+        if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+            return Err(session_error());
+        }
+        let history = fs::read_to_string(path).map_err(|_| session_error())?;
+        let mut lines = history.split_inclusive('\n');
+        let header = lines
+            .next()
+            .and_then(parse_json_line)
+            .ok_or_else(session_error)?;
+        let metadata = match (pi, header.get("type").and_then(Json::as_str)) {
+            (true, Some("session")) => &header,
+            (false, Some("session_meta")) => header.get("payload").ok_or_else(session_error)?,
+            _ => return Err(session_error()),
+        };
+        if metadata.get("id").and_then(Json::as_str) != Some(id)
+            || metadata.get("cwd").and_then(Json::as_str).map(Path::new) != Some(workspace)
+            || !history.ends_with('\n')
+        {
+            return Err(session_error());
+        }
+        if let Some((len, hash)) = &self.prefix {
+            let saved = history.get(..*len).ok_or_else(session_error)?;
+            if !saved.ends_with('\n') || fingerprint_bytes(saved.as_bytes()) != *hash {
+                return Err(session_error());
+            }
+            if completed {
+                lines = history[*len..].split_inclusive('\n');
+            }
+        }
+        let mut user = false;
+        let mut answered = false;
+        for line in lines {
+            let entry = parse_json_line(line).ok_or_else(session_error)?;
+            let kind = entry
+                .get("type")
+                .and_then(Json::as_str)
+                .ok_or_else(session_error)?;
+            let message = match (pi, kind) {
+                (true, "message") => entry.get("message").ok_or_else(session_error)?,
+                (false, "response_item") => {
+                    let payload = entry.get("payload").ok_or_else(session_error)?;
+                    if payload.get("type").and_then(Json::as_str) != Some("message") {
+                        continue;
+                    }
+                    payload
+                }
+                _ => continue,
+            };
+            let role = match message.get("role").and_then(Json::as_str) {
+                Some(role @ ("user" | "assistant")) => role,
+                _ => continue,
+            };
+            let text_kind = match (pi, role) {
+                (true, _) => "text",
+                (false, "user") => "input_text",
+                _ => "output_text",
+            };
+            let meaningful = match message.get("content") {
+                Some(Json::String(text)) if pi => !text.trim().is_empty(),
+                Some(Json::Array(parts)) => parts.iter().any(|part| {
+                    part.get("type").and_then(Json::as_str) == Some(text_kind)
+                        && part
+                            .get("text")
+                            .and_then(Json::as_str)
+                            .is_some_and(|s| !s.trim().is_empty())
+                }),
+                _ => false,
+            };
+            if meaningful {
+                if role == "user" {
+                    user = true;
+                } else if user {
+                    answered = true;
+                }
+            }
+        }
+        if !user || ((completed || self.correction) && !answered) {
+            return Err(session_error());
+        }
+        self.prefix = Some((history.len(), fingerprint_bytes(history.as_bytes())));
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod session_tests;
+
 fn build_agent_prompt(
     agent: &AgentSpec,
     reads: &[String],
     writes: &[String],
     run_dirs: &RunDirs,
 ) -> String {
+    if agent.correction {
+        return agent.prompt.clone();
+    }
     let mut header = format!("You are DFL agent '{}'.", agent.name);
     if !reads.is_empty() {
         header.push_str(&format!("\nInput files:\n{}", reads.join("\n")));

@@ -19,9 +19,69 @@ struct Origin {
     location: String,
 }
 
+#[derive(Default)]
+struct Origins {
+    agents: HashMap<String, Origin>,
+    specs: HashMap<String, Origin>,
+}
+
+fn declare(
+    origins: &mut HashMap<String, Origin>,
+    kind: &str,
+    file: &Path,
+    name: &str,
+    span: Span,
+) -> Result<()> {
+    let origin = Origin {
+        source: file.to_owned(),
+        name: name.to_string(),
+        location: location(file, span),
+    };
+    if let Some(first) = origins.insert(name.to_string(), origin) {
+        return Err(Error::validate(
+            format!(
+                "{kind} '{name}' is declared more than once; first declaration at {}",
+                first.location
+            ),
+            Some(span),
+        ));
+    }
+    Ok(())
+}
+
+fn import(
+    origins: &mut HashMap<String, Origin>,
+    kind: &str,
+    file: &Path,
+    item: &crate::parser::Include,
+    name: &str,
+    origin: &Origin,
+) -> Result<Option<String>> {
+    let name = match &item.prefix {
+        Some(prefix) => format!("{prefix}.{name}"),
+        None => name.to_owned(),
+    };
+    if let Some(first) = origins.get(&name) {
+        if first.source == origin.source && first.name == origin.name {
+            return Ok(None);
+        }
+        return Err(Error::validate(
+            format!(
+                "{kind} '{name}' is declared more than once: {} and {}",
+                first.location, origin.location
+            ),
+            Some(item.span),
+        ));
+    }
+    let mut origin = origin.clone();
+    origin.location = format!("{} -> {}", location(file, item.span), origin.location);
+    origins.insert(name.clone(), origin);
+    Ok(Some(name))
+}
+
 struct Unit {
     program: Program,
-    origins: HashMap<String, Origin>,
+    origins: Origins,
 }
 
 #[derive(Default)]
@@ -143,26 +203,16 @@ impl Loader {
                 Some(program.span),
             ));
         }
-        let mut origins = HashMap::new();
+        let mut origins = Origins::default();
         // Preserve the parse-only API for sources without imports.
         if self.codex.is_none() && self.stack.is_empty() && includes.is_empty() {
             return Ok(Unit { program, origins });
         }
         for agent in &program.agents {
-            let origin = Origin {
-                source: file.to_owned(),
-                name: agent.name.clone(),
-                location: location(file, agent.span),
-            };
-            if let Some(first) = origins.insert(agent.name.clone(), origin) {
-                return Err(Error::validate(
-                    format!(
-                        "agent '{}' is declared more than once; first declaration at {}",
-                        agent.name, first.location
-                    ),
-                    Some(agent.span),
-                ));
-            }
+            declare(&mut origins.agents, "agent", file, &agent.name, agent.span)?;
+        }
+        for spec in &program.specs {
+            declare(&mut origins.specs, "spec", file, &spec.name, spec.span)?;
         }
         self.stack.push(file.to_owned());
         let mut prefixes = HashMap::new();
@@ -210,30 +260,33 @@ impl Loader {
             }
             let child = &self.libraries[&key];
             for agent in &child.program.agents {
-                let origin = &child.origins[&agent.name];
-                let name = match &item.prefix {
-                    Some(prefix) => format!("{prefix}.{}", agent.name),
-                    None => agent.name.clone(),
-                };
-                if let Some(first) = origins.get(&name) {
-                    if first.source == origin.source && first.name == origin.name {
-                        continue;
-                    }
-                    return Err(Error::validate(
-                        format!(
-                            "agent '{name}' is declared more than once: {} and {}",
-                            first.location, origin.location
-                        ),
-                        Some(item.span),
-                    ));
+                if let Some(name) = import(
+                    &mut origins.agents,
+                    "agent",
+                    file,
+                    &item,
+                    &agent.name,
+                    &child.origins.agents[&agent.name],
+                )? {
+                    let mut imported = agent.clone();
+                    imported.import_origin = Some(origins.agents[&name].location.clone());
+                    imported.name = name;
+                    program.agents.push(imported);
                 }
-                let mut imported = agent.clone();
-                imported.name = name.clone();
-                let mut origin = origin.clone();
-                origin.location = format!("{} -> {}", location(file, item.span), origin.location);
-                imported.import_origin = Some(origin.location.clone());
-                program.agents.push(imported);
-                origins.insert(name, origin);
+            }
+            for spec in &child.program.specs {
+                if let Some(name) = import(
+                    &mut origins.specs,
+                    "spec",
+                    file,
+                    &item,
+                    &spec.name,
+                    &child.origins.specs[&spec.name],
+                )? {
+                    let mut imported = spec.clone();
+                    imported.name = name;
+                    program.specs.push(imported);
+                }
             }
         }
         self.stack.pop();
@@ -241,7 +294,7 @@ impl Loader {
         // for parse-only callers. Defer Pi-specific compatibility to validate.
         if self.codex.is_some() || !self.stack.is_empty() {
             validate_with_origins(&program, self.codex.unwrap_or(true), |agent| {
-                origins[&agent.name].location.clone()
+                origins.agents[&agent.name].location.clone()
             })?;
         }
         Ok(Unit { program, origins })
@@ -279,6 +332,28 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn spec_imports_stack_deduplicate_and_collide_independently() {
+        let fixture = Fixture::new();
+        let declarations = r#"(dfl 1 :type library) (spec review :format markdown :title "Review" :sections ((section "Summary")))"#;
+        fixture.write("a.dfl", declarations);
+        fixture.write("b.dfl", declarations);
+        fixture.write(
+            "lib.dfl",
+            r#"(dfl 1 :type library) (include (docs "a.dfl"))"#,
+        );
+        let program = fixture.check(r#"(dfl 1) (agent team.docs.review) (include (team "lib.dfl") (team "lib.dfl")) (validate team.docs.review "absent")"#).unwrap();
+        assert_eq!(program.specs.len(), 1);
+        assert_eq!(program.specs[0].name, "team.docs.review");
+        let err = fixture
+            .check(r#"(dfl 1) (include "a.dfl" "b.dfl") (return)"#)
+            .unwrap_err();
+        assert!(err
+            .message
+            .contains("spec 'review' is declared more than once"));
+        assert!(err.message.contains("a.dfl") && err.message.contains("b.dfl"));
     }
 
     #[test]

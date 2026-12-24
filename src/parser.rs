@@ -1,8 +1,8 @@
 //! Converts S-expressions into a typed DFL AST.
 
 use crate::ast::{
-    is_valid_param_name, AgentPath, AgentSpec, AgentVars, Expr, ExprKind, ModelProfile,
-    ModelProfiles, ModelRef, ParamSpec, Params, Program, Stmt, StmtKind,
+    is_valid_param_name, AgentPath, AgentSpec, AgentVars, DocumentSpec, Expr, ExprKind,
+    ModelProfile, ModelProfiles, ModelRef, ParamSpec, Params, Program, Section, Stmt, StmtKind,
 };
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
@@ -111,12 +111,15 @@ pub(crate) fn parse_unit(
     }
     let mut includes = Vec::new();
     let mut agents = Vec::new();
+    let mut specs = Vec::new();
     let mut body = Vec::new();
     for form in &forms[1..] {
         let items = as_list(form, "top-level form")?;
         let head = head_symbol(items, "top-level form", form.span)?;
         if head == "agent" {
             agents.push(parse_agent(items, form.span, resource)?);
+        } else if head == "spec" {
+            specs.push(parse_spec(items, form.span)?);
         } else if head == "include" {
             if items.len() == 1 {
                 return Err(Error::parse(
@@ -163,11 +166,203 @@ pub(crate) fn parse_unit(
             author,
             params,
             agents,
+            specs,
             body,
             span: first.span,
         },
         includes,
     ))
+}
+
+fn contract_options<'a>(
+    items: &'a [Sexp],
+    form: &str,
+    allowed: &[&str],
+) -> Result<std::collections::HashMap<&'a str, &'a Sexp>> {
+    let mut options = std::collections::HashMap::new();
+    for pair in items.chunks(2) {
+        let key = &pair[0];
+        let kw = key
+            .keyword()
+            .ok_or_else(|| Error::parse(format!("{form}: expected a keyword"), Some(key.span)))?;
+        if !allowed.contains(&kw) {
+            return Err(Error::parse(
+                format!("{form}: unknown key :{kw}"),
+                Some(key.span),
+            ));
+        }
+        let value = pair.get(1).ok_or_else(|| {
+            Error::parse(format!("{form}: missing value for :{kw}"), Some(key.span))
+        })?;
+        if options.insert(kw, value).is_some() {
+            return Err(Error::parse(
+                format!("{form}: duplicate key :{kw}"),
+                Some(key.span),
+            ));
+        }
+    }
+    Ok(options)
+}
+
+fn contract_line(item: &Sexp, what: &str) -> Result<String> {
+    let line = as_string(item, what)?;
+    if line.is_empty()
+        || line.contains(['\n', '\r', '\0'])
+        || line.trim_matches([' ', '\t']) != line
+    {
+        return Err(Error::parse(
+            format!(
+                "{what}: expected a nonempty single line without NUL or surrounding spaces or tabs"
+            ),
+            Some(item.span),
+        ));
+    }
+    Ok(line.to_owned())
+}
+
+fn parse_spec(items: &[Sexp], span: Span) -> Result<DocumentSpec> {
+    let name = items
+        .get(1)
+        .ok_or_else(|| Error::parse("spec: name is required", Some(span)))?;
+    let name = as_symbol(name, "spec: name")?.to_owned();
+    let options = contract_options(&items[2..], "spec", &["format", "title", "sections"])?;
+    let required = |key: &str| {
+        options
+            .get(key)
+            .copied()
+            .ok_or_else(|| Error::parse(format!("spec '{name}': missing :{key}"), Some(span)))
+    };
+    let format = required("format")?;
+    if format.symbol() != Some("markdown") {
+        return Err(Error::parse(
+            "spec: expected :format markdown",
+            Some(format.span),
+        ));
+    }
+    let title = contract_line(required("title")?, "spec :title")?;
+    let list = required("sections")?;
+    let mut sections = Vec::new();
+    let mut headings = std::collections::HashSet::new();
+    for item in as_list(list, "spec :sections")? {
+        let section = parse_section(item)?;
+        if !headings.insert(section.heading.clone()) {
+            return Err(Error::parse(
+                format!("spec '{name}': duplicate section '{}'", section.heading),
+                Some(item.span),
+            ));
+        }
+        sections.push(section);
+    }
+    if sections.is_empty() {
+        return Err(Error::parse(
+            "spec :sections must not be empty",
+            Some(list.span),
+        ));
+    }
+    Ok(DocumentSpec {
+        name,
+        title,
+        sections,
+        span,
+    })
+}
+
+fn parse_section(item: &Sexp) -> Result<Section> {
+    let parts = as_list(item, "section")?;
+    if parts.len() < 2 || parts[0].symbol() != Some("section") {
+        return Err(Error::parse(
+            "expected (section \"heading\" ...)",
+            Some(item.span),
+        ));
+    }
+    let heading = contract_line(&parts[1], "section heading")?;
+    let options = contract_options(
+        &parts[2..],
+        "section",
+        &["required", "nonempty", "min-items", "enum", "instructions"],
+    )?;
+    if ["nonempty", "min-items", "enum"]
+        .iter()
+        .filter(|key| options.contains_key(**key))
+        .count()
+        > 1
+    {
+        return Err(Error::parse(
+            "section: use at most one of :nonempty, :min-items and :enum",
+            Some(item.span),
+        ));
+    }
+    let boolean = |key: &str, default| match options.get(key) {
+        None => Ok(default),
+        Some(value) => match value.kind {
+            SexpKind::Bool(b) => Ok(b),
+            _ => Err(Error::parse(
+                format!("section :{key} must be a boolean"),
+                Some(value.span),
+            )),
+        },
+    };
+    let min_items = if let Some(value) = options.get("min-items") {
+        let count = as_int(value, "section :min-items")?;
+        Some(
+            usize::try_from(count)
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| {
+                    Error::parse(
+                        "section :min-items must be a positive integer",
+                        Some(value.span),
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    let mut values = Vec::new();
+    if let Some(list) = options.get("enum") {
+        for item in as_list(list, "section :enum")? {
+            let value = contract_line(item, "section :enum")?;
+            if crate::markdown::reserved_line(&value) {
+                return Err(Error::parse(
+                    "section :enum cannot contain a heading or opening fence",
+                    Some(item.span),
+                ));
+            }
+            if values.contains(&value) {
+                return Err(Error::parse(
+                    format!("section :enum: duplicate value '{value}'"),
+                    Some(item.span),
+                ));
+            }
+            values.push(value);
+        }
+        if values.is_empty() {
+            return Err(Error::parse(
+                "section :enum must not be empty",
+                Some(list.span),
+            ));
+        }
+    }
+    let instructions = if let Some(value) = options.get("instructions") {
+        let text = as_string(value, "section :instructions")?;
+        if text.trim().is_empty() || text.contains('\0') {
+            return Err(Error::parse(
+                "section :instructions must be nonblank and contain no NUL",
+                Some(value.span),
+            ));
+        }
+        Some(text.to_owned())
+    } else {
+        None
+    };
+    Ok(Section {
+        heading,
+        required: boolean("required", true)?,
+        nonempty: boolean("nonempty", false)?,
+        min_items,
+        values,
+        instructions,
+    })
 }
 
 fn parse_params(value: &Sexp) -> Result<Vec<ParamSpec>> {
@@ -366,6 +561,9 @@ fn parse_agent(items: &[Sexp], span: Span, resource: &mut ResourceReader<'_>) ->
     Ok(AgentSpec {
         name,
         import_origin: None,
+        retries: 0,
+        session_dir: None,
+        correction: false,
         prompt: String::new(),
         system_prompt: system_prompt.transpose()?,
         instructions: instructions.transpose()?,
@@ -395,6 +593,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
     let head = head_symbol(items, "statement", span)?;
     match head {
         "run" => parse_run(items, span),
+        "validate" => parse_validate(items, span),
         "run-file" => {
             if items.len() < 2 {
                 return Err(Error::parse(
@@ -567,7 +766,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "until" => parse_until(items, span),
         other => Err(Error::parse(
             format!(
-                "unknown form '{other}'; expected run, run-file, log, fail, bash, return, seq, parallel, if, or until"
+                "unknown form '{other}'; expected run, validate, run-file, log, fail, bash, return, seq, parallel, if, or until"
             ),
             Some(span),
         )),
@@ -673,8 +872,40 @@ fn parse_bash_env(sexp: &Sexp) -> Result<Vec<(String, String)>> {
     Ok(env)
 }
 
+fn parse_validate(items: &[Sexp], span: Span) -> Result<Stmt> {
+    if items.len() != 3 && !(items.len() == 5 && items[3].keyword() == Some("on-fail")) {
+        return Err(Error::parse(
+            "validate: expected (validate name path [:on-fail statement])",
+            Some(span),
+        ));
+    }
+    let name = as_symbol(&items[1], "validate: spec name")?;
+    let mut path = match &items[2].kind {
+        SexpKind::String(path) => AgentPath::workspace(path.clone(), false),
+        SexpKind::List(parts) if parts.len() == 2 && parts[0].symbol() == Some("artifact") => {
+            AgentPath::artifact(
+                as_string(&parts[1], "validate: artifact path")?.to_owned(),
+                false,
+            )
+        }
+        _ => {
+            return Err(Error::parse(
+                "validate: expected a path string or (artifact \"path\") without :spec",
+                Some(items[2].span),
+            ))
+        }
+    };
+    path.spec = Some(name.to_string());
+    path.span = Some(span);
+    let on_fail = items.get(4).map(parse_stmt_node).transpose()?.map(Box::new);
+    Ok(Stmt {
+        kind: StmtKind::Validate { path, on_fail },
+        span,
+    })
+}
+
 fn parse_run(items: &[Sexp], span: Span) -> Result<Stmt> {
-    const USAGE: &str = r#"run: expected (run [name] <agent> "prompt" [:reads (...)] [:writes (...)] [:on-fail <statement>])"#;
+    const USAGE: &str = r#"run: expected (run [name] <agent> "prompt" [:reads (...)] [:writes (...)] [:retries N] [:on-fail <statement>])"#;
     if items.len() < 3 {
         return Err(Error::parse(USAGE, Some(span)));
     }
@@ -694,6 +925,7 @@ fn parse_run(items: &[Sexp], span: Span) -> Result<Stmt> {
     let mut reads = None;
     let mut writes = None;
     let mut on_fail = None;
+    let mut retries = None;
     let mut i = agent_index + 2;
     while i < items.len() {
         let key = &items[i];
@@ -709,7 +941,17 @@ fn parse_run(items: &[Sexp], span: Span) -> Result<Stmt> {
                 writes = Some(parse_path_list(value, "run :writes", false)?)
             }
             "on-fail" if on_fail.is_none() => on_fail = Some(Box::new(parse_stmt_node(value)?)),
-            "reads" | "writes" | "on-fail" => {
+            "retries" if retries.is_none() => {
+                retries = Some(
+                    usize::try_from(as_int(value, "run :retries")?).map_err(|_| {
+                        Error::parse(
+                            "run :retries must be a nonnegative integer",
+                            Some(value.span),
+                        )
+                    })?,
+                );
+            }
+            "reads" | "writes" | "retries" | "on-fail" => {
                 return Err(Error::parse(
                     format!("run: duplicate :{kw}"),
                     Some(key.span),
@@ -724,13 +966,21 @@ fn parse_run(items: &[Sexp], span: Span) -> Result<Stmt> {
         }
         i += 2;
     }
+    let writes = writes.unwrap_or_default();
+    if retries.is_some() && !writes.iter().any(|path| path.spec.is_some()) {
+        return Err(Error::parse(
+            "run: :retries requires a contracted output in :writes",
+            Some(span),
+        ));
+    }
     Ok(Stmt {
         kind: StmtKind::Run {
             name,
             agent,
             prompt,
             reads: reads.unwrap_or_default(),
-            writes: writes.unwrap_or_default(),
+            writes,
+            retries: retries.unwrap_or_default(),
             on_fail,
         },
         span,
@@ -1064,27 +1314,38 @@ fn parse_path_list(sexp: &Sexp, what: &str, allow_optional: bool) -> Result<Vec<
 }
 
 fn parse_path_item(item: &Sexp, what: &str, allow_optional: bool) -> Result<AgentPath> {
+    let invalid = || {
+        Error::parse(
+            format!("{what}: expected a path string, (artifact \"path\") or a file or artifact with :spec"),
+            Some(item.span),
+        )
+    };
     match &item.kind {
         SexpKind::String(path) => Ok(AgentPath::workspace(path.clone(), false)),
         SexpKind::List(parts) => {
             let head = head_symbol(parts, what, item.span)?;
             match head {
-                "artifact" => {
-                    if parts.len() != 2 {
-                        return Err(Error::parse(
-                            format!("{what}: artifact path must be (artifact \"path\")"),
-                            Some(item.span),
-                        ));
+                "artifact" | "file" => {
+                    let bound = parts.len() == 4 && parts[2].keyword() == Some("spec");
+                    if !(bound || head == "artifact" && parts.len() == 2) {
+                        return Err(invalid());
                     }
-                    let path = as_string(&parts[1], &format!("{what}: artifact path"))?.to_string();
-                    Ok(AgentPath::artifact(path, false))
+                    let raw = as_string(&parts[1], what)?.to_owned();
+                    let mut path = if head == "file" {
+                        AgentPath::workspace(raw, false)
+                    } else {
+                        AgentPath::artifact(raw, false)
+                    };
+                    if bound {
+                        path.spec = Some(as_symbol(&parts[3], "path :spec")?.to_owned());
+                        path.span = Some(item.span);
+                    }
+                    Ok(path)
                 }
                 "optional" if allow_optional => {
                     if parts.len() != 2 {
                         return Err(Error::parse(
-                            format!(
-                                "{what}: optional path must be (optional \"path\") or (optional (artifact \"path\"))"
-                            ),
+                            format!("{what}: expected (optional path)"),
                             Some(item.span),
                         ));
                     }
@@ -1105,16 +1366,10 @@ fn parse_path_item(item: &Sexp, what: &str, allow_optional: bool) -> Result<Agen
                     format!("{what}: (optional ...) is only allowed in :reads"),
                     Some(item.span),
                 )),
-                _ => Err(Error::parse(
-                    format!("{what}: expected path string or (artifact \"path\")"),
-                    Some(item.span),
-                )),
+                _ => Err(invalid()),
             }
         }
-        _ => Err(Error::parse(
-            format!("{what}: expected path string or (artifact \"path\")"),
-            Some(item.span),
-        )),
+        _ => Err(invalid()),
     }
 }
 
@@ -1147,6 +1402,93 @@ fn parse_tool_list(sexp: &Sexp, what: &str) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_literal_markdown_sections_and_defaults() {
+        let source = r########"(dfl 1 :type library)
+            (spec review :format markdown :title "T" :sections (
+                (section "Verdict" :enum ("#1" "####### H" "PASS" "pass"))
+                (section "Notes" :required #f :min-items 3 :instructions """
+                    Literal {{prompt}}
+                    details
+                    """)))"########;
+        let spec = &crate::check_source(source).unwrap().specs[0];
+        assert_eq!(spec.sections[0].values.len(), 4);
+        assert!(spec.sections[0].required && !spec.sections[0].nonempty);
+        assert!(!spec.sections[1].required);
+        assert_eq!(spec.sections[1].min_items, Some(3));
+        assert_eq!(
+            spec.sections[1].instructions.as_deref(),
+            Some("Literal {{prompt}}\ndetails")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_unused_contracts() {
+        let valid = r#"(spec s :format markdown :title "T" :sections ((section "H")))"#;
+        for (original, replacement) in [
+            ("markdown", "text"),
+            ("markdown", "\"markdown\""),
+            (":format markdown", ""),
+            (":title", ":title \"T\" :title"),
+            (":sections", ":bad"),
+            (r#""T""#, r#"" leading""#),
+            (r#""T""#, r#""a\rb""#),
+            (r#"(section "H")"#, ""),
+            ("section ", "other "),
+            (r#""H""#, r#""H") (section "H""#),
+            (r#""H""#, r#""A\nB""#),
+        ] {
+            let source = format!(
+                "(dfl 1 :type library) {}",
+                valid.replace(original, replacement)
+            );
+            assert!(crate::check_source(&source).is_err(), "{source}");
+        }
+        for options in [
+            ":required true",
+            ":nonempty 1",
+            ":required #t :required #f",
+            ":min-items 0",
+            ":min-items -1",
+            ":other #t",
+            ":nonempty #f :min-items 1",
+            r#":min-items 1 :enum ("a")"#,
+            ":enum ()",
+            ":enum (a)",
+            r#":enum ("A" "A")"#,
+            r#":enum ("A\t")"#,
+            ":enum (\"###### H\")",
+            r#":enum ("~~~rust")"#,
+            r#":instructions "\t""#,
+            r#":instructions "a\0b""#,
+            r#":instructions (resource "file")"#,
+        ] {
+            let source = format!(
+                r#"(dfl 1 :type library) (spec s :format markdown :title "T" :sections ((section "H" {options})))"#
+            );
+            assert!(crate::check_source(&source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_contract_bindings_and_retry_options() {
+        for stmt in [
+            r#"(validate s (optional "p"))"#,
+            r#"(validate s (artifact "p" :spec s))"#,
+            r#"(validate s (file "p" :spec s))"#,
+            r#"(validate s "p" :bad (return))"#,
+            r#"(return (artifact "p" :spec s))"#,
+            r#"(run a "x" :reads ((file "p")))"#,
+            r#"(run a "x" :reads ((file "p" :spec "s")))"#,
+            r#"(run a "x" :writes ((optional (file "p" :spec s))))"#,
+            r#"(run a "x" :retries 0 :reads ((file "p" :spec s)) :writes ("p"))"#,
+            r#"(run a "x" :retries -1 :writes ((file "p" :spec s)))"#,
+            r#"(run a "x" :retries 0 :retries 1 :writes ((file "p" :spec s)))"#,
+        ] {
+            assert!(parse_program(&format!("(dfl 1) {stmt}")).is_err(), "{stmt}");
+        }
+    }
 
     #[test]
     fn blank_agent_text_reports_only_the_final_values_resources() {
@@ -1187,6 +1529,7 @@ mod tests {
             reads,
             writes,
             on_fail,
+            retries: 0,
         } = &program.body[0].kind
         else {
             panic!("expected run");

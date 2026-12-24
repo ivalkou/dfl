@@ -35,17 +35,17 @@ and Codex capture the final answer.
   header keys, parameters, `run` and `bash` options. Most other agent
   options and duplicate `until` options currently take the last value.
 
-## Share agents
+## Share agents and specs
 
 - Start a [library](language.md#libraries-and-include) with `(dfl 1 :type library)`.
-  Add at least one `agent` or `include`, no steps. Only metadata may accompany
+  Add at least one `agent`, `spec` or `include`, no steps. Only metadata may accompany
   `:type`. Use `:hidden #t` on a workflow to omit it from the launch picker,
   not to restrict access. Libraries are never runnable.
-- Import all agents unchanged with `(include "lib/team.dfl")` or add a prefix
+- Import all agents and specs unchanged with `(include "lib/team.dfl")` or add a prefix
   with `(include (team "lib/team.dfl"))`. Put the prefix first, without dots
   or `:as`. Multiple items can share one top-level `include`. Prefixes stack:
   use `(run team.qa.reviewer "Check the diff.")` and `{{output:team.qa.reviewer}}`.
-  Use `run-file` to execute another workflow; children import their own agents.
+  Use `run-file` to execute another workflow; children import their own agents and specs.
 - For `:system-prompt`, `:instructions` or `:restrictions`, use strings,
   `(resource "rules.md")` or `(concat (resource "rules.md") "Cite sources.")`.
   UTF-8 resources keep trailing newlines. No separators or template expansion.
@@ -137,6 +137,38 @@ a line of text would close the block. The same template rules apply to both.
 - Non-optional declared `:reads` inputs must exist before running; a read path
   marked `(optional ...)` may be absent and is then omitted from the agent's
   inputs. Declared `:writes` are verified after the agent finishes.
+
+## Check Markdown documents
+
+```scheme
+(dfl 1)
+(spec decision
+  :format markdown
+  :title "Review"
+  :sections ((section "Verdict" :enum ("PASS" "FAIL"))
+             (section "Findings" :nonempty #t)))
+(agent reviewer)
+(run reviewer "Review the changes in patch.diff."
+  :reads ("patch.diff")
+  :writes ((file "review.md" :spec decision))
+  :retries 1)
+```
+
+- Use a [spec](language.md#document-contracts) when exact H1 and ordered H2
+  headings matter. Choose at most one body rule per section: `:nonempty`,
+  `:min-items` or `:enum`. Use `:required #f` to permit omission. Section
+  `:instructions` guide the writer but are not checked. A valid `FAIL` verdict
+  is not approval. Keep the decision separate from structural validation.
+- Bind the spec on each producer and consumer. Use `file` for the agent
+  workspace or `(artifact "review.md" :spec decision)` for a handoff. DFL
+  adds the rules to the task. An optional read may be absent, not invalid.
+  For a standalone check, use `(validate decision "review.md")` relative to
+  the program workspace or `(validate decision (artifact "review.md"))`.
+- Use `:retries` only with a contracted output. Positive counts allow Pi or
+  Codex to correct missing or invalid documents in the same conversation,
+  not to recover from adapter errors. External commands cannot continue.
+  `:on-fail` runs once after terminal failure. A dry run checks inputs and
+  reached validations against real files. It cannot supply skipped writes.
 
 ## Run a shell command
 

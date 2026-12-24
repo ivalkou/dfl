@@ -57,6 +57,16 @@ impl PiAdapter {
         stats: &mut PiStats,
         on_stats: Option<&dyn Fn(&PiStats)>,
     ) -> Result<Option<String>> {
+        let mut session = super::Session::open(agent)?;
+        if let Some(session) = &mut session {
+            let path = session.dir.join("pi.jsonl");
+            if let Some(id) = session.id.clone() {
+                session.verify(&path, &id, workspace, true, false)?;
+            } else if !matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err(super::session_error());
+            }
+        }
         let mut args = agent_flags(&self.tokens, agent)?;
         args.push("--".to_string());
         args.push(build_agent_prompt(agent, reads, writes, run_dirs));
@@ -65,7 +75,10 @@ impl PiAdapter {
         let mut summary =
             PiStreamSummary::new(step, &agent.name, run_id, workspace, output_format, verbose)
                 .with_live_output(console::live_output_enabled());
-        execute(
+        if let Some(session) = &session {
+            session.start()?;
+        }
+        let answer = execute(
             command,
             "pi",
             &mut summary,
@@ -76,7 +89,21 @@ impl PiAdapter {
             &super::AgentDeadline::new(&agent.name, agent_timeout),
             stats,
             on_stats,
-        )
+        );
+        if let Some(mut session) = session {
+            let path = session.dir.join("pi.jsonl");
+            let saved = session.finish(
+                summary.session_id.as_deref(),
+                workspace,
+                true,
+                answer.is_ok(),
+                |_| Ok(path),
+            );
+            if answer.is_ok() {
+                saved?;
+            }
+        }
+        answer
     }
 }
 
@@ -228,11 +255,22 @@ pub(crate) fn agent_flags(tokens: &[String], agent: &AgentSpec) -> Result<Vec<St
     let mut args = Vec::new();
     args.extend_from_slice(&tokens[1..]);
     args.extend(agent.pi_flags.iter().cloned());
-    args.extend([
-        "--mode".to_string(),
-        "json".to_string(),
-        "--no-session".to_string(),
-    ]);
+    args.extend(["--mode".to_string(), "json".to_string()]);
+    if agent.retries == 0 {
+        args.push("--no-session".into());
+    } else {
+        let dir = agent
+            .session_dir
+            .as_deref()
+            .unwrap_or_else(|| Path::new("<session-dir>"));
+        let path = dir.to_str().ok_or_else(super::session_error)?;
+        args.extend([
+            "--session-dir".into(),
+            path.into(),
+            "--session".into(),
+            format!("{path}/pi.jsonl"),
+        ]);
+    }
     if let Some(system_prompt) = &agent.system_prompt {
         args.push("--system-prompt".to_string());
         args.push(system_prompt.clone());
@@ -509,6 +547,7 @@ pub(super) struct PiStreamSummary {
     live_output: bool,
     line_number: usize,
     saw_event: bool,
+    session_id: Option<String>,
     saw_terminal: bool,
     pub(super) last_text: String,
     pub(super) stats: PiStats,
@@ -534,6 +573,7 @@ impl PiStreamSummary {
             live_output: false,
             line_number: 0,
             saw_event: false,
+            session_id: None,
             saw_terminal: false,
             last_text: String::new(),
             stats: PiStats::default(),
@@ -666,6 +706,7 @@ impl Stream for PiStreamSummary {
                     "first JSONL record has type '{kind}', expected 'session'"
                 ));
             }
+            self.session_id = value.get("id").and_then(Json::as_str).map(str::to_owned);
             self.saw_event = true;
         }
         if kind == "agent_settled" {

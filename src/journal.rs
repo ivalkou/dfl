@@ -84,7 +84,20 @@ impl SourceRecord {
     }
 }
 
+/// State for replaying a single pending turn. Feedback contains only DFL
+/// diagnostics, never the adapter transcript or an intermediate answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RetryTurn {
+    pub session_dir: PathBuf,
+    pub workspace: PathBuf,
+    pub identity: String,
+    pub native_id: Option<String>,
+    pub remaining: usize,
+    pub feedback: Option<String>,
+}
+
 struct JournalInner {
+    turns: HashMap<String, RetryTurn>,
     decisions: HashMap<String, bool>,
     leaves: HashMap<String, LeafOutcome>,
     sources: BTreeMap<String, SourceRecord>,
@@ -139,6 +152,7 @@ impl Journal {
             path: path.to_path_buf(),
             meta,
             inner: Mutex::new(JournalInner {
+                turns: HashMap::new(),
                 decisions: HashMap::new(),
                 leaves: HashMap::new(),
                 sources,
@@ -188,6 +202,7 @@ impl Journal {
         let mut meta: Option<JournalMeta> = None;
         let mut saw_meta = false;
         let mut inner = JournalInner {
+            turns: HashMap::new(),
             decisions: HashMap::new(),
             leaves: HashMap::new(),
             sources: BTreeMap::new(),
@@ -256,6 +271,68 @@ impl Journal {
                     })?;
                     inner.decisions.insert(stmt, decision);
                 }
+                "retry_session" => {
+                    let stmt = required_str(&value, "stmt")
+                        .map_err(|message| journal_error(path, index, &message))?;
+                    let id = required_str(&value, "native_id")
+                        .map_err(|message| journal_error(path, index, &message))?;
+                    let turn = inner
+                        .turns
+                        .get_mut(&stmt)
+                        .filter(|t| t.native_id.is_none() && t.feedback.is_none() && !id.is_empty())
+                        .ok_or_else(|| {
+                            journal_error(path, index, "invalid native retry session")
+                        })?;
+                    turn.native_id = Some(id);
+                }
+                "retry" => {
+                    let field = |key| {
+                        required_str(&value, key)
+                            .map_err(|message| journal_error(path, index, &message))
+                    };
+                    let stmt = field("stmt")?;
+                    let remaining = value
+                        .get("remaining")
+                        .and_then(Json::as_u64)
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or_else(|| {
+                            journal_error(path, index, "invalid remaining retry budget")
+                        })?;
+                    let feedback = match value.get("feedback") {
+                        Some(Json::Null) => None,
+                        Some(Json::String(text)) if !text.is_empty() => Some(text.clone()),
+                        _ => return Err(journal_error(path, index, "invalid correction feedback")),
+                    };
+                    let turn = RetryTurn {
+                        session_dir: field("session_dir")?.into(),
+                        workspace: field("workspace")?.into(),
+                        identity: field("identity")?,
+                        native_id: inner.turns.get(&stmt).and_then(|t| t.native_id.clone()),
+                        remaining,
+                        feedback,
+                    };
+                    if let Some(previous) = inner.turns.get(&stmt) {
+                        if previous.session_dir != turn.session_dir
+                            || previous.identity != turn.identity
+                            || previous.workspace != turn.workspace
+                            || turn.feedback.is_none()
+                            || previous.remaining.checked_sub(1) != Some(turn.remaining)
+                        {
+                            return Err(journal_error(
+                                path,
+                                index,
+                                "inconsistent retry session or budget",
+                            ));
+                        }
+                    } else if turn.feedback.is_some() {
+                        return Err(journal_error(
+                            path,
+                            index,
+                            "correction without an initial session",
+                        ));
+                    }
+                    inner.turns.insert(stmt, turn);
+                }
                 "leaf" => {
                     let stmt = required_str(&value, "stmt")
                         .map_err(|message| journal_error(path, index, &message))?;
@@ -281,6 +358,7 @@ impl Journal {
                             .map_err(|message| journal_error(path, index, &message))?;
                         LeafOutcome::Failed { error }
                     };
+                    inner.turns.remove(&stmt);
                     inner.leaves.insert(stmt, outcome);
                 }
                 "status" => {
@@ -382,6 +460,45 @@ impl Journal {
             .cloned()
     }
 
+    pub(crate) fn retry_turn(&self, key: &str) -> Option<RetryTurn> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .turns
+            .get(key)
+            .cloned()
+    }
+
+    pub(crate) fn record_retry(&self, key: &str, turn: &RetryTurn) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let line = format!(
+            "{{\"type\":\"retry\",\"ts\":{},\"stmt\":{},\"session_dir\":{},\"identity\":{},\"workspace\":{},\"remaining\":{},\"feedback\":{}}}",
+            unix_millis(), json_string(key), json_string(&turn.session_dir.to_string_lossy()),
+            json_string(&turn.identity), json_string(&turn.workspace.to_string_lossy()),
+            turn.remaining, json_optional_string(turn.feedback.as_deref())
+        );
+        append_line(&self.path, &line)?;
+        inner.turns.insert(key.to_owned(), turn.clone());
+        Ok(())
+    }
+
+    pub(crate) fn record_native_id(&self, key: &str, id: &str) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let turn = inner
+            .turns
+            .get_mut(key)
+            .ok_or_else(|| Error::runtime("missing pending retry session", None))?;
+        let line = format!(
+            "{{\"type\":\"retry_session\",\"ts\":{},\"stmt\":{},\"native_id\":{}}}",
+            unix_millis(),
+            json_string(key),
+            json_string(id)
+        );
+        append_line(&self.path, &line)?;
+        turn.native_id = Some(id.to_owned());
+        Ok(())
+    }
+
     pub fn record_decision(&self, key: &str, value: bool) -> Result<()> {
         let mut inner = self
             .inner
@@ -410,6 +527,7 @@ impl Journal {
             json_optional_string(output)
         );
         append_line(&self.path, &line)?;
+        inner.turns.remove(key);
         inner.leaves.insert(
             key.to_string(),
             LeafOutcome::Ok {
@@ -431,6 +549,7 @@ impl Journal {
             json_string(error)
         );
         append_line(&self.path, &line)?;
+        inner.turns.remove(key);
         inner.leaves.insert(
             key.to_string(),
             LeafOutcome::Failed {

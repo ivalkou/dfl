@@ -310,7 +310,8 @@ config if any top-level list after the first form starts with `set` or
 | Config | `ok <file>  config  forms <N>` |
 
 **Workflow or library.** DFL loads all transitive [includes and resources](language.md#libraries-and-include),
-even for agents that never run. Diagnostics identify the source, line,
+even for agents that never run. It validates all spec declarations and references
+without opening target documents. Diagnostics identify the source, line,
 column and include chain. Conflicts identify both origins; resource errors
 identify the option and path. DFL checks syntax, static semantics and all agent profile
 references against the selected startup profiles. Both adapters check the
@@ -389,6 +390,12 @@ and skills. It creates the run directory with `artifacts/` and `tmp/` but no
 logs or journal. It does not launch agents or bash commands, create declared
 outputs or verify `:writes`. A later required read can therefore fail if it
 depends on a file that a skipped step would create.
+
+Reached [contracted inputs and `validate`](#document-contracts) use real files,
+even after a skipped producer. DFL previews output rules, checks adapter
+support for corrections and shows the retry budget without opening a session.
+Use `--verbose` or `--output jsonl` for the full task and contract block;
+compact text shows only the first prompt line.
 
 Unavailable required outputs in templates and `(output "name")` become
 `<output:name>`. `(param "name")` reads the effective parameter. A reached
@@ -501,14 +508,16 @@ stale `running` status after `SIGKILL` is treated as interrupted.
 Execution semantics:
 
 - DFL replays the program from its first statement using the journal. Completed
-  leaf statements (`run`, `run-file`, `log`, `bash`, `return`) are skipped
+  leaf statements (`run`, `validate`, `run-file`, `log`, `bash`, `return`) are skipped
   without invoking the adapter or shell, and recorded `if`/`until` decisions
   are reused instead of re-evaluating conditions.
 - Completed `parallel` branches and `run-file` children are skipped; unfinished
-  branches/iterations and interrupted agent steps are re-run from the start.
+  branches and iterations resume at the interrupted operation. DFL retries
+  the interrupted turn, not the whole [correction session](#correction-sessions).
+  It does not recheck completed validations. Files may since have changed.
 - Captured agent, named-bash, and named `run-file` outputs from completed steps are restored from the journal so
   later prompts and conditions use the same values.
-- A failed `run`/`run-file`/`bash` whose `:on-fail` fallback was recorded is
+- A failed `run`/`validate`/`run-file`/`bash` whose `:on-fail` fallback was recorded is
   replayed as a failure into the fallback without retrying the failed primary
   step; an error caught by `:on-fail` is therefore not repeated on every
   resume.
@@ -651,6 +660,7 @@ prompts, instructions, commands and environment values.
 | `run_start` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
 | `run_resume` | `ts` (Unix ms), `run_id`, `pid`, `log_dir` (per-run log directory) |
 | `step_start` | Agent step: `ts`, `run_id`, `step`, `kind` (`"agent"`), `agent`, `name` (result name, defaults to `agent`), `workspace`, `prompt`, `system_prompt` (`""` if absent), `instructions` ([effective instructions](#agent-environment), `""` if absent), `model` (`""` if absent), `thinking` (`""` if absent), `tools` (`null` if option absent, otherwise array), `exclude_tools` (array), `mcp` (`null` if absent, otherwise array), `skills` (`null` if absent, `[]` if explicitly empty, otherwise resolved absolute path array), `reads` (newline-joined resolved absolute paths string), `writes` (newline-joined resolved paths string), `step_log` (absolute step log path). Bash step: `ts`, `run_id`, `step`, `kind` (`"bash"`), `name` (output name string or `null`), `command` (template-expanded command), `workspace`, `timeout_secs` (effective positive integer seconds), `env` (JSON object of the effective environment additions/overrides, including `DFL_*` and `:env` values), `step_log` (absolute stdout log path). |
+| `contract_error` | `ts`, `run_id`, `phase` (`read`, `write` or `validate`), `source`, `source_line`, `path` (declared path if resolution failed), `spec`, `rule`, `message`, `line` (document line or `null`). |
 | `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"` or `"bash"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`). Bash steps also include `exit_code` (integer exit code, or `null` when no exit status was obtained, for example on spawn failure, timeout, or interruption). |
 
 `run_start` is written once when a fresh run starts (real runs only); each
@@ -677,6 +687,8 @@ a trailing incomplete line after a hard crash is ignored on load.
 | `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data for Pi, Codex or the external command, `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`). Written once at run creation. |
 | `source` | A loaded source (workflow, library or resource): lexical `path`, canonical `target` and content `fingerprint` (FNV-1a). Repeated paths must match. Older records can omit `target`. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
+| `retry` | `ts`, `stmt`, `session_dir`, `identity`, `workspace`, `remaining` (additional turns), `feedback` (correction prompt or `null` for the initial turn). |
+| `retry_session` | `ts`, `stmt`, `native_id`. Pins the native session ID independently of the session directory. |
 | `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output, normalized named-bash stdout, normalized named-`run-file`/`return` output, or `null`), `error` (string or `null` for caught failures). |
 | `status` | `ts`, `pid`, `status`: `running`, `interrupted`, `failed`, or `done`. |
 
@@ -694,6 +706,80 @@ stored global bash timeout. The journal is created
 for every fresh resumable `run` invocation produced by the CLI; `exec`,
 library-embedded interpreter calls without journal setup, and dry-runs do not
 create one.
+
+## Document contracts
+
+A [document contract](language.md#document-contracts) checks the structure
+of a Markdown file, not its meaning. DFL checks paths under the usual
+[confinement rules](language.md#paths-and-workspaces) on each access.
+
+1. Before launch, DFL checks all required inputs and validates each present
+   contracted input. Only an absent optional input is exempt. An invalid or
+   inaccessible input prevents launch. A standalone `validate` checks the
+   current file the same way, without launching an adapter.
+2. After adapter success, DFL resolves the output paths again and checks
+   confinement, existence and contracts. An adapter failure skips output
+   checks. DFL never reads an escaping target to collect more diagnostics.
+3. Only a passing turn completes the step and publishes its answer. Failure
+   preserves the previous answer, not the previous files. A successful
+   `:on-fail` handler continues without rechecking the file. Interruptions
+   bypass handlers.
+
+For each failed phase DFL reports independent violations in path declaration
+order, then line order, then missing sections in spec order. An unreadable or
+undecodable document stops checks of that target, not its peers. Each error
+identifies the DFL binding, phase, target, qualified spec, rule, expected
+constraint and document line when available. Diagnostics omit document bodies.
+Real runs log a `contract_error` per violation before handling the failure,
+including pre-launch checks and `validate`. These checks do not create agent
+events. A successful `step_end` can precede a write violation.
+
+### Effective task prompt
+
+If a call has bindings, DFL appends one English contract block after template
+expansion. It lists inputs first, then outputs, in first binding order within
+each group. Each entry gives the role, absolute path, qualified spec name,
+Markdown rules, exact title, ordered allowed sections, optionality and body
+constraints. Inputs are data to read. The block marks absent optional inputs;
+absence does not require creation or cancel a separate output obligation.
+Outputs are checked after success. Section instructions are context for inputs
+and author guidance for outputs. DFL neither checks that guidance nor expands
+templates in contract text. It does not insert document contents.
+
+Pi, Codex, `DFL_AGENT_PROMPT`, the logged task prompt and full dry-run previews
+receive the same effective task. Adapter wrappers and Codex skill references
+are separate. The system prompt, agent instructions and path-only environment
+lists do not change. An external command receives the environment but may
+ignore it. Calls without bindings keep their original task text.
+
+### Correction sessions
+
+With [positive retries](language.md#corrections), DFL starts a new native
+conversation for each execution of the call, including each loop iteration
+and parallel branch. The external command protocol cannot resume a session;
+DFL rejects it before launch. Zero retries keeps the normal session policy.
+
+- Pi uses `--session-dir` and an explicit `--session` file instead of
+  `--no-session`. Codex omits `--ephemeral` and uses `exec resume` with
+  the exact thread ID for corrections. DFL never selects the latest session.
+- The first turn receives the full task. Each correction receives only new
+  feedback listing the failed paths, specs and current errors. It asks the
+  agent to create or fix those files, preserve valid work and give the final
+  answer for the original task. DFL keeps the workspace, agent settings,
+  model, tools and permissions. Native context limits and compaction apply.
+- DFL logs each attempt and checks inputs again before each correction.
+  The journal records the session locator and remaining budget, not the
+  native transcript. Preserve private session state while the call is
+  interrupted. Resume requires the original verified session for a pending
+  correction. It fails if continuity cannot be established. Replaying an
+  interrupted turn does not spend another retry or reset the budget.
+  Once the call has a private session, a terminal failure is recorded as a
+  failed leaf. Resuming the run replays that failure; it cannot start a new
+  conversation or replenish the budget. Start a new run to try again.
+- DFL keeps private session state separate from logs and removes its temporary
+  state on terminal completion. With file-based Codex login, Codex manages
+  its own history in the original `CODEX_HOME`. Treat history, attempt logs
+  and the journal as sensitive.
 
 ## Agent environment
 
@@ -716,7 +802,7 @@ optional values are set as empty strings, not omitted.
 | Variable | Value |
 | --- | --- |
 | `DFL_AGENT_NAME` | Final agent name including import prefixes, not the optional `run` result name. |
-| `DFL_AGENT_PROMPT` | Template-expanded prompt from the current `run`. |
+| `DFL_AGENT_PROMPT` | [Effective task](#effective-task-prompt) or correction feedback for this turn. |
 | `DFL_AGENT_SYSTEM_PROMPT` | `:system-prompt` value, or empty. |
 | `DFL_AGENT_INSTRUCTIONS` | Effective instructions, or empty. |
 | `DFL_AGENT_MODEL` | Resolved concrete model from the selected profile, or empty. |
@@ -1022,6 +1108,7 @@ Dry-run text output emits one block per executed agent statement:
 > dry-run  step <n>  <agent>  workspace <abs-path>
   pi argv: <executable> <flags...> -- <prompt>   # Pi only
   codex argv: <executable> exec <flags...> -     # Codex only
+  retries: <additional turns>                    # only if positive
   reads:  <original declarations>                # only if non-empty
   system prompt: <first line>                    # only if present
   instructions: <first line>                     # only if present
@@ -1133,7 +1220,7 @@ or conflicting Codex flags, produce no
 share the dry-run `step` counter. End of stream is EOF and exit status is the
 result. A `dry_run` event has fields:
 
-`type`, `step`, `agent`, `name` (result name, defaults to `agent`), `workspace`, `argv` (`null` for an external command;
+`type`, `step`, `retries` (additional turns, default `0`), `agent`, `name` (result name, defaults to `agent`), `workspace`, `argv` (`null` for an external command;
 Pi executable and flags without `-- <prompt>`; Codex executable and static
 `exec` arguments including the final `-`, with the [preview placeholders](#dry-run-preview)),
 `reads`, `writes`, `system_prompt`, `instructions`, `model`, `thinking`,
@@ -1164,7 +1251,8 @@ shared process rules.
 
 Pi argv is built in this order: global command tail (from the configured Pi
 command plus config `:pi-flags`, validated by the allowlist), agent
-`:pi-flags`, `--mode json`, `--no-session`, then `--system-prompt <value>` if
+`:pi-flags`, `--mode json`, `--no-session` (except for
+[correction sessions](#correction-sessions)), then `--system-prompt <value>` if
 `:system-prompt` is set, `--append-system-prompt <instructions>` if
 `:instructions` or `:restrictions` is set, tool/MCP flags (see below),
 skills flags if `:skills` is set (`--no-skills` and repeated
@@ -1195,7 +1283,7 @@ or an external command.
 
 ### Agent prompt
 
-Pi receives this prompt after `--`. Codex receives the same prompt on stdin,
+On the initial turn Pi receives this prompt after `--`. Codex receives the same prompt on stdin,
 with a skill list prepended when applicable:
 
 ```text
@@ -1207,7 +1295,7 @@ Output files (you must create them):
 Artifacts directory: <absolute artifacts_dir>
 Scratch directory (intermediate files, not validated): <absolute tmp_dir>
 
-<expanded run prompt>
+<effective task, including any document contracts>
 ```
 
 ### Pi events and usage
@@ -1256,6 +1344,7 @@ After MCP discovery, the basic invocation is:
 codex exec --json --ephemeral --skip-git-repo-check --output-last-message <file> -
 ```
 
+For [correction sessions](#correction-sessions), the invocation is not ephemeral.
 DFL passes the [agent prompt](#agent-prompt) on stdin. The final message file
 supplies the agent output, not the JSONL stream.
 
@@ -1293,7 +1382,7 @@ For Codex, any explicit list adds `-c skills.include_instructions=false` and
 `-c skills.bundled.enabled=false`. For each directory, DFL requires
 a regular `SKILL.md` file that resolves inside it. A direct file path must
 resolve to a regular file. For a non-empty list, DFL prepends the absolute
-file paths and asks Codex to read the relevant skills before use. This does
+file paths to the initial task and asks Codex to read the relevant skills before use. This does
 not isolate files or restrict tools.
 
 ### Temporary Codex configuration
@@ -1306,12 +1395,15 @@ within each agent invocation. It never copies authentication files.
   profile there (mode `0600`) and selects it with `--profile` for both commands.
   The base and project configuration layers still apply.
 - Otherwise, DFL creates a private `CODEX_HOME` (mode `0700`) in the system
-  temporary directory. It copies `config.toml` or creates an empty one if
+  temporary directory or, for corrections, in the private session directory.
+  It copies `config.toml` or creates an empty one if
   absent. For default discovery on Unix, DFL links individual user skills into
   the temporary home. It skips broken links and the managed `.system` directory.
 
-DFL removes the temporary profile or home on normal exit, errors and handled
-interrupts. `SIGKILL` prevents cleanup.
+DFL normally removes the temporary profile or home on exit, errors and handled
+interrupts. [Correction sessions](#correction-sessions) retain the private home
+or profile settings between turns and across interruptions. `SIGKILL` prevents
+cleanup.
 
 ### Codex settings
 

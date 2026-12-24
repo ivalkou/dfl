@@ -10347,3 +10347,520 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[cfg(unix)]
+mod document_contracts {
+    use super::*;
+
+    const REVIEW: &str = r#"(spec review :format markdown :title "Decision"
+  :sections ((section "Verdict" :enum ("PASS" "FAIL") :instructions "Literal {{prompt}}")
+             (section "Notes" :required #f :min-items 2)))"#;
+    const VALID: &str = "# Decision\n## Verdict\nFAIL\n";
+
+    fn workflow(root: &Path, source: &str) -> Command {
+        let config = root.join("init.dfl");
+        let program = root.join("task.dfl");
+        fs::write(&config, "(dfl 1)").unwrap();
+        fs::write(&program, source).unwrap();
+        cli_run(&program, root, None, &config)
+    }
+
+    fn success(cmd: &mut Command) -> String {
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn events(root: &Path) -> Vec<TestJson> {
+        parse_jsonl_stdout(&fs::read_to_string(only_run_dir(root).join("logs/run.jsonl")).unwrap())
+    }
+
+    #[test]
+    fn invalid_contracts_fail_at_load_time() {
+        for rule in [
+            ":required 1",
+            ":nonempty #f :min-items 1",
+            ":enum ()",
+            ":enum (\"A\" \"A\")",
+            ":enum (\"# Heading\")",
+            ":enum (\"~~~lang\")",
+            ":min-items 0",
+            ":instructions \" \\t\"",
+            ":instructions \"x\\0\"",
+            ":unknown #t",
+            ":required #t :required #f",
+        ] {
+            let src = format!(
+                r#"(dfl 1 :type library)
+(spec unused :format markdown :title "T" :sections ((section "H" {rule})))"#
+            );
+            let err = parse_program(&src).unwrap_err();
+            assert!(err.span.is_some(), "{src}");
+        }
+        for step in [
+            r#"(validate review (optional "x"))"#,
+            r#"(validate review (artifact "x" :spec review))"#,
+            r#"(run review "x" :reads ((file "x")))"#,
+            r#"(run review "x" :reads ((optional (file "x" :spec unknown))))"#,
+            r#"(run review "x" :writes ((optional (artifact "x" :spec review))))"#,
+            r#"(run review "x" :writes ((file "../x" :spec review)))"#,
+            r#"(run review "x" :writes ("x") :retries 0)"#,
+            r#"(run review "x" :writes ((file "x" :spec review)) :retries -1)"#,
+            r#"(run review "x" :writes ((file "x" :spec review)) :retries 1 :retries 1)"#,
+            r#"(return (artifact "x" :spec review))"#,
+        ] {
+            let src = format!("(dfl 1) {REVIEW} (agent review) (if #f {step})");
+            assert!(dfl::check_source(&src).is_err(), "{src}");
+        }
+    }
+
+    #[test]
+    fn imported_contracts_reach_external_prompt_and_validate_in_the_right_workspace() {
+        let temp = TempDir::new("contract-import");
+        let root = &temp.path;
+        let library = format!("(dfl 1 :type library) {REVIEW}");
+        fs::write(root.join("docs.dfl"), &library).unwrap();
+        fs::write(
+            root.join("team.dfl"),
+            r#"(dfl 1 :type library) (include (docs "docs.dfl"))"#,
+        )
+        .unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("decision"), VALID).unwrap();
+        let mut cmd = workflow(
+            root,
+            r#"(dfl 1)
+(include (team "team.dfl") (team "team.dfl"))
+(agent review :workspace "sub" :instructions "Keep this")
+(run review "Draft {{prompt}}"
+  :reads ((optional (file "decision" :spec team.docs.review)))
+  :writes ((file "decision" :spec team.docs.review) (file "decision" :spec team.docs.review)
+           (artifact "copy" :spec team.docs.review)))
+(validate team.docs.review (artifact "copy"))
+(validate team.docs.review "decision")"#,
+        );
+        cmd.args([
+            "--prompt",
+            "now",
+            "--agent-command",
+            r#"set -eu
+[ -z "$DFL_AGENT_READS" ] && [ "$DFL_AGENT_INSTRUCTIONS" = 'Keep this' ] || exit 1
+printf '%s' "$DFL_AGENT_PROMPT" >prompt
+printf '# Decision\n## Verdict\nPASS\n' >decision
+cp decision "$DFL_ARTIFACTS_DIR/copy""#,
+        ]);
+        success(&mut cmd);
+        let prompt = fs::read_to_string(root.join("sub/prompt")).unwrap();
+        assert!(prompt.starts_with("Draft now"));
+        for expected in [
+            "absent",
+            "Decision",
+            "Verdict",
+            "Notes",
+            "optional",
+            "2",
+            "Literal {{prompt}}",
+        ] {
+            assert!(prompt.contains(expected), "{prompt}");
+        }
+        assert_eq!(prompt.matches("team.docs.review").count(), 3);
+        assert_eq!(
+            prompt
+                .matches(root.join("sub/decision").to_str().unwrap())
+                .count(),
+            2
+        );
+        assert!(prompt.contains(only_run_dir(root).join("artifacts/copy").to_str().unwrap()));
+        let log = events(root);
+        assert_eq!(events_of(&log, "step_start")[0].str_field("prompt"), prompt);
+        fs::write(root.join("sub/decision"), "incorrect").unwrap();
+        fs::remove_file(root.join("sub/prompt")).unwrap();
+        assert!(!cmd.output().unwrap().status.success());
+        assert!(!root.join("sub/prompt").exists());
+        fs::write(root.join("other.dfl"), library).unwrap();
+        fs::write(
+            root.join("second.dfl"),
+            r#"(dfl 1 :type library) (include (docs "other.dfl"))"#,
+        )
+        .unwrap();
+        let collision = r#"(dfl 1) (include (team "team.dfl") (team "second.dfl")) (return)"#;
+        assert!(!workflow(root, collision)
+            .arg("--dry-run")
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+
+    #[test]
+    fn failures_are_logged_in_order_and_preserve_the_previous_output() {
+        let temp = TempDir::new("contract-log");
+        let root = &temp.path;
+        let source = format!(
+            r#"(dfl 1) {REVIEW} (agent review)
+(run review "original")
+(run review "rewrite" :writes ((file "bad" :spec review) (artifact "missing" :spec review))
+  :on-fail (bash "echo handled >>calls"))
+(validate review "bad" :on-fail (bash "echo invalid >>calls"))
+(run review "skip" :reads ((optional (file "dir" :spec review)) (file "binary" :spec review))
+  :on-fail (bash "echo skipped >>calls"))
+(bash "echo {{{{output:review}}}} >>calls")"#
+        );
+        fs::create_dir(root.join("dir")).unwrap();
+        fs::write(root.join("binary"), [255]).unwrap();
+        let pi = root.join("pi");
+        write_executable(
+            &pi,
+            r#"#!/bin/sh
+printf '%s\n' '{"type":"session"}'
+answer=previous
+if [ "$DFL_AGENT_PROMPT" != original ]; then
+  printf '# Decision\n## Verdict\nsecret-content\n' >bad
+  answer=unpublished
+fi
+printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$answer"
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#,
+        );
+        success(workflow(root, &source).arg("--pi-command").arg(pi));
+        assert_eq!(
+            fs::read_to_string(root.join("calls")).unwrap(),
+            "handled\ninvalid\nskipped\nprevious\n"
+        );
+        let log = events(root);
+        let errors = events_of(&log, "contract_error");
+        assert_eq!(errors.len(), 5);
+        for (error, (phase, file)) in errors.iter().zip([
+            ("write", "bad"),
+            ("write", "missing"),
+            ("validate", "bad"),
+            ("read", "dir"),
+            ("read", "binary"),
+        ]) {
+            assert_eq!(error.str_field("phase"), phase);
+            assert!(error.str_field("path").ends_with(file));
+            assert_eq!(error.str_field("spec"), "review");
+            assert!(error.str_field("source").ends_with("task.dfl"));
+            assert!(error.u64_field("source_line") > 0);
+            assert!(!error.str_field("message").contains("secret-content"));
+            assert!(!error.str_field("rule").is_empty());
+        }
+        assert_eq!(errors[0].u64_field("line"), 3);
+        assert!(errors[1].null_field("line"));
+    }
+
+    #[test]
+    fn aliases_cannot_conflict_or_make_a_required_read_optional() {
+        let temp = TempDir::new("contract-alias");
+        let root = &temp.path;
+        fs::write(
+            root.join("lib.dfl"),
+            format!("(dfl 1 :type library) {REVIEW}"),
+        )
+        .unwrap();
+        let source = r#"(dfl 1) (include (a "lib.dfl") (b "lib.dfl")) (agent writer)
+(run writer "Draft" :writes ((file "out" :spec a.review) (file "alias" :spec b.review)))"#;
+        let path = root.join("task.dfl");
+        assert!(dfl::check_source_at(&source.replace("alias", "out"), &path, false).is_err());
+        dfl::check_source_at(source, &path, false).unwrap();
+        fs::write(root.join("out"), VALID).unwrap();
+        std::os::unix::fs::symlink("out", root.join("alias")).unwrap();
+        let blocked = |src| {
+            let out = workflow(root, src)
+                .args(["--agent-command", "touch launched"])
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            assert!(!root.join("launched").exists());
+        };
+        blocked(source);
+        blocked(&format!(
+            r#"(dfl 1) {REVIEW} (agent writer)
+(run writer "Read" :reads ((optional (file "missing" :spec review)) "missing"))"#
+        ));
+    }
+
+    #[test]
+    fn dry_run_checks_inputs_and_capabilities_but_does_not_create_outputs() {
+        let temp = TempDir::new("contract-dry");
+        let root = &temp.path;
+        let mut cmd = native(root, "pi", RETRY);
+        cmd.args(["--dry-run", "--output", "jsonl"]);
+        let log = parse_jsonl_stdout(&success(&mut cmd));
+        let preview = events_of(&log, "dry_run")[0];
+        assert_eq!(preview.u64_field("retries"), 2);
+        assert!(preview.str_field("prompt").contains("Literal {{prompt}}"));
+        assert!(!root.join("out").exists() && !root.join("out.ids").exists());
+        let source = format!("(dfl 1) {REVIEW} (agent writer) {RETRY}");
+        for dry in [false, true] {
+            let mut external = workflow(root, &source);
+            external.args(["--agent-command", "touch launched"]);
+            if dry {
+                external.arg("--dry-run");
+            }
+            let out = external.output().unwrap();
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains(":retries"));
+            assert!(!root.join("launched").exists());
+        }
+        fs::write(root.join("input"), "bad").unwrap();
+        assert!(!cmd.output().unwrap().status.success());
+        let validate = format!("(dfl 1) {REVIEW} (validate review \"input\")");
+        assert!(!workflow(root, &validate)
+            .arg("--dry-run")
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+
+    // Use one trace per destination. New conversations get process-specific IDs.
+    const NATIVE: &str = r#"#!/bin/sh
+set -eu
+if [ "$1" = mcp ]; then echo '[]'; exit; fi
+file=$DFL_AGENT_WRITES
+echo launched >>"$file.launches"
+id=$(printf '00000000-0000-4000-8000-%012d' "$$")
+answer=
+if [ "$1" = exec ]; then
+  while [ "$1" != --output-last-message ]; do shift; done
+  answer=$2; shift 2
+  if [ "$1" = resume ]; then id=$2; shift 2; fi
+  [ "$*" = - ]
+  prompt=$(cat)
+  mkdir -p "$CODEX_HOME/sessions/2026/01/01"
+  history="$CODEX_HOME/sessions/2026/01/01/rollout-now-$id.jsonl"
+  [ -f "$history" ] || printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$id" "$PWD" >"$history"
+  printf '%s' "$CODEX_HOME" >"$file.home"
+else
+  while [ "$1" != --session ]; do shift; done
+  history=$2
+  while [ "$1" != -- ]; do shift; done
+  prompt=$(printf '%s' "$2")
+  if [ -f "$history" ]; then id=$(head -1 "$history" | cut -d '"' -f8)
+  else printf '{"type":"session","id":"%s","cwd":"%s"}\n' "$id" "$PWD" >"$history"; fi
+fi
+printf '%s\n' "$id" >>"$file.ids"
+printf '%s' "$history" >"$file.history"
+n=$(wc -l <"$file.ids" | tr -d ' ')
+case "$prompt" in *"$(printf '%s' "$DFL_AGENT_PROMPT")") ;; *) exit 10;; esac
+if [ "$n" -gt 1 ]; then [ "$prompt" = "$DFL_AGENT_PROMPT" ]; fi
+printf '%s' "$DFL_AGENT_PROMPT" >"$file.prompt$n"
+if [ -f pause ] && [ "$n" = 2 ]; then touch waiting; exec sleep 15; fi
+if [ -f break-input ]; then rm input; fi
+if [ -f escape ]; then ln -s "$(cat escape)" "$file"; fi
+if [ -f adapter-error ]; then exit 7; fi
+if [ "$n" = 2 ] || [ -f invalid ]; then printf '# Decision\n## Verdict\nwrong\n' >"$file"
+elif [ "$n" -ge 3 ]; then printf '# Decision\n## Verdict\nFAIL\n' >"$file"; fi
+if [ -n "$answer" ]; then
+  printf '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"task%s"}]}}\n' "$n" >>"$history"
+  printf '{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer%s"}]}}\n' "$n" >>"$history"
+  printf 'answer%s' "$n" >"$answer"
+  printf '{"type":"thread.started","thread_id":"%s"}\n' "$id"
+  printf '%s\n' '{"type":"turn.started"}' '{"type":"turn.completed"}'
+else
+  printf '{"type":"message","message":{"role":"user","content":[{"type":"text","text":"task%s"}]}}\n' "$n" >>"$history"
+  printf '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"answer%s"}]}}\n' "$n" >>"$history"
+  printf '{"type":"session","id":"%s"}\n' "$id"
+  printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"answer%s"}]}}\n' "$n"
+  printf '%s\n' '{"type":"agent_settled","aborted":false}'
+fi
+"#;
+
+    fn native(root: &Path, adapter: &str, steps: &str) -> Command {
+        let stub = root.join("stub");
+        write_executable(&stub, NATIVE);
+        fs::write(root.join("input"), VALID).unwrap();
+        let mut cmd = workflow(root, &format!("(dfl 1) {REVIEW} (agent writer)\n{steps}"));
+        cmd.env("CODEX_HOME", root)
+            .args(["--adapter", adapter])
+            .arg(format!("--{adapter}-command"))
+            .arg(stub);
+        cmd
+    }
+
+    const RETRY: &str = r#"(run writer "Initial assignment" :reads ((file "input" :spec review))
+  :writes ((file "out" :spec review)) :retries 2)"#;
+
+    #[test]
+    fn parallel_corrections_use_separate_conversations_and_publish_only_final_answers() {
+        for adapter in ["pi", "codex"] {
+            let temp = TempDir::new(&format!("contract-parallel-{adapter}"));
+            let root = &temp.path;
+            let steps = r#"(parallel
+  (run a writer "Initial assignment" :writes ((file "left" :spec review)) :retries 2)
+  (run b writer "Initial assignment" :writes ((file "right" :spec review)) :retries 2))
+(bash "echo {{output:a}}:{{output:b}} >published")"#;
+            success(&mut native(root, adapter, steps));
+            assert_eq!(
+                fs::read_to_string(root.join("published")).unwrap(),
+                "answer3:answer3\n"
+            );
+            let mut ids = Vec::new();
+            for file in ["left", "right"] {
+                let read = |suffix: &str| {
+                    fs::read_to_string(root.join(format!("{file}.{suffix}"))).unwrap()
+                };
+                let trace = read("ids");
+                let id = trace.lines().next().unwrap();
+                assert_eq!(trace.lines().collect::<Vec<_>>(), [id; 3]);
+                ids.push(id.to_owned());
+                assert!(!Path::new(&read("history")).exists());
+                let initial = read("prompt1");
+                assert!(initial.starts_with("Initial assignment"));
+                assert!(initial.contains("Literal {{prompt}}") && initial.contains("Decision"));
+                assert!(initial.contains(root.join(file).to_str().unwrap()));
+                let first = read("prompt2");
+                let second = read("prompt3");
+                assert_ne!(first, second);
+                for feedback in [first, second] {
+                    assert!(feedback.contains(file) && feedback.contains("review"));
+                    assert!(
+                        !feedback.contains("Initial assignment") && !feedback.contains("Literal")
+                    );
+                }
+            }
+            assert_ne!(ids[0], ids[1]);
+            assert_eq!(events_of(&events(root), "contract_error").len(), 4);
+        }
+    }
+
+    #[test]
+    fn retries_stop_at_budget_or_on_noncorrectable_errors() {
+        let outside = TempDir::new("contract-outside");
+        let target = outside.path.join("other");
+        fs::write(&target, VALID).unwrap();
+        for (marker, attempts, phases) in [
+            ("invalid", 3, vec!["write"; 3]),
+            ("adapter-error", 1, vec![]),
+            ("escape", 1, vec!["write"]),
+            ("break-input", 1, vec!["write", "read"]),
+        ] {
+            let temp = TempDir::new(&format!("contract-{marker}"));
+            let root = &temp.path;
+            fs::write(root.join(marker), target.to_str().unwrap()).unwrap();
+            let steps = RETRY.replace(
+                ":retries 2)",
+                r#":retries 2 :on-fail (bash "echo handled >>calls"))"#,
+            );
+            success(&mut native(root, "pi", &steps));
+            assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "handled\n");
+            assert_eq!(
+                fs::read_to_string(root.join("out.ids"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                attempts
+            );
+            let log = events(root);
+            let errors = events_of(&log, "contract_error");
+            assert_eq!(
+                errors
+                    .iter()
+                    .map(|e| e.str_field("phase"))
+                    .collect::<Vec<_>>(),
+                phases
+            );
+            if marker == "escape" {
+                assert_eq!(errors[0].str_field("rule"), "path");
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_correction_replays_only_with_the_verified_session() {
+        for adapter in ["pi", "codex"] {
+            for case in ["intact", "missing", "substituted", "truncated"] {
+                interrupt_and_resume(adapter, case);
+            }
+        }
+        interrupt_and_resume("codex", "config");
+    }
+
+    fn interrupt_and_resume(adapter: &str, case: &str) {
+        let temp = TempDir::new(&format!("contract-interrupt-{adapter}-{case}"));
+        let root = &temp.path;
+        fs::write(root.join("checked"), VALID).unwrap();
+        fs::write(root.join("pause"), "").unwrap();
+        let steps = format!("(validate review \"checked\")\n{RETRY}");
+        let mut child = native(root, adapter, &steps)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(wait_for(Duration::from_secs(5), || root
+            .join("waiting")
+            .exists()));
+        assert!(Command::new("kill")
+            .arg("-INT")
+            .arg(child.id().to_string())
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(child.wait().unwrap().code(), Some(130));
+        let read = |file: &str| fs::read_to_string(root.join(file)).unwrap();
+        let history = read("out.history");
+        assert!(Path::new(&history).is_file());
+        fs::remove_file(root.join("checked")).unwrap();
+        let path = Path::new(&history);
+        match case {
+            "intact" => (),
+            "missing" => fs::remove_file(path).unwrap(),
+            "substituted" => {
+                let home = if adapter == "codex" {
+                    read("out.home")
+                } else {
+                    history.clone()
+                };
+                let marker = Path::new(&home).parent().unwrap().join("session.id");
+                let id = fs::read_to_string(&marker).unwrap();
+                assert_eq!(id, read("out.ids").lines().next().unwrap());
+                let other = "11111111-1111-4111-8111-111111111111";
+                fs::write(marker, other).unwrap();
+                let contents = fs::read_to_string(path).unwrap().replace(&id, other);
+                fs::write(path, contents).unwrap();
+                if adapter == "codex" {
+                    fs::rename(path, history.replace(&id, other)).unwrap();
+                }
+            }
+            "truncated" => {
+                // Leave a valid header and user message, but no assistant reply.
+                let contents = fs::read_to_string(path).unwrap();
+                let (prefix, _) = contents.trim_end().rsplit_once('\n').unwrap();
+                fs::write(path, format!("{prefix}\n")).unwrap();
+            }
+            "config" => {
+                let config = Path::new(&read("out.home")).join("config.toml");
+                fs::write(config, "model = \"different\"\n").unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let run = only_run_dir(root);
+        let mut resume = cli_resume(run.file_name().unwrap().to_str().unwrap(), root);
+        resume.env("CODEX_HOME", root);
+        if case != "intact" {
+            for attempt in 1..=2 {
+                let out = resume.output().unwrap();
+                assert!(!out.status.success());
+                assert!(
+                    String::from_utf8_lossy(&out.stderr).contains("session"),
+                    "{adapter} {case} resume {attempt}: {out:?}"
+                );
+                assert_eq!(
+                    read("out.launches").lines().count(),
+                    2,
+                    "{adapter} {case} resume {attempt}"
+                );
+            }
+        } else {
+            success(&mut resume);
+            assert_eq!(read("out.prompt2"), read("out.prompt3"));
+            let trace = read("out.ids");
+            assert_eq!(
+                trace.lines().collect::<Vec<_>>(),
+                [trace.lines().next().unwrap(); 3]
+            );
+            assert!(!Path::new(&history).exists());
+        }
+    }
+}

@@ -1,0 +1,11 @@
+;; dfl exec examples/validate-review.dfl --workspace /path/with/review
+;; Check an existing file without an agent. FAIL is a valid verdict.
+(dfl 1
+  :name "Validate review"
+  :description "Check an existing review against its Markdown contract.")
+
+(include (docs "lib/documents.dfl"))
+
+(validate docs.review "review.md" :on-fail (fail "Review does not conform"))
+
+(return "Review structure is valid.")

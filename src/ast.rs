@@ -31,6 +31,7 @@ pub struct Program {
     /// `None` preserves the legacy open input behavior.
     pub params: Option<Vec<ParamSpec>>,
     pub agents: Vec<AgentSpec>,
+    pub specs: Vec<DocumentSpec>,
     pub body: Vec<Stmt>,
     pub span: Span,
 }
@@ -45,8 +46,26 @@ pub struct ParamSpec {
     pub span: Span,
 }
 
-/// The base directory of a path declared by a run statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentSpec {
+    pub name: String,
+    pub title: String,
+    pub sections: Vec<Section>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub heading: String,
+    pub required: bool,
+    pub nonempty: bool,
+    pub min_items: Option<usize>,
+    pub values: Vec<String>,
+    pub instructions: Option<String>,
+}
+
+/// The base directory of a path declared by a run statement.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AgentPathKind {
     /// Relative to the agent working directory.
     Workspace(String),
@@ -57,6 +76,9 @@ pub enum AgentPathKind {
 /// A file path declared by a run statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentPath {
+    pub spec: Option<String>,
+    /// Location of an explicit contract binding.
+    pub span: Option<Span>,
     pub kind: AgentPathKind,
     /// Optional reads may be absent at run time.
     pub optional: bool,
@@ -66,6 +88,8 @@ impl AgentPath {
     pub fn workspace(path: String, optional: bool) -> Self {
         Self {
             kind: AgentPathKind::Workspace(path),
+            spec: None,
+            span: None,
             optional,
         }
     }
@@ -73,6 +97,8 @@ impl AgentPath {
     pub fn artifact(path: String, optional: bool) -> Self {
         Self {
             kind: AgentPathKind::Artifact(path),
+            spec: None,
+            span: None,
             optional,
         }
     }
@@ -388,6 +414,9 @@ pub struct AgentSpec {
     pub workspace: Option<String>,
     pub reads: Vec<AgentPath>,
     pub writes: Vec<AgentPath>,
+    pub retries: usize,
+    pub session_dir: Option<std::path::PathBuf>,
+    pub correction: bool,
     /// Tool allowlist; `None` means pi defaults, `Some([])` means no tools.
     pub tools: Option<Vec<String>>,
     pub exclude_tools: Vec<String>,
@@ -420,6 +449,11 @@ pub enum StmtKind {
         prompt: String,
         reads: Vec<AgentPath>,
         writes: Vec<AgentPath>,
+        retries: usize,
+        on_fail: Option<Box<Stmt>>,
+    },
+    Validate {
+        path: AgentPath,
         on_fail: Option<Box<Stmt>>,
     },
     /// Run another `.dfl` file with named parameters (the legacy positional

@@ -11,14 +11,15 @@
 (require 'lisp-mode)
 
 (defconst dfl-keywords
-  '("dfl" "agent" "include" "run" "run-file" "bash" "return" "until" "seq" "parallel" "if"
+  '("dfl" "agent" "include" "spec" "section" "file" "validate" "run" "run-file" "bash" "return" "until" "seq" "parallel" "if"
     "log" "fail" "set" "adapter" "optional"
     "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
     "and" "or" "concat" "resource" "artifact" "output" "param"))
 
 (defconst dfl-keyword-args
   ;; A run takes a positional prompt. :prompt is a generic run-file argument.
-  '(":reads" ":writes" ":on-fail"
+  '(":reads" ":writes" ":on-fail" ":spec" ":retries"
+    ":format" ":title" ":sections" ":required" ":nonempty" ":min-items" ":enum"
     ":system-prompt" ":instructions" ":restrictions" ":model"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
     ":on-limit" ":workspace" ":log-dir" ":format-width" ":models" ":agent-vars"

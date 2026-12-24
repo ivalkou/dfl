@@ -14,6 +14,33 @@ dfl exec examples/control-flow.dfl --workspace /path/to/js-project
 - [Patch checks](param-fail.dfl) runs `git diff --check` on `staged` or `unstaged` lines. Try `scope=both` to see a validation failure.
 - [Lockfile selection](control-flow.dfl) recommends an install command for npm, pnpm or Yarn. It never runs the command. Multiple recognized lockfiles stop the workflow.
 
+## Check a review
+
+[Validate an existing review](validate-review.dfl) without a model. Save this
+as `review.md` in a scratch workspace:
+
+```markdown
+# Review
+## Verdict
+FAIL
+## Findings
+The brief gives no acceptance criteria.
+```
+
+```sh
+dfl exec examples/validate-review.dfl --workspace /path/to/scratch
+```
+
+`FAIL` passes the [contract](lib/documents.dfl); `FAIL.` does not. This checks
+structure, not approval. To [generate a review](document-contracts.dfl), put
+`brief.md` in the workspace and run the following command. The agents need
+permission to write the requirements artifact and replace `review.md`.
+The reviewer has up to two correction turns in the same conversation.
+
+```sh
+dfl run examples/document-contracts.dfl --adapter pi --workspace /path/to/scratch
+```
+
 ## Reuse a reviewer with `include`
 
 [Draft a pull request](include.dfl) takes one snapshot of tracked changes against HEAD, has a writer draft the description, then asks a reviewer to find unsupported claims. The writer returns revised Markdown, not a published PR. A clean checkout returns before any agent call. Check the diff for secrets before using a model.

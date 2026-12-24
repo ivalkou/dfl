@@ -1,6 +1,6 @@
 # DFL v1 language reference
 
-A UTF-8 `.dfl` source defines one workflow or one agent library. Start a
+A UTF-8 `.dfl` source defines one workflow or one library. Start a
 workflow with `(dfl 1)`. Declare agents with `agent` or import them with
 `include`. Invoke them with `run`. Statements execute in file order unless
 a control-flow form specifies otherwise. Workflow statements do not prompt for input.
@@ -16,6 +16,7 @@ commands, see the [runtime reference](runtime.md).
 | --- | --- |
 | Write a file | [First workflow](#first-workflow) · [Header](#program-and-header) · [Strings and comments](#lexical-syntax) · [Block strings](#block-strings) |
 | Pass data | [Parameters and templates](#parameters-and-templates) · [Step outputs](#step-outputs) · [Files and artifacts](#paths-and-workspaces) |
+| Check Markdown | [Document contracts](#document-contracts) · [validate](#validate) · [Corrections](#corrections) |
 | Share agents | [Libraries and include](#libraries-and-include) · [Static agent text](#static-agent-text) |
 | Define an agent | [Agent options](#agent-declarations) · [Models](#model-profiles) · [Tools and MCP](#tools-and-mcp) · [Skills](#skills) · [Flags](#adapter-flags) |
 | Run a step | [run](#run) · [bash](#bash) · [run-file](#run-file) · [return](#return) |
@@ -85,15 +86,15 @@ Unknown keys, duplicate keys and missing values are parse errors.
 | `:workspace` | Existing directory relative to the base workspace. See [Paths](#paths-and-workspaces). |
 | `:log-dir` | Log root relative to the base workspace. See [precedence](runtime.md#path-and-log-resolution). |
 
-A workflow needs at least one statement. It can also contain top-level `agent`
-and `include` declarations in any order. DFL resolves and validates all
+A workflow needs at least one statement. It can also contain top-level `agent`,
+`spec` and `include` declarations in any order. DFL resolves and validates all
 of them before the first statement, even those after a step. Hidden workflows
 still work with explicit `run`, `exec` and `run-file` paths. Visibility does not
 restrict access or hide sessions.
 
 A library starts with `(dfl 1 :type library)`. Only `:name`, `:description` and
 `:author` may accompany `:type`. This metadata stays in the library. Supply
-at least one `agent` or `include` and no statements. A library of just includes is valid. You cannot run a library, even in a dry run.
+at least one `agent`, `spec` or `include` and no statements. A library of just includes is valid. You cannot run a library, even in a dry run.
 
 ## Libraries and include
 
@@ -115,7 +116,7 @@ In the workflow, import the agent with the prefix `qa`:
 ```
 
 `include` is a top-level declaration, not a step or expression. Supply one or
-more items. A string imports every agent unchanged. A pair puts a prefix
+more items. A string imports all agents and specs unchanged. A pair puts a prefix
 (one nonempty symbol without dots) **before** the path. There is no `:as` key.
 You can mix both forms:
 
@@ -126,7 +127,9 @@ You can mix both forms:
 ```
 
 Each item works like a separate include. Libraries export all local and
-imported agents. If `team.dfl` contains the mixed include above, then
+imported agents and specs. Apply the same naming and import rules separately
+to each kind. An agent and a spec may share a name. Specs never create
+output keys. If `team.dfl` contains the mixed include above, then
 `(include (team "team.dfl"))` gives `team.qa.reviewer`. Outer prefixes
 come first. The final name
 identifies the agent in validation, calls, logs and the adapter environment.
@@ -137,15 +140,15 @@ It is also the default [output key](#step-outputs): use
 - Declare each local name once. In one file, do not give different libraries
   the same explicit prefix. There are no overrides or selective imports.
 - Repeated imports under the same final name count once if they reach the
-  same original declaration (canonical file and original agent name), even
+  same original declaration (canonical file and original name), even
   through different libraries. Different declarations under one final name
   conflict, even with identical text. Different prefixes can expose the same
-  agent under several names.
+  declaration under several names.
 - Only libraries can be imported, never workflows or configs. DFL rejects
   cycles by canonical path regardless of prefix. Each path from the entry
   file can have at most 16 include edges, separate from the `run-file` limit.
 - Only [run-file](#run-file) executes another workflow. DFL loads the child's
-  own declarations before its first step. It inherits no agents from the parent.
+  own declarations before its first step. It inherits neither agents nor specs.
 
 ### Static agent text
 
@@ -444,6 +447,124 @@ manages itself, such as `--model`, `--tools`, `--skill` and `--mode`.
 An external `:agent-command` receives the [agent environment](runtime.md#agent-environment),
 not the built-in adapters' command-line flags.
 
+## Document contracts
+
+Use a top-level `spec` to describe a Markdown document. Bind it to a path
+on a particular `run` to tell the agent the rules and check the file. To
+check an existing document without an agent, use [validate](#validate).
+
+```scheme
+(dfl 1)
+(spec review
+  :format markdown
+  :title "Review"
+  :sections
+  ((section "Verdict" :enum ("PASS" "FAIL"))
+   (section "Findings" :min-items 1
+     :instructions "Give evidence for each finding.")
+   (section "Next steps" :required #f :nonempty #t)))
+(agent reviewer)
+(run reviewer "Review the changes in patch.diff."
+  :reads ("patch.diff")
+  :writes ((file "review.md" :spec review))
+  :retries 2)
+```
+
+This file passes. DFL checks structure, not the verdict, quality of evidence
+or whether the agent changed the file. A contract grants no file permissions.
+
+```markdown
+# Review
+## Verdict
+FAIL
+## Findings
+- The new option has no test for an empty argument.
+```
+
+### Contract definition
+
+`spec` requires exactly `:format markdown`, `:title` and `:sections`.
+The sections value is a nonempty ordered list of `(section "heading" ...)`.
+Each section accepts only these optional keys:
+
+| Key | Value and default |
+| --- | --- |
+| `:required` | Boolean, default `#t`. If false, only absence is exempt. |
+| `:nonempty` | Boolean, default `#f`. Require content when true. |
+| `:min-items` | Positive DFL integer. Require at least this many list items. |
+| `:enum` | Nonempty list of distinct strings. Require exactly one listed value. |
+| `:instructions` | Nonblank ordinary or block string. Guidance only. |
+
+Use at most one of `:nonempty`, `:min-items` and `:enum` per section, even
+if `:nonempty` is false. Counts and enums already require content. Titles,
+headings and enum values are literal nonempty single lines without leading
+or trailing spaces or tabs. Reject NUL in all contract strings. Compare text
+exactly, including case, with no Unicode normalization. Section names must
+be unique per spec. Enum values must be representable as ordinary body lines:
+reject values recognized as H1–H6 headings or opening fences below.
+
+`dfl check` and normal loading reject invalid declarations even when unused,
+unknown or repeated keys, invalid types, conflicting rules, duplicate names,
+invalid bindings and unknown spec references, including in untaken branches.
+Diagnostics identify the DFL source and location. `check` does not read the
+target documents.
+A containing file's static errors cannot be caught by its `:on-fail`.
+
+### Bindings
+
+- Use `(file "review.md" :spec review)` relative to the agent workspace or
+  `(artifact "draft.md" :spec docs.draft)` inside the run's artifacts.
+  Without a contract, use a plain string or `(artifact "draft.md")`.
+  The `file` form requires `:spec`. Expressions do not accept bindings.
+- In `:reads`, `(optional (file "review.md" :spec review))` permits absence
+  only. A present document must pass. DFL checks bound inputs before launch
+  and all bound outputs after adapter success. A later call must repeat any
+  binding it needs. No contract follows the file automatically.
+- Within each list, use only one qualified spec name per path, even if two
+  names refer to the same declaration. DFL compares kind and literal path
+  at load time, then resolved absolute paths before launch and again for
+  outputs after success. It does not compare inodes. Duplicate bindings count
+  once. A plain entry cannot cancel a binding. Any required read makes that
+  input required. Reads and writes are separate: a rewrite may use different
+  input and output specs on the same path.
+
+DFL appends the rules to the expanded task prompt, not to the agent's
+instructions. Contract text stays literal. For prompt delivery, diagnostics
+and recovery, see the [runtime reference](runtime.md#document-contracts).
+
+### Markdown profile
+
+This is a line-based subset, not CommonMark. File extensions do not select
+rules. DFL requires a readable regular UTF-8 file. It accepts LF and CRLF,
+with or without a final newline. It strips one initial UTF-8 BOM and rejects
+NUL and bare CR.
+Blank means only ASCII spaces or tabs. Trim only those characters where
+specified below.
+
+1. Outside fences, recognize one to six `#` at column one followed by a
+   space, tab or end of line. Trim the remainder for the heading text.
+   Do not strip closing hashes, markup or punctuation. Require the first
+   nonblank line to be the exact H1 title. No second H1 is allowed.
+2. H2 headings delimit sections through the next H1, H2 or EOF. Allow only
+   declared H2 names, at most once, in declaration order. Omit only optional
+   sections. Allow introductory text after the title. H3–H6 do not start
+   new sections and do not by themselves satisfy `:nonempty`.
+3. An opening fence has zero to three leading spaces and a run of at least
+   three backticks or tildes, with any suffix. Close with the same character,
+   at least the opening length, zero to three leading spaces and only spaces
+   or tabs after the run. Reject an unclosed fence. Inside a fence, headings
+   and list markers are literal. A nonblank code line counts as content;
+   the delimiters do not.
+4. `:nonempty` needs a nonblank body line other than a recognized heading
+   or fence delimiter. `:min-items` counts lines outside fences at column
+   one with a marker (`-`, `+`, `*`, or one or more ASCII digits followed
+   by `.` or `)`), then at least one space or tab and nonblank text. Indented
+   items do not count. Other text is allowed, including text under H3–H6.
+5. For `:enum`, discard blank lines only. Require exactly one remaining
+   body line, trimmed, equal to a declared value. No code wrappers, extra
+   headings or explanations. All other syntax, including HTML comments,
+   is ordinary text; DFL does not render Markdown or detect placeholders.
+
 ## Statements and control flow
 
 A statement performs an action. Statements can appear at the top level or
@@ -453,7 +574,7 @@ without a `(dfl 1 ...)` header are fragments.
 
 ### run
 
-`(run [name] agent "prompt" [:reads (...)] [:writes (...)] [:on-fail statement])`
+`(run [name] agent "prompt" [:reads (...)] [:writes (...)] [:retries N] [:on-fail statement])`
 
 ```scheme
 (agent writer)
@@ -474,6 +595,35 @@ DFL rejects duplicate options.
 Missing required files fail the step. An absent [optional input](#paths-and-workspaces)
 is checked for confinement but omitted from the resolved inputs. The dry-run
 preview shows all declared paths, including missing optional inputs.
+
+### Corrections
+
+Use `:retries N` once on a `run` with at least one contracted output. N is
+an integer ≥ 0 (default 0). It counts additional turns, not the initial
+attempt. With a positive budget, Pi or Codex uses a private conversation
+for this call. External commands cannot continue a conversation.
+
+Only missing contracted outputs and document content violations after
+adapter success qualify. Any other error takes precedence, including an
+input, file type, permission, confinement, I/O or unbound output error.
+DFL sends the failures together, checks inputs again before each correction
+and checks all outputs after each successful turn. Only the final passing
+answer replaces the previous output. DFL does not roll back file changes.
+On terminal failure, `:on-fail` runs once, never between turns.
+
+### validate
+
+`(validate name path [:on-fail statement])`
+
+```scheme
+(validate docs.draft (artifact "draft.md"))
+(validate review "review.md" :on-fail (fail "Invalid review"))
+```
+
+Check the current file like a required contracted input. Supply a spec
+name and a plain string relative to the **program** workspace or an
+unannotated artifact. No `optional`, `file` or second `:spec` is allowed.
+This statement runs no agent and produces neither a value nor an output key.
 
 ### bash
 
@@ -678,12 +828,12 @@ A parent can catch a child workflow failure with `run-file :on-fail`.
 (return "Ready for review")
 ```
 
-Available once on `run`, `run-file` and `bash`. A failure runs the handler in
+Available once on `run`, `validate`, `run-file` and `bash`. A failure runs the handler in
 the current context. Execution continues if the handler succeeds. A handler
 can also return or fail. A handler error propagates to the caller.
 
 This covers preparation errors (model, template, workspace, skill or path),
-missing inputs or outputs, adapter failures, shell errors, timeouts, and
+missing inputs or outputs, contract violations, adapter failures, shell errors, timeouts, and
 child loading, validation, parameter or execution errors. It cannot catch
 validation errors in the containing file or an interruption by SIGINT/SIGTERM.
 
@@ -797,9 +947,8 @@ In `:skills`, an entry beginning with `skill:` is a skill name reference, not
 a path. See [Skills](#skills).
 `(artifact "name")` refers to a path inside the current run's artifacts
 directory; its inner string follows the same relative-path rules. A plain
-string path is relative to the agent working directory. `(optional path)` is
-allowed only in `:reads`, may contain a string path or `(artifact ...)`, and
-may not be nested.
+string path on `run` is relative to the agent working directory.
+`(optional path)` can wrap any `:reads` path once, including a [binding](#bindings).
 
 Three workspace levels are distinguished:
 
@@ -818,8 +967,9 @@ Three workspace levels are distinguished:
 | Header `(dfl 1 :workspace ...)` | Base workspace | Relative, no `..`/`~`/absolute; confined to base; must exist as a directory. |
 | Header `(dfl 1 :log-dir ...)` | Base workspace | Relative, no `..`/`~`/absolute; confined to base. Full log root precedence is in [the runtime reference](runtime.md). |
 | Agent `:workspace` | Program workspace | Relative, no `..`/`~`/absolute; confined to program workspace; must exist as a directory. |
-| `run` `:reads` / `:writes` ordinary strings | Agent workspace | Relative, no `..`/`~`/absolute; confined to agent workspace. |
-| `run` `:reads` / `:writes` `(artifact "p")` | Current run's `artifacts/` directory | Relative, no `..`/`~`/absolute; confined to artifacts directory. |
+| `validate` ordinary strings | Program workspace | Same relative path and confinement rules as `run`, with the program as base. |
+| `run` `:reads` / `:writes` ordinary strings and `(file ...)` | Agent workspace | Relative, no `..`/`~`/absolute; confined to agent workspace. |
+| `run` and `validate` artifact paths | Current run's `artifacts/` directory | Relative, no `..`/`~`/absolute; confined to artifacts directory. |
 | Predicate / `read-file` path | Current program workspace | Relative, no `..`; confined to program workspace. Absolute only inside current run's `artifacts/` directory. |
 | `run-file` target | Current program workspace | Relative, no `..`/`~`/absolute, must end in `.dfl`; confined to program workspace. |
 | Agent `:skills` paths | Agent workspace | Relative, no `..`/`~`/absolute; must exist; confined to agent workspace. |
@@ -852,8 +1002,9 @@ results needed after the run should be written to ordinary workspace paths.
 
 ### Preview and errors
 
-[Dry-run](runtime.md#dry-run) resolves parameters, models, workspaces, skills
-and required reads. It creates `artifacts/` and `tmp/` but does not execute
+[Dry-run](runtime.md#dry-run) resolves parameters, models, workspaces and skills.
+It checks reached inputs and `validate` statements against real files.
+It creates `artifacts/` and `tmp/` but does not execute
 agents or Bash, check or create declared writes, or write logs. Both built-in
 adapters build a preview of the command arguments. No external command runs.
 
@@ -878,8 +1029,8 @@ skips completed top-level and nested operations, reuses recorded `if`/`until`
 decisions, and re-runs the operation that was in progress when execution
 stopped. `fail` is not a journaled step, so resuming a run that stopped at an
 explicit `fail` reaches the same `fail` again. Recovery is at-least-once:
-filesystem changes are not rolled back, and an interrupted agent step runs
-again from the beginning. Completed agent outputs are restored from the
+filesystem changes are not rolled back, and an interrupted turn can run again. A pending
+correction needs its original session. Completed validations are skipped. Completed agent outputs are restored from the
 journal for replay. Resume checks the contents and canonical targets of
 loaded libraries and resources, including those from child workflows.
 
@@ -1006,7 +1157,14 @@ header-opt   = ":type" ("workflow" | "library")
              | ":params" "(" param-decl* ")" ;
 param-decl   = "(" symbol param-opt* ")" ;
 param-opt    = ":default" string | ":description" string ;
-top          = agent | include | stmt ;
+top          = agent | spec | include | stmt ;
+spec         = "(" "spec" symbol spec-opt+ ")" ;
+spec-opt     = ":format" "markdown" | ":title" string
+             | ":sections" "(" section+ ")" ;
+section      = "(" "section" string section-opt* ")" ;
+section-opt  = (":required" | ":nonempty") ("#t" | "#f")
+             | ":min-items" integer | ":enum" "(" string+ ")"
+             | ":instructions" string ;
 include      = "(" "include" include-item+ ")" ;
 include-item = string | "(" symbol string ")" ;
 ```
@@ -1026,18 +1184,20 @@ agent-opt    = ":system-prompt" agent-text
              | ":pi-flags" "(" string* ")"
              | ":codex-flags" "(" string* ")" ;
 path         = string | "(" "artifact" string ")" ;
-read-path    = path | "(" "optional" path ")" ;
+run-path     = path | "(" ("file" | "artifact") string ":spec" symbol ")" ;
+read-path    = run-path | "(" "optional" run-path ")" ;
 model-ref    = symbol | string | "(" (symbol | string) string ")" ;
 tool         = symbol | string ;
 server       = symbol | string ;
 ```
 
 ```ebnf
-stmt         = run | run-file | log | fail | bash | return | seq | parallel | if | until ;
+stmt         = run | validate | run-file | log | fail | bash | return | seq | parallel | if | until ;
 run          = "(" "run" symbol? symbol string run-opt* ")" ;
 run-opt      = ":reads" "(" read-path* ")"
-             | ":writes" "(" path* ")"
-             | on-fail ;
+             | ":writes" "(" run-path* ")"
+             | ":retries" integer | on-fail ;
+validate     = "(" "validate" symbol path on-fail? ")" ;
 run-file     = "(" "run-file" symbol? string string? (param | on-fail)* ")" ;
 return       = "(" "return" expr? ")" ;
 param        = keyword string ;

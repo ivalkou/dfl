@@ -42,6 +42,13 @@ from a workflow. The picker skips both libraries and workflows with
 `:hidden #t`. You can still run a hidden workflow by path. Do not replace
 inputs of unfinished runs: changes can prevent resume.
 
+For [document contracts](docs/language.md#document-contracts), copy libraries
+that declare `spec` even if they contain no agents. `dfl check` checks the
+bindings, not the documents. A dry run checks reached inputs and `validate`
+against real files but skips producers. Positive `:retries` requires Pi or
+Codex with native session support, not an external command. Preserve private
+session state as well as the journal for interrupted corrections.
+
 [`dfl fmt`](docs/runtime.md#dfl-fmt) also formats `init.dfl`. It does not
 validate workflows or run steps. Use `dfl fmt --check FILE...`
 for read-only checks or `dfl fmt --stdout FILE` to preview a change. For editor

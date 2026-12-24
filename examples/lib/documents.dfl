@@ -1,0 +1,17 @@
+;; Import these contracts with a prefix to share them across workflows.
+(dfl 1 :type library)
+
+(spec requirements
+  :format markdown
+  :title "Requirements"
+  :sections ((section "Goal" :nonempty #t)
+             (section "Acceptance criteria"
+               :min-items 1
+               :instructions "Give a measurable result for each criterion.")
+             (section "Open questions" :required #f :nonempty #t)))
+
+(spec review
+  :format markdown
+  :title "Review"
+  :sections ((section "Verdict" :enum ("PASS" "FAIL"))
+             (section "Findings" :nonempty #t)))

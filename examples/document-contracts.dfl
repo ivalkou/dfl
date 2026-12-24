@@ -1,0 +1,23 @@
+;; dfl run examples/document-contracts.dfl --workspace /path/with/brief
+;; Requires brief.md. Use Pi or Codex with permission to write review.md.
+(dfl 1
+  :name "Document contracts"
+  :description "Draft and review requirements against Markdown contracts.")
+
+(include (docs "lib/documents.dfl"))
+
+(agent analyst)
+
+(agent reviewer)
+
+(run analyst
+  "Draft requirements from brief.md."
+  :reads ("brief.md")
+  :writes ((artifact "requirements.md" :spec docs.requirements)))
+
+;; The reviewer can correct invalid output twice in the same conversation.
+(run reviewer
+  "Review the requirements against brief.md."
+  :reads ("brief.md" (artifact "requirements.md" :spec docs.requirements))
+  :writes ((file "review.md" :spec docs.review))
+  :retries 2)

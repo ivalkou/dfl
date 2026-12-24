@@ -3,7 +3,7 @@ name: dfl
 description: "Write, edit, validate, and review DFL (Dark Factory Language) workflow files and init.dfl configs using the dfl CLI. Use when creating, changing, debugging, or reviewing .dfl files or turning a plain-language process description into a DFL workflow."
 compatibility: "Requires the dfl CLI (an installed dfl binary or `cargo run --` in the DFL repository) for formatting and validation."
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # Author and check DFL files
@@ -21,7 +21,7 @@ logs, adapter behavior and recovery. No repository checkout is required.
   also requested changes.
 - **Write or edit a workflow:** Write the file directly. DFL has no
   `generate` form or runtime authoring agent. Start with one workflow per
-  file, declare inputs, and add only the steps the task needs. Share agents
+  file, declare inputs, and add only the steps the task needs. Share agents and specs
   with [libraries](references/language.md#libraries-and-include), not `run-file`.
   Use `(include (qa "lib/agents.dfl"))` for names like `qa.reviewer`.
   Use `(resource "rules.md")` for static agent text. Resolve both paths
@@ -55,6 +55,11 @@ Before you write a workflow, separate the role from the assignment:
 - **Run:** Give the current task, inputs, destination and any output format that
   later steps check. Keep placeholders here, not in `:instructions` or
   `:restrictions`. Declare file dependencies with `:reads` and `:writes`.
+- For a checked Markdown handoff, declare a [spec](references/language.md#document-contracts)
+  and bind it on each relevant call, e.g. `:writes ((file "review.md" :spec review))`.
+  DFL appends the rules to the task. Use `(validate review "review.md")` for a
+  standalone check. `dfl check` checks declarations, not documents. A dry run
+  checks reached inputs and validations but skips producers.
 - Prefer [block strings](references/language.md#block-strings) for multiline
   prompts. Keep the closing `"""` aligned with the body text. Extra indentation
   and line breaks stay in the value. Backslashes are literal.

@@ -10,7 +10,7 @@ logs, JSONL, adapters, and the picker.
 
 ## Core invariants
 
-- **One source file = one workflow or one agent library.** No `(process ...)`
+- **One source file = one workflow or one library.** No `(process ...)`
   form. Do not restore it without an explicit request. There is no `--process`
   option or `:process` configuration key.
 - **Minimalism.** Do not add forms, keys, functions, dependencies, or layers of
@@ -63,8 +63,8 @@ Each file starts with `(dfl 1)`. The header can include options:
   escapes or continuations. Template rules do not change.
 - A workflow (default or `:type workflow`) requires a step. `:hidden #t` omits it
   from the launch picker only. A `:type library` file requires at least one
-  `agent` or `include`, no steps and no workflow-only options. Libraries cannot run.
-- [include](docs/language.md#libraries-and-include) imports agents at top level
+  `agent`, `spec` or `include`, no steps and no workflow-only options. Libraries cannot run.
+- [include](docs/language.md#libraries-and-include) imports agents and specs at top level
   before execution: `(include "lib/common.dfl" (qa "lib/review.dfl"))`.
   Libraries re-export imports. Prefixes stack outermost first and form part
   of the agent identity and default output key. Deduplicate only the same
@@ -136,7 +136,7 @@ Each file starts with `(dfl 1)`. The header can include options:
   or `(run-file "other.dfl" ["prompt"])` in DFL. In `run` prompts
   and `run-file` arguments, DFL replaces `{{prompt}}` with the external prompt.
   Using the placeholder without supplying a prompt is a runtime error.
-- Use `(run [name] agent "prompt" [:reads (...)] [:writes (...)] [:on-fail statement])`.
+- Use `(run [name] agent "prompt" [:reads (...)] [:writes (...)] [:retries N] [:on-fail statement])`.
   Each call requires a nonblank prompt. Its output key defaults to the agent
   name. Explicit names must be unique across `run`, `bash` and `run-file` in
   the file and cannot match any agent name. They never change the agent's
@@ -158,6 +158,19 @@ Each file starts with `(dfl 1)`. The header can include options:
   `(return [string-expr])` ends the innermost program and returns a string to
   its parent. `return` is prohibited in `parallel`. DFL does not expand
   `{{...}}` templates in `return`.
+- [Document contracts](docs/language.md#document-contracts) use top-level
+  `spec` declarations in workflows and libraries. Apply import rules separately
+  to agents and specs. Bind `(file "p" :spec name)` or `(artifact "p" :spec name)`
+  per call. Append literal rules to the task and check inputs before launch and
+  outputs after success. `(validate name path [:on-fail statement])` checks an
+  ordinary program-relative path or unannotated artifact without an agent.
+  `check` checks declarations only. Dry runs check reached inputs and validations.
+- `:retries` requires a contracted output. Positive budgets allow only missing
+  contracted outputs and content violations to trigger corrections in the same
+  private Pi or Codex session. Preserve session identity and budget on resume.
+  Publish only the passing answer. Log `contract_error` per violation before
+  the terminal handler. Never retry unrelated errors or start a replacement
+  conversation for a correction.
 - `run` checks that all declared `:reads` exist before starting the agent.
   Missing paths are errors unless marked `(optional ...)`. After the agent
   finishes, `run` checks that all declared `:writes` exist.
@@ -262,7 +275,8 @@ Each file starts with `(dfl 1)`. The header can include options:
   `$DFL_CONFIG` → `$XDG_CONFIG_HOME/dfl/init.dfl` → `~/.config/dfl/init.dfl`.
 - Settings precedence: CLI → environment variables (`DFL_ADAPTER`,
   `DFL_PI_CMD`, `DFL_AGENT_CMD`, `DFL_LOG_DIR`) → configuration file.
-- The built-in `pi` adapter starts `pi` directly with `--mode json --no-session`,
+- The built-in `pi` adapter starts `pi` directly with `--mode json` and
+  `--no-session` unless corrections are enabled,
   adds system prompts, instructions, and tools, writes JSONL and stderr to
   logs, and prints a summary without jq. The agent receives `DFL_AGENT_NAME`,
   `DFL_AGENT_PROMPT`, `DFL_AGENT_SYSTEM_PROMPT`, `DFL_AGENT_INSTRUCTIONS`,

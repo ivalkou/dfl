@@ -8,4 +8,4 @@ install:
 
 install-vscode:
 	mkdir -p "$(VSCODE_EXTENSIONS)"
-	ln -sfn "$(CURDIR)/editors/vscode" "$(VSCODE_EXTENSIONS)/dfl.dfl-0.1.0"
+	ln -sfn "$(CURDIR)/editors/vscode" "$(VSCODE_EXTENSIONS)/dfl.dfl-0.2.0"
