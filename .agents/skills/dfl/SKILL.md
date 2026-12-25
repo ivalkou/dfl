@@ -3,7 +3,7 @@ name: dfl
 description: "Write, edit, validate, and review DFL (Dark Factory Language) workflow files and init.dfl configs using the dfl CLI. Use when creating, changing, debugging, or reviewing .dfl files or turning a plain-language process description into a DFL workflow."
 compatibility: "Requires the dfl CLI (an installed dfl binary or `cargo run --` in the DFL repository) for formatting and validation."
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
 ---
 
 # Author and check DFL files

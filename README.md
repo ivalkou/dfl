@@ -1,6 +1,10 @@
 # DFL — Dark Factory Language
 
-DFL lets you put a development workflow in a file and run it from the terminal.
+DFL is a small language for AI agent workflows. It uses Lisp-style
+S-expressions. For example, `(run reviewer "Review the diff.")` gives the
+`reviewer` agent a task.
+
+Write the workflow in a file and run it from the terminal.
 Agents edit and review code. Shell commands run your checks. You decide which
 results count as success, what to retry and when to stop.
 
@@ -33,6 +37,12 @@ results count as success, what to retry and when to stop.
 ```
 
 </details>
+
+Preview the workflow without running it: `dfl view examples/fix.dfl`.
+
+<img src="docs/assets/fix-graph.png" width="416" alt="Graph of fix.dfl: approval returns the developer’s summary. Three rounds without approval end in failure.">
+
+Run the same workflow with `dfl run examples/fix.dfl`.
 
 ![DFL switches between Tree and Graph as the developer fixes a price calculation. The result shows the reviewer’s approval and the developer’s summary.](docs/assets/fix.gif)
 
