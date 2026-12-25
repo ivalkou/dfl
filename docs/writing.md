@@ -5,21 +5,7 @@
 For a first workflow, start with the [CLI example](#example-add-a-cli-command-test-it-and-review-the-diff).
 To try DFL without a model, jump to [workflow tests](#test-workflows-without-agents).
 
-## Philosophy
-
-DFL is deliberately small. It is a language for describing agent workflows, not a
-general-purpose programming language.
-
-Agents do the reasoning. Shell commands do the computation. DFL defines the order
-of work, the conditions for success and what happens when something fails.
-
-DFL deliberately has no step that waits for human input or approval. If you
-need to make a decision, split the work into separate workflows. For example,
-run one workflow to draft a plan. Review or edit the plan, then start the next
-workflow to implement it.
-
-The goal is not to express everything in DFL. The goal is to make the workflow
-easy to read, verify and change.
+See [Philosophy](../README.md#philosophy) for the design principles behind DFL.
 
 ## Example: add a CLI command, test it and review the diff
 

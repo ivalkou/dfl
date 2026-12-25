@@ -9,7 +9,7 @@ Run it from the terminal with [Pi](https://pi.dev/) or [Codex](https://developer
 ## Contents
 
 - **Install:** [Install with an agent](#install-with-an-agent) · [Install manually](#install-manually) · [Editor setup](docs/installation.md#editor-support) · [Update DFL](docs/installation.md#update-dfl)
-- **Explore:** [Demo](#demo) · [Ask an agent to write DFL](#you-dont-have-to-write-dfl-yourself) · [Why DFL?](#why-dfl) · [What DFL does not do](#what-dfl-does-not-do)
+- **Explore:** [Demo](#demo) · [Ask an agent to write DFL](#you-dont-have-to-write-dfl-yourself) · [Why DFL?](#why-dfl) · [Philosophy](#philosophy) · [What DFL does not do](#what-dfl-does-not-do)
 - **Quick start:** [Setup](#quick-start) · [Try without a model](#try-dfl-without-a-model) · [Run your first agent](#run-your-first-agent) · [Starter workflows](#ready-to-run-developer-workflows)
 - **Write workflows:** [Worked example](docs/writing.md#example-add-a-cli-command-test-it-and-review-the-diff) · [Test with mocks](docs/writing.md#test-workflows-without-agents) · [Model profiles](#share-workflows-across-machines)
 - **Run workflows:** [Preview](docs/running.md#preview-a-workflow) · [Save for reuse](docs/running.md#save-workflows-for-reuse) · [Interrupt, resume or inspect](docs/running.md#interrupt-resume-or-inspect-a-run)
@@ -94,6 +94,22 @@ results and verdicts always leads to the same retry decisions.
 | Check a handoff before the next agent starts | [Specify required sections](docs/writing.md#check-a-markdown-handoff) and allow corrections. |
 | See what happened | Inspect the [execution graph, tool calls and results](docs/running.md#interrupt-resume-or-inspect-a-run). |
 | Continue after an interruption | Use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps. |
+
+## Philosophy
+
+DFL is deliberately small. It is a language for describing agent workflows, not a
+general-purpose programming language.
+
+Agents do the reasoning. Shell commands do the computation. DFL defines the order
+of work, the conditions for success and what happens when something fails.
+
+DFL deliberately has no step that waits for human input or approval. If you
+need to make a decision, split the work into separate workflows. For example,
+run one workflow to draft a plan. Review or edit the plan, then start the next
+workflow to implement it.
+
+The goal is not to express everything in DFL. The goal is to make the workflow
+easy to read, verify and change.
 
 ## Quick start
 
