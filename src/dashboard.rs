@@ -1,7 +1,7 @@
 //! The terminal monitor owns the alternate screen. Workers only publish progress.
 mod repeat;
 use crate::{
-    terminal::{Frame, Key},
+    terminal::{Frame, Key, Tail},
     view::Live,
 };
 use dfl::{ast::Program, console};
@@ -16,11 +16,6 @@ enum View {
     Tree,
     Graph,
     Result,
-}
-
-struct Location {
-    view: View,
-    details: Option<usize>,
 }
 
 enum Status {
@@ -58,8 +53,7 @@ pub struct Dashboard {
     started: Instant,
     frame: Frame,
     result: bool,
-    history: Vec<Location>,
-    offset: usize,
+    result_scroll: Tail,
     read_only: bool,
     partial: Vec<String>,
     partial_width: usize,
@@ -113,7 +107,6 @@ fn shortcut_rows(text: &str, width: usize, rows: usize) -> Vec<String> {
                     "↑ edit parameters" => "↑ edit",
                     "Backspace delete" => "Backspace del",
                     "Ctrl+U clear" => "^U clear",
-                    "Tab graph" | "Tab tree" | "Tab result" => "Tab view",
                     _ => hint,
                 }
             } else {
@@ -161,20 +154,35 @@ fn shortcut_rows(text: &str, width: usize, rows: usize) -> Vec<String> {
         .collect()
 }
 
-fn view_header(left: &str, width: usize, unread: bool) -> String {
-    let marker = if unread {
-        console::bold_green("● ")
-    } else {
-        String::new()
-    };
-    let right = if width >= 56 {
-        format!("1 Tree  2 Graph  3 {marker}Result")
-    } else if unread && width >= 26 {
-        format!("3 {marker}Result")
-    } else {
+fn view_header(left: &str, width: usize, active: View, unread: bool) -> String {
+    let compact = 17 + usize::from(unread) * 2;
+    if width < compact {
         return console::truncate_visible(left, width, "…");
+    }
+    let tab = |view, number, name: &str| {
+        let marker = if view == View::Result && unread {
+            console::bold_green("● ")
+        } else {
+            String::new()
+        };
+        let label = if width >= 55 {
+            format!("[{number}] {marker}{name}")
+        } else {
+            format!("[{number}]{}", marker.trim_end())
+        };
+        if active == view {
+            console::bold_cyan(&format!("▶ {label}"))
+        } else {
+            format!("  {label}")
+        }
     };
-    pair(left, &right, width)
+    let tabs = format!(
+        "{} {} {}",
+        tab(View::Tree, 1, "Tree"),
+        tab(View::Graph, 2, "Graph"),
+        tab(View::Result, 3, "Result")
+    );
+    pair(left, &tabs, width)
 }
 
 fn pair(left: &str, right: &str, width: usize) -> String {
@@ -194,9 +202,8 @@ impl Dashboard {
             title,
             started: Instant::now(),
             frame: Frame::default(),
-            result: read_only,
-            history: vec![],
-            offset: 0,
+            result: false,
+            result_scroll: Tail::default(),
             read_only,
             partial: vec![],
             partial_width: 0,
@@ -303,7 +310,7 @@ impl Dashboard {
                 unread = false;
             }
             let header = format!(" {status}  ·  {mode}  ·  {}", self.title);
-            let mut lines = vec![view_header(&header, w, unread)];
+            let mut lines = vec![view_header(&header, w, self.view(), unread)];
             if mode == "Result" {
                 if w != report_width {
                     report_width = w;
@@ -312,7 +319,7 @@ impl Dashboard {
                         .flat_map(|s| console::wrap_visible_words(s, w))
                         .collect();
                 }
-                lines.extend(Self::result_rows(&mut self.offset, &content, rows));
+                lines.extend(Self::result_rows(&mut self.result_scroll, &content, rows));
             } else {
                 lines.extend(self.workflow(rows, w, steps));
             }
@@ -360,77 +367,67 @@ impl Dashboard {
     }
     fn hints(&self, actions: &str) -> String {
         let nav = match self.mode() {
-            "Tree" => "Tab graph  ↑↓ step  Enter details  Space fold",
-            "Graph" => "Tab result  ↑↓ step  Enter details  ←→ pan",
+            "Tree" => "↑↓ step  Enter details  Space fold",
+            "Graph" => "↑↓ step  Enter details  ←→ pan",
             "Details" => "Esc back  ↑↓ scroll",
-            _ => "Tab tree  ↑↓ scroll  Enter details",
+            _ => "↑↓ scroll  Enter details",
         };
         if self.in_details() {
             format!("{nav}  {actions}")
         } else {
-            format!("{actions}  {nav}  Esc back")
+            format!("{actions}  {nav}")
         }
     }
-    fn result_rows(offset: &mut usize, content: &[String], rows: usize) -> Vec<String> {
-        *offset = (*offset).min(content.len().saturating_sub(rows));
-        content.iter().skip(*offset).take(rows).cloned().collect()
+    fn result_rows(scroll: &mut Tail, content: &[String], rows: usize) -> Vec<String> {
+        let start = scroll.start(content.len(), rows);
+        content.iter().skip(start).take(rows).cloned().collect()
     }
     pub fn in_details(&self) -> bool {
         self.pane.mode() == "Details"
     }
-    fn location(&self) -> Location {
-        let view = if self.result {
+    fn view(&self) -> View {
+        if self.result {
             View::Result
         } else if self.pane.graph() {
             View::Graph
         } else {
             View::Tree
-        };
-        Location {
-            view,
-            details: self.pane.details_offset(),
         }
-    }
-    fn show(&mut self, location: Location) {
-        self.result = location.view == View::Result;
-        if !self.result && self.pane.graph() != (location.view == View::Graph) {
-            self.pane.key(&Key::Char('\t'));
-        }
-        self.pane.set_details(location.details);
     }
     pub fn key(&mut self, key: &Key) {
-        if let Key::Char(ch @ ('1' | '2' | '3' | '\t')) = key {
-            let previous = self.location();
-            let view = match ch {
-                '1' => View::Tree,
-                '2' => View::Graph,
-                '3' => View::Result,
-                _ => match previous.view {
-                    View::Tree => View::Graph,
-                    View::Graph => View::Result,
-                    View::Result => View::Tree,
-                },
-            };
-            if previous.view != view || previous.details.is_some() {
-                self.history.push(previous);
-                self.show(Location {
-                    view,
-                    details: None,
-                });
+        let target = match key {
+            Key::Char('1') => Some(View::Tree),
+            Key::Char('2') => Some(View::Graph),
+            Key::Char('3') => Some(View::Result),
+            Key::Char('\t') => Some(match self.view() {
+                View::Tree => View::Graph,
+                View::Graph => View::Result,
+                View::Result => View::Tree,
+            }),
+            Key::BackTab => Some(match self.view() {
+                View::Tree => View::Result,
+                View::Graph => View::Tree,
+                View::Result => View::Graph,
+            }),
+            _ => None,
+        };
+        if let Some(view) = target {
+            self.result = view == View::Result;
+            if self.in_details() {
+                self.pane.key(&Key::Esc);
+            }
+            if !self.result && self.pane.graph() != (view == View::Graph) {
+                self.pane.key(&Key::Char('\t'));
             }
             return;
         }
         match key {
-            Key::Esc if !self.in_details() => {
-                if let Some(previous) = self.history.pop() {
-                    self.show(previous);
-                }
-            }
+            Key::Esc if !self.in_details() => {}
             Key::Char('f') if self.read_only || self.in_details() => {}
             Key::Enter => self.pane.key(key),
             _ if self.in_details() => self.pane.key(key),
-            Key::Up if self.result => self.offset = self.offset.saturating_sub(1),
-            Key::Down if self.result => self.offset = self.offset.saturating_add(1),
+            Key::Up if self.result => self.result_scroll.up(),
+            Key::Down if self.result => self.result_scroll.down(),
             Key::Char('f') => self.pane.key(key),
             _ if !self.result => self.pane.key(key),
             _ => {}
@@ -464,7 +461,7 @@ impl Dashboard {
                 console::bold(&format!(" {}  ·  {mode}", self.title)),
                 console::bold_cyan(tick)
             );
-            lines.push(view_header(&header, w, false));
+            lines.push(view_header(&header, w, self.view(), false));
         }
         if h >= 12 {
             lines.push(console::dim(&format!(" {path}")));
@@ -499,7 +496,11 @@ impl Dashboard {
             if self.partial.is_empty() && body > 0 {
                 lines.push(console::dim(" No output yet"));
             } else {
-                lines.extend(Self::result_rows(&mut self.offset, &self.partial, body));
+                lines.extend(Self::result_rows(
+                    &mut self.result_scroll,
+                    &self.partial,
+                    body,
+                ));
             }
         } else {
             lines.extend(self.workflow(body, w, &console::live_steps()));
@@ -618,7 +619,7 @@ impl Drop for Dashboard {
 
 #[test]
 fn shortcuts_wrap_without_splitting_bindings() {
-    let hints = "q exit  r rerun  Tab graph  ↑↓ step  Enter details  Space fold  Esc back";
+    let hints = "q exit  r rerun  ↑↓ step  Enter details  Space fold";
     for width in [35, 42, 55, 79, 119] {
         let rows = shortcut_rows(hints, width, 3);
         assert!(
@@ -646,8 +647,7 @@ fn test_dashboard() -> std::mem::ManuallyDrop<Dashboard> {
         started: Instant::now(),
         frame: Frame::default(),
         result: false,
-        history: vec![],
-        offset: 0,
+        result_scroll: Tail::default(),
         read_only: false,
         partial: vec![],
         partial_width: 0,
@@ -656,7 +656,7 @@ fn test_dashboard() -> std::mem::ManuallyDrop<Dashboard> {
 }
 
 #[test]
-fn activity_follows_latest_events_and_only_details_scrolls_manually() {
+fn activity_and_details_show_latest_events() {
     let mut screen = test_dashboard();
     for key in [Key::Other, Key::Char('2')] {
         screen.key(&key);
@@ -681,10 +681,83 @@ fn activity_follows_latest_events_and_only_details_scrolls_manually() {
             assert!(!lines.contains("[a]"));
         }
         screen.key(&Key::Enter);
-        screen.key(&Key::Down);
-        assert_eq!(screen.pane.details_offset(), Some(1));
+        assert!(screen
+            .workflow(8, 80, &steps)
+            .join("\n")
+            .contains("event-19"));
+        screen.key(&Key::Up);
+        assert!(!screen
+            .workflow(8, 80, &steps)
+            .join("\n")
+            .contains("event-19"));
         screen.key(&Key::Esc);
     }
+}
+
+#[test]
+fn tabs_cycle_without_escape_history() {
+    let mut screen = test_dashboard();
+    for (key, mode) in [
+        (Key::BackTab, "Result"),
+        (Key::BackTab, "Graph"),
+        (Key::BackTab, "Tree"),
+        (Key::Char('3'), "Result"),
+        (Key::Char('\t'), "Tree"),
+    ] {
+        screen.key(&key);
+        assert_eq!(screen.mode(), mode);
+        assert!(!screen.hints("").contains("Esc"));
+        screen.key(&Key::Enter);
+        assert!(screen.in_details());
+        for _ in 0..2 {
+            screen.key(&Key::Esc);
+            assert_eq!(screen.mode(), mode);
+        }
+        let number = match mode {
+            "Tree" => 1,
+            "Graph" => 2,
+            _ => 3,
+        };
+        let wide = screen.lines(8, 80).join("\n");
+        assert!(
+            wide.contains(&format!("▶ [{number}] {mode}"))
+                && wide.contains("[1] Tree")
+                && wide.contains("[2] Graph")
+                && wide.contains("[3] Result")
+        );
+        let narrow = screen.lines(8, 24).join("\n");
+        assert!(
+            narrow
+                .lines()
+                .next()
+                .unwrap()
+                .contains(&format!("▶ [{number}]"))
+                && narrow.contains("[1]")
+                && narrow.contains("[2]")
+                && narrow.contains("[3]")
+        );
+    }
+}
+
+#[test]
+fn result_follows_until_scrolled_up_and_resumes_at_the_end() {
+    let mut screen = test_dashboard();
+    screen.key(&Key::Char('3'));
+    let mut content = (0..5).map(|i| i.to_string()).collect::<Vec<_>>();
+    let page = |screen: &mut Dashboard, content: &[String]| {
+        Dashboard::result_rows(&mut screen.result_scroll, content, 2)
+    };
+    assert_eq!(page(&mut screen, &content), ["3", "4"]);
+    screen.key(&Key::Up);
+    content.push("5".into());
+    screen.key(&Key::Char('1'));
+    screen.key(&Key::Char('3'));
+    assert_eq!(page(&mut screen, &content), ["2", "3"]);
+    screen.key(&Key::Down);
+    screen.key(&Key::Down);
+    assert_eq!(page(&mut screen, &content), ["4", "5"]);
+    content.push("6".into());
+    assert_eq!(page(&mut screen, &content), ["5", "6"]);
 }
 
 #[test]

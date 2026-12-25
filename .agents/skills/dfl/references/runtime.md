@@ -651,22 +651,28 @@ filename has separate terminal requirements.
 
 The default live screen fits the terminal. Follow highlights the newest running
 step in Tree and Graph. With color disabled, look for the ▶ marker.
-Tab cycles through Tree, Graph and Result during execution, on pause, after
-execution and in read-only sessions. Press `1` for Tree, `2` for Graph or `3`
-for Result. Result shows available output while work continues.
-Use ↑/↓ to scroll Result or select a step, ←/→ to pan, Space to
-fold and Enter to inspect the selected step from Tree, Graph or Result.
-Pausing, finishing or interrupting a run preserves the view, selection and
-scroll position. Esc returns from Details or undoes one Tab switch. If there
-is no previous view, Esc does nothing. Direct switches also support Esc. It never pauses or exits the dashboard. Press `f` to follow again.
+The header shows three tabs: `[1] Tree`, `[2] Graph` and `[3] Result`.
+Press a number to select a tab. Tab cycles forward and Shift+Tab cycles
+backward during execution, on pause, after execution and in read-only sessions.
+The ▶ marker identifies the active tab. Result shows available output while
+work continues. Use ↑/↓ to scroll Result or select a step, ←/→ to pan, Space
+to fold and Enter to inspect the selected step from Tree, Graph or Result.
+Pausing, finishing or interrupting a run preserves the view, selection,
+folds and scroll position. Esc closes Details and returns to the active tab.
+Outside Details, Esc does nothing on the dashboard. Press `f` to follow again.
 
 Result uses the full content area for output. It has no Activity panel.
+Like Details, it opens at the end and follows new output. Press ↑ to read
+earlier lines. Scroll back to the end with ↓ to resume following.
 In Tree and Graph, Activity automatically shows the latest events for the
 selected step alongside a preview of its answer. It never takes focus.
-Press Enter to open Details and use ↑/↓ to scroll. Activity shows the selected branch for `if`,
-the iteration number, limit and condition result for `until`, and progress
+Press Enter to open Details at the end of the selected step's activity and
+output. Press ↑ to read earlier lines without following new output. Scroll
+back to the end with ↓ to resume following. Activity shows the branch for
+`if`, the iteration number, limit and condition result for `until`, and progress
 for sequences and parallel branches. Unvisited steps show `Not visited`.
-Details shows step activity before the full answer with Markdown formatting. A spinner marks each
+Details shows step information, activity and the full answer in that order.
+The answer uses Markdown formatting. A spinner marks each
 running step and active tool. The tree is a static preview with live status:
 ○ not visited, ✓ completed, ✗ failed,
 Ⅱ interrupted. A loop shows the latest visit to each step. Children generated
@@ -678,9 +684,9 @@ during execution may not appear in the preview.
 | Paused | Press r in any view to resume from the journal. DFL skips completed work and restarts the interrupted step. |
 | Running | Ctrl+C stops active work and sets the status to Interrupted. SIGTERM exits without waiting. |
 | Paused | Ctrl+C exits with code 130. |
-| Completed, Failed or Interrupted | Scroll with ↑/↓. Tab cycles through Result, Tree and Graph. Press q or Ctrl+C to exit with code 0, 1 or 130 respectively for success, failure or interruption. |
+| Completed, Failed or Interrupted | Scroll with ↑/↓. Press 1, 2 or 3 to open Tree, Graph or Result. Tab cycles forward and Shift+Tab backward. Press q or Ctrl+C to exit with code 0, 1 or 130 respectively for success, failure or interruption. |
 | Completed, Failed or Interrupted | Press r to review the previous inputs. Use ←/→ and Backspace to edit, Ctrl+U to clear, Enter to advance, ↑ to go back and Esc to cancel. Press Ctrl+R to confirm a new run from the beginning with a new run ID. |
-| Viewing a completed run | Result opens first. Press q or Ctrl+C to close with code 0. Rerun is disabled. |
+| Viewing a completed run | Tree opens first with recorded steps and Activity. Press 3 for Result. Press q or Ctrl+C to close with code 0. Rerun is disabled. |
 
 After completion, failure or interruption, a persistent status line replaces
 the running step above the statistics. A green dot next to Result and a hint
@@ -714,9 +720,10 @@ recorded activity. Press `/` to search by filename, parameter name or value,
 or run ID. The picker searches even the text that does not fit on screen. Use
 the Up and Down arrows to select a run, Enter to open it and Esc to cancel.
 
-Opening a completed run by ID or from the picker shows a **read-only** summary
-and saved outputs, not an exact terminal transcript. Tree and Graph show
-recorded steps and condition checks in journal order, including repeated
+Opening a completed run by ID or from the picker starts in the **read-only**
+Tree with recorded steps and Activity. Press `3` for the summary and saved
+outputs, not an exact terminal transcript. Tree and Graph show recorded steps
+and condition checks in journal order, including repeated
 visits. Saved checks show the Boolean result and, for loops, the iteration
 number. They do not reconstruct the loop limit, the current
 source or skipped branches. Enter opens a recorded step and its saved output.

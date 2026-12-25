@@ -632,12 +632,14 @@ These controls work for foreground text `run` and `resume` commands on macOS
 and Linux (64-bit x86 and Arm, glibc or musl on Linux). Both stdin and stdout
 must be terminals and `TERM` must not be `dumb`.
 
-- Press **Tab** to cycle through Tree, Graph and Result, or **1**, **2** or **3**
-  to open a view directly. Result shows available
-  output before the workflow finishes. Use **↑/↓** to select a
-  step, **Enter** for details, **Space** to fold, and **f** to follow active work.
-  Activity scrolls automatically. Use **↑/↓** to scroll Details. **Esc** goes
-  back without pausing or exiting.
+- The header shows **[1] Tree**, **[2] Graph** and **[3] Result**; **▶** marks
+  the active tab. Press a number to select a tab. **Tab** cycles forward and
+  **Shift+Tab** cycles backward. Result shows available output before the
+  workflow finishes. Use **↑/↓** to select a step, **Enter** for details,
+  **Space** to fold, and **f** to follow active work. Activity scrolls
+  automatically. Result and Details open at the end and follow new output.
+  Press **↑** to read earlier lines, or scroll back to the end with **↓** to
+  resume following. **Esc** closes Details without switching tabs.
 - Press **p** to stop active work and keep the session open. Press **r**
   after a pause to resume from the journal. The interrupted step
   starts over, so check for partial changes before you retry.
@@ -658,9 +660,10 @@ outcome. A green dot marks an unread Result. Press **3** to view it.
 Run `dfl resume` in the same workspace to find a session. Press **/** to search
 by workflow filename, input name or value, or run ID. Select with **↑** or **↓**,
 press **Enter** to open, or **Esc** to cancel. If you know the ID, use
-`dfl resume <run_id>`. Completed runs open read-only with a summary and saved
-outputs, not a transcript. **Tab** also works here: Tree and Graph show
-recorded steps in journal order. Press **q** or **Ctrl+C** to close.
+`dfl resume <run_id>`. Completed runs open read-only in **Tree** with recorded
+steps and Activity. **Enter** opens the selected step’s history. Press **3**
+for the summary and saved outputs, not a transcript. Press **q** or **Ctrl+C**
+to close.
 
 For automation, use `--output jsonl`. Noninteractive [resume](docs/runtime.md#dfl-resume)
 requires an ID and rejects completed runs. Dry runs and `dfl exec` do not

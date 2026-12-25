@@ -116,7 +116,10 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    `--output jsonl` to avoid terminal prompts. Noninteractive `resume` needs
    an unfinished run ID. See [interactive sessions](references/runtime.md#interactive-sessions)
    for the session picker, pause controls and completed results. Press `q` to
-   close the dashboard after execution. `3` opens Result without starting work. Enter opens details. Esc goes back. `p` pauses. `r` resumes
+   close the dashboard after execution. `3` opens Result without starting work.
+   The header shows `[1] Tree`, `[2] Graph` and `[3] Result`; Tab cycles forward
+   and Shift+Tab backward. Enter opens details. Esc closes Details. `p` pauses.
+   `r` resumes
    a paused run or proposes a new run after execution.
 5. Report changed paths, which checks ran, their outcomes and any remaining
    warnings or runtime assumptions. Distinguish static checks from previews

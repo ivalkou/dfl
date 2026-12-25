@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub enum Key {
     Enter,
     Esc,
+    BackTab,
     Up,
     Down,
     Left,
@@ -18,6 +19,32 @@ pub enum Key {
     Char(char),
     Exit,
     Other,
+}
+
+// A viewport follows the last page until the reader scrolls up.
+#[derive(Default)]
+pub struct Tail {
+    top: Option<usize>,
+    end: usize,
+}
+
+impl Tail {
+    pub fn up(&mut self) {
+        let top = self.top.unwrap_or(self.end);
+        if top > 0 {
+            self.top = Some(top - 1);
+        }
+    }
+
+    pub fn down(&mut self) {
+        self.top = self.top.map(|top| top + 1).filter(|&top| top < self.end);
+    }
+
+    pub fn start(&mut self, len: usize, rows: usize) -> usize {
+        self.end = len.saturating_sub(rows);
+        self.top = self.top.filter(|&top| top < self.end);
+        self.top.unwrap_or(self.end)
+    }
 }
 
 // Batch changed rows so that navigation never exposes a blank intermediate screen.
@@ -213,6 +240,7 @@ impl Terminal {
                     Some(b'B') => Key::Down,
                     Some(b'C') => Key::Right,
                     Some(b'D') => Key::Left,
+                    Some(b'Z') => Key::BackTab,
                     Some(0x20..=0x3f) => {
                         // Consume the rest of a CSI key (e.g. Delete: ESC [ 3 ~).
                         while matches!(byte()?, Some(0x20..=0x3f)) {}

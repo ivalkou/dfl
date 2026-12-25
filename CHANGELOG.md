@@ -4,6 +4,16 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+- Completed sessions open read-only in Tree with recorded steps and Activity.
+  Press `3` to see the saved Result.
+- Result and Details open at the end and follow new output. Details also
+  follows new activity. Scroll up to read earlier lines, then scroll to the
+  end to resume following.
+- The dashboard shows numbered tabs for Tree, Graph and Result in the header.
+  Press `1`, `2` or `3` to select a tab; Tab cycles forward and Shift+Tab
+  backward. The active tab is highlighted. Switching tabs preserves selection,
+  folds, panning and scroll position. Esc closes Details and no longer undoes
+  tab switches.
 - Activity now follows the latest events without taking focus. Use Enter and
   ↑/↓ to scroll the event history in Details instead of pressing `a`.
 

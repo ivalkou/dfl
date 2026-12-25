@@ -1,4 +1,5 @@
 use super::{console, screen, HashSet, Key, Layout, Node, Path, Preview, Program};
+use crate::terminal::Tail;
 use dfl::console::LiveStep;
 use std::collections::HashMap;
 
@@ -10,9 +11,10 @@ pub struct Live {
     graph_leaves: HashSet<usize>,
     details: bool,
     follow: bool,
-    offset: usize,
+    details_scroll: Tail,
     left: usize,
     panned: bool,
+    other_pan: (usize, bool),
 }
 
 fn badge(step: &LiveStep) -> String {
@@ -80,9 +82,10 @@ impl Live {
             graph_leaves: HashSet::new(),
             details: false,
             follow: true,
-            offset: 0,
+            details_scroll: Tail::default(),
             left: 0,
             panned: false,
+            other_pan: (0, false),
         }
     }
 
@@ -105,14 +108,6 @@ impl Live {
 
     pub fn selected(&self) -> &str {
         &self.selected
-    }
-
-    pub fn details_offset(&self) -> Option<usize> {
-        self.details.then_some(self.offset)
-    }
-    pub fn set_details(&mut self, offset: Option<usize>) {
-        self.details = offset.is_some();
-        self.offset = offset.unwrap_or_default();
     }
 
     pub fn graph(&self) -> bool {
@@ -154,15 +149,16 @@ impl Live {
                 }
                 self.graph = !self.graph;
                 self.details = false;
-                self.panned = false;
+                std::mem::swap(&mut self.left, &mut self.other_pan.0);
+                std::mem::swap(&mut self.panned, &mut self.other_pan.1);
             }
             Key::Enter if self.details => {}
             Key::Enter | Key::Backspace | Key::Esc => {
                 self.details = matches!(key, Key::Enter);
-                self.offset = 0;
+                self.details_scroll = Tail::default();
             }
-            Key::Up if self.details => self.offset = self.offset.saturating_sub(1),
-            Key::Down if self.details => self.offset += 1,
+            Key::Up if self.details => self.details_scroll.up(),
+            Key::Down if self.details => self.details_scroll.down(),
             _ if self.details => {}
             Key::Left | Key::Right => {
                 self.follow = false;
@@ -247,7 +243,7 @@ impl Live {
             .find(|p| p.2.step_id == self.selected)
             .unwrap();
         if self.details {
-            let mut lines = vec![];
+            let mut lines = screen::details(node, cols);
             if let Some(step) = steps.get(&self.selected) {
                 let label = format!("{}{}  ·  {}", node.badge, step.status, node.title);
                 lines.push(match step.status {
@@ -266,21 +262,19 @@ impl Live {
                         }
                     }
                 }
-                lines.push(String::new());
                 if let Some(answer) = step.answer.as_deref() {
+                    lines.push(String::new());
                     lines.push(console::bold_cyan("Output"));
                     lines.extend(console::live_markdown(answer, cols));
-                    lines.push(String::new());
                 }
             } else {
                 lines.push(console::bold_cyan("Activity"));
                 lines.push(console::dim("Not visited"));
             }
-            lines.extend(screen::details(node, cols));
-            self.offset = self.offset.min(lines.len().saturating_sub(rows));
+            let start = self.details_scroll.start(lines.len(), rows);
             return lines
                 .into_iter()
-                .skip(self.offset)
+                .skip(start)
                 .take(rows)
                 .map(|s| console::truncate_visible(&s, cols, "…"))
                 .collect();
@@ -381,12 +375,41 @@ mod tests {
         let details = live.render(20, 80, &steps).join("\n");
         assert!(details.find("Activity").unwrap() < details.find("long answer").unwrap());
         assert!(details.contains("reading notes") && details.contains("echo compact"));
-        live.key(&Key::Down);
-        assert!(live.render(1, 80, &steps)[0].contains("Activity"));
+        assert!(live.render(1, 80, &steps)[0].contains("long answer"));
+        live.key(&Key::Up);
+        assert!(live.render(1, 80, &steps)[0].contains("Output"));
         live.key(&Key::Backspace);
         assert_eq!(live.mode(), "Tree");
         live.render(20, 80, &steps);
         assert_eq!(live.selected(), "root/stmt:1");
+    }
+
+    #[test]
+    fn details_follow_new_events_unless_scrolled_up() {
+        let mut live = pane(r#"(dfl 1) (log "example")"#);
+        let id = live.selected().to_owned();
+        let mut running = step("running", 1);
+        running.activity = (0..5).map(|i| format!("event-{i}")).collect();
+        let mut steps = HashMap::from([(id.clone(), running)]);
+        live.key(&Key::Enter);
+        assert_eq!(live.render(2, 80, &steps), ["event-3", "event-4"]);
+        steps.get_mut(&id).unwrap().activity.push("event-5".into());
+        assert_eq!(live.render(2, 80, &steps), ["event-4", "event-5"]);
+
+        live.key(&Key::Up);
+        assert_eq!(live.render(2, 80, &steps), ["event-3", "event-4"]);
+        steps.get_mut(&id).unwrap().activity.push("event-6".into());
+        assert_eq!(live.render(2, 80, &steps), ["event-3", "event-4"]);
+        live.key(&Key::Down);
+        live.key(&Key::Down);
+        assert_eq!(live.render(2, 80, &steps), ["event-5", "event-6"]);
+        steps.get_mut(&id).unwrap().answer = Some("first line\nlast line".into());
+        assert_eq!(live.render(1, 80, &steps), ["last line"]);
+
+        live.key(&Key::Up);
+        live.key(&Key::Esc);
+        live.key(&Key::Enter);
+        assert_eq!(live.render(1, 80, &steps), ["last line"]);
     }
 
     #[test]
@@ -412,6 +435,23 @@ mod tests {
         assert_ne!(live.render(1, 16, &steps), initial);
         live.key(&Key::Left);
         assert_eq!(live.render(1, 16, &steps), initial);
+    }
+
+    #[test]
+    fn switching_views_keeps_each_horizontal_pan() {
+        let mut live = pane(r#"(dfl 1) (log "abcdefghijklmnopqrstuvwxyz")"#);
+        let steps = HashMap::new();
+        live.key(&Key::Right);
+        let tree_panned = live.render(2, 16, &steps);
+        live.key(&Key::Char('\t'));
+        let graph_initial = live.render(2, 16, &steps);
+        live.key(&Key::Right);
+        let graph_panned = live.render(2, 16, &steps);
+        assert_ne!(graph_panned, graph_initial);
+        live.key(&Key::Char('\t'));
+        assert_eq!(live.render(2, 16, &steps), tree_panned);
+        live.key(&Key::Char('\t'));
+        assert_eq!(live.render(2, 16, &steps), graph_panned);
     }
 
     #[test]

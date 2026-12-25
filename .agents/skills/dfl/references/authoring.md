@@ -395,8 +395,11 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   with code 0 on success, 1 on failure or 130 on interruption.
 - On supported macOS and Linux systems, foreground text `run` and `resume`
   sessions are interactive when stdin
-  and stdout are terminals and `TERM` is not `dumb`. Esc goes back. `p` pauses work.
-  Press `1`, `2` or `3` for Tree, Graph or Result. A dot marks unread results.
+  and stdout are terminals and `TERM` is not `dumb`. The header shows
+  `[1] Tree`, `[2] Graph` and `[3] Result`. Press a number to select a tab.
+  Tab cycles forward and Shift+Tab backward. Enter opens Details at the end.
+  Scroll up to read older lines or back to the end to resume following. Esc
+  closes Details. A dot marks unread results. `p` pauses work.
   Enter opens step details. `r` resumes a paused run. Ctrl+C interrupts work.
   The current view stays open: `q` exits and `r` edits inputs for a new run. Use `--verbose` for streaming
   text or `dfl resume` to retry failures without repeating completed steps.
