@@ -16,6 +16,7 @@ use crate::cancel;
 use crate::console;
 use crate::contracts::Checks;
 use crate::error::{Error, Result};
+use crate::isolation;
 use crate::journal::RetryTurn;
 use crate::journal::{
     extend_addr, Journal, JournalMeta, JournalSetup, LeafOutcome, RunLock, JOURNAL_FILE,
@@ -27,7 +28,7 @@ use crate::validate::{has_parent_component, validate_for_adapter};
 /// Run-scoped directories shared by the interpreter and the agent runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunDirs {
-    /// Program workspace that owns `.dfl/runs/<run_id>`.
+    /// Owning workspace internally; runners receive the execution workspace.
     pub workspace: PathBuf,
     /// `<program_workspace>/.dfl/runs/<run_id>`
     pub run_dir: PathBuf,
@@ -411,14 +412,29 @@ fn run_program_with_source(
     let artifacts_dir = run_dir.join("artifacts");
     let tmp_dir = run_dir.join("tmp");
     let rel_text = run_rel.to_string_lossy().into_owned();
+    let isolated = match &checkpoint {
+        CheckpointMode::Fresh(setup) => setup.isolate,
+        CheckpointMode::Resume(journal) => journal.isolated(),
+        CheckpointMode::None => false,
+    };
     for dir in [&run_dir, &artifacts_dir, &tmp_dir] {
-        ensure_confined(
+        let resolved = confined_path(
             &program_workspace,
             dir,
             &rel_text,
             Some(program.span),
             "run directory",
+            isolated,
         )?;
+        if isolated && resolved != *dir {
+            return Err(Error::runtime(
+                format!(
+                    "isolated run directory '{}' must not be redirected",
+                    dir.display()
+                ),
+                None,
+            ));
+        }
     }
     // Validate ownership before creating directories, repairing the tail or
     // writing a PID into a different run's lock file.
@@ -475,7 +491,9 @@ fn run_program_with_source(
             })
         })
         .transpose()?;
-    let (journal, _run_lock): (Option<Journal>, Option<RunLock>) = match checkpoint {
+    let mut execution_workspace = program_workspace.clone();
+    let fresh = matches!(checkpoint, CheckpointMode::Fresh(_));
+    let (mut journal, _run_lock): (Option<Journal>, Option<RunLock>) = match checkpoint {
         CheckpointMode::None => (None, None),
         CheckpointMode::Fresh(setup) => {
             let root = canonical_source.clone().ok_or_else(|| {
@@ -500,7 +518,10 @@ fn run_program_with_source(
                 agent_timeout: setup.agent_timeout,
                 bash_timeout: setup.bash_timeout,
             };
-            let journal = Journal::create(&run_dir.join(JOURNAL_FILE), meta)?;
+            let mut journal =
+                Journal::create_run(&run_dir.join(JOURNAL_FILE), meta, setup.isolate)?
+                    .with_auto_apply_override(Some(setup.auto_apply));
+            journal.save_policy()?;
             if let Some(source) = source_file {
                 journal.ensure_root_path(source)?;
             }
@@ -524,12 +545,17 @@ fn run_program_with_source(
                 )?;
                 crate::journal::write_locator(&base_workspace, &run_id, &canonical_run_dir)?;
             }
+            isolation::start(&canonical_run_dir, &program_workspace, setup.isolate)?;
+            if setup.isolate {
+                execution_workspace = crate::recovery::execution_workspace(&run_dir, &journal)?;
+                journal.checkpoint("root")?;
+            }
             (Some(journal), Some(lock))
         }
         CheckpointMode::Resume(journal) => {
             let lock = RunLock::acquire(&run_dir, &run_id)?;
             // Another invocation may have advanced the journal since selection.
-            let journal = Journal::load(journal.path())?;
+            let mut journal = journal.reload_for_resume()?;
             if journal.status() == "done" {
                 return Err(Error::runtime(
                     format!("run '{run_id}' is already completed"),
@@ -576,8 +602,16 @@ fn run_program_with_source(
                     None,
                 ));
             }
+            if journal.isolated() && journal.checkpoints().is_empty() {
+                return Err(Error::runtime(
+                    "isolated run has no initial checkpoint",
+                    None,
+                ));
+            }
+            execution_workspace = crate::recovery::execution_workspace(&run_dir, &journal)?;
             journal.verify_sources()?;
             journal.ensure_dependencies(&program.dependencies)?;
+            journal.save_policy()?;
             journal.set_status("running")?;
             (Some(journal), Some(lock))
         }
@@ -590,7 +624,12 @@ fn run_program_with_source(
     };
     runner.configure_base_workspace(&base_workspace);
     runner.configure_resumable(journal.is_some());
-    runner.configure_run(&run_dirs);
+    // Retry sessions are confined under the owning checkout. The runner
+    // reports the actual execution directory, which may be inside the run.
+    runner.configure_run(&RunDirs {
+        workspace: execution_workspace.clone(),
+        ..run_dirs.clone()
+    });
     if let Err(err) = runner.start_run() {
         if let Some(journal) = &journal {
             let _ = journal.set_status("failed");
@@ -598,10 +637,25 @@ fn run_program_with_source(
         }
         return Err(err);
     }
-    let stack = canonical_source.into_iter().collect::<Vec<_>>();
+    if runner.output_format().is_jsonl() {
+        if let Some(journal) = &mut journal {
+            journal.enable_checkpoint_events(fresh);
+        }
+    }
+    // The root workflow is loaded from its declaring location. If it is
+    // inside the checkout, recognize references to its isolated copy too.
+    let stack = canonical_source
+        .into_iter()
+        .map(|source| {
+            source
+                .strip_prefix(&program_workspace)
+                .map(|rel| execution_workspace.join(rel))
+                .unwrap_or(source)
+        })
+        .collect::<Vec<_>>();
     let flow_result = exec_program(
         program,
-        &program_workspace,
+        &execution_workspace,
         runner,
         &effective_params,
         &run_dirs,
@@ -613,9 +667,14 @@ fn run_program_with_source(
         stack,
         &run_id,
         journal.as_ref(),
+        false,
         "root",
     );
-    let mut result = flow_result.as_ref().map(|_| ()).map_err(Clone::clone);
+    let mut result = flow_result
+        .as_ref()
+        .map(|_| ())
+        .map_err(Clone::clone)
+        .and_then(|_| check_cancel());
     if let Some(journal) = &journal {
         let status = match &result {
             Ok(()) => "done",
@@ -626,8 +685,20 @@ fn run_program_with_source(
             result = Err(err);
         }
     }
+    // Execution is durable before publication. A failed apply is retried
+    // separately, never by replaying the workflow. Keep the run lock held.
+    let publication = if result.is_ok() && journal.as_ref().is_some_and(Journal::auto_apply) {
+        crate::recovery::publish(&run_dirs.run_dir, "apply", runner.output_format())
+            .map_err(|e| Error::publication_failure(e.message))
+    } else {
+        Ok(())
+    };
+    if publication.is_err() {
+        runner.configure_resumable(false);
+    }
     runner.finish_run(&result);
     result?;
+    publication?;
     Ok(match flow_result {
         Ok(Flow::Return(output)) => output,
         Ok(Flow::Continue) | Err(_) => None,
@@ -672,6 +743,7 @@ fn exec_program(
     stack: Vec<PathBuf>,
     run_id: &str,
     journal: Option<&Journal>,
+    in_parallel: bool,
     prefix: &str,
 ) -> Result<Flow> {
     if depth > MAX_RUN_FILE_DEPTH {
@@ -697,6 +769,7 @@ fn exec_program(
         run_id,
         runner,
         journal,
+        in_parallel,
     };
     exec_body(&program.body, prefix, &mut ctx)
 }
@@ -719,6 +792,7 @@ struct ExecCtx<'a> {
     run_id: &'a str,
     runner: &'a dyn AgentRunner,
     journal: Option<&'a Journal>,
+    in_parallel: bool,
 }
 #[allow(clippy::too_many_arguments)]
 fn resolve_vars(
@@ -916,9 +990,10 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                     };
                     if let Some(journal) = journal {
                         match &result {
-                            Ok(output) => journal.record_leaf_ok(
+                            Ok(output) => journal.record_success(
                                 addr,
                                 output.as_deref().filter(|s| !s.trim().is_empty()),
+                                !ctx.in_parallel && matches!(stmt.kind, StmtKind::Run { .. }),
                             )?,
                             Err(err) if err.is_interrupted() => return Err(err.clone()),
                             Err(err) if on_fail.is_some() || turn.is_some() => {
@@ -969,7 +1044,11 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                     None => {
                         match exec_run_file(name.as_deref(), target, params, ctx, stmt.span, addr) {
                             Ok(output) => {
-                                journal.record_leaf_ok(addr, output.as_deref())?;
+                                journal.record_success(
+                                    addr,
+                                    output.as_deref(),
+                                    !ctx.in_parallel,
+                                )?;
                                 Ok(output)
                             }
                             Err(err) => {
@@ -1031,7 +1110,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                         stmt.span,
                     ) {
                         Ok(output) => {
-                            journal.record_leaf_ok(addr, output.as_deref())?;
+                            journal.record_success(addr, output.as_deref(), !ctx.in_parallel)?;
                             record_output(output, ctx);
                             Ok(())
                         }
@@ -1187,6 +1266,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                         run_id,
                         runner,
                         journal,
+                        in_parallel: true,
                     };
                     let branch_addr = extend_addr(addr, &format!("branch:{index}"));
                     let execute = move || {
@@ -1242,6 +1322,9 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             match interrupted_error.or(first_error) {
                 Some(err) => Err(err),
                 None => {
+                    if let Some(journal) = journal.filter(|_| !ctx.in_parallel) {
+                        journal.checkpoint(addr)?;
+                    }
                     for (name, output) in merged {
                         insert_output(&name, output, ctx);
                     }
@@ -1768,7 +1851,17 @@ fn exec_run_file(
             json_string(target),
         )
     });
-    let child_prefix = extend_addr(addr, &format!("child:{}", source_key.display()));
+    // Keep length-prefixed addresses stable across independent forks.
+    let address_path = if ctx.journal.is_some_and(Journal::isolated) {
+        source_key
+            .strip_prefix(ctx.run_dirs.run_dir.join("workspace"))
+            .map_err(|_| {
+                Error::runtime("child source outside the isolated workspace", Some(span))
+            })?
+    } else {
+        &source_key
+    };
+    let child_prefix = extend_addr(addr, &format!("child:{}", address_path.display()));
     let flow = exec_program(
         &child,
         &child_workspace,
@@ -1783,6 +1876,7 @@ fn exec_run_file(
         child_stack,
         ctx.run_id,
         ctx.journal,
+        ctx.in_parallel,
         &child_prefix,
     )?;
     Ok(match flow {
@@ -2001,8 +2095,8 @@ fn confined_path(
                         span,
                     ));
                 }
-                // Only contract comparisons need the canonical prefix for a
-                // missing file. Preserve the declared path for adapter variables.
+                // Canonicalize the existing prefix for alias comparisons.
+                // Preserve the declared path for adapter variables otherwise.
                 break if compare_aliases {
                     canonical_probe.join(candidate.strip_prefix(&probe).unwrap())
                 } else {
@@ -2232,6 +2326,8 @@ mod tests {
             &ModelProfiles::new(),
             &AgentVars::default(),
             JournalSetup {
+                isolate: false,
+                auto_apply: false,
                 root_fingerprint: crate::journal::fingerprint_bytes(source.as_bytes()),
                 pi_tokens: Some(vec!["pi".into()]),
                 codex_tokens: None,

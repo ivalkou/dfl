@@ -36,6 +36,13 @@ logs, adapter behavior and recovery. No repository checkout is required.
   settings and comments. Use `(set :adapter "pi")` or `(set :adapter "codex")`
   to select a built-in adapter. Put commands, flags and model profiles in
   config-only `adapter` sections. Do not invent model IDs.
+  [Run isolation](references/runtime.md#run-isolation-and-checkpoints) is an
+  operator choice: `dfl run --isolate` or `(set :isolate #t)` in `init.dfl`,
+  never a workflow option. For manual review, add `--no-auto-apply`.
+  `--auto-apply` or `(set :auto-apply #t)` enables isolation and publishes
+  after success. Use `dfl diff ID` to inspect edits or `dfl diff ID --applied`
+  to review a publication. Ask before enabling automatic publication, applying,
+  rolling back or discarding changes.
 
 Example `summary.dfl` for either built-in adapter:
 
@@ -101,7 +108,7 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
 3. For edits, fix errors and repeat `fmt` then `check` until `check` reports `ok`
    or `✓`. If validation is blocked, report why. A successful check does
    not verify skill files, child workflows or effective agent arguments.
-4. When needed, preview the workflow in an isolated workspace with the
+4. When needed, preview the workflow in a temporary directory with the
    necessary inputs. For example:
 
    ```sh
@@ -117,8 +124,8 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    an unfinished run ID. See [interactive sessions](references/runtime.md#interactive-sessions)
    for the session picker, run controls and completed results. Press `q` to
    close the dashboard after execution. `3` opens Result without starting work.
-   The header shows `[1] Tree`, `[2] Graph` and `[3] Result`; Tab cycles forward
-   and Shift+Tab backward. Enter opens Details. Press `l` to expand or collapse
+   The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
+   Tab cycles forward and Shift+Tab backward. Enter opens Details. Press `l` to expand or collapse
    the log. Esc closes Details. Ctrl+C
    interrupts work. After interruption, `r` resumes and Ctrl+R opens the rerun
    menu. After success or failure, `r` opens that menu. Confirm with Enter.

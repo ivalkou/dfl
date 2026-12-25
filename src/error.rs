@@ -27,6 +27,7 @@ pub struct Error {
     pub message: String,
     pub span: Option<Span>,
     pub interrupted: bool,
+    publication_failure: bool,
 }
 
 impl Error {
@@ -36,6 +37,7 @@ impl Error {
             message: message.into(),
             span,
             interrupted: false,
+            publication_failure: false,
         }
     }
 
@@ -45,6 +47,7 @@ impl Error {
             message: message.into(),
             span,
             interrupted: false,
+            publication_failure: false,
         }
     }
 
@@ -54,6 +57,7 @@ impl Error {
             message: message.into(),
             span,
             interrupted: false,
+            publication_failure: false,
         }
     }
 
@@ -63,6 +67,7 @@ impl Error {
             message: message.into(),
             span,
             interrupted: false,
+            publication_failure: false,
         }
     }
 
@@ -72,7 +77,21 @@ impl Error {
             message: message.into(),
             span: None,
             interrupted: true,
+            publication_failure: false,
         }
+    }
+
+    pub fn publication_failure(message: String) -> Self {
+        let mut err = Self::runtime(
+            format!("workflow completed; auto-apply failed: {message}"),
+            None,
+        );
+        err.publication_failure = true;
+        err
+    }
+
+    pub fn is_publication_failure(&self) -> bool {
+        self.publication_failure
     }
 
     pub fn is_interrupted(&self) -> bool {

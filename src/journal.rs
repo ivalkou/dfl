@@ -39,6 +39,8 @@ pub struct JournalMeta {
 /// Launch inputs passed by the CLI for a fresh resumable run.
 #[derive(Debug, Clone)]
 pub struct JournalSetup {
+    pub isolate: bool,
+    pub auto_apply: bool,
     pub root_fingerprint: String,
     pub log_root: Option<PathBuf>,
     pub log_base: Option<PathBuf>,
@@ -96,7 +98,15 @@ pub(crate) struct RetryTurn {
     pub feedback: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct Checkpoint {
+    pub stmt: String,
+    pub workspace: String,
+    pub artifacts: String,
+}
+
 struct JournalInner {
+    checkpoints: Vec<Checkpoint>,
     turns: HashMap<String, RetryTurn>,
     decisions: HashMap<String, bool>,
     leaves: HashMap<String, LeafOutcome>,
@@ -105,6 +115,10 @@ struct JournalInner {
 }
 
 pub struct Journal {
+    isolated: bool,
+    auto_apply: bool,
+    policy_override: Option<bool>,
+    report_checkpoints: bool,
     path: PathBuf,
     meta: JournalMeta,
     inner: Mutex<JournalInner>,
@@ -113,6 +127,10 @@ pub struct Journal {
 impl Journal {
     /// Creates a new journal file and writes the `meta` record.
     pub fn create(path: &Path, meta: JournalMeta) -> Result<Self> {
+        Self::create_run(path, meta, false)
+    }
+
+    pub(crate) fn create_run(path: &Path, meta: JournalMeta, isolated: bool) -> Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|err| {
                 Error::runtime(
@@ -124,7 +142,10 @@ impl Journal {
                 )
             })?;
         }
-        let line = meta_json(&meta);
+        let mut line = meta_json(&meta);
+        if isolated {
+            line.insert_str(line.len() - 1, r#","isolate":true"#);
+        }
         let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -149,9 +170,14 @@ impl Journal {
             SourceRecord::root(&meta),
         );
         Ok(Self {
+            isolated,
+            auto_apply: false,
+            policy_override: None,
+            report_checkpoints: false,
             path: path.to_path_buf(),
             meta,
             inner: Mutex::new(JournalInner {
+                checkpoints: Vec::new(),
                 turns: HashMap::new(),
                 decisions: HashMap::new(),
                 leaves: HashMap::new(),
@@ -201,7 +227,10 @@ impl Journal {
         })?;
         let mut meta: Option<JournalMeta> = None;
         let mut saw_meta = false;
+        let mut isolated = false;
+        let mut auto_apply = false;
         let mut inner = JournalInner {
+            checkpoints: Vec::new(),
             turns: HashMap::new(),
             decisions: HashMap::new(),
             leaves: HashMap::new(),
@@ -233,10 +262,47 @@ impl Journal {
                 meta = Some(
                     parse_meta(&value).map_err(|message| journal_error(path, index, &message))?,
                 );
+                isolated = match value.get("isolate") {
+                    None => false,
+                    Some(v) => v
+                        .as_bool()
+                        .ok_or_else(|| journal_error(path, index, "invalid isolation flag"))?,
+                };
                 saw_meta = true;
                 continue;
             }
+            if kind == "checkpoint" || value.get("checkpoint").is_some() {
+                let field = |key| {
+                    required_str(&value, key)
+                        .map_err(|message| journal_error(path, index, &message))
+                };
+                let stmt = field("stmt")?;
+                let n = inner.checkpoints.len();
+                if !isolated
+                    || value.get("checkpoint").and_then(Json::as_u64) != Some(n as u64)
+                    || (n == 0) != (stmt == "root")
+                    || !(kind == "checkpoint"
+                        || (kind == "leaf"
+                            && value.get("ok").and_then(Json::as_bool) == Some(true)))
+                {
+                    return Err(journal_error(path, index, "invalid isolation checkpoint"));
+                }
+                inner.checkpoints.push(Checkpoint {
+                    stmt,
+                    workspace: field("workspace_tree")?,
+                    artifacts: field("artifacts_tree")?,
+                });
+            }
             match kind {
+                "checkpoint" => {}
+                "auto_apply" if isolated => {
+                    auto_apply = value
+                        .get("enabled")
+                        .and_then(Json::as_bool)
+                        .ok_or_else(|| {
+                            journal_error(path, index, "invalid automatic publication policy")
+                        })?;
+                }
                 "meta" => {
                     return Err(journal_error(path, index, "duplicate meta record"));
                 }
@@ -418,12 +484,80 @@ impl Journal {
         }
         Ok((
             Self {
+                isolated,
+                auto_apply,
+                policy_override: None,
+                report_checkpoints: false,
                 path: path.to_path_buf(),
                 meta,
                 inner: Mutex::new(inner),
             },
             content,
         ))
+    }
+
+    pub fn auto_apply(&self) -> bool {
+        self.policy_override.unwrap_or(self.auto_apply)
+    }
+
+    pub fn with_auto_apply_override(mut self, value: Option<bool>) -> Self {
+        self.policy_override = value;
+        self
+    }
+
+    // Reload under the exclusive run lock before persisting a CLI override.
+    pub(crate) fn reload_for_resume(&self) -> Result<Self> {
+        Ok(Self::load(self.path())?.with_auto_apply_override(self.policy_override))
+    }
+
+    pub(crate) fn save_policy(&mut self) -> Result<()> {
+        if let Some(enabled) = self.policy_override.take() {
+            if !self.isolated {
+                if enabled {
+                    return Err(Error::runtime(
+                        "automatic publication requires isolation",
+                        None,
+                    ));
+                }
+                return Ok(());
+            }
+            append_line(
+                &self.path,
+                &format!(
+                    r#"{{"type":"auto_apply","ts":{},"enabled":{enabled}}}"#,
+                    unix_millis()
+                ),
+            )?;
+            self.auto_apply = enabled;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn enable_checkpoint_events(&mut self, fresh: bool) {
+        self.report_checkpoints = true;
+        if fresh && self.isolated {
+            self.emit_checkpoint(0, "root");
+        }
+    }
+
+    fn emit_checkpoint(&self, n: usize, stmt: &str) {
+        crate::console::stdout_jsonl(&format!(
+            r#"{{"type":"checkpoint","run_id":{},"checkpoint":{n},"stmt":{}}}"#,
+            json_string(&self.meta.run_id),
+            json_string(stmt)
+        ));
+    }
+
+    pub fn isolated(&self) -> bool {
+        self.isolated
+    }
+
+    pub(crate) fn checkpoints(&self) -> Vec<Checkpoint> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .checkpoints
+            .clone()
     }
 
     pub fn path(&self) -> &Path {
@@ -516,6 +650,60 @@ impl Journal {
     }
 
     pub fn record_leaf_ok(&self, key: &str, output: Option<&str>) -> Result<()> {
+        self.record_success(key, output, false)
+    }
+
+    // Keep progress and both tree IDs in the same durable record. A crash
+    // before the newline leaves neither a completed leaf nor a fork point.
+    fn append_checkpoint(
+        &self,
+        inner: &mut JournalInner,
+        key: &str,
+        mut line: String,
+    ) -> Result<()> {
+        let (workspace, artifacts) = crate::isolation::snapshot(self.path.parent().unwrap())?;
+        line.pop();
+        line.push_str(&format!(
+            r#","checkpoint":{},"workspace_tree":{},"artifacts_tree":{}}}"#,
+            inner.checkpoints.len(),
+            json_string(&workspace),
+            json_string(&artifacts)
+        ));
+        append_line(&self.path, &line)?;
+        if self.report_checkpoints {
+            self.emit_checkpoint(inner.checkpoints.len(), key);
+        }
+        inner.checkpoints.push(Checkpoint {
+            stmt: key.to_owned(),
+            workspace,
+            artifacts,
+        });
+        Ok(())
+    }
+
+    // The initial snapshot and outer parallel joins have no output leaf.
+    pub(crate) fn checkpoint(&self, key: &str) -> Result<()> {
+        if !self.isolated {
+            return Ok(());
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.checkpoints.iter().any(|c| c.stmt == key) {
+            return Ok(());
+        }
+        let line = format!(
+            r#"{{"type":"checkpoint","ts":{},"stmt":{}}}"#,
+            unix_millis(),
+            json_string(key)
+        );
+        self.append_checkpoint(&mut inner, key, line)
+    }
+
+    pub(crate) fn record_success(
+        &self,
+        key: &str,
+        output: Option<&str>,
+        snapshot: bool,
+    ) -> Result<()> {
         let mut inner = self
             .inner
             .lock()
@@ -526,7 +714,11 @@ impl Journal {
             json_string(key),
             json_optional_string(output)
         );
-        append_line(&self.path, &line)?;
+        if snapshot && self.isolated {
+            self.append_checkpoint(&mut inner, key, line)?;
+        } else {
+            append_line(&self.path, &line)?;
+        }
         inner.turns.remove(key);
         inner.leaves.insert(
             key.to_string(),
@@ -888,12 +1080,17 @@ pub fn write_locator(base_workspace: &Path, run_id: &str, run_dir: &Path) -> Res
         )
     })?;
     let locator = runs.join(format!("{run_id}.locator"));
-    fs::write(&locator, format!("{}\n", run_dir.display())).map_err(|err| {
-        Error::runtime(
-            format!("failed to write run locator '{}': {err}", locator.display()),
-            None,
-        )
-    })
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&locator)
+        .and_then(|mut file| writeln!(file, "{}", run_dir.display()))
+        .map_err(|err| {
+            Error::runtime(
+                format!("failed to write run locator '{}': {err}", locator.display()),
+                None,
+            )
+        })
 }
 
 /// Exclusive advisory run lock; the OS releases it when the process exits.
@@ -971,7 +1168,7 @@ impl RunLock {
     }
 }
 
-fn append_line(path: &Path, line: &str) -> Result<()> {
+pub(crate) fn append_line(path: &Path, line: &str) -> Result<()> {
     let mut file = OpenOptions::new()
         .create(false)
         .append(true)
@@ -1412,6 +1609,32 @@ mod tests {
         fs::write(&child, "changed").unwrap();
         assert!(loaded.verify_sources().is_err());
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn isolation_checkpoint_and_leaf_are_one_replay_boundary() {
+        let temp = temp_dir("isolation-journal");
+        let path = temp.join(JOURNAL_FILE);
+        Journal::create_run(&path, meta_for(&temp), true).unwrap();
+        append_line(&path, r#"{"type":"checkpoint","stmt":"root","checkpoint":0,"workspace_tree":"a","artifacts_tree":"b"}"#).unwrap();
+        let leaf = r#"{"type":"leaf","stmt":"child","ok":true,"output":"done","checkpoint":1,"workspace_tree":"c","artifacts_tree":"d"}"#;
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        write!(file, "{leaf}").unwrap();
+        let (before, _) = Journal::inspect_snapshot(&path).unwrap();
+        assert!(before.isolated());
+        assert_eq!(before.checkpoints().len(), 1);
+        assert!(before.leaf("child").is_none());
+        writeln!(file).unwrap();
+        let after = Journal::load(&path).unwrap();
+        assert_eq!(after.checkpoints()[1].artifacts, "d");
+        assert_eq!(
+            after.leaf("child"),
+            Some(LeafOutcome::Ok {
+                output: Some("done".into())
+            })
+        );
+        append_line(&path, leaf).unwrap();
+        assert!(Journal::load(&path).is_err());
     }
 
     #[test]

@@ -4,6 +4,25 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+### Run isolation and recovery
+
+- Inspect live Git workspace edits in **[4] Changes** or with `dfl diff ID`.
+  `dfl workspace ID` prints the working directory.
+- Use `dfl run --isolate` or `(set :isolate #t)` in `init.dfl` for a private
+  snapshot. Runs still work in place by default. Use `--no-isolate` to
+  override the setting, including for `dfl exec`.
+- Inspect a checkpoint with `dfl diff ID --step N` or start an independent
+  run with `dfl fork ID --from N`. Use `dfl apply ID` to copy changes back
+  without staging them, or `dfl discard ID` to remove the isolated workspace.
+- Use `--auto-apply` or `(set :auto-apply #t)` to isolate a run and publish
+  changes on success. Resume remembers the policy. Forks default to manual
+  publication. `--no-auto-apply` keeps isolation and disables automatic publication.
+- Inspect `dfl diff ID --applied` and undo manual or automatic publication
+  with `dfl rollback ID`. DFL preserves unrelated commits and refuses conflicts.
+  Reapply the saved changes with `dfl apply ID` or fork from a checkpoint.
+- Track checkpoints and publication with `--output jsonl`. Execution remains
+  complete if automatic publication fails.
+
 ## 0.6.0 — 2026-12-25
 
 ### Interactive dashboard

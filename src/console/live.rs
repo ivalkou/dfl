@@ -163,6 +163,7 @@ fn plain(text: &str) -> String {
 
 #[derive(Default)]
 struct State {
+    run_dir: Option<std::path::PathBuf>,
     messages: Vec<(super::ReportBlock, bool)>,
     steps: HashMap<String, Entry>,
     restored_logs: HashMap<String, std::path::PathBuf>,
@@ -220,6 +221,16 @@ fn lock() -> MutexGuard<'static, Option<State>> {
 
 pub fn live_active() -> bool {
     ACTIVE.load(Ordering::Acquire)
+}
+
+pub(crate) fn live_set_run_dir(dir: &std::path::Path) {
+    if let Some(state) = lock().as_mut() {
+        state.run_dir = Some(dir.to_owned());
+    }
+}
+
+pub fn live_run_dir() -> Option<std::path::PathBuf> {
+    lock().as_ref()?.run_dir.clone()
 }
 
 pub fn live_start() {
@@ -551,6 +562,9 @@ mod tests {
     #[test]
     fn tracks_nested_and_parallel_steps_and_replaces_tool_previews() {
         live_start();
+        let dir = std::path::Path::new("workspace/.dfl/runs/test");
+        live_set_run_dir(dir);
+        assert_eq!(live_run_dir().as_deref(), Some(dir));
         live_track("root/4:test", || {
             live_activity("before");
             thread::scope(|scope| {
@@ -612,6 +626,7 @@ mod tests {
         assert_eq!(parent.activity, ["before", "after"]);
         assert_eq!(parent.elapsed, live_steps()["root/test"].elapsed);
         live_stop();
+        assert!(live_run_dir().is_none());
         assert!(!live_active());
         assert!(live_steps().is_empty());
     }

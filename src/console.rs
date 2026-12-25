@@ -374,7 +374,7 @@ fn push_wrapped_chunk(
     }
 }
 
-fn wrap_visible_line(line: &str, width: usize) -> Vec<String> {
+pub fn wrap_visible_line(line: &str, width: usize) -> Vec<String> {
     if width == 0 || line.contains("\x1b]") || visible_width(line) <= width {
         return vec![line.to_string()];
     }

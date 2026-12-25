@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use super::{build_agent_prompt, execute, Stream};
@@ -70,7 +70,7 @@ impl PiAdapter {
         let mut args = agent_flags(&self.tokens, agent)?;
         args.push("--".to_string());
         args.push(build_agent_prompt(agent, reads, writes, run_dirs));
-        let mut command = Command::new(&self.tokens[0]);
+        let mut command = super::step_command(&self.tokens[0], workspace, run_dirs);
         command.args(args).stdin(Stdio::null());
         let mut summary =
             PiStreamSummary::new(step, &agent.name, run_id, workspace, output_format, verbose)

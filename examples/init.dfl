@@ -7,6 +7,14 @@
 ;; workflow, use (dfl 1 :workspace "sub") in its header, not in this file.
 ;; Enable dry runs only with the --dry-run CLI flag.
 
+;; Optional: run in a private Git snapshot with step checkpoints.
+;; Override with dfl run --isolate or --no-isolate. Default: #f.
+;; (set :isolate #t)
+
+;; Optional: publish after success. This also enables isolation. Default: #f.
+;; Use --no-auto-apply to review changes first, or --no-isolate to disable both.
+;; (set :auto-apply #t)
+
 ;; Default adapter. Override it for one run with --adapter:
 ;; dfl run examples/hello.dfl --config examples/init.dfl --adapter pi --dry-run
 ;; dfl run examples/hello.dfl --config examples/init.dfl \

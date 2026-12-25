@@ -32,6 +32,8 @@ impl Key {
             Self::Char('л' | 'Л') => Self::Char('k'),
             Self::Char('д' | 'Д') => Self::Char('l'),
             Self::Char('.' | 'ё') => Self::Char('/'),
+            Self::Char('х' | 'Х') => Self::Char('['),
+            Self::Char('ъ' | 'Ъ') => Self::Char(']'),
             other => other,
         }
     }
@@ -39,7 +41,9 @@ impl Key {
 
 #[test]
 fn russian_shortcuts_preserve_control_keys_and_unrelated_text() {
-    for (input, expected) in "йкаолдЙКАОЛДя\x12".chars().zip("qrfjklqrfjklя\x12".chars())
+    for (input, expected) in "йкаолдхъЙКАОЛДХЪя\x12"
+        .chars()
+        .zip("qrfjkl[]qrfjkl[]я\x12".chars())
     {
         assert!(Key::Char(input).shortcut() == Key::Char(expected));
     }
@@ -240,6 +244,14 @@ impl Terminal {
                 return Ok(key);
             }
         }
+    }
+
+    // A background diff may become available without a key or a resize.
+    pub fn tick_key(&mut self) -> Result<Key> {
+        if cancel::stopping() {
+            return Ok(Key::Exit);
+        }
+        self.poll_key()
     }
 
     fn poll_key(&mut self) -> Result<Key> {

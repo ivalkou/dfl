@@ -101,6 +101,8 @@ results and verdicts always leads to the same retry decisions.
 | Get an independent review | Give a separate reviewer the diff and test log without the developer’s conversation history. Run multiple reviews in [parallel](examples/parallel.dfl). |
 | Check a handoff before the next agent starts | [Specify required sections](docs/writing.md#check-a-markdown-handoff) and allow corrections. |
 | See what happened | Inspect the [execution graph, tool calls and results](docs/running.md#interrupt-resume-or-inspect-a-run). |
+| Review edits before applying them | Use [`dfl run --isolate --no-auto-apply`](docs/running.md#review-isolated-changes) in a Git project. Watch **[4] Changes**, then apply, discard or fork from a checkpoint. |
+| Publish on success | Use `dfl run --auto-apply`. Inspect `dfl diff ID --applied` before a [safe rollback](docs/runtime.md#recover-or-publish-isolated-work) with `dfl rollback ID`. |
 | Continue after an interruption | Use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps. |
 | Version your process | Keep workflows alongside the code, review changes in pull requests and revert them with Git. |
 | Share workflows across tools | Run the same workflow with Pi or Codex using local model settings. Check [adapter differences](docs/runtime.md#agent-options-by-adapter) for tool restrictions. |

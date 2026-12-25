@@ -1,0 +1,309 @@
+//! File snapshots live in a private Git store, separate from both the user's
+//! index and the repository that agents can edit, commit to, or reset.
+use crate::error::{Error, Result};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, Write};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+mod git;
+mod guard;
+mod publish;
+#[cfg(test)]
+mod tests;
+use git::*;
+pub use publish::{
+    applied_diff, apply, discard, publication_status, recover_publication, rollback,
+};
+
+fn error(message: impl std::fmt::Display) -> Error {
+    Error::runtime(format!("run snapshot: {message}"), None)
+}
+
+fn directory(path: &Path) -> Result<()> {
+    if !path.is_dir() || fs::canonicalize(path).map_err(error)? != path {
+        return Err(error(format!(
+            "missing or unsafe directory '{}'",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn original(run: &Path) -> Result<&Path> {
+    directory(run)?;
+    let root = run
+        .ancestors()
+        .nth(3)
+        .ok_or_else(|| error("invalid run path"))?;
+    if run.parent() != Some(root.join(".dfl/runs").as_path()) {
+        return Err(error("invalid run directory"));
+    }
+    Ok(root)
+}
+
+fn identity(path: &Path) -> Result<String> {
+    directory(path)?;
+    let meta = fs::metadata(path).map_err(error)?;
+    Ok(format!("{}:{}", meta.dev(), meta.ino()))
+}
+
+fn exists(path: &Path) -> bool {
+    !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+fn create(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(error)?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(error)
+}
+
+pub fn isolated(run: &Path) -> bool {
+    exists(&run.join("isolated"))
+        || exists(&run.join("isolating"))
+        || exists(&run.join("workspace"))
+        || File::open(run.join("journal.jsonl"))
+            .ok()
+            .and_then(|file| {
+                let line = io::BufReader::new(file).lines().next()?.ok()?;
+                crate::json::parse_json_line(&line)?
+                    .get("isolate")?
+                    .as_bool()
+            })
+            .unwrap_or(false)
+}
+
+fn baseline(run: &Path) -> Result<String> {
+    let path = run.join("baseline");
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return Err(error("Git baseline unavailable for this run"));
+    }
+    let id = fs::read_to_string(path).map_err(error)?;
+    check_id(&id)?;
+    Ok(id)
+}
+
+pub fn workspace(run: &Path) -> Result<PathBuf> {
+    let root = original(run)?;
+    if !isolated(run) {
+        return Ok(root.to_owned());
+    }
+    if exists(&run.join("discarded")) {
+        return Err(error("isolated workspace was discarded"));
+    }
+    let work = run.join("workspace");
+    if marker(run)?.lines().next()
+        != Some(&format!(
+            "{} {} {}",
+            identity(root)?,
+            identity(&work)?,
+            baseline(run)?
+        ))
+    {
+        return Err(error("missing or mismatched isolated workspace metadata"));
+    }
+    private_git(&work.join(".git"))?;
+    private_git(&store(run))?;
+    check_checkout(&work, true)?;
+    Ok(work)
+}
+
+fn marker(run: &Path) -> Result<String> {
+    let path = run.join("isolated");
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return Err(error("missing or mismatched isolated workspace metadata"));
+    }
+    fs::read_to_string(path).map_err(error)
+}
+
+fn initial_guard(run: &Path) -> Result<String> {
+    let marker = marker(run)?;
+    match marker.split_once('\n') {
+        Some((_, initial)) => Ok(initial.into()),
+        // Pre-guard runs have only the original identity line.
+        None => guard::initial(original(run)?),
+    }
+}
+
+pub fn ensure_pending(run: &Path) -> Result<()> {
+    if isolated(run) {
+        workspace(run)?;
+        if publication_status(run) != "pending" || exists(&run.join("apply.pending")) {
+            return Err(error(
+                "isolated changes were already applied or publication is unfinished",
+            ));
+        }
+        entries(run, &baseline(run)?)?;
+    }
+    Ok(())
+}
+
+fn pending(run: &Path) -> Result<()> {
+    if !isolated(run) {
+        return Err(error("requires an isolated run"));
+    }
+    ensure_pending(run)
+}
+
+pub fn start(run: &Path, original: &Path, isolate: bool) -> Result<()> {
+    let capture = || {
+        if self::original(run)? != original {
+            return Err(error("workspace does not own this run"));
+        }
+        if isolate {
+            create(&run.join("isolating"), b"")?;
+        }
+        check_checkout(original, false)?;
+        let initial = isolate.then(|| guard::initial(original)).transpose()?;
+        let names = names(original, isolate)?;
+        init(&store(run), true)?;
+        let base = save(run, original, names, None)?;
+        create(&run.join("baseline"), base.as_bytes())?;
+        if let Some(initial) = initial {
+            checkout(run, &base, &initial)?;
+        }
+        Ok(())
+    };
+    if isolate {
+        capture()?;
+        fs::remove_file(run.join("isolating")).map_err(error)
+    } else {
+        let _ = capture();
+        Ok(())
+    }
+}
+
+fn checkout(run: &Path, tree: &str, initial: &str) -> Result<()> {
+    let work = run.join("workspace");
+    init(&work, false)?;
+    seed(run, &work, tree)?;
+    restore(run, &work, tree)?;
+    create(
+        &run.join("isolated"),
+        format!(
+            "{} {} {}\n{initial}",
+            identity(original(run)?)?,
+            identity(&work)?,
+            baseline(run)?
+        )
+        .as_bytes(),
+    )
+}
+
+fn live(run: &Path, retain: bool) -> Result<String> {
+    capture(run, retain, None)
+}
+
+fn capture(run: &Path, directories: bool, scratch: Option<&Path>) -> Result<String> {
+    let work = workspace(run)?;
+    let mut paths = names(&work, directories)?;
+    paths.extend(entries(run, &baseline(run)?)?.into_keys());
+    save(run, &work, paths, scratch)
+}
+
+pub fn snapshot(run: &Path) -> Result<(String, String)> {
+    pending(run)?;
+    let artifacts = run.join("artifacts");
+    directory(&artifacts)?;
+    let mut files = BTreeSet::new();
+    collect(&artifacts, &artifacts, &mut files)?;
+    Ok((live(run, true)?, save(run, &artifacts, files, None)?))
+}
+
+fn collect(root: &Path, dir: &Path, files: &mut BTreeSet<String>) -> Result<()> {
+    for item in fs::read_dir(dir).map_err(error)? {
+        let item = item.map_err(error)?;
+        let path = item.path();
+        let name = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_str()
+            .ok_or_else(|| error("non-UTF-8 artifact path"))?;
+        check_path(name)?;
+        if item.file_type().map_err(error)?.is_dir() {
+            files.insert(format!("{name}/"));
+            collect(root, &path, files)?;
+        } else {
+            files.insert(name.to_owned());
+        }
+    }
+    Ok(())
+}
+
+pub fn branch(parent: &Path, run: &Path, workspace_tree: &str, artifacts_tree: &str) -> Result<()> {
+    if !isolated(parent) {
+        return Err(error("fork requires an isolated run"));
+    }
+    workspace(parent)?;
+    if original(parent)? != original(run)? {
+        return Err(error("fork workspace mismatch"));
+    }
+    check_id(workspace_tree)?;
+    check_id(artifacts_tree)?;
+    copy_store(parent, run)?;
+    create(&run.join("baseline"), baseline(parent)?.as_bytes())?;
+    let artifacts = run.join("artifacts");
+    if !exists(&artifacts) {
+        fs::create_dir(&artifacts).map_err(error)?;
+    }
+    directory(&artifacts)?;
+    if fs::read_dir(&artifacts).map_err(error)?.next().is_some() {
+        return Err(error("fork artifacts must start empty"));
+    }
+    restore(run, &artifacts, artifacts_tree)?;
+    checkout(run, workspace_tree, &initial_guard(parent)?)
+}
+
+pub fn diff(run: &Path, range: Option<(&str, &str)>) -> Result<String> {
+    original(run)?;
+    let base = baseline(run)?;
+    let (a, b) = range.unwrap_or((&base, ""));
+    check_id(a)?;
+    if b.is_empty() {
+        let scratch = temporary(run);
+        private_dir(&scratch)?;
+        let result = capture(run, false, Some(&scratch))
+            .and_then(|current| patch(run, a, &current, Some(&scratch)));
+        let _ = fs::remove_dir_all(scratch);
+        result
+    } else {
+        workspace(run)?;
+        check_id(b)?;
+        patch(run, a, b, None)
+    }
+}
+
+fn patch(run: &Path, a: &str, b: &str, scratch: Option<&Path>) -> Result<String> {
+    patch_paths(run, a, b, scratch, &[])
+}
+
+fn patch_paths(
+    run: &Path,
+    a: &str,
+    b: &str,
+    scratch: Option<&Path>,
+    paths: &[String],
+) -> Result<String> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        a,
+        b,
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    let patch = objects(run, scratch, &args, &[])?;
+    Ok(String::from_utf8_lossy(&patch).into_owned())
+}

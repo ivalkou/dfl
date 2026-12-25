@@ -18,8 +18,12 @@ Use `dfl run --adapter codex` if you want Codex instead of Pi.
 | [Review local changes](../examples/workflows/review-changes.dfl) | A review focus, or press Enter for the default | Inspect staged and unstaged diffs separately and check relevant new files. No changes are requested. |
 
 For a first run, try **Research a codebase**. The feature and bug workflows
-edit your working tree. Start on a clean branch. Enter only **trusted Bash
-commands** at the check prompt (for example, `cargo test`). DFL runs the command
+edit your working tree by default. Start on a clean branch or use
+`dfl run --isolate --no-auto-apply` to [review changes before applying them](#review-isolated-changes).
+For **Review local changes**, use `--no-isolate` to inspect the original Git index.
+
+Enter only **trusted Bash commands** at the check prompt (for example,
+`cargo test`). DFL runs the command
 with your permissions on every attempt.
 
 For a bug, you can start with a report like “The cart loses its discount when
@@ -102,14 +106,45 @@ those two directories, not in subdirectories. The local search starts where
 you launch `dfl`, not at `--workspace`. For scripts or CI, skip the picker
 and pass the path directly: `dfl run .dfl/workflows/feature.dfl`.
 
+## Review isolated changes
+
+Use `dfl run FILE --isolate --no-auto-apply` in a Git project.
+All steps work in one private copy of your current files, including
+uncommitted changes. Press **4** to watch
+edits, or run `dfl diff ID` in a second terminal. Use `dfl workspace ID` to
+open the copy in an editor. Replace `ID` with the run ID.
+
+After the run stops, choose what to do:
+
+- **Keep the edits:** After success, review `dfl diff ID`, then run
+  `dfl apply ID`. DFL refuses conflicts and does not stage changes.
+- **Undo publication:** Review `dfl diff ID --applied`, then run
+  `dfl rollback ID`. Unrelated commits stay intact. A commit that touched
+  a published file blocks rollback, even if later reverted. After rollback,
+  `dfl apply ID` reapplies the saved edits.
+- **Try again:** Inspect a checkpoint with `dfl diff ID --step 2`. Use
+  `dfl fork ID --from 2` to continue from that state in a new run, or
+  `--from 0` to start at the beginning. The original run stays intact.
+  Forks do not publish automatically unless you pass `--auto-apply`.
+- **Remove the copy:** Use `dfl discard ID`. DFL keeps the logs. Discard
+  does not undo publication and prevents a later rollback.
+
+To publish automatically after success, use `dfl run FILE --auto-apply`.
+This enables isolation and keeps the same [rollback checks](runtime.md#recover-or-publish-isolated-work).
+If publication fails, execution is complete. Resolve the conflict and retry
+`dfl apply ID`, not `dfl resume ID`.
+
+[Isolation](runtime.md#run-isolation-and-checkpoints) is not a security
+sandbox. Only run trusted commands.
+
 ## Interrupt, resume or inspect a run
 
-These controls work for foreground text `run` and `resume` commands on macOS
+These controls work for foreground text `run`, `resume` and `fork` commands on macOS
 and Linux (64-bit x86 and Arm, glibc or musl on Linux). Both stdin and stdout
 must be terminals and `TERM` must not be `dumb`.
 
-- The header shows **[1] Tree**, **[2] Graph** and **[3] Result**; **▶** marks
-  the active tab. Press a number to select a tab. **Tab** cycles forward and
+- The header shows **[1] Tree**, **[2] Graph**, **[3] Result** and **[4] Changes**.
+  **▶** marks the active tab. Press a number to select a tab. **Tab** cycles forward and
   **Shift+Tab** cycles backward. Result shows available output before the
   workflow finishes. Use **↑/↓** to select a step, **Enter** for details,
   **Space** to fold, and **f** to follow active work. Activity scrolls

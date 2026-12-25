@@ -47,6 +47,10 @@ this checkout and reload VS Code. After a manual upgrade, check for stale links.
 
 Run `dfl version` in the integrated terminal to check the CLI on `PATH`.
 Run `dfl help fmt` to see formatter options.
+
+The grammar highlights colon-prefixed options such as `:isolate` and
+`:auto-apply` in `init.dfl`. Highlighting does not check where an option is valid.
+Use `dfl check init.dfl` to validate configuration.
 Run `dfl view FILE` in the terminal to open a flowchart. Press Tab for a tree.
 Use `dfl view FILE --output graph` to print the flowchart and exit.
 Use `dfl view FILE --output json` for structured data with source locations.

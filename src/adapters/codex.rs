@@ -79,12 +79,8 @@ impl CodexAdapter {
             let end = args.len() - 1;
             args.splice(end..end, ["resume".into(), id]);
         }
-        let servers = list_mcp(
-            config.command(&self.tokens[0], envs),
-            workspace,
-            &temp.0,
-            &deadline,
-        )?;
+        let make_command = || config.command(&self.tokens[0], workspace, run_dirs, envs);
+        let servers = list_mcp(make_command(), workspace, &temp.0, &deadline)?;
         let overrides = mcp_overrides(&servers, agent.mcp.as_deref().unwrap_or_default())?;
         args.splice(1..1, overrides);
 
@@ -96,7 +92,7 @@ impl CodexAdapter {
         if let Some(system) = &agent.system_prompt {
             temp.write("system", system)?;
         }
-        let mut command = config.command(&self.tokens[0], envs);
+        let mut command = make_command();
         command
             .args(args)
             .stdin(File::open(&stdin).map_err(|e| file_error(&stdin, e))?);
@@ -540,8 +536,14 @@ impl AgentConfig {
         output.write_all(&bytes).map_err(|e| file_error(&dest, e))?;
         Ok(config)
     }
-    fn command(&self, exe: &str, envs: &[(String, String)]) -> Command {
-        let mut cmd = Command::new(exe);
+    fn command(
+        &self,
+        exe: &str,
+        workspace: &Path,
+        run_dirs: &RunDirs,
+        envs: &[(String, String)],
+    ) -> Command {
+        let mut cmd = super::step_command(exe, workspace, run_dirs);
         for (key, value) in envs {
             cmd.env(key, value);
         }

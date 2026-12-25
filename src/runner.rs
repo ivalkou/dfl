@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::adapters::codex::{dry_argv, CodexAdapter};
 use crate::adapters::pi::{agent_flags, format_pi_argv, PiAdapter, PiStats};
+use crate::adapters::step_command;
 use crate::ast::{AgentPath, AgentSpec};
 use crate::cancel;
 use crate::config;
@@ -911,13 +912,14 @@ impl SubprocessRunner {
 
     fn spawn_shell(
         command: &str,
+        run_dirs: &RunDirs,
         workspace: &Path,
         envs: &[(String, String)],
         what: &str,
         output_format: OutputFormat,
         agent_timeout: Duration,
     ) -> Result<()> {
-        let mut cmd = Command::new("sh");
+        let mut cmd = step_command("sh", workspace, run_dirs);
         cmd.arg("-c").arg(command).current_dir(workspace);
         if !output_format.is_text() {
             // Keep stdout reserved for NDJSON events or the `exec` return
@@ -1052,6 +1054,7 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn configure_run(&self, dirs: &RunDirs) {
+        console::live_set_run_dir(&dirs.run_dir);
         let mut state = self
             .state
             .lock()
@@ -1418,7 +1421,7 @@ impl AgentRunner for SubprocessRunner {
                         None,
                     )
                 })?;
-            let mut cmd = Command::new("bash");
+            let mut cmd = step_command("bash", bash.workspace, bash.run_dirs);
             cmd.arg("-c")
                 .arg(bash.command)
                 .current_dir(bash.workspace)
@@ -1685,6 +1688,7 @@ impl AgentRunner for SubprocessRunner {
         let result = match command {
             RunnerCommand::Shell(command) => Self::spawn_shell(
                 command,
+                &run_dirs,
                 workspace,
                 &envs,
                 &format!("agent '{}'", agent.name),
@@ -2070,7 +2074,7 @@ pub(crate) fn run_unlogged_bash(bash: &BashRequest<'_>) -> Result<Option<Vec<u8>
         None
     };
     let outcome = (|| {
-        let mut cmd = Command::new("bash");
+        let mut cmd = step_command("bash", bash.workspace, bash.run_dirs);
         cmd.arg("-c")
             .arg(bash.command)
             .current_dir(bash.workspace)
@@ -2138,6 +2142,131 @@ fn unix_millis() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn isolated_steps_drop_inherited_git_routing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Seed the parent environment without changing other tests' environment.
+        const CHILD: &str = "DFL_TEST_GIT_ROUTING";
+        if env::var_os(CHILD).is_none() {
+            let home = status_test_dir("git-routing-home");
+            let child = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "runner::tests::isolated_steps_drop_inherited_git_routing",
+                ])
+                .env(CHILD, "1")
+                .env("CODEX_HOME", &home)
+                .env("GIT_CEILING_DIRECTORIES", "/inherited")
+                .env("GIT_DIR", "original")
+                .env("GIT_COMMON_DIR", "common")
+                .env("GIT_WORK_TREE", "work")
+                .env("GIT_INDEX_FILE", "index")
+                .env("GIT_OBJECT_DIRECTORY", "objects")
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", "alternate")
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "core.worktree")
+                .env("GIT_CONFIG_VALUE_0", "original")
+                .env("GIT_AUTHOR_NAME", "author")
+                .output()
+                .unwrap();
+            fs::remove_dir_all(home).unwrap();
+            assert!(child.status.success(), "{child:?}");
+            return;
+        }
+        let root = status_test_dir("git-routing").canonicalize().unwrap();
+        let run = root.join("run");
+        let dirs = RunDirs {
+            workspace: run.join("workspace"),
+            tmp_dir: run.join("tmp"),
+            artifacts_dir: run.join("artifacts"),
+            run_dir: run,
+        };
+        let nested = dirs.workspace.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir(&dirs.tmp_dir).unwrap();
+        let probe = r#"printf '%s\n' "${GIT_DIR-}${GIT_COMMON_DIR-}${GIT_WORK_TREE-}${GIT_INDEX_FILE-}${GIT_OBJECT_DIRECTORY-}${GIT_ALTERNATE_OBJECT_DIRECTORIES-}${GIT_CONFIG_COUNT-}${GIT_CONFIG_KEY_0-}${GIT_CONFIG_VALUE_0-}:$GIT_AUTHOR_NAME:$GIT_CEILING_DIRECTORIES""#;
+        let expected = format!(":author:{}\n", dirs.run_dir.display());
+        let bash = BashRequest {
+            step_id: "bash".into(),
+            name: Some("check"),
+            command: probe,
+            env: &[],
+            workspace: &nested,
+            run_dirs: &dirs,
+            run_id: "test",
+            timeout: Duration::from_secs(5),
+        };
+        let ordinary = step_command("sh", &root, &dirs)
+            .args(["-c", probe])
+            .output()
+            .unwrap();
+        assert_eq!(
+            ordinary.stdout,
+            b"originalcommonworkindexobjectsalternate1core.worktreeoriginal:author:/inherited\n"
+        );
+        assert_eq!(
+            run_unlogged_bash(&bash).unwrap().unwrap(),
+            expected.as_bytes()
+        );
+        let shell = SubprocessRunner::new(Some(format!("{probe} >>seen")), None);
+        shell.configure_run(&dirs);
+        assert_eq!(shell.run_bash(&bash).unwrap().unwrap(), expected.as_bytes());
+        let bin = root.join("adapter");
+        fs::write(&bin, format!(r#"#!/bin/sh
+{probe} >>seen
+case "$1" in
+    mcp) echo '[]' ;;
+    exec) while [ "$1" != --output-last-message ]; do shift; done
+          echo answer >"$2"
+          printf '%s\n' '{{"type":"thread.started"}}' '{{"type":"turn.started"}}' '{{"type":"turn.completed"}}' ;;
+    *) printf '%s\n' '{{"type":"session","id":"pi-id"}}' '{{"type":"agent_settled","aborted":false}}' ;;
+esac
+"#)).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        let tokens = vec![bin.display().to_string()];
+        let agent = crate::parser::parse_program(r#"(dfl 1) (agent test) (run test "task")"#)
+            .unwrap()
+            .agents
+            .remove(0);
+        for runner in [
+            shell,
+            SubprocessRunner::pi(tokens.clone(), Some(root.join("pi"))).unwrap(),
+            SubprocessRunner::codex(tokens, Some(root.join("codex"))).unwrap(),
+        ] {
+            runner.configure_run(&dirs);
+            runner.run(&agent, &nested).unwrap();
+        }
+        // External shell, Pi, Codex MCP discovery and Codex exec.
+        assert_eq!(
+            fs::read_to_string(nested.join("seen")).unwrap(),
+            expected.repeat(4)
+        );
+
+        fs::create_dir(&dirs.artifacts_dir).unwrap();
+        let git = |cwd: &Path, args: &[&str]| {
+            step_command("git", &nested, &dirs)
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        for repo in [&root, &dirs.workspace] {
+            assert!(git(repo, &["init", "-q", "--template="]).status.success());
+        }
+        let discover = |cwd: &Path| git(cwd, &["rev-parse", "--show-toplevel"]);
+        assert_eq!(
+            discover(&nested).stdout,
+            format!("{}\n", dirs.workspace.display()).as_bytes()
+        );
+        fs::remove_dir_all(dirs.workspace.join(".git")).unwrap();
+        for path in [&nested, &dirs.tmp_dir, &dirs.artifacts_dir] {
+            assert!(!discover(path).status.success(), "{}", path.display());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn stats_wrap_without_losing_usage_or_cost() {

@@ -202,6 +202,23 @@ Each file starts with `(dfl 1)`. The header can include options:
   same type, either `string` or `bool`), `starts-with?`, `contains?`, `not`,
   `and`, `or`, `concat`, `(artifact ...)`, `(output "agent")`.
 
+## Run isolation and publication
+
+- Keep both settings off by default. `--isolate` keeps the configured
+  publication policy. `--auto-apply` implies isolation. `--no-auto-apply`
+  retains isolation; `--no-isolate` disables both. Reject contradictory flags
+  or config. Keep `exec` direct. Never publish dry runs. Only explicit
+  manual apply may publish partial edits from stopped runs.
+- All steps share the private workspace. Checkpoint successful agent, Bash
+  and child calls, or the whole parallel block. Resume keeps partial edits
+  and saves publication overrides. Fork from a checkpoint with manual
+  publication by default, even after apply or rollback. Discard ends recovery.
+- Separate completed execution from failed publication. Keep the actual
+  publication for `diff --applied`, rollback and reapply. Exclude skipped
+  files. Check all paths before writing. Preserve unrelated commits and
+  reject changes to published paths, even in reverted commits. Never write
+  the original Git index or metadata. See [publication rules](docs/runtime.md#recover-or-publish-isolated-work).
+
 ## Working directories and logs
 
 - The default base is the current working directory (cwd) from which `dfl`
@@ -220,7 +237,7 @@ Each file starts with `(dfl 1)`. The header can include options:
   advisory `flock` file with the PID for diagnostics). The OS releases the
   lock when the process exits. The agent receives `DFL_RUN_DIR`,
   `DFL_ARTIFACTS_DIR`, and `DFL_TMP_DIR`.
-- `dfl resume <run_id> [--workspace <dir>] [--output ...]` restores the
+- `dfl resume <run_id> [--workspace <dir>] [--output ...] [--auto-apply|--no-auto-apply]` restores the
   parameters, workspace, log directory, models, and adapter settings saved in
   `journal.jsonl`. It does not reread the configuration or environment. It
   checks the root and loaded children, including the contents and canonical
@@ -235,7 +252,8 @@ Each file starts with `(dfl 1)`. The header can include options:
 ## Configuration and adapters
 
 - The configuration is also a DFL file: `(dfl 1)` followed by `set` and
-  `adapter` forms. The `set` keys are `:format-width`, `:log-dir`, `:models`, `:agent-vars`,
+  `adapter` forms. The `set` keys are `:format-width`, `:log-dir`, `:isolate`, `:auto-apply`,
+  `:agent-timeout`, `:bash-timeout`, `:models`, `:agent-vars`,
   `:adapter`, `:pi-command`, `:pi-flags`, and `:agent-command`. The configuration
   does not support `:workspace` or `:dry-run`. Set the workspace with
   `--workspace`, the header, or the agent. Dry runs are CLI-only.

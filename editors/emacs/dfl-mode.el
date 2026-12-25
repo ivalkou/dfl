@@ -28,7 +28,7 @@
     ":format" ":title" ":sections" ":required" ":nonempty" ":min-items" ":enum"
     ":system-prompt" ":instructions" ":restrictions" ":model"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
-    ":on-limit" ":workspace" ":log-dir" ":format-width" ":models" ":agent-vars"
+    ":on-limit" ":workspace" ":log-dir" ":isolate" ":auto-apply" ":format-width" ":models" ":agent-vars"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout"
     ":type" ":hidden" ":name" ":description" ":author" ":params" ":default"
     ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"))

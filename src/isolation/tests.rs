@@ -1,0 +1,312 @@
+use super::*;
+
+struct Project(PathBuf);
+impl Project {
+    fn new() -> Self {
+        let root = temporary(&fs::canonicalize(std::env::temp_dir()).unwrap());
+        init(&root, false).unwrap();
+        Self(root)
+    }
+    fn run(&self, id: &str) -> PathBuf {
+        let dir = self.0.join(".dfl/runs").join(id);
+        fs::create_dir_all(dir.join("artifacts")).unwrap();
+        dir
+    }
+    fn git(&self, args: &[&str]) {
+        let out = git(&self.0).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn global_excludes_are_used_without_importing_user_commands() {
+    // Avoid mutating HOME in the multithreaded test runner.
+    if std::env::var_os("DFL_EXCLUDES_TEST_CHILD").is_none() {
+        let home = Project::new();
+        fs::write(
+            home.0.join(".gitconfig"),
+            "[core]\n excludesFile = ~/private-ignore\n fsmonitor = touch unsafe\n",
+        )
+        .unwrap();
+        fs::write(home.0.join("private-ignore"), "private/\n*.secret\n").unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "isolation::tests::global_excludes_are_used_without_importing_user_commands",
+            ])
+            .env("DFL_EXCLUDES_TEST_CHILD", "1")
+            .env("HOME", &home.0)
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let p = Project::new();
+    let run = p.run("global");
+    fs::write(p.0.join("tracked.secret"), "tracked").unwrap();
+    p.git(&["add", "-f", "tracked.secret"]);
+    fs::write(p.0.join("untracked.secret"), "skip").unwrap();
+    fs::create_dir_all(p.0.join("private/empty")).unwrap();
+    start(&run, &p.0, true).unwrap();
+    let work = workspace(&run).unwrap();
+    assert!(work.join("tracked.secret").is_file());
+    assert!(!work.join("untracked.secret").exists());
+    assert!(!work.join("private").exists());
+    assert!(!p.0.join("unsafe").exists());
+    fs::write(work.join("other.secret"), "skip").unwrap();
+    assert!(diff(&run, None).unwrap().is_empty());
+}
+
+#[test]
+fn empty_directories_survive_checkout_and_independent_forks() {
+    let p = Project::new();
+    let root = p.0.join("project");
+    fs::create_dir_all(root.join("tracked/empty")).unwrap();
+    fs::create_dir_all(root.join("new/deep/empty")).unwrap();
+    fs::create_dir_all(root.join("tracked/deleted")).unwrap();
+    fs::create_dir_all(root.join("new/ignored/child")).unwrap();
+    fs::write(root.join("tracked/file"), "file").unwrap();
+    fs::write(root.join("tracked/deleted/file"), "deleted").unwrap();
+    p.git(&["add", "project/tracked"]);
+    fs::remove_file(root.join("tracked/deleted/file")).unwrap();
+    fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+    let project = Project(root);
+    let run = project.run("dirs");
+    start(&run, &project.0, true).unwrap();
+    let work = workspace(&run).unwrap();
+    for path in ["tracked/empty", "new/deep/empty", "tracked/deleted"] {
+        assert!(work.join(path).is_dir(), "{path}");
+    }
+    assert!(!work.join("new/ignored").exists());
+    let before = snapshot(&run).unwrap();
+    fs::create_dir_all(work.join("another/empty")).unwrap();
+    fs::create_dir_all(run.join("artifacts/another/empty")).unwrap();
+    fs::remove_dir(work.join("tracked/empty")).unwrap();
+    let after = snapshot(&run).unwrap();
+    assert_ne!(before.0, after.0);
+    assert_ne!(before.1, after.1);
+    let next = project.run("fork");
+    branch(&run, &next, &after.0, &after.1).unwrap();
+    assert!(next.join("artifacts/another/empty").is_dir());
+    assert!(next.join("workspace/another/empty").is_dir());
+    assert!(!next.join("workspace/tracked/empty").exists());
+    assert_eq!(snapshot(&next).unwrap(), after);
+}
+
+#[test]
+fn checkpoints_reject_unrestorable_links_at_capture() {
+    let p = Project::new();
+    let run = p.run("symlinks");
+    symlink("file", p.0.join("link")).unwrap();
+    start(&run, &p.0, true).unwrap();
+    let work = workspace(&run).unwrap();
+    assert_eq!(fs::read_link(work.join("link")).unwrap(), Path::new("file"));
+    for path in [work.join("bad"), run.join("artifacts/bad")] {
+        for target in ["../file", "/tmp/file"] {
+            symlink(target, &path).unwrap();
+            assert!(snapshot(&run)
+                .unwrap_err()
+                .message
+                .contains("unsafe symlink"));
+            fs::remove_file(&path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn live_diff_does_not_accumulate_private_objects() {
+    let p = Project::new();
+    let run = p.run("diff");
+    start(&run, &p.0, true).unwrap();
+    let count = || repo(&run, &["count-objects", "-v"], &[]).unwrap();
+    let before = count();
+    for text in ["one", "two"] {
+        fs::write(run.join("workspace/new"), text).unwrap();
+        assert!(diff(&run, None).unwrap().contains(text));
+        assert_eq!(count(), before);
+    }
+}
+
+#[test]
+fn dirty_working_bytes_and_index_are_independent() {
+    let p = Project::new();
+    let root = &p.0;
+    fs::write(root.join("tracked"), "staged").unwrap();
+    fs::write(root.join("deleted"), "remove").unwrap();
+    p.git(&["add", "tracked", "deleted"]);
+    let index = fs::read(root.join(".git/index")).unwrap();
+    fs::remove_file(root.join("deleted")).unwrap();
+    fs::write(root.join("tracked"), "modified\r\n").unwrap();
+    fs::write(root.join(".gitignore"), "ignored\n").unwrap();
+    fs::write(root.join("ignored"), "skip").unwrap();
+    fs::write(root.join(".gitattributes"), "tracked text filter=evil\n").unwrap();
+    p.git(&["config", "filter.evil.clean", "touch bad; cat"]);
+    p.git(&["config", "core.fsmonitor", "touch bad"]);
+    fs::write(root.join("a\n\"b"), [0, 1, 2]).unwrap();
+    let run = p.run("dirty");
+    start(&run, root, true).unwrap();
+    let work = workspace(&run).unwrap();
+    assert_eq!(fs::read(work.join("tracked")).unwrap(), b"modified\r\n");
+    assert_eq!(fs::read(work.join("a\n\"b")).unwrap(), [0, 1, 2]);
+    for path in ["deleted", "ignored", ".dfl/runs", "bad"] {
+        assert!(!work.join(path).exists());
+    }
+    assert!(!root.join("bad").exists());
+    assert!(diff(&run, None).unwrap().is_empty());
+    fs::write(work.join("tracked"), "agent").unwrap();
+    fs::write(work.join("new"), "new").unwrap();
+    fs::remove_file(work.join("a\n\"b")).unwrap();
+    fs::write(root.join("other"), "user").unwrap();
+    fs::write(root.join("tracked"), "conflict").unwrap();
+    assert!(apply(&run).unwrap_err().message.contains("conflict"));
+    assert!(!root.join("new").exists());
+    assert!(root.join("a\n\"b").exists());
+    fs::write(root.join("tracked"), "modified\r\n").unwrap();
+    apply(&run).unwrap();
+    assert_eq!(fs::read(root.join("tracked")).unwrap(), b"agent");
+    assert_eq!(fs::read(root.join("other")).unwrap(), b"user");
+    assert!(!root.join("a\n\"b").exists());
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    assert!(ensure_pending(&run).is_err());
+    let patch = applied_diff(&run).unwrap();
+    assert!(patch.contains("+agent"));
+    rollback(&run).unwrap();
+    assert_eq!(applied_diff(&run).unwrap(), patch);
+    assert_eq!(fs::read(root.join("tracked")).unwrap(), b"modified\r\n");
+    assert_eq!(fs::read(root.join("a\n\"b")).unwrap(), [0, 1, 2]);
+    assert!(!root.join("new").exists());
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+}
+
+#[test]
+fn rollback_preflights_every_path_and_excludes_skipped_edits() {
+    let p = Project::new();
+    let run = p.run("roundtrip");
+    let root = &p.0;
+    fs::write(root.join("z"), "old").unwrap();
+    fs::set_permissions(root.join("z"), fs::Permissions::from_mode(0o640)).unwrap();
+    start(&run, root, true).unwrap();
+    let work = workspace(&run).unwrap();
+    fs::write(work.join("z"), "new").unwrap();
+    fs::write(work.join("*"), "first").unwrap();
+    fs::write(work.join("skip"), "matching").unwrap();
+    fs::write(root.join("skip"), "matching").unwrap();
+    let (a, b) = snapshot(&run).unwrap();
+    apply(&run).unwrap();
+    let patch = applied_diff(&run).unwrap();
+    assert!(patch.contains("+first") && !patch.contains("matching"));
+    fs::write(root.join("skip"), "user").unwrap();
+    p.git(&["add", "skip"]);
+    let inode = fs::metadata(root.join("*")).unwrap().ino();
+    fs::set_permissions(root.join("z"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(rollback(&run).unwrap_err().message.contains("conflict"));
+    assert_eq!(fs::metadata(root.join("*")).unwrap().ino(), inode);
+    assert!(!run.join("apply.pending").exists());
+    fs::set_permissions(root.join("z"), fs::Permissions::from_mode(0o640)).unwrap();
+    rollback(&run).unwrap();
+    assert!(!root.join("*").exists());
+    assert_eq!(fs::read(root.join("z")).unwrap(), b"old");
+    assert_eq!(fs::read(root.join("skip")).unwrap(), b"user");
+    let child = p.run("child");
+    branch(&run, &child, &a, &b).unwrap();
+    assert_eq!(snapshot(&child).unwrap(), (a, b));
+    discard(&run).unwrap();
+    assert_eq!(publication_status(&run), "discarded");
+}
+
+#[test]
+fn fork_restores_selected_files_and_keeps_original_baseline() {
+    let p = Project::new();
+    let run = p.run("source");
+    start(&run, &p.0, true).unwrap();
+    let work = workspace(&run).unwrap();
+    fs::write(work.join("file"), "first").unwrap();
+    fs::write(run.join("artifacts/file"), "artifact").unwrap();
+    let (a, b) = snapshot(&run).unwrap();
+    fs::write(work.join("file"), "later").unwrap();
+    let next = p.run("fork");
+    branch(&run, &next, &a, &b).unwrap();
+    assert_eq!(fs::read(next.join("artifacts/file")).unwrap(), b"artifact");
+    assert!(diff(&run, Some((&a, ""))).unwrap().contains("+later"));
+    discard(&run).unwrap();
+    assert!(workspace(&run).is_err());
+    assert!(diff(&next, None).unwrap().contains("+first"));
+    assert_eq!(snapshot(&next).unwrap(), (a, b));
+}
+
+#[test]
+fn symlinks_and_replaced_workspace_are_not_publication_targets() {
+    let p = Project::new();
+    let run = p.run("unsafe");
+    start(&run, &p.0, true).unwrap();
+    let work = workspace(&run).unwrap();
+    fs::create_dir(work.join("dir")).unwrap();
+    fs::write(work.join("dir/output"), "danger").unwrap();
+    symlink(".git", p.0.join("dir")).unwrap();
+    assert!(apply(&run).is_err());
+    assert!(!p.0.join(".git/output").exists());
+    fs::rename(&work, run.join("old")).unwrap();
+    symlink(&p.0, &work).unwrap();
+    assert!(discard(&run).is_err());
+    assert!(p.0.join(".git").is_dir());
+    fs::remove_file(&work).unwrap();
+    init(&work, false).unwrap();
+    assert!(discard(&run).is_err());
+    assert!(work.is_dir());
+}
+
+#[test]
+fn ordinary_subdirectory_diff_and_non_git_fallback() {
+    let p = Project::new();
+    let sub = Project(p.0.join("sub"));
+    let run = sub.run("ordinary");
+    start(&run, &sub.0, false).unwrap();
+    fs::write(sub.0.join("new"), "visible").unwrap();
+    fs::write(p.0.join("outside"), "hidden").unwrap();
+    let patch = diff(&run, None).unwrap();
+    assert!(patch.contains("+visible") && !patch.contains("hidden"));
+    assert!(discard(&run).is_err());
+    fs::remove_dir_all(p.0.join(".git")).unwrap();
+    let run = p.run("plain");
+    start(&run, &p.0, false).unwrap();
+    assert_eq!(workspace(&run).unwrap(), p.0);
+    assert!(diff(&run, None).is_err());
+    let failed = p.run("isolated");
+    assert!(start(&failed, &p.0, true).is_err());
+    assert!(workspace(&failed).is_err());
+}
+
+#[test]
+fn private_git_hooks_and_redirects_cannot_reach_the_original() {
+    let p = Project::new();
+    let run = p.run("private");
+    start(&run, &p.0, true).unwrap();
+    let work = workspace(&run).unwrap();
+    let db = store(&run);
+    fs::create_dir_all(db.join("hooks")).unwrap();
+    let hook = db.join("hooks/reference-transaction");
+    fs::write(&hook, "#!/bin/sh\ntouch hook-ran\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(work.join("new"), "agent").unwrap();
+    snapshot(&run).unwrap();
+    assert!(!db.join("hook-ran").exists());
+    fs::rename(db.join("objects"), db.join("old")).unwrap();
+    symlink(p.0.join(".git/objects"), db.join("objects")).unwrap();
+    assert!(snapshot(&run).is_err());
+    assert!(apply(&run).is_err());
+    assert!(!p.0.join("new").exists());
+    fs::remove_file(db.join("objects")).unwrap();
+    fs::rename(db.join("old"), db.join("objects")).unwrap();
+    fs::write(work.join(".git/HEAD"), "corrupt").unwrap();
+    assert!(ensure_pending(&run).is_err());
+}

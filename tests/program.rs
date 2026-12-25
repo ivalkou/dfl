@@ -11456,6 +11456,613 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
 }
 
 #[cfg(unix)]
+mod run_isolation {
+    use super::*;
+
+    fn success(cmd: &mut Command) -> String {
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{cmd:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn refused(cmd: &mut Command) {
+        let out = cmd.output().unwrap();
+        assert!(matches!(out.status.code(), Some(1 | 2)), "{cmd:?}: {out:?}");
+        assert!(!out.stderr.is_empty(), "{cmd:?}: {out:?}");
+    }
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        success(
+            Command::new("git")
+                .current_dir(root)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_COMMON_DIR")
+                .env_remove("GIT_OBJECT_DIRECTORY")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args),
+        )
+    }
+
+    fn repo(name: &str) -> TempDir {
+        let temp = TempDir::new(name);
+        let root = &temp.path;
+        git(root, &["init", "-q"]);
+        fs::write(root.join(".gitignore"), "cache\n").unwrap();
+        fs::write(root.join("draft"), "committed\n").unwrap();
+        fs::write(root.join("deleted"), "gone\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "--no-gpg-sign", "-qm", "base"]);
+        fs::write(root.join("draft"), "staged\n").unwrap();
+        git(root, &["add", "draft"]);
+        fs::write(root.join("draft"), "working\n").unwrap();
+        fs::remove_file(root.join("deleted")).unwrap();
+        fs::write(root.join("notes"), "untracked\n").unwrap();
+        fs::write(root.join("cache"), "ignored\n").unwrap();
+        temp
+    }
+
+    fn workflow(root: &Path, config: &str, steps: &str) -> Command {
+        let init = root.join("init.dfl");
+        let task = root.join("task.dfl");
+        fs::write(&init, format!("(dfl 1)\n{config}\n")).unwrap();
+        fs::write(&task, format!("(dfl 1)\n{steps}\n")).unwrap();
+        cli_run(&task, root, None, &init)
+    }
+
+    fn action(run: &Path, name: &str) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dfl"));
+        cmd.arg(name)
+            .arg(run.file_name().unwrap())
+            .arg("--workspace")
+            .arg(run.ancestors().nth(3).unwrap());
+        cmd
+    }
+
+    fn read(path: impl AsRef<Path>) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn configured_snapshot_shares_dirty_inputs_and_applies_only_safe_changes() {
+        let temp = repo("isolation-apply");
+        let root = &temp.path;
+        let index = git(root, &["ls-files", "--stage"]);
+        let mut cmd = workflow(
+            root,
+            "(set :isolate #t)",
+            r#"
+(agent editor)
+(run editor "Edit the working version" :reads ("notes" "draft") :writes ("draft"))
+(bash "grep -q edited draft && cp draft result && rm notes")"#,
+        );
+        success(cmd.arg("--agent-command").arg(
+            r#"
+set -e
+test ! -e deleted && test ! -e cache && test ! -e .dfl/runs || exit 1
+grep -qx working draft
+grep -qx untracked notes
+echo edited >>draft"#,
+        ));
+        let run = only_run_dir(root);
+        let work = run.join("workspace");
+        assert_eq!(read(work.join("result")), "working\nedited\n");
+        assert_eq!(read(root.join("draft")), "working\n");
+        assert!(!root.join("result").exists());
+        let first = success(action(&run, "diff").args(["--step", "1"]));
+        assert!(
+            first.contains("+edited") && !first.contains("result"),
+            "{first}"
+        );
+        let second = success(action(&run, "diff").args(["--step", "2"]));
+        assert!(
+            second.contains("-untracked") && second.contains("result"),
+            "{second}"
+        );
+
+        // The last destination conflicts. Earlier edits must not be partially applied.
+        fs::write(root.join("result"), "mine").unwrap();
+        refused(&mut action(&run, "apply"));
+        assert_eq!(read(root.join("result")), "mine");
+        assert_eq!(read(root.join("draft")), "working\n");
+        assert_eq!(read(root.join("notes")), "untracked\n");
+        fs::remove_file(root.join("result")).unwrap();
+        fs::write(root.join("draft"), "concurrent edit").unwrap();
+        refused(&mut action(&run, "apply"));
+        assert_eq!(read(root.join("draft")), "concurrent edit");
+        fs::write(root.join("draft"), "working\n").unwrap();
+        fs::write(root.join("other"), "keep").unwrap();
+        success(&mut action(&run, "apply"));
+        assert_eq!(read(root.join("draft")), "working\nedited\n");
+        assert_eq!(read(root.join("result")), "working\nedited\n");
+        assert_eq!(read(root.join("other")), "keep");
+        assert!(!root.join("notes").exists());
+        assert!(!root.join("deleted").exists());
+        assert_eq!(git(root, &["ls-files", "--stage"]), index);
+        success(&mut action(&run, "rollback"));
+        assert_eq!(read(root.join("draft")), "working\n");
+        assert_eq!(read(root.join("notes")), "untracked\n");
+        assert!(!root.join("result").exists());
+        assert_eq!(read(root.join("other")), "keep");
+        assert_eq!(git(root, &["ls-files", "--stage"]), index);
+    }
+
+    fn jsonl(cmd: &mut Command, code: i32) -> Vec<TestJson> {
+        let out = cmd.args(["--output", "jsonl"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{cmd:?}: {out:?}");
+        parse_jsonl_stdout(std::str::from_utf8(&out.stdout).unwrap())
+    }
+
+    #[test]
+    fn automatic_publication_respects_config_and_explicit_overrides() {
+        let auto = "(set :auto-apply #t)";
+        let direct = "(set :isolate #f)";
+        for (name, config, flags, isolated, published) in [
+            ("cli", direct, &["--auto-apply"][..], true, true),
+            ("config", auto, &[][..], true, true),
+            ("keep", auto, &["--isolate"][..], true, true),
+            ("manual", auto, &["--no-auto-apply"][..], true, false),
+            ("direct", auto, &["--no-isolate"][..], false, false),
+        ] {
+            let temp = repo(&format!("publication-{name}"));
+            let root = &temp.path;
+            let mut cmd = workflow(root, config, r#"(bash "echo new > result")"#);
+            let events = jsonl(cmd.args(flags), 0);
+            let run = only_run_dir(root);
+            assert_eq!(run.join("workspace/result").exists(), isolated, "{name}");
+            assert_eq!(
+                root.join("result").exists(),
+                !isolated || published,
+                "{name}"
+            );
+            let kinds = event_types(&events);
+            if isolated {
+                assert!(kinds.contains(&"checkpoint"), "{kinds:?}");
+            }
+            for kind in ["apply_start", "apply_done"] {
+                assert_eq!(
+                    events_of(&events, kind).len(),
+                    usize::from(published),
+                    "{kinds:?}"
+                );
+            }
+            if published {
+                assert_eq!(
+                    event_types(&jsonl(&mut action(&run, "rollback"), 0)),
+                    ["rollback_start", "rollback_done"]
+                );
+                assert!(!root.join("result").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn contradictory_policies_exec_and_dry_run_never_publish() {
+        let temp = repo("publication-invalid");
+        let root = &temp.path;
+        let steps = r#"(bash "touch result") (return "ok")"#;
+        for flags in [
+            ["--auto-apply", "--no-isolate"],
+            ["--no-auto-apply", "--auto-apply"],
+            ["--auto-apply", "--auto-apply"],
+        ] {
+            refused(workflow(root, "", steps).args(flags));
+        }
+        for config in [
+            "(set :isolate #f) (set :auto-apply #t)",
+            "(set :auto-apply 1)",
+        ] {
+            refused(&mut workflow(root, config, steps));
+        }
+        let mut cmd = workflow(root, "(set :auto-apply #t)", steps);
+        let exec = || cli_exec(&root.join("task.dfl"), root, &root.join("init.dfl"));
+        refused(&mut exec());
+        refused(exec().arg("--auto-apply"));
+        let events = jsonl(cmd.arg("--dry-run"), 0);
+        assert!(!event_types(&events).contains(&"apply_start"));
+        assert!(!root.join("result").exists());
+        assert_eq!(success(exec().arg("--no-isolate")).trim(), "ok");
+        assert!(root.join("result").exists());
+    }
+
+    #[test]
+    fn failed_auto_apply_keeps_completed_execution_and_allows_manual_retry() {
+        let temp = repo("publication-conflict");
+        let root = &temp.path;
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(bash """
+              echo changed >draft
+              echo new >result
+              echo mine >"$DFL_RUN_DIR/../../../result"
+              """)"#,
+        );
+        let events = jsonl(cmd.arg("--auto-apply"), 1);
+        assert_eq!(events_of(&events, "done")[0].str_field("status"), "ok");
+        assert_eq!(events_of(&events, "apply_conflict").len(), 1);
+        let run = only_run_dir(root);
+        assert!(read(run.join("journal.jsonl")).contains("\"status\":\"done\""));
+        assert_eq!(read(root.join("draft")), "working\n");
+        assert_eq!(read(root.join("result")), "mine\n");
+        assert_eq!(
+            event_types(&jsonl(&mut action(&run, "apply"), 1)),
+            ["apply_start", "apply_conflict"]
+        );
+        fs::remove_file(root.join("result")).unwrap();
+        assert_eq!(
+            event_types(&jsonl(&mut action(&run, "apply"), 0)),
+            ["apply_start", "apply_done"]
+        );
+        assert_eq!(read(root.join("result")), "new\n");
+        assert_eq!(
+            event_types(&jsonl(&mut action(&run, "apply"), 1)),
+            ["apply_start", "apply_error"]
+        );
+    }
+
+    #[test]
+    fn failed_execution_defers_publication_and_resume_persists_overrides() {
+        for (initial, overrides, publish) in [
+            ("--auto-apply", &[][..], true),
+            ("--auto-apply", &["--no-auto-apply"][..], false),
+            ("--isolate", &["--auto-apply"][..], true),
+        ] {
+            let temp = repo("publication-resume");
+            let root = &temp.path;
+            let mut cmd = workflow(
+                root,
+                "",
+                r#"(bash "echo attempt >> result; test $(wc -l < result) -eq 3")"#,
+            );
+            let failed = jsonl(cmd.arg(initial), 1);
+            assert!(!event_types(&failed).contains(&"apply_start"));
+            assert!(!root.join("result").exists());
+            let run = only_run_dir(root);
+            refused(action(&run, "resume").args(overrides));
+            assert!(!root.join("result").exists());
+            success(&mut action(&run, "resume"));
+            assert_eq!(
+                read(run.join("workspace/result")),
+                "attempt\nattempt\nattempt\n"
+            );
+            assert_eq!(root.join("result").exists(), publish);
+        }
+        let temp = repo("publication-direct-resume");
+        refused(&mut workflow(
+            &temp.path,
+            "",
+            r#"(bash "test -f ready || { touch ready; exit 1; }")"#,
+        ));
+        let run = only_run_dir(&temp.path);
+        refused(action(&run, "resume").arg("--auto-apply"));
+        success(&mut action(&run, "resume"));
+    }
+
+    #[test]
+    fn rollback_and_reapply_use_only_the_frozen_published_files() {
+        let temp = repo("publication-frozen");
+        let root = &temp.path;
+        let mut cmd = workflow(root, "", r#"(bash "echo new >draft; echo same >skipped")"#);
+        success(cmd.arg("--isolate"));
+        let run = only_run_dir(root);
+        fs::write(root.join("skipped"), "same\n").unwrap();
+        success(action(&run, "apply").args(["--output", "text"]));
+        let patch = success(action(&run, "diff").arg("--applied"));
+        assert!(
+            patch.contains("+new") && !patch.contains("skipped"),
+            "{patch}"
+        );
+        fs::write(run.join("workspace/draft"), "later").unwrap();
+        fs::write(run.join("workspace/other"), "private").unwrap();
+        fs::write(root.join("skipped"), "mine").unwrap();
+        git(root, &["add", "skipped"]);
+        git(
+            root,
+            &[
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                "unrelated",
+                "--",
+                "skipped",
+            ],
+        );
+        let head = git(root, &["rev-parse", "HEAD"]);
+        let index = git(root, &["ls-files", "--stage"]);
+        success(&mut action(&run, "rollback"));
+        assert_eq!(read(root.join("draft")), "working\n");
+        assert_eq!(read(root.join("skipped")), "mine");
+        assert_eq!(success(action(&run, "diff").arg("--applied")), patch);
+        assert_eq!(
+            event_types(&jsonl(&mut action(&run, "rollback"), 1)),
+            ["rollback_start", "rollback_error"]
+        );
+        success(&mut action(&run, "apply"));
+        assert_eq!(read(root.join("draft")), "new\n");
+        assert_eq!(read(root.join("skipped")), "mine");
+        assert!(!root.join("other").exists());
+        assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(root, &["ls-files", "--stage"]), index);
+    }
+
+    #[test]
+    fn rollback_preflights_every_path_and_refuses_git_conflicts() {
+        for conflict in ["worktree", "index", "branch", "rewritten", "reverted"] {
+            let temp = repo(&format!("rollback-{conflict}"));
+            let root = &temp.path;
+            if matches!(conflict, "rewritten" | "reverted") {
+                git(root, &["commit", "--no-gpg-sign", "-qm", "staged"]);
+            }
+            let mut cmd = workflow(root, "", r#"(bash "echo first >aaa; echo new >zzz")"#);
+            success(cmd.arg("--auto-apply"));
+            let run = only_run_dir(root);
+            match conflict {
+                "worktree" => fs::write(root.join("zzz"), "user edit").unwrap(),
+                "index" => {
+                    git(root, &["add", "zzz"]);
+                }
+                "branch" => {
+                    git(root, &["checkout", "-qb", "other-branch"]);
+                }
+                "rewritten" => {
+                    git(root, &["reset", "--soft", "HEAD^"]);
+                }
+                "reverted" => {
+                    git(root, &["add", "zzz"]);
+                    git(
+                        root,
+                        &["commit", "--no-gpg-sign", "-qm", "add", "--", "zzz"],
+                    );
+                    git(
+                        root,
+                        &["-c", "commit.gpgSign=false", "revert", "--no-edit", "HEAD"],
+                    );
+                    // Restore the exact publication state. Only history reveals the conflict.
+                    fs::write(root.join("zzz"), "new\n").unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let head = git(root, &["rev-parse", "HEAD"]);
+            let index = git(root, &["ls-files", "--stage"]);
+            let last = read(root.join("zzz"));
+            assert_eq!(
+                event_types(&jsonl(&mut action(&run, "rollback"), 1)),
+                ["rollback_start", "rollback_conflict"],
+                "{conflict}"
+            );
+            assert_eq!(read(root.join("aaa")), "first\n");
+            assert_eq!(read(root.join("zzz")), last);
+            assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
+            assert_eq!(git(root, &["ls-files", "--stage"]), index);
+        }
+    }
+
+    #[test]
+    fn forks_are_manual_by_default_and_discard_does_not_change_publication() {
+        for (rollback, flags) in [
+            (false, &[][..]),
+            (true, &["--no-auto-apply"][..]),
+            (true, &["--auto-apply"][..]),
+        ] {
+            let temp = repo("publication-fork");
+            let root = &temp.path;
+            let mut cmd = workflow(root, "", r#"(bash "echo written >result")"#);
+            success(cmd.arg("--auto-apply"));
+            let run = only_run_dir(root);
+            if rollback {
+                success(&mut action(&run, "rollback"));
+            }
+            let events = jsonl(action(&run, "fork").args(["--from", "0"]).args(flags), 0);
+            let automatic = flags.contains(&"--auto-apply");
+            assert_eq!(event_types(&events).contains(&"apply_done"), automatic);
+            assert_eq!(root.join("result").exists(), !rollback || automatic);
+            assert_eq!(
+                event_types(&jsonl(&mut action(&run, "discard"), 0)),
+                ["discard"]
+            );
+            assert!(!run.join("workspace").exists());
+            assert_eq!(root.join("result").exists(), !rollback || automatic);
+            refused(&mut action(&run, "rollback"));
+            refused(action(&run, "fork").args(["--from", "0"]));
+        }
+    }
+
+    #[test]
+    fn live_diff_and_interrupted_resume_use_the_selected_workspace() {
+        for (name, config, flags, isolated) in [
+            ("default", "", &[][..], false),
+            ("off", "(set :isolate #t)", &["--no-isolate"][..], false),
+            ("on", "(set :isolate #f)", &["--isolate"][..], true),
+        ] {
+            let temp = repo(&format!("isolation-live-{name}"));
+            let root = &temp.path;
+            let mut cmd = workflow(
+                root,
+                config,
+                r#"
+(bash "echo started >> draft")
+(bash """
+  if test -f progress; then
+    echo resumed >>progress
+  else
+    echo partial >progress
+    touch "$DFL_TMP_DIR/ready"
+    sleep 20
+  fi
+  """)"#,
+            );
+            let mut child = cmd
+                .args(flags)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let runs = root.join(".dfl/runs");
+            assert!(wait_for(Duration::from_secs(10), || {
+                fs::read_dir(&runs).is_ok_and(|mut dirs| {
+                    dirs.any(|d| d.unwrap().path().join("tmp/ready").exists())
+                })
+            }));
+            let run = only_run_dir(root);
+            let work = if isolated {
+                run.join("workspace")
+            } else {
+                root.clone()
+            };
+            let actual = success(&mut action(&run, "workspace"));
+            assert_eq!(Path::new(actual.trim()), work);
+            let patch = success(&mut action(&run, "diff"));
+            assert!(
+                patch.contains("+partial") && patch.contains("+started"),
+                "{patch}"
+            );
+            assert!(
+                !patch.contains("committed") && !patch.contains(".dfl/runs"),
+                "{patch}"
+            );
+            assert_eq!(root.join("progress").exists(), !isolated);
+            if isolated {
+                refused(&mut action(&run, "discard"));
+            }
+            success(Command::new("kill").arg("-INT").arg(child.id().to_string()));
+            assert_eq!(child.wait().unwrap().code(), Some(130));
+            fs::write(root.join("init.dfl"), "not valid config").unwrap();
+            success(&mut action(&run, "resume"));
+            assert_eq!(read(work.join("progress")), "partial\nresumed\n");
+            assert_eq!(read(work.join("draft")), "working\nstarted\n");
+            if !isolated {
+                refused(&mut action(&run, "discard"));
+                refused(&mut action(&run, "apply"));
+                assert_eq!(read(root.join("draft")), "working\nstarted\n");
+            }
+        }
+    }
+
+    #[test]
+    fn fork_replays_outputs_restores_artifacts_and_checkpoints_parallel_once() {
+        let temp = repo("isolation-fork");
+        let root = &temp.path;
+        fs::write(root.join("child.dfl"), r#"(dfl 1) (return "child")"#).unwrap();
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"
+(bash token """
+  set -e
+  echo prefix >>"$DFL_RUN_DIR/../effects"
+  cp notes seed
+  cp seed "$DFL_ARTIFACTS_DIR/input"
+  echo initial >prefix
+  printf saved
+  """)
+(run-file answer "child.dfl")
+(parallel (bash "cp seed left") (bash "cp seed right"))
+(bash """
+  set -e
+  cmp left right
+  cmp seed "$DFL_ARTIFACTS_DIR/input"
+  echo {{output:token}}-{{output:answer}} >result
+  echo changed >seed
+  echo changed >"$DFL_ARTIFACTS_DIR/input"
+  """)"#,
+        );
+        success(cmd.arg("--isolate"));
+        let parent = only_run_dir(root);
+        let parallel = success(action(&parent, "diff").args(["--step", "3"]));
+        assert!(
+            parallel.contains("left") && parallel.contains("right"),
+            "{parallel}"
+        );
+        let last = success(action(&parent, "diff").args(["--step", "4"]));
+        assert!(
+            last.contains("+saved-child") && !last.contains("left"),
+            "{last}"
+        );
+        refused(action(&parent, "diff").args(["--step", "5"]));
+        let original = read(parent.join("journal.jsonl"));
+        fs::write(parent.join("workspace/result"), "parent only").unwrap();
+        fs::write(root.join("notes"), "later").unwrap();
+        success(action(&parent, "fork").args(["--from", "2"]));
+        let runs = parent.parent().unwrap();
+        let fork = fs::read_dir(runs)
+            .unwrap()
+            .map(|d| d.unwrap().path())
+            .find(|p| p.is_dir() && *p != parent)
+            .unwrap();
+        assert_eq!(read(runs.join("effects")), "prefix\n");
+        assert_eq!(read(fork.join("workspace/left")), "untracked\n");
+        assert_eq!(read(fork.join("workspace/result")), "saved-child\n");
+        assert_eq!(read(parent.join("workspace/result")), "parent only");
+        assert_eq!(read(parent.join("journal.jsonl")), original);
+        assert_eq!(read(root.join("notes")), "later");
+        let patch = success(&mut action(&fork, "diff"));
+        assert!(
+            patch.contains("+initial") && patch.contains("+changed"),
+            "{patch}"
+        );
+        let log = read(parent.join("logs/run.jsonl"));
+        success(&mut action(&parent, "discard"));
+        assert!(!parent.join("workspace").exists());
+        assert!(read(parent.join("logs/run.jsonl")).starts_with(&log));
+        assert_eq!(read(fork.join("workspace/result")), "saved-child\n");
+        refused(&mut action(&parent, "apply"));
+        refused(&mut action(&parent, "workspace"));
+    }
+
+    #[test]
+    fn fork_rebases_returned_artifact_paths() {
+        let temp = repo("isolation-path-output");
+        let root = &temp.path;
+        fs::write(
+            root.join("child.dfl"),
+            r#"(dfl 1) (return (artifact "result"))"#,
+        )
+        .unwrap();
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"
+(run-file answer "child.dfl")
+(bash "echo written > '{{output:answer}}'")"#,
+        );
+        success(cmd.arg("--isolate"));
+        let parent = only_run_dir(root);
+        refused(action(&parent, "diff").args(["--step", "0"]));
+        fs::write(parent.join("artifacts/result"), "parent").unwrap();
+        success(action(&parent, "fork").args(["--from", "1"]));
+        let fork = fs::read_dir(parent.parent().unwrap())
+            .unwrap()
+            .map(|d| d.unwrap().path())
+            .find(|p| p.is_dir() && *p != parent)
+            .unwrap();
+        assert_eq!(read(parent.join("artifacts/result")), "parent");
+        assert_eq!(read(fork.join("artifacts/result")), "written\n");
+    }
+
+    #[test]
+    fn unavailable_snapshot_never_falls_back_to_original_workspace() {
+        let temp = TempDir::new("isolation-no-git");
+        let root = &temp.path;
+        let mut cmd = workflow(root, "", r#"(bash "touch unexpected")"#);
+        refused(cmd.arg("--isolate"));
+        assert!(!root.join("unexpected").exists());
+
+        let temp = repo("isolation-missing-workspace");
+        let root = &temp.path;
+        let mut cmd = workflow(root, "", r#"(bash "touch partial; exit 1")"#);
+        refused(cmd.arg("--isolate"));
+        let run = only_run_dir(root);
+        assert!(run.join("workspace/partial").exists());
+        fs::remove_dir_all(run.join("workspace")).unwrap();
+        refused(&mut action(&run, "workspace"));
+        refused(&mut action(&run, "resume"));
+        assert!(!root.join("partial").exists());
+    }
+}
+
+#[cfg(unix)]
 mod document_contracts {
     use super::*;
 

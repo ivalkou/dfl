@@ -7,17 +7,23 @@ pub fn overview() {
 Usage: dfl <command> [options]
 
 Commands:
-  run      Run a workflow or select one interactively.
-  exec     Run a workflow and print only its return value.
-  resume   Continue a run or browse saved sessions.
-  check    Validate a workflow, library, test suite, or config.
-  test     Run workflow tests with mock results.
-  fmt      Format workflows, libraries, test suites, or configs.
-  view     Preview a workflow or export a tree, flowchart, or JSON.
-  info     Show workflow or library metadata.
-  doctor   Check the local setup without starting agents.
-  version  Print the installed DFL version.
-  help     Show this list or help for one command.
+  run        Run a workflow or select one interactively.
+  exec       Run a workflow and print only its return value.
+  resume     Continue a run or browse saved sessions.
+  workspace  Print the working directory of a run.
+  diff       Show workspace changes for a run or checkpoint.
+  fork       Start a new run from an isolated checkpoint.
+  apply      Copy isolated changes to the original workspace.
+  rollback   Undo the changes published by a run.
+  discard    Remove isolated work and keep the logs.
+  check      Validate a workflow, library, test suite, or config.
+  test       Run workflow tests with mock results.
+  fmt        Format workflows, libraries, test suites, or configs.
+  view       Preview a workflow or export a tree, flowchart, or JSON.
+  info       Show workflow or library metadata.
+  doctor     Check the local setup without starting agents.
+  version    Print the installed DFL version.
+  help       Show this list or help for one command.
 
 Use 'dfl help <command>' or 'dfl <command> --help' for details.",
         env!("CARGO_PKG_VERSION")
@@ -157,8 +163,9 @@ Use / to search, arrows to select, Enter to confirm and Esc to clear or cancel.
 Simple terminals use a numbered prompt instead.
 The picker asks for declared parameters that you did not supply.
 
-Live: [1] Tree, [2] Graph, [3] Result. Tab moves forward, Shift+Tab back.
-A dot marks an unread result.
+Live: [1] Tree, [2] Graph, [3] Result, [4] Changes. Tab and Shift+Tab cycle.
+A dot marks an unread result. In Changes, use Left/Right to switch ranges,
+Up/Down to scroll and [ or ] to move between files.
 Arrows select, Enter details, Space fold, f follow.
 Result and Details follow new output. Use the arrows to scroll.
 In Details, press l to expand or collapse the log.
@@ -166,14 +173,74 @@ Esc closes Details. Ctrl+C interrupts. After interruption, press r to resume
 or Ctrl+R to rerun. After success or failure, r opens the rerun menu.
 Confirm a new run with Enter. Press q to exit. Use --verbose for streaming text.
 
-  --dry-run               Preview steps without starting agents or shell commands."
+  --isolate               Run in a private Git snapshot with step checkpoints.
+  --no-isolate            Work in place and disable automatic publication.
+  --auto-apply            Isolate and publish changes after success.
+  --no-auto-apply         Turn off publication but keep isolation settings.
+  --dry-run               Preview steps without snapshots or publication.
+
+Isolation and automatic publication default to off. CLI flags override
+:isolate and :auto-apply in init.dfl. If publication fails, the workflow
+is complete. Resolve conflicts and retry with 'dfl apply <run_id>'."
         }
         "exec" => {
             "Usage: dfl exec <file.dfl> [options]
 
 Run a workflow and print only the root return value to stdout, or nothing if
 there is no value. DFL writes logs and artifacts but no resumable journal.
-This command does not accept --dry-run, --output or --verbose."
+This command does not accept --dry-run, --output, --verbose, --isolate
+or automatic publication flags. If :isolate or :auto-apply is enabled,
+use 'dfl run' or pass --no-isolate to work in place."
+        }
+        "workspace" => {
+            "Usage: dfl workspace <run_id> [--workspace <dir>]
+
+Print the absolute working directory, including for a running workflow.
+Use --workspace to locate the run from its original base directory."
+        }
+        "diff" => {
+            "Usage: dfl diff <run_id> [--step N | --applied] [--workspace <dir>]
+
+Show a Git patch from the start of the run to the current working files.
+For isolated runs, --step N shows changes from checkpoint N-1 to N.
+Use --applied to show only changes DFL published, even after rollback.
+Use --workspace to locate the run from its original base directory."
+        }
+        "fork" => {
+            "Usage: dfl fork <run_id> --from N [options]
+
+Start a new run with the isolated files, artifacts and progress saved at
+checkpoint N. Use 0 for the initial snapshot. A parallel block counts as
+one step. The source run stays intact. External effects are not undone.
+Publication is manual by default, regardless of the source run.
+
+  --auto-apply            Publish the new run after success.
+  --no-auto-apply         Keep publication manual.
+
+  --workspace <dir>       Locate the source run relative to this directory."
+        }
+        "apply" => {
+            "Usage: dfl apply <run_id> [--workspace <dir>] [--output text|jsonl]
+
+Copy isolated changes to the original workspace without staging them.
+DFL refuses conflicting edits. Review the patch with 'dfl diff' first.
+After rollback, apply restores the recorded changes, not later workspace edits.
+Use --workspace to locate the run from its original base directory."
+        }
+        "rollback" => {
+            "Usage: dfl rollback <run_id> [--workspace <dir>] [--output text|jsonl]
+
+Undo only changes DFL published. Unrelated commits stay intact. DFL refuses
+conflicts, including later commits touching published paths.
+Review the changes with 'dfl diff <run_id> --applied'.
+Use --workspace to locate the run from its original base directory."
+        }
+        "discard" => {
+            "Usage: dfl discard <run_id> [--workspace <dir>] [--output text|jsonl]
+
+Remove the isolated workspace and snapshots. Logs remain. This does not
+undo published changes. To undo them, use rollback before discard.
+Use --workspace to locate the run from its original base directory."
         }
         "resume" => {
             "Usage: dfl resume [<run_id>] [options]
@@ -181,13 +248,18 @@ This command does not accept --dry-run, --output or --verbose."
 Continue an interrupted or failed run with its saved settings and unchanged
 sources. DFL skips completed steps and retries interrupted steps. In an
 interactive text session, omit the ID to browse runs or open a completed run
-read-only in Tree with recorded steps and Activity. Press 3 for Result.
+read-only in Tree with recorded steps and Activity. Press 3 for Result or
+4 for Changes. Resume keeps partial edits. Use fork for a saved checkpoint.
 Tab and Shift+Tab cycle through views. Use / to search. Enter opens step
 details. Result and Details follow new output. Use the arrows to scroll.
 In Details, press l to expand or collapse the log.
 Esc closes Details. Ctrl+C interrupts. After interruption, press r to resume
 or Ctrl+R to rerun. After success or failure, r opens the rerun menu.
 Confirm a new run with Enter. Press q to exit. Read-only sessions cannot rerun.
+Resume keeps the saved publication policy unless you override it.
+
+  --auto-apply            Publish an isolated run after success.
+  --no-auto-apply         Disable automatic publication.
 
   --workspace <dir>       Locate the saved run relative to this directory."
         }
@@ -199,7 +271,7 @@ Confirm a new run with Enter. Press q to exit. Read-only sessions cannot rerun.
         }
     };
     println!("{page}");
-    if matches!(command, "run" | "resume") {
+    if matches!(command, "run" | "resume" | "fork") {
         println!("{OUTPUT}");
     }
     if matches!(command, "run" | "exec") {

@@ -314,6 +314,13 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
 - In both previews, check the `instructions` block for `Restrictions:` below
   the writing instructions. The workflow sets `:restrictions` on `agent`, not
   in `init.dfl`. It guides the model but does not restrict file access.
+- Leave isolation and automatic publication off unless requested. For manual
+  review in a Git project, use `dfl run --isolate --no-auto-apply`. In
+  `init.dfl`, `(set :isolate #t)` enables isolation. `(set :auto-apply #t)`
+  also enables isolation and publishes edits after success. With either
+  setting, `dfl exec` requires explicit `--no-isolate` to work in place.
+  Never apply, roll back or discard a run as an installation check. See
+  [run isolation](docs/runtime.md#run-isolation-and-checkpoints).
 - Dry-run creates run directories and previews `pi argv` or `codex argv`.
   It checks Pi's effective command and `--provider` rule or the combined
   Codex flags. It does not launch either CLI, discover Codex MCP servers or
@@ -324,9 +331,9 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   settings, not the current config or adapter/log overrides. It accepts only
   `--workspace`, `--verbose` and `--output`. In an interactive text
   session, `dfl resume` opens a picker and completed runs open read-only.
-  The header shows `[1] Tree`, `[2] Graph` and `[3] Result`. Press a number
-  to select a tab. Tab cycles forward and Shift+Tab backward. A dot marks
-  unread results. Enter opens Details. Press `l` to expand or collapse the log.
+  The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
+  Press a number to select a tab. Tab cycles forward and Shift+Tab backward.
+  A dot marks unread results. Enter opens Details. Press `l` to expand or collapse the log.
   Esc closes Details. Ctrl+C interrupts
   work. After interruption, press `r` to resume or Ctrl+R to rerun. After
   success or failure, `r` opens the rerun menu. Confirm with Enter.

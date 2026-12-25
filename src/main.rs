@@ -14,6 +14,7 @@ use dfl::journal::{self, Journal};
 use dfl::report::OutputFormat;
 use dfl::runner::{DryRunRunner, SubprocessRunner};
 use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
+use dfl::{isolation, recovery};
 
 mod dashboard;
 mod doctor;
@@ -78,6 +79,12 @@ fn run_cli() -> Result<()> {
     if command == "fmt" {
         return fmt_cli::run(&args[1..]);
     }
+    if matches!(
+        command,
+        "workspace" | "diff" | "apply" | "rollback" | "discard" | "fork"
+    ) {
+        return saved_run_command(command, &args[1..]);
+    }
     if command != "doctor"
         && command != "check"
         && command != "run"
@@ -102,6 +109,8 @@ fn run_cli() -> Result<()> {
     let mut prompt_arg: Option<String> = None;
     let mut cli_params: BTreeMap<String, String> = BTreeMap::new();
     let mut dry_run_arg = false;
+    let mut isolate_arg = None;
+    let mut auto_apply_arg = None;
     let mut output_arg = OutputFormat::Text;
     let mut output_flag = false;
     let mut verbose_arg = false;
@@ -157,6 +166,29 @@ fn run_cli() -> Result<()> {
                     return Err(Error::parse(format!("duplicate --param '{key}'"), None));
                 }
                 cli_params.insert(key.to_string(), value.to_string());
+            }
+            flag @ ("--isolate" | "--no-isolate") => {
+                if command != "run" && !(command == "exec" && flag == "--no-isolate") {
+                    return Err(Error::parse(
+                        format!("{flag} is not supported by '{command}'"),
+                        None,
+                    ));
+                }
+                if isolate_arg.replace(flag == "--isolate").is_some() {
+                    return Err(Error::parse(
+                        "specify --isolate or --no-isolate only once",
+                        None,
+                    ));
+                }
+            }
+            flag @ ("--auto-apply" | "--no-auto-apply") => {
+                if !matches!(command, "run" | "resume") {
+                    return Err(Error::parse(
+                        format!("{flag} is not supported by '{command}'"),
+                        None,
+                    ));
+                }
+                set_auto_apply(&mut auto_apply_arg, flag)?;
             }
             "--dry-run" => dry_run_arg = true,
             "--verbose" => verbose_arg = true,
@@ -221,7 +253,7 @@ fn run_cli() -> Result<()> {
             || dry_run_arg
         {
             return Err(Error::parse(
-                "resume accepts only <run_id>, --workspace <dir>, --verbose, and --output <text|jsonl>",
+                "resume accepts only <run_id>, --workspace <dir>, --verbose, --output <text|jsonl>, --auto-apply and --no-auto-apply",
                 None,
             ));
         }
@@ -240,7 +272,15 @@ fn run_cli() -> Result<()> {
                 ))
             }
         };
-        return run_resume(&id, &base, output_arg, verbose_arg, terminal, None);
+        return run_resume(
+            &id,
+            &base,
+            output_arg,
+            verbose_arg,
+            terminal,
+            None,
+            auto_apply_arg,
+        );
     }
 
     if command != "run" && file.is_none() {
@@ -317,6 +357,13 @@ fn run_cli() -> Result<()> {
     } else {
         None
     };
+    let (isolate, auto_apply) = run_policy(&config, isolate_arg, auto_apply_arg)?;
+    if command == "exec" && isolate {
+        return Err(Error::parse(
+            "exec cannot isolate a run; use 'dfl run' or explicitly pass --no-isolate",
+            None,
+        ));
+    }
     let config_models = config.models;
     let config_agent_vars = config.agent_vars;
     let config_model_warnings = config::model_profile_warnings(&config_models, &config_agent_vars);
@@ -484,6 +531,8 @@ fn run_cli() -> Result<()> {
                     )
                 };
                 let setup = journal::JournalSetup {
+                    isolate,
+                    auto_apply,
                     root_fingerprint: source_fingerprint,
                     log_root: effective_log_dir,
                     log_base: effective_log_base,
@@ -529,11 +578,160 @@ fn run_cli() -> Result<()> {
                 let mut terminal = Terminal::open(output_arg)?;
                 let mut screen = None;
                 if let Some(id) = launch.execute(terminal.as_mut(), None, &mut screen)? {
-                    run_resume(&id, &launch.base, output_arg, verbose_arg, terminal, screen)
+                    run_resume(
+                        &id,
+                        &launch.base,
+                        output_arg,
+                        verbose_arg,
+                        terminal,
+                        screen,
+                        None,
+                    )
                 } else {
                     Ok(())
                 }
             }
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn set_auto_apply(value: &mut Option<bool>, flag: &str) -> Result<()> {
+    if value.replace(flag == "--auto-apply").is_some() {
+        return Err(Error::parse(
+            "specify --auto-apply or --no-auto-apply only once",
+            None,
+        ));
+    }
+    Ok(())
+}
+
+fn run_policy(
+    config: &Config,
+    isolate: Option<bool>,
+    auto_apply: Option<bool>,
+) -> Result<(bool, bool)> {
+    if isolate == Some(false) && auto_apply == Some(true) {
+        return Err(Error::parse(
+            "--no-isolate conflicts with --auto-apply",
+            None,
+        ));
+    }
+    let isolated = isolate.unwrap_or(config.isolate || auto_apply == Some(true));
+    Ok((
+        isolated,
+        isolated && auto_apply.unwrap_or(config.auto_apply),
+    ))
+}
+
+fn saved_run_command(command: &str, args: &[String]) -> Result<()> {
+    let mut id = None;
+    let mut base = None;
+    let mut checkpoint = None;
+    let mut applied = false;
+    let mut auto_apply = None;
+    let mut output = None;
+    let mut verbose = false;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                .ok_or_else(|| Error::parse(format!("flag {arg} requires a value"), None))
+        };
+        match arg {
+            "-h" | "--help" => return help::show(command),
+            "--workspace" if base.is_none() => base = Some(config::expand_tilde(value()?)),
+            "--applied" if command == "diff" && !applied && checkpoint.is_none() => applied = true,
+            "--auto-apply" | "--no-auto-apply" if command == "fork" => {
+                set_auto_apply(&mut auto_apply, arg)?;
+            }
+            "--output"
+                if matches!(command, "fork" | "apply" | "rollback" | "discard")
+                    && output.is_none() =>
+            {
+                output = Some(OutputFormat::parse(value()?)?);
+            }
+            "--verbose" if command == "fork" && !verbose => verbose = true,
+            "--step" | "--from"
+                if !applied
+                    && checkpoint.is_none()
+                    && matches!((command, arg), ("diff", "--step") | ("fork", "--from")) =>
+            {
+                let raw = value()?;
+                checkpoint = Some(
+                    raw.parse::<usize>()
+                        .ok()
+                        .filter(|_| raw.bytes().all(|b| b.is_ascii_digit()))
+                        .ok_or_else(|| {
+                            Error::parse(
+                                format!("{arg} expects a nonnegative checkpoint number"),
+                                None,
+                            )
+                        })?,
+                );
+            }
+            _ if !arg.starts_with('-') && id.is_none() => id = Some(arg),
+            _ => {
+                return Err(Error::parse(
+                    format!("{command}: unexpected argument '{arg}'"),
+                    None,
+                ))
+            }
+        }
+    }
+    let id = id.ok_or_else(|| Error::parse(format!("{command} requires a run id"), None))?;
+    if command == "fork" && checkpoint.is_none() {
+        return Err(Error::parse("fork requires --from N", None));
+    }
+    let base = base.unwrap_or_else(|| PathBuf::from("."));
+    let run = journal::locate_run_dir(&base, id)?;
+    let (journal, _) = Journal::inspect_snapshot(&run.join(journal::JOURNAL_FILE))?;
+    let meta = journal.meta();
+    if meta.run_id != id
+        || meta.program_workspace.join(".dfl/runs").join(id) != run
+        || journal.isolated() != isolation::isolated(&run)
+    {
+        return Err(Error::runtime(
+            format!(
+                "run journal does not belong to run '{id}' at '{}'",
+                run.display()
+            ),
+            None,
+        ));
+    }
+    drop(journal);
+    // Observation must work while the interpreter holds the run lock.
+    match command {
+        "workspace" => {
+            console::stdout_unlimited_line(&isolation::workspace(&run)?.display().to_string());
+            return Ok(());
+        }
+        "diff" => {
+            let patch = if applied {
+                isolation::applied_diff(&run)?
+            } else {
+                recovery::diff(&run, checkpoint)?
+            };
+            if !patch.is_empty() {
+                console::stdout_unlimited_block(&patch);
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    let lock = journal::RunLock::acquire(&run, id)?;
+    match (command, checkpoint) {
+        ("apply" | "rollback" | "discard", None) => {
+            recovery::publish(&run, command, output.unwrap_or_default())
+        }
+        ("fork", Some(from)) => {
+            let output = output.unwrap_or_default();
+            console::set_verbose(verbose);
+            let terminal = Terminal::open(output)?;
+            let child = recovery::fork(&run, from)?;
+            drop(lock);
+            run_resume(&child, &base, output, verbose, terminal, None, auto_apply)
         }
         _ => unreachable!(),
     }
@@ -666,6 +864,7 @@ fn run_resume(
     verbose: bool,
     mut terminal: Option<Terminal>,
     mut screen: Option<dashboard::Dashboard>,
+    mut auto_apply: Option<bool>,
 ) -> Result<()> {
     let mut id = run_id.to_owned();
     let mut workspace = base.to_owned();
@@ -695,6 +894,10 @@ fn run_resume(
                 None,
             ));
         }
+        if auto_apply == Some(true) && !journal.isolated() {
+            return Err(Error::parse("--auto-apply requires an isolated run", None));
+        }
+        let journal = journal.with_auto_apply_override(auto_apply.take());
         for warning in config::model_profile_warnings(&meta.models, &meta.agent_vars) {
             emit_warning(&warning);
         }
@@ -722,6 +925,8 @@ fn run_resume(
             output,
             verbose,
             setup: journal::JournalSetup {
+                isolate: isolation::isolated(&run_dir),
+                auto_apply: journal.auto_apply(),
                 root_fingerprint: meta.root_fingerprint,
                 log_root: meta.log_root,
                 log_base: meta.log_base,
@@ -1020,6 +1225,62 @@ fn take_arg(args: &[String], index: usize, flag: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_policy_respects_explicit_opt_outs_and_rejects_conflicts() {
+        let direct = Config::default();
+        let actions = config::parse_config("(dfl 1) (set :auto-apply #t)").unwrap();
+        let auto = config::evaluate(&actions).unwrap();
+        assert_eq!(run_policy(&direct, None, Some(true)).unwrap(), (true, true));
+        assert_eq!(
+            run_policy(&auto, Some(false), None).unwrap(),
+            (false, false)
+        );
+        assert_eq!(run_policy(&auto, Some(true), None).unwrap(), (true, true));
+        assert_eq!(run_policy(&auto, None, Some(false)).unwrap(), (true, false));
+        assert!(run_policy(&direct, Some(false), Some(true)).is_err());
+    }
+
+    #[test]
+    fn saved_run_commands_reject_bad_arguments_before_lookup() {
+        for (command, args) in [
+            ("workspace", ""),
+            ("workspace", "id --workspace --verbose"),
+            ("diff", "id --step -1"),
+            ("diff", "id --step +2"),
+            ("diff", "id --step 1 --step 2"),
+            ("diff", "id --from 0"),
+            ("diff", "id --applied --step 1"),
+            ("diff", "id --step 0 --applied"),
+            ("diff", "id --applied --applied"),
+            ("diff", "id --output jsonl"),
+            ("fork", "id --from 0 --auto-apply --no-auto-apply"),
+            ("fork", "id --from 0 --auto-apply --auto-apply"),
+            ("fork", "id --from 0 --no-isolate"),
+            ("fork", "id"),
+            ("fork", "id --step 0"),
+            ("fork", "id --from one"),
+            ("fork", "id --from 0 --from 1"),
+            ("apply", "id --isolate"),
+            ("apply", "id --output text --output jsonl"),
+            ("rollback", "id --force"),
+            ("rollback", "id --applied"),
+            ("rollback", "id --output json"),
+            ("discard", "id --output"),
+            ("discard", "id extra"),
+        ] {
+            let argv = args
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let err = saved_run_command(command, &argv).unwrap_err();
+            assert_eq!(
+                err.phase,
+                dfl::error::Phase::Parse,
+                "{command} {args}: {err}"
+            );
+        }
+    }
 
     #[test]
     fn unknown_model_reports_the_import_chain() {

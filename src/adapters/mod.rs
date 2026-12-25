@@ -16,6 +16,46 @@ use crate::error::{Error, Result};
 use crate::interp::RunDirs;
 use pi::PiStats;
 
+/// Start isolated steps with Git pointed at the snapshot by discovery, not
+/// at the caller's repository (e.g. when DFL runs from a Git hook). Apply
+/// explicit step environment overrides after this inherited-environment filter.
+pub(crate) fn step_command(exe: &str, workspace: &Path, dirs: &RunDirs) -> Command {
+    let mut cmd = Command::new(exe);
+    if workspace.starts_with(dirs.run_dir.join("workspace")) {
+        // Git's rev-parse --local-env-vars plus discovery, hook and config overrides.
+        for (key, _) in std::env::vars_os() {
+            let Some(name) = key.to_str() else { continue };
+            if name.starts_with("GIT_CONFIG_")
+                || matches!(
+                    name,
+                    "GIT_DIR"
+                        | "GIT_COMMON_DIR"
+                        | "GIT_WORK_TREE"
+                        | "GIT_IMPLICIT_WORK_TREE"
+                        | "GIT_INDEX_FILE"
+                        | "GIT_OBJECT_DIRECTORY"
+                        | "GIT_ALTERNATE_OBJECT_DIRECTORIES"
+                        | "GIT_GRAFT_FILE"
+                        | "GIT_SHALLOW_FILE"
+                        | "GIT_NO_REPLACE_OBJECTS"
+                        | "GIT_REPLACE_REF_BASE"
+                        | "GIT_PREFIX"
+                        | "GIT_NAMESPACE"
+                        | "GIT_DISCOVERY_ACROSS_FILESYSTEM"
+                        | "GIT_QUARANTINE_PATH"
+                        | "GIT_CONFIG"
+                )
+            {
+                cmd.env_remove(key);
+            }
+        }
+        // Never discover the enclosing checkout from tmp, artifacts, or a
+        // workspace whose private .git has been removed.
+        cmd.env("GIT_CEILING_DIRECTORIES", &dirs.run_dir);
+    }
+    cmd
+}
+
 // The interpreter owns the private directory and its lifetime. Only resume a
 // session whose native header and streamed identity agree with the saved ID.
 struct Session<'a> {

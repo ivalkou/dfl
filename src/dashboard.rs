@@ -1,9 +1,11 @@
 //! The terminal monitor owns the alternate screen. Workers only publish progress.
+mod changes;
 mod repeat;
 use crate::{
     terminal::{Frame, Key, Tail},
     view::Live,
 };
+use changes::Changes;
 use dfl::{ast::Program, console};
 use std::{
     io::{self, Write},
@@ -16,20 +18,33 @@ enum View {
     Tree,
     Graph,
     Result,
+    Changes,
 }
 
 enum Status {
     ReadOnly,
     Completed,
+    AutoApplyFailed,
     Failed,
     Interrupted,
 }
 
 impl Status {
+    fn outcome(result: &dfl::Result<()>) -> (Self, &'static str) {
+        match result {
+            Ok(()) => (Self::Completed, "completed"),
+            Err(err) if err.is_publication_failure() => {
+                (Self::AutoApplyFailed, "completed; auto-apply failed")
+            }
+            Err(err) if err.is_interrupted() => (Self::Interrupted, "interrupted"),
+            Err(_) => (Self::Failed, "failed"),
+        }
+    }
+
     fn label(&self) -> String {
         match self {
             Self::ReadOnly => "Read only".into(),
-            Self::Completed => console::bold_green("Completed"),
+            Self::Completed | Self::AutoApplyFailed => console::bold_green("Completed"),
             Self::Failed => console::bold_red("Failed"),
             Self::Interrupted => console::bold_yellow("Interrupted"),
         }
@@ -38,6 +53,11 @@ impl Status {
     fn notice(&self) -> Option<String> {
         match self {
             Self::Completed => Some(console::bold_green("✓ Workflow completed")),
+            Self::AutoApplyFailed => Some(format!(
+                "{}  ·  {}",
+                console::bold_green("✓ Workflow completed"),
+                console::bold_red("Auto-apply failed")
+            )),
             Self::Failed => Some(console::bold_red("✗ Workflow failed")),
             Self::Interrupted => Some(console::bold_yellow("■ Workflow interrupted")),
             _ => None,
@@ -50,7 +70,8 @@ pub struct Dashboard {
     title: String,
     started: Instant,
     frame: Frame,
-    result: bool,
+    view: View,
+    changes: Changes,
     result_scroll: Tail,
     read_only: bool,
     partial: Vec<String>,
@@ -66,14 +87,27 @@ pub enum Action {
 
 type Steps = std::collections::HashMap<String, console::LiveStep>;
 
+pub fn publication_label(state: &str, auto_apply: Option<bool>) -> String {
+    let policy = match auto_apply {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "unknown",
+    };
+    format!("Isolated  ·  {state}  ·  auto-apply: {policy}")
+}
+
 pub fn read_only(
     tty: &mut crate::terminal::Terminal,
+    dir: &Path,
+    auto_apply: Option<bool>,
     title: String,
     steps: Vec<(String, String, console::LiveStep)>,
     report: Vec<console::ReportBlock>,
     stats: Vec<String>,
 ) -> dfl::Result<()> {
     let mut screen = Dashboard::new(Live::recorded(&steps), title, true);
+    screen.changes.run = Some(dir.to_owned());
+    screen.changes.auto_apply = auto_apply;
     let saved = steps.into_iter().map(|(id, _, step)| (id, step)).collect();
     screen.browse(
         tty,
@@ -153,7 +187,7 @@ fn shortcut_rows(text: &str, width: usize, rows: usize) -> Vec<String> {
 }
 
 fn view_header(left: &str, width: usize, active: View, unread: bool) -> String {
-    let compact = 17 + usize::from(unread) * 2;
+    let compact = 23 + usize::from(unread);
     if width < compact {
         return console::truncate_visible(left, width, "…");
     }
@@ -163,7 +197,7 @@ fn view_header(left: &str, width: usize, active: View, unread: bool) -> String {
         } else {
             String::new()
         };
-        let label = if width >= 55 {
+        let label = if width >= 66 {
             format!("[{number}] {marker}{name}")
         } else {
             format!("[{number}]{}", marker.trim_end())
@@ -175,10 +209,11 @@ fn view_header(left: &str, width: usize, active: View, unread: bool) -> String {
         }
     };
     let tabs = format!(
-        "{} {} {}",
+        "{} {} {} {}",
         tab(View::Tree, 1, "Tree"),
         tab(View::Graph, 2, "Graph"),
-        tab(View::Result, 3, "Result")
+        tab(View::Result, 3, "Result"),
+        tab(View::Changes, 4, "Changes")
     );
     pair(left, &tabs, width)
 }
@@ -200,7 +235,8 @@ impl Dashboard {
             title,
             started: Instant::now(),
             frame: Frame::default(),
-            result: false,
+            view: View::Tree,
+            changes: Changes::default(),
             result_scroll: Tail::default(),
             read_only,
             partial: vec![],
@@ -227,23 +263,19 @@ impl Dashboard {
     ) -> dfl::Result<Action> {
         self.frame = Frame::default();
         // Validation and locking can fail before a run exists. Never wait for those.
-        let failed = result.as_ref().is_err_and(|e| !e.is_interrupted());
+        let (status, suffix) = Status::outcome(result);
+        let failed = matches!(status, Status::Failed | Status::AutoApplyFailed);
         let Some((mut report, stats)) = console::live_report(failed) else {
             return Ok(Action::Exit);
         };
-        let (status, suffix) = match result {
-            Ok(()) => (Status::Completed, "completed"),
-            Err(err) if err.is_interrupted() => (Status::Interrupted, "interrupted"),
-            Err(err) => {
-                report.extend(
-                    err.to_string()
-                        .lines()
-                        .map(console::red)
-                        .map(console::ReportBlock::Text),
-                );
-                (Status::Failed, "failed")
-            }
-        };
+        if let Some(err) = result.as_ref().err().filter(|_| failed) {
+            report.extend(
+                err.to_string()
+                    .lines()
+                    .map(console::red)
+                    .map(console::ReportBlock::Text),
+            );
+        }
         let _title = console::begin_run_title(
             console::title_enabled(true),
             &format!("{} [{suffix}]", self.title),
@@ -267,7 +299,9 @@ impl Dashboard {
         steps: &Steps,
         rerun: Option<(&Program, &dfl::ast::Params)>,
     ) -> dfl::Result<Action> {
+        self.changes.invalidate();
         let interrupted = matches!(status, Status::Interrupted);
+        let publication_failed = matches!(status, Status::AutoApplyFailed);
         let rerun_key = if interrupted { '\u{12}' } else { 'r' };
         let notice = status.notice();
         let status = status.label();
@@ -279,7 +313,11 @@ impl Dashboard {
             let h = size.0.max(1);
             let w = size.1.saturating_sub(1).max(1);
             // Reserve at least one content row, even in a short split pane.
-            let show_notice = notice.is_some() && h >= 5;
+            self.observe(w, false);
+            let changes = self.view == View::Changes;
+            let show_notice = (!changes || publication_failed) && notice.is_some() && h >= 5;
+            let publication = self.changes.publication_label().filter(|_| h >= 6);
+            let notices = usize::from(show_notice) + usize::from(publication.is_some());
             let actions = if self.read_only {
                 "q exit"
             } else if interrupted {
@@ -287,13 +325,17 @@ impl Dashboard {
             } else {
                 "r rerun  q exit"
             };
-            let max_hints = h.saturating_sub(3 + usize::from(show_notice)).clamp(1, 3);
+            let max_hints = h.saturating_sub(3 + notices).clamp(1, 3);
             let shortcuts = shortcut_rows(&self.hints(actions), w, max_hints);
-            let reserved = 1 + shortcuts.len() + usize::from(show_notice);
+            let reserved = 1 + shortcuts.len() + notices;
             let footer: Vec<_> = stats
                 .lines()
                 .flat_map(|line| console::wrap_visible_words(line, w))
-                .take(h.saturating_sub(reserved + 1))
+                .take(if changes {
+                    0
+                } else {
+                    h.saturating_sub(reserved + 1)
+                })
                 .collect();
             let rows = h.saturating_sub(reserved + footer.len());
             let mode = self.mode();
@@ -301,7 +343,7 @@ impl Dashboard {
                 unread = false;
             }
             let header = format!(" {status}  ·  {mode}  ·  {}", self.title);
-            let mut lines = vec![view_header(&header, w, self.view(), unread)];
+            let mut lines = vec![view_header(&header, w, self.view, unread)];
             if mode == "Result" {
                 if w != report_width {
                     report_width = w;
@@ -321,6 +363,9 @@ impl Dashboard {
                     };
                     lines.push(format!(" {message}{hint}"));
                 }
+                if let Some(label) = &publication {
+                    lines.push(format!(" {label}"));
+                }
                 lines.extend(footer);
                 lines.extend(shortcuts.iter().map(|line| console::bold_cyan(line)));
             }
@@ -330,7 +375,23 @@ impl Dashboard {
             self.frame
                 .draw(&mut io::stdout().lock(), &lines, size)
                 .map_err(|e| dfl::Error::runtime(format!("terminal output: {e}"), None))?;
-            match tty.view_key(size)?.shortcut() {
+            let key = if matches!(self.view, View::Graph | View::Changes) && self.changes.waiting()
+            {
+                tty.tick_key()?
+            } else if publication.is_some() {
+                loop {
+                    let key = tty.tick_key()?;
+                    if key != Key::Other
+                        || self.changes.publication_changed()
+                        || console::terminal_size_for_fd(1).unwrap_or((24, 80)) != size
+                    {
+                        break key;
+                    }
+                }
+            } else {
+                tty.view_key(size)?
+            };
+            match key.shortcut() {
                 Key::Char('r') if interrupted => return Ok(Action::Resume),
                 Key::Exit | Key::Char('q') => return Ok(Action::Exit),
                 Key::Char(ch) if ch == rerun_key => {
@@ -347,14 +408,18 @@ impl Dashboard {
         }
     }
     fn mode(&self) -> &'static str {
-        if self.result && !self.in_details() {
-            "Result"
-        } else {
-            self.pane.mode()
+        match self.view {
+            View::Changes => "Changes",
+            View::Result if !self.in_details() => "Result",
+            _ => self.pane.mode(),
         }
     }
     fn hints(&self, actions: &str) -> String {
         let nav = match self.mode() {
+            "Changes" if self.changes.has_steps() => {
+                "←→ range  ↑↓ scroll  [] file  Space/Backspace page"
+            }
+            "Changes" => "↑↓ scroll  [] file  Space/Backspace page",
             "Tree" => "↑↓ step  Enter details  Space fold",
             "Graph" => "↑↓ step  Enter details  ←→ pan",
             "Details" if self.pane.expanded() => "Esc back  l collapse  ↑↓ scroll",
@@ -374,51 +439,40 @@ impl Dashboard {
     pub fn in_details(&self) -> bool {
         self.pane.mode() == "Details"
     }
-    fn view(&self) -> View {
-        if self.result {
-            View::Result
-        } else if self.pane.graph() {
-            View::Graph
-        } else {
-            View::Tree
-        }
-    }
     pub fn key(&mut self, key: &Key) {
+        let tabs = [View::Tree, View::Graph, View::Result, View::Changes];
+        let current = self.view as usize;
         let target = match key {
-            Key::Char('1') => Some(View::Tree),
-            Key::Char('2') => Some(View::Graph),
-            Key::Char('3') => Some(View::Result),
-            Key::Char('\t') => Some(match self.view() {
-                View::Tree => View::Graph,
-                View::Graph => View::Result,
-                View::Result => View::Tree,
-            }),
-            Key::BackTab => Some(match self.view() {
-                View::Tree => View::Result,
-                View::Graph => View::Tree,
-                View::Result => View::Graph,
-            }),
+            Key::Char(n @ '1'..='4') => Some(tabs[*n as usize - '1' as usize]),
+            Key::Char('\t') => Some(tabs[(current + 1) % tabs.len()]),
+            Key::BackTab => Some(tabs[(current + tabs.len() - 1) % tabs.len()]),
             _ => None,
         };
         if let Some(view) = target {
-            self.result = view == View::Result;
+            if self.view != view {
+                self.changes.invalidate();
+            }
+            self.view = view;
             if self.in_details() {
                 self.pane.key(&Key::Esc);
             }
-            if !self.result && self.pane.graph() != (view == View::Graph) {
+            if matches!(view, View::Tree | View::Graph)
+                && self.pane.graph() != (view == View::Graph)
+            {
                 self.pane.key(&Key::Char('\t'));
             }
             return;
         }
         match key {
+            _ if self.view == View::Changes => self.changes.key(key),
             Key::Esc if !self.in_details() => {}
             Key::Char('f') if self.read_only || self.in_details() => {}
             Key::Enter => self.pane.key(key),
             _ if self.in_details() => self.pane.key(key),
-            Key::Up if self.result => self.result_scroll.up(),
-            Key::Down if self.result => self.result_scroll.down(),
+            Key::Up if self.view == View::Result => self.result_scroll.up(),
+            Key::Down if self.view == View::Result => self.result_scroll.down(),
             Key::Char('f') => self.pane.key(key),
-            _ if !self.result => self.pane.key(key),
+            _ if self.view != View::Result => self.pane.key(key),
             _ => {}
         }
     }
@@ -432,7 +486,21 @@ impl Dashboard {
             let _ = self.frame.draw(&mut io::stdout().lock(), &lines, size);
         });
     }
+    fn observe(&mut self, width: usize, running: bool) {
+        if !self.read_only && self.changes.run.is_none() {
+            if let Some(run) = console::live_run_dir() {
+                self.changes.attach_live(run);
+            }
+        }
+        self.changes.publication_changed();
+        match self.view {
+            View::Changes => self.changes.refresh(width, running),
+            View::Graph => self.changes.refresh(0, running),
+            _ => {}
+        }
+    }
     fn lines(&mut self, h: usize, w: usize) -> Vec<String> {
+        self.observe(w, true);
         let mode = self.mode();
         let mut lines = Vec::new();
         let seconds = self.started.elapsed().as_secs();
@@ -440,24 +508,34 @@ impl Dashboard {
         if h >= 4 {
             let tick = if mode == "Result" {
                 "Partial"
-            } else if self.pane.following() {
+            } else if mode != "Changes" && self.pane.following() {
                 "Follow"
             } else {
                 ""
             };
-            let header = format!(
-                "{}  {}",
-                console::bold(&format!(" {}  ·  {mode}", self.title)),
-                console::bold_cyan(tick)
-            );
-            lines.push(view_header(&header, w, self.view(), false));
+            let title = if w < 60 {
+                format!(" {mode}  ·  {}", self.title)
+            } else {
+                format!(" {}  ·  {mode}", self.title)
+            };
+            let header = format!("{}  {}", console::bold(&title), console::bold_cyan(tick));
+            lines.push(view_header(&header, w, self.view, false));
         }
-        if h >= 12 {
-            lines.push(console::dim(&format!(" {path}")));
+        if h >= 12 && mode != "Changes" {
+            let prefix = self
+                .changes
+                .publication_label()
+                .map_or_else(String::new, |label| format!("{label}  ·  "));
+            lines.push(console::dim(&format!(" {prefix}{path}")));
             lines.push(console::dim(&"─".repeat(w)));
         }
+        if h >= 6 && (mode == "Changes" || h < 12) {
+            if let Some(label) = self.changes.publication_label() {
+                lines.push(format!(" {label}"));
+            }
+        }
         let status = if h >= 5 { console::live_status() } else { None };
-        let actions = if self.in_details() {
+        let actions = if self.in_details() || mode == "Changes" {
             "Ctrl+C interrupt"
         } else {
             "Ctrl+C interrupt  f follow"
@@ -518,6 +596,10 @@ impl Dashboard {
     }
     fn workflow(&mut self, body: usize, w: usize, steps: &Steps) -> Vec<String> {
         let mode = self.mode();
+        if mode == "Changes" {
+            self.pane.refresh(steps);
+            return self.changes.lines(body, w, &self.pane);
+        }
         let side = w >= 119 && mode == "Tree" && body >= 4;
         let activity = if side || mode == "Details" {
             0
@@ -563,7 +645,11 @@ impl Dashboard {
             .unwrap_or_default();
         let count = preview.len().min(room.saturating_sub(1) / 2);
         let slots = room - count - usize::from(count > 0);
-        let mut recent = vec![console::bold_cyan(" Activity")];
+        let mut heading = console::bold_cyan(" Activity");
+        if mode == "Graph" {
+            heading.push_str(&self.changes.summary(self.pane.selected()));
+        }
+        let mut recent = vec![heading];
         let start = content.len().saturating_sub(slots);
         recent.extend(content.into_iter().skip(start));
         if count > 0 {
@@ -603,6 +689,18 @@ impl Drop for Dashboard {
 }
 
 #[test]
+fn publication_failure_is_not_an_execution_failure() {
+    let error = dfl::Error::publication_failure("conflict".into());
+    let spoof = dfl::Error::runtime(error.message.clone(), None);
+    let (status, title) = Status::outcome(&Err(error));
+    assert!(matches!(status, Status::AutoApplyFailed));
+    assert_eq!(title, "completed; auto-apply failed");
+    let notice = status.notice().unwrap();
+    assert!(notice.contains("Workflow completed") && notice.contains("Auto-apply failed"));
+    assert!(matches!(Status::outcome(&Err(spoof)).0, Status::Failed));
+}
+
+#[test]
 fn shortcuts_wrap_without_splitting_bindings() {
     let hints = "q exit  r rerun  ↑↓ step  Enter details  Space fold";
     for width in [35, 42, 55, 79, 119] {
@@ -631,7 +729,8 @@ fn test_dashboard() -> std::mem::ManuallyDrop<Dashboard> {
         title: "dfl - test".into(),
         started: Instant::now(),
         frame: Frame::default(),
-        result: false,
+        view: View::Tree,
+        changes: Changes::default(),
         result_scroll: Tail::default(),
         read_only: false,
         partial: vec![],
@@ -732,17 +831,20 @@ fn activity_and_details_show_latest_events() {
 fn tabs_cycle_without_escape_history() {
     let mut screen = test_dashboard();
     for (key, mode) in [
+        (Key::BackTab, "Changes"),
         (Key::BackTab, "Result"),
         (Key::BackTab, "Graph"),
         (Key::BackTab, "Tree"),
         (Key::Char('3'), "Result"),
+        (Key::Char('\t'), "Changes"),
         (Key::Char('\t'), "Tree"),
+        (Key::Char('4'), "Changes"),
     ] {
         screen.key(&key);
         assert_eq!(screen.mode(), mode);
         assert!(!screen.hints("").contains("Esc"));
         screen.key(&Key::Enter);
-        assert!(screen.in_details());
+        assert_eq!(screen.in_details(), mode != "Changes");
         for _ in 0..2 {
             screen.key(&Key::Esc);
             assert_eq!(screen.mode(), mode);
@@ -750,7 +852,8 @@ fn tabs_cycle_without_escape_history() {
         let number = match mode {
             "Tree" => 1,
             "Graph" => 2,
-            _ => 3,
+            "Result" => 3,
+            _ => 4,
         };
         let wide = screen.lines(8, 80).join("\n");
         assert!(
@@ -758,6 +861,7 @@ fn tabs_cycle_without_escape_history() {
                 && wide.contains("[1] Tree")
                 && wide.contains("[2] Graph")
                 && wide.contains("[3] Result")
+                && wide.contains("[4] Changes")
         );
         let narrow = screen.lines(8, 24).join("\n");
         assert!(
@@ -769,6 +873,7 @@ fn tabs_cycle_without_escape_history() {
                 && narrow.contains("[1]")
                 && narrow.contains("[2]")
                 && narrow.contains("[3]")
+                && narrow.contains("[4]")
         );
     }
 }
@@ -797,7 +902,7 @@ fn result_follows_until_scrolled_up_and_resumes_at_the_end() {
 #[test]
 fn fits_resized_viewports_in_all_modes() {
     let mut screen = test_dashboard();
-    for key in [Key::Other, Key::Char('\t'), Key::Enter] {
+    for key in [Key::Other, Key::Char('\t'), Key::Enter, Key::Char('4')] {
         screen.key(&key);
         for (h, w) in [(24, 79), (16, 119), (8, 40), (4, 16), (1, 1)] {
             let lines = screen.lines(h, w);

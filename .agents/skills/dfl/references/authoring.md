@@ -393,11 +393,12 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   `:timeout "<duration>"` (same syntax; `:timeout` is validated by `dfl
   check`). Unhandled timeouts fail the run. Execution exits
   with code 0 on success, 1 on failure or 130 on interruption.
-- On supported macOS and Linux systems, foreground text `run` and `resume`
-  sessions are interactive when stdin
+- On supported macOS and Linux systems, foreground text `run`, `resume`
+  and `fork` sessions are interactive when stdin
   and stdout are terminals and `TERM` is not `dumb`. The header shows
-  `[1] Tree`, `[2] Graph` and `[3] Result`. Press a number to select a tab.
-  Tab cycles forward and Shift+Tab backward. Enter opens Details at the end.
+  `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
+  Press a number to select a tab. Tab cycles forward and Shift+Tab backward.
+  Enter opens Details at the end.
   The log starts collapsed. Press `l` to expand or collapse it.
   Scroll up to read older lines or back to the end to resume following. Esc
   closes Details. A dot marks unread results. Ctrl+C interrupts work.
@@ -407,6 +408,22 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   retry failures without repeating completed steps.
   `dfl resume` opens a session picker; completed runs show a read-only summary
   and saved outputs. Otherwise `resume` requires an ID and rejects completed runs.
+- Use `dfl run --isolate` for a private Git snapshot or `--no-isolate` to
+  work in place. `--isolate` retains the configured publication policy.
+  `--auto-apply` or `(set :auto-apply #t)` implies isolation and publishes
+  after success. Both settings default to off. `--no-auto-apply` keeps
+  configured isolation but disables automatic publication. `--no-isolate`
+  disables both. If either setting enables isolation, `exec` needs explicit
+  `--no-isolate`. Isolation is not a sandbox.
+  Inspect the workspace with `dfl workspace ID` and edits with `dfl diff ID`.
+  For isolated runs, `dfl diff ID --step N` shows one checkpoint's changes.
+  `dfl fork ID --from N` starts another run after that checkpoint (0 for a
+  fresh start). Forks default to manual publication. Resume remembers the
+  policy, including explicit overrides. If automatic publication fails,
+  execution is complete. Inspect the conflict before retrying `dfl apply ID`.
+  Review `dfl diff ID --applied` before `dfl rollback ID`. Discard prevents
+  later rollback. Only [publish, roll back or discard](runtime.md#recover-or-publish-isolated-work)
+  on request.
 - `dfl resume <run_id>` resumes an interrupted/failed real run from
   `.dfl/runs/<run_id>/journal.jsonl` without taking workflow or parameter
   flags; completed statements (including branches, loop iterations, and

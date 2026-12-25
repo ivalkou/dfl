@@ -203,6 +203,8 @@ with Session("run", source.name, "--config", "init.dfl", "--param", "question=fi
     tty.send(b"\x1b")
     tty.expect("Result", "Partial")
     tty.send(b"\t")
+    tty.expect("▶ [4] Changes", "All changes")
+    tty.send(b"\t")
     tty.expect("Tree", "▶ [1] Tree", "Space fold")
     tty.send(b"\t")
     tty.expect("Graph", "▶ [2] Graph", "←→ pan")
@@ -539,6 +541,8 @@ with Session(*args, colors=True) as tty:
     assert "●".encode() not in result
     assert b"ERROR[E01]" not in result and b"failed" not in result and b"errors" not in result
     tty.send(b"\t")
+    tty.expect("▶ [4] Changes", "All changes")
+    tty.send(b"\t")
     tty.expect("Tree", "left", "right")
     tty.send(b"\r")
     tty.expect("Details", "l expand", "compile", "ERROR[E01]", "3 more lines")
@@ -620,6 +624,8 @@ with Session("resume", run.name) as tty:
     tty.send(b"\x1b")
     tty.expect("Result", "▶ [3] Result", "↑↓ scroll")
     tty.send(b"r\t")
+    tty.expect("▶ [4] Changes", "All changes")
+    tty.send(b"\t")
     tty.expect("Tree", "▶ [1] Tree", "Recorded steps", "Space fold")
     assert b"rerun" not in tty.output.lower()
     tty.send(b"\t")

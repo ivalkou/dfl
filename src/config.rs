@@ -50,6 +50,8 @@ pub struct Config {
     pub pi_command: Option<String>,
     pub agent_command: Option<String>,
     pub log_dir: Option<PathBuf>,
+    pub isolate: bool,
+    pub auto_apply: bool,
     pub format_width: usize,
     pub pi_flags: Vec<String>,
     pub agent_timeout: Duration,
@@ -67,6 +69,8 @@ impl Default for Config {
             pi_command: None,
             agent_command: None,
             log_dir: None,
+            isolate: false,
+            auto_apply: false,
             format_width: crate::format::DEFAULT_WIDTH,
             pi_flags: Vec::new(),
             agent_timeout: DEFAULT_AGENT_TIMEOUT,
@@ -86,6 +90,8 @@ pub enum ConfigKey {
     PiCommand,
     AgentCommand,
     LogDir,
+    Isolate,
+    AutoApply,
     FormatWidth,
     AgentTimeout,
     BashTimeout,
@@ -101,6 +107,8 @@ impl ConfigKey {
             "pi-command" => Some(ConfigKey::PiCommand),
             "agent-command" => Some(ConfigKey::AgentCommand),
             "log-dir" => Some(ConfigKey::LogDir),
+            "isolate" => Some(ConfigKey::Isolate),
+            "auto-apply" => Some(ConfigKey::AutoApply),
             "format-width" => Some(ConfigKey::FormatWidth),
             "agent-timeout" => Some(ConfigKey::AgentTimeout),
             "bash-timeout" => Some(ConfigKey::BashTimeout),
@@ -112,6 +120,7 @@ impl ConfigKey {
         match self {
             ConfigKey::PiSection | ConfigKey::CodexSection => "adapter section",
             ConfigKey::FormatWidth => "a positive integer",
+            ConfigKey::Isolate | ConfigKey::AutoApply => "a boolean (#t or #f)",
             ConfigKey::PiFlags => "list of strings",
             ConfigKey::Models => "list of profiles ((name \"model\" [\"thinking\"]) ...)",
             ConfigKey::AgentVars => "list (model \"profile\" thinking \"level\")",
@@ -135,6 +144,7 @@ pub enum ConfigValue {
     Profiles(ModelProfiles),
     Timeout(Duration),
     Width(usize),
+    Bool(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -342,7 +352,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :log-dir, :format-width, :agent-timeout, :bash-timeout"
+                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :log-dir, :isolate, :auto-apply, :format-width, :agent-timeout, :bash-timeout"
                 ),
                 Some(kw_sexp.span),
             )
@@ -356,6 +366,9 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         }
         let value_sexp = &items[i + 1];
         let value = match (key, &value_sexp.kind) {
+            (ConfigKey::Isolate | ConfigKey::AutoApply, SexpKind::Bool(value)) => {
+                ConfigValue::Bool(*value)
+            }
             (ConfigKey::FormatWidth, SexpKind::Int(n)) if *n > 0 => {
                 ConfigValue::Width(usize::try_from(*n).map_err(|_| {
                     Error::config("key :format-width is too large", Some(value_sexp.span))
@@ -419,9 +432,15 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
 /// Executes config actions top to bottom and returns the resulting config.
 pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
     let mut config = Config::default();
+    let mut disabled_isolation = None;
 
     for action in actions {
         match (&action.key, &action.value) {
+            (ConfigKey::Isolate, ConfigValue::Bool(value)) => {
+                config.isolate = *value;
+                disabled_isolation = (!*value).then_some(action.span);
+            }
+            (ConfigKey::AutoApply, ConfigValue::Bool(value)) => config.auto_apply = *value,
             (ConfigKey::Models, ConfigValue::Profiles(profiles)) => {
                 config.pi.models = Some(profiles.clone())
             }
@@ -469,6 +488,15 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
                 ))
             }
         }
+    }
+    if config.auto_apply {
+        if let Some(span) = disabled_isolation {
+            return Err(Error::config(
+                ":isolate #f conflicts with :auto-apply #t",
+                Some(span),
+            ));
+        }
+        config.isolate = true;
     }
     for models in [&config.pi.models, &config.codex.models]
         .into_iter()
@@ -580,6 +608,8 @@ fn config_key_name(key: ConfigKey) -> &'static str {
         ConfigKey::PiCommand => "pi-command",
         ConfigKey::AgentCommand => "agent-command",
         ConfigKey::LogDir => "log-dir",
+        ConfigKey::Isolate => "isolate",
+        ConfigKey::AutoApply => "auto-apply",
         ConfigKey::FormatWidth => "format-width",
         ConfigKey::AgentTimeout => "agent-timeout",
         ConfigKey::BashTimeout => "bash-timeout",
@@ -687,6 +717,38 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolation_requires_a_boolean_and_defaults_to_off() {
+        assert!(!Config::default().isolate);
+        let actions = parse_config("(dfl 1) (set :isolate #t) (set :isolate #f)").unwrap();
+        assert!(evaluate(&actions[..1]).unwrap().isolate);
+        assert!(!evaluate(&actions).unwrap().isolate);
+        for value in ["1", "true", "\"#t\"", "()"] {
+            let err = parse_config(&format!("(dfl 1) (set :isolate {value})")).unwrap_err();
+            assert!(err.message.contains(":isolate expects a boolean"));
+        }
+    }
+
+    #[test]
+    fn auto_apply_implies_isolation_but_cannot_override_an_explicit_opt_out() {
+        assert!(!Config::default().auto_apply);
+        let actions = parse_config("(dfl 1) (set :auto-apply #t) (set :auto-apply #f)").unwrap();
+        let config = evaluate(&actions[..1]).unwrap();
+        assert!(config.isolate && config.auto_apply);
+        assert!(!evaluate(&actions).unwrap().isolate);
+        for settings in [":isolate #f :auto-apply #t", ":auto-apply #t :isolate #f"] {
+            let actions = parse_config(&format!("(dfl 1) (set {settings})")).unwrap();
+            let err = evaluate(&actions).unwrap_err();
+            assert!(err
+                .message
+                .contains(":isolate #f conflicts with :auto-apply #t"));
+        }
+        for value in ["1", "true", "\"#t\"", "()"] {
+            let err = parse_config(&format!("(dfl 1) (set :auto-apply {value})")).unwrap_err();
+            assert!(err.message.contains(":auto-apply expects a boolean"));
+        }
+    }
 
     #[test]
     fn parses_and_evaluates_config() {

@@ -113,6 +113,7 @@ struct Session {
     workflow: String,
     inputs: String,
     status: String,
+    auto_apply: Option<bool>,
     time: Timing,
 }
 
@@ -145,9 +146,17 @@ impl Session {
                 .collect::<Vec<_>>()
                 .join(" · "),
             status,
+            auto_apply: journal.isolated().then(|| journal.auto_apply()),
             dir: dir.to_owned(),
             time: timing(raw, now),
         }
+    }
+
+    fn read_only(&self) -> bool {
+        self.status == "done"
+            || (self.status != "active"
+                && self.auto_apply.is_some()
+                && dfl::isolation::publication_status(&self.dir) != "pending")
     }
 
     fn input_line(&self) -> &str {
@@ -205,18 +214,23 @@ fn inspect(base: &Path, id: &str) -> Option<Session> {
     Some(Session::new(&dir, &journal, &raw, active))
 }
 
-fn completed_snapshot(base: &Path, session: &Session) -> Result<(Journal, String)> {
+fn read_only_snapshot(base: &Path, session: &Session) -> Result<(Journal, String)> {
     let dir = journal::locate_run_dir(base, &session.id)?;
     if dir != session.dir {
         return Err(Error::runtime(
-            "completed session directory changed during selection",
+            "session directory changed during selection",
             None,
         ));
     }
     let (journal, raw) = Journal::inspect_snapshot(&dir.join(JOURNAL_FILE))?;
-    if journal.meta().run_id != session.id || journal.status() != "done" {
+    let current = Session::new(&dir, &journal, &raw, false);
+    if current.id != session.id || current.status != session.status || !current.read_only() {
         return Err(Error::runtime(
-            "completed session changed during selection",
+            if session.status == "done" {
+                "completed session changed during selection"
+            } else {
+                "session changed during selection"
+            },
             None,
         ));
     }
@@ -310,10 +324,10 @@ pub fn pick(base: &Path, terminal: &mut Terminal) -> Result<Option<String>> {
         let needle = query.to_lowercase();
         let found: Vec<_> = items.iter().filter(|s| s.matches(&needle)).collect();
         selected = selected.min(found.len().saturating_sub(1));
-        let action = match found.get(selected).map(|s| s.status.as_str()) {
-            Some("done") => "view",
-            Some("failed") => "retry",
-            Some("active") => "refresh",
+        let action = match found.get(selected) {
+            Some(s) if s.read_only() => "view",
+            Some(s) if s.status == "failed" => "retry",
+            Some(s) if s.status == "active" => "refresh",
             _ => "resume",
         };
         let esc = if searching { "clear" } else { "cancel" };
@@ -328,14 +342,16 @@ pub fn pick(base: &Path, terminal: &mut Terminal) -> Result<Option<String>> {
         let page = (available / 3).max(1);
         let first = selected.saturating_sub(page - 1);
         for (i, session) in found.iter().enumerate().skip(first).take(page) {
+            let mut title = session.workflow.clone();
+            if let Some(auto) = session.auto_apply {
+                let state = dfl::isolation::publication_status(&session.dir);
+                let label = crate::dashboard::publication_label(state, Some(auto));
+                let _ = write!(title, "  ·  {label}");
+            }
             if i == selected {
-                let _ = writeln!(
-                    screen,
-                    "{}",
-                    console::bold_cyan(&format!("❯ {}", session.workflow))
-                );
+                let _ = writeln!(screen, "{}", console::bold_cyan(&format!("❯ {title}")));
             } else {
-                let _ = writeln!(screen, "  {}", session.workflow);
+                let _ = writeln!(screen, "  {title}");
             }
             if available >= 2 {
                 let _ = writeln!(screen, "  {}", session.details());
@@ -369,9 +385,9 @@ pub fn pick(base: &Path, terminal: &mut Terminal) -> Result<Option<String>> {
             Key::Esc => return Ok(None),
             Key::Enter => {
                 if let Some(session) = found.get(selected) {
-                    if session.status == "done" {
+                    if session.read_only() {
                         drop(_screen);
-                        let (journal, raw) = completed_snapshot(base, session)?;
+                        let (journal, raw) = read_only_snapshot(base, session)?;
                         view(&session.dir, &journal, &raw, terminal)?;
                         return Ok(None);
                     }
@@ -743,9 +759,13 @@ pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -
     let _title = console::begin_run_title(console::title_enabled(true), &title);
     let session = Session::new(dir, journal, raw, false);
     use console::ReportBlock::Text;
+    let status = match session.status.as_str() {
+        "done" => "completed",
+        other => other,
+    };
     let mut report = vec![
         Text(format!(
-            "Read only — completed session: {}",
+            "Read only — {status} session: {}",
             session.workflow
         )),
         Text(session.details()),
@@ -788,7 +808,15 @@ pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -
     if let Some(cost) = summary.usage.cost {
         stats.push(format!("Cost: {}", console::format_cost(cost)));
     }
-    crate::dashboard::read_only(terminal, title, steps, report, stats)
+    crate::dashboard::read_only(
+        terminal,
+        dir,
+        session.auto_apply,
+        title,
+        steps,
+        report,
+        stats,
+    )
 }
 
 #[cfg(test)]
@@ -954,11 +982,21 @@ mod tests {
             }
         }
         let selected = inspect(&base, id).unwrap();
-        let (_, snapshot) = completed_snapshot(&base, &selected).unwrap();
+        let (_, snapshot) = read_only_snapshot(&base, &selected).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), raw);
         fs::write(&path, snapshot).unwrap();
         journal.set_status("running").unwrap();
-        assert!(completed_snapshot(&base, &selected).is_err());
+        assert!(read_only_snapshot(&base, &selected).is_err());
+        let raw = fs::read_to_string(&path).unwrap();
+        fs::write(&path, raw.replacen('{', r#"{"isolate":true,"#, 1)).unwrap();
+        let stopped = inspect(&base, id).unwrap();
+        assert!(!stopped.read_only());
+        fs::write(dir.join("discarded"), "").unwrap();
+        assert!(stopped.read_only());
+        let (isolated, raw) = read_only_snapshot(&base, &stopped).unwrap();
+        assert!(!Session::new(&dir, &isolated, &raw, true).read_only());
+        journal.set_status("failed").unwrap();
+        assert!(inspect(&base, id).unwrap().read_only());
         assert!(step_summary(&dir, &journal).is_none());
         fs::create_dir(dir.join("logs")).unwrap();
         fs::write(dir.join("logs/run.jsonl"), concat!(

@@ -961,6 +961,15 @@ directory; its inner string follows the same relative-path rules. A plain
 string path on `run` is relative to the agent working directory.
 `(optional path)` can wrap any `:reads` path once, including a [binding](#bindings).
 
+By default, DFL works in place. With [run isolation](runtime.md#run-isolation-and-checkpoints),
+DFL resolves the program workspace first, then runs steps in a private Git
+snapshot of that directory. Agents, Bash steps and child workflows share it,
+including parallel branches. Run data and artifacts stay under the original
+program workspace. Enable isolation with `dfl run --isolate` or
+`(set :isolate #t)` in `init.dfl`, not in the workflow. Likewise, `--auto-apply`
+or `(set :auto-apply #t)` enables isolation and publishes changes only after
+success. Neither `:isolate` nor `:auto-apply` is a workflow header option.
+
 Three workspace levels are distinguished:
 
 - **Base workspace**: the launch working directory by default, or the
@@ -1029,11 +1038,19 @@ and exit code 130.
 
 ### Recovery
 
+To retry from a saved state instead of keeping partial writes, use
+`dfl fork ID --from N` on an isolated run. Checkpoint 0 is the initial state.
+Each successful `run`, `bash` and `run-file` saves a checkpoint. A `parallel`
+block saves one for the entire block. A fork does not undo external effects.
+Forks default to manual publication. You can fork even after `dfl apply ID`
+or `dfl rollback ID`, but not after `dfl discard ID`. See the
+[publication and recovery rules](runtime.md#recover-or-publish-isolated-work).
+
 Real `dfl run` launches are resumable through an internal run journal (operational details in
 [dfl resume](runtime.md#dfl-resume)); `dfl exec` runs do not create a journal and are not
 resumable. In the interactive dashboard, the header shows tabs `[1] Tree`,
-`[2] Graph` and `[3] Result`. Press a number to select a tab, or cycle with
-Tab and Shift+Tab. Enter opens step details at the end, and Esc closes them
+`[2] Graph`, `[3] Result` and `[4] Changes`. Press a number to select a tab,
+or cycle with Tab and Shift+Tab. Enter opens step details at the end. Esc closes them
 without switching tabs. Ctrl+C interrupts work. The
 [current view](runtime.md#interactive-sessions) stays open after success,
 failure or interruption. Press `3` to see the result. After interruption, `r`
@@ -1041,7 +1058,8 @@ resumes the run and Ctrl+R opens the rerun menu. After success or failure,
 `r` opens that menu. Confirm a new run with Enter. Press `q` to exit.
 `dfl resume` lists sessions. A completed run
 opens read-only; noninteractive `resume` requires an ID and rejects completed
-runs. For an unfinished run, `dfl resume <run_id>` replays the program from the start,
+runs. An isolated run must still have pending publication to resume execution.
+For an unfinished run, `dfl resume <run_id>` replays the program from the start,
 skips completed top-level and nested operations, reuses recorded `if`/`until`
 decisions, and re-runs the operation that was in progress when execution
 stopped. `fail` is not a journaled step, so resuming a run that stopped at an
