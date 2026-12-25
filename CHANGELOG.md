@@ -4,6 +4,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+- On short terminals, Graph shrinks or hides Activity to keep the selected
+  card visible.
+
 - The Result tab now lays out Markdown tables at the available width and
   rebuilds them when the terminal shrinks or grows, including in saved sessions.
 

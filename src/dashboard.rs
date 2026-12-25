@@ -524,7 +524,7 @@ impl Dashboard {
             Self::activity_rows(body)
         };
         let width = if side { w / 2 } else { w };
-        let mut pane = self.pane.render(body - activity, width, steps);
+        let (mut pane, activity) = self.pane.render_with_activity(body, width, steps, activity);
         if !side && activity == 0 {
             return pane;
         }
@@ -637,6 +637,47 @@ fn test_dashboard() -> std::mem::ManuallyDrop<Dashboard> {
         partial_width: 0,
         seen: 0,
     })
+}
+
+#[test]
+fn graph_reserves_the_selected_card_before_activity_on_resize() {
+    let mut screen = test_dashboard();
+    let program = dfl::check_source(
+        r#"(dfl 1)
+        (bash "first")
+        (bash "one\ntwo\nthree\nfour\nfive\nsix\nseven")
+        (bash "last")"#,
+    )
+    .unwrap();
+    screen.pane = Live::new(&program, Path::new("."), Path::new("test.dfl"));
+    screen.key(&Key::Char('2'));
+    screen.key(&Key::Down);
+    let steps = Steps::new();
+    let full = screen.workflow(40, 80, &steps);
+    let title = full.iter().position(|line| line.contains('▶')).unwrap();
+    let start = title - 1;
+    let end = title
+        + full[title..]
+            .iter()
+            .position(|line| line.contains('╰'))
+            .unwrap()
+        + 1;
+    let height = end - start;
+    assert!(Dashboard::activity_rows(height + 2) > 2);
+    for body in (0..=height + 3).rev().chain(0..=height + 3) {
+        let lines = screen.workflow(body, 80, &steps);
+        assert!(lines.len() <= body);
+        assert_eq!(
+            lines.iter().any(|line| line.contains("Activity")),
+            body >= height + 2
+        );
+        if body >= height {
+            assert!(lines.windows(height).any(|card| card == &full[start..end]));
+        } else if body > 0 {
+            assert!(lines.iter().any(|line| line.contains('▶')));
+        }
+    }
+    assert_eq!(screen.workflow(40, 80, &steps), full);
 }
 
 #[test]

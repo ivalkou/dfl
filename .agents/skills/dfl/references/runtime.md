@@ -670,6 +670,8 @@ Like Details, it opens at the end and follows new output. Press ↑ to read
 earlier lines. Scroll back to the end with ↓ to resume following.
 In Tree and Graph, Activity automatically shows the latest events for the
 selected step alongside a preview of its answer. It never takes focus.
+In Graph, Activity shrinks to keep the selected card visible. It disappears
+if fewer than two rows remain for its heading and an event.
 Press Enter to open Details at the end of the selected step's activity and
 output. Press ↑ to read earlier lines without following new output. Scroll
 back to the end with ↓ to resume following. Activity shows the branch for

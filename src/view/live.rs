@@ -222,15 +222,26 @@ impl Live {
         }
     }
 
-    pub fn render(
+    #[cfg(test)]
+    fn render(
         &mut self,
         rows: usize,
         cols: usize,
         steps: &HashMap<String, LiveStep>,
     ) -> Vec<String> {
+        self.render_with_activity(rows, cols, steps, 0).0
+    }
+
+    pub fn render_with_activity(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        steps: &HashMap<String, LiveStep>,
+        activity: usize,
+    ) -> (Vec<String>, usize) {
         self.refresh(steps);
         if rows == 0 || cols == 0 {
-            return vec![];
+            return (vec![], 0);
         }
         let layout = if self.graph && !self.details {
             Layout::new(&self.root, true, Some(&self.folded))
@@ -272,25 +283,43 @@ impl Live {
                 lines.push(console::dim("Not visited"));
             }
             let start = self.details_scroll.start(lines.len(), rows);
-            return lines
-                .into_iter()
-                .skip(start)
-                .take(rows)
-                .map(|s| console::truncate_visible(&s, cols, "…"))
-                .collect();
+            return (
+                lines
+                    .into_iter()
+                    .skip(start)
+                    .take(rows)
+                    .map(|s| console::truncate_visible(&s, cols, "…"))
+                    .collect(),
+                0,
+            );
         }
+        let (start, end, right) = layout.bounds(y, x, node);
+        let activity = if self.graph {
+            match activity.min(rows.saturating_sub(end - start)) {
+                0 | 1 => 0,
+                available => available,
+            }
+        } else {
+            activity
+        };
+        let rows = rows - activity;
         let gutter = if self.graph { 0 } else { cols.min(2) };
         let width = cols - gutter;
         let top = y
             .saturating_sub(rows / 3)
             .min(layout.rows.len().saturating_sub(rows));
+        // Keep both borders visible when possible, and the title even in one row.
+        let top = if self.graph && rows > 1 {
+            top.max(end.saturating_sub(rows)).min(start)
+        } else {
+            top
+        };
         if !self.panned {
-            let (_, _, right) = layout.bounds(y, x, node);
             self.left = x.saturating_sub(width.saturating_sub(right - x) / 2);
         }
         self.left = self.left.min(layout.w.saturating_sub(width));
         let left = self.left;
-        (top..(top + rows).min(layout.rows.len()))
+        let lines = (top..(top + rows).min(layout.rows.len()))
             .map(|row| {
                 let marker = match (gutter, row == y) {
                     (0, _) => "",
@@ -303,7 +332,8 @@ impl Live {
                 let line = layout.line(row, left, width - usize::from(cut), Some(node.id()));
                 format!("{marker}{line}{}", if cut { "…" } else { "" })
             })
-            .collect()
+            .collect();
+        (lines, activity)
     }
 }
 
