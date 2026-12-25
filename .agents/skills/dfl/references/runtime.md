@@ -649,6 +649,10 @@ not `dumb`. These controls do not apply to `--dry-run`, `--output jsonl` or
 The [workflow picker](#interactive-workflow-picker) for `dfl run` without a
 filename has separate terminal requirements.
 
+With a Russian keyboard layout, use й, к, а, о and л for q, r, f, j and k,
+respectively. In the pickers, . or ё also starts a search. Search fields and
+the rerun editor keep the characters you type.
+
 The default live screen fits the terminal. Follow highlights the newest running
 step in Tree and Graph. With color disabled, look for the ▶ marker.
 The header shows three tabs: `[1] Tree`, `[2] Graph` and `[3] Result`.

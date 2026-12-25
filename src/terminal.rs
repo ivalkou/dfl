@@ -21,6 +21,28 @@ pub enum Key {
     Other,
 }
 
+impl Key {
+    // Translate Russian key positions only in command mode, never in text fields.
+    pub fn shortcut(self) -> Self {
+        match self {
+            Self::Char('й' | 'Й') => Self::Char('q'),
+            Self::Char('к' | 'К') => Self::Char('r'),
+            Self::Char('а' | 'А') => Self::Char('f'),
+            Self::Char('о' | 'О') => Self::Char('j'),
+            Self::Char('л' | 'Л') => Self::Char('k'),
+            Self::Char('.' | 'ё') => Self::Char('/'),
+            other => other,
+        }
+    }
+}
+
+#[test]
+fn russian_shortcuts_preserve_control_keys_and_unrelated_text() {
+    for (input, expected) in "йкаолЙКАОЛя\x12".chars().zip("qrfjkqrfjkя\x12".chars()) {
+        assert!(Key::Char(input).shortcut() == Key::Char(expected));
+    }
+}
+
 // A viewport follows the last page until the reader scrolls up.
 #[derive(Default)]
 pub struct Tail {
@@ -166,7 +188,7 @@ impl Terminal {
                         Ok(key) => {
                             next = std::time::Instant::now();
                             if let Some(view) = screen.as_deref_mut() {
-                                view.key(&key)
+                                view.key(&key.shortcut())
                             }
                         }
                     }

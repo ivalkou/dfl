@@ -328,7 +328,7 @@ impl Dashboard {
             self.frame
                 .draw(&mut io::stdout().lock(), &lines, size)
                 .map_err(|e| dfl::Error::runtime(format!("terminal output: {e}"), None))?;
-            match tty.view_key(size)? {
+            match tty.view_key(size)?.shortcut() {
                 Key::Char('r') if interrupted => return Ok(Action::Resume),
                 Key::Exit | Key::Char('q') => return Ok(Action::Exit),
                 Key::Char(ch) if ch == rerun_key => {

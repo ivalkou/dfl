@@ -182,7 +182,7 @@ pub(super) fn browse(tty: &mut Terminal, root: &Node) -> Result<()> {
                 }
             }
             draw(&mut frame, &lines)?;
-            match tty.view_key((rows, cols))? {
+            match tty.view_key((rows, cols))?.shortcut() {
                 Key::Other => {
                     pan = None;
                     follow = true;

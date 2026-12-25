@@ -358,7 +358,8 @@ pub fn pick(base: &Path, terminal: &mut Terminal) -> Result<Option<String>> {
             .map(console::fit_output_line)
             .collect::<Vec<_>>();
         console::stdout_unlimited_block(&lines.join("\n"));
-        match terminal.key()? {
+        let key = terminal.key()?;
+        match if searching { key } else { key.shortcut() } {
             Key::Exit => return Err(Error::interrupted("session selection interrupted")),
             Key::Esc if searching => {
                 searching = false;

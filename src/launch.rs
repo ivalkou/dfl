@@ -182,7 +182,8 @@ pub fn pick_for(
                 (rows, cols),
             )
             .map_err(output_error)?;
-        match key()? {
+        let key = key()?;
+        match if query.is_none() { key.shortcut() } else { key } {
             Key::Exit if dfl::cancel::stopping() => {
                 return Err(Error::interrupted("workflow selection interrupted"))
             }
@@ -271,6 +272,19 @@ mod tests {
             pick(&list, local, || Ok(Key::Exit), &mut Vec::new()).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn russian_search_keeps_shortcut_letters_literal() {
+        let mut keys = ".йкаолё.".chars().map(Key::Char).chain([Key::Enter]);
+        let result = pick(
+            &[item("qrfjk"), item("йкаолё.")],
+            Path::new("local"),
+            || Ok(keys.next().unwrap()),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(result, Some(1));
     }
 
     #[test]

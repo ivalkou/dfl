@@ -4,6 +4,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+- Interactive shortcuts now work with a Russian keyboard layout.
+
 - The dashboard marks interrupted steps and runs with a yellow `■` instead of a pause icon.
 - Removed the dashboard pause key. Ctrl+C interrupts the run. Press `r` to
   resume or Ctrl+R to rerun after interruption. After success or failure,
