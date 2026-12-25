@@ -1,0 +1,39 @@
+# Develop DFL
+
+[DFL](../README.md) · [Language reference](language.md) · [Runtime reference](runtime.md)
+
+## Check the project workflows
+
+Run `dfl test` from this checkout to test both project workflows with mocks
+and fixtures. Run `(cd examples/tests && dfl test)` for the example project.
+
+- [Check documentation copies](../.dfl/workflows/check-docs.dfl): `dfl exec .dfl/workflows/check-docs.dfl` compares both skill references with `docs/` without an agent.
+- [Review staged changes](../.dfl/workflows/review-staged.dfl): `dfl exec .dfl/workflows/review-staged.dfl` sends the staged Git diff to an agent. Check the patch for secrets first.
+
+## Verify the build
+
+Run `make` at the repository root to list the targets. Use `make verify` to check
+formatting, run Clippy and run the test suite. The tests check that the CLI,
+authoring skill and VS Code extension share the version in `Cargo.toml`.
+After editing the language or runtime reference in `docs/`, run `make sync-docs`
+before verification. It overwrites the two bundled skill copies. See [AGENTS.md](../AGENTS.md#development-rules)
+for installation overrides and the equivalent Cargo commands.
+
+### Test the starter workflow with real Bash steps
+
+The [Implement a feature starter](../examples/workflows/implement-feature.dfl)
+is different from the [review loop](../examples/feature-with-review.dfl) in the
+[workflow testing guide](writing.md#test-workflows-without-agents). Run its Rust integration tests from the repository root:
+
+```sh
+cargo test feature_workflow
+```
+
+These [tests](../tests/program.rs) run `dfl exec` in a temporary workspace.
+A local script stands in for agents via `--agent-command`. Bash runs the
+workflow's shell steps, including a check with a preset exit status.
+You need Cargo and Bash, but no model credentials.
+
+The tests verify that the check passes and the reviewer approves **on the
+same attempt**. They also cover the retry limit and blocked, invalid or
+missing reviews.
