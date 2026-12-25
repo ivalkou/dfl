@@ -819,20 +819,19 @@ impl PiStreamSummary {
     pub(super) fn report(&mut self, step_log: &Path, stderr_log: &Path) -> Option<String> {
         let indent = console::line_indent();
         if !self.last_text.is_empty() {
-            let block = if self.output_format.is_text() {
-                console::final_response_block(&self.last_text, &indent, self.step, &self.agent)
-            } else {
-                String::new()
-            };
-            report::emit_unlimited_block(self.output_format, &block, || {
-                format!(
+            report::emit_unlimited_block(
+                self.output_format,
+                || console::final_response_block(&self.last_text, &indent, self.step, &self.agent),
+                || {
+                    format!(
                     "{{\"type\":\"agent_final\",\"run_id\":{},\"step\":{},\"agent\":{},\"text\":{}}}",
                     json_string(&self.run_id),
                     self.step,
                     json_string(&self.agent),
                     json_string(&self.last_text),
                 )
-            });
+                },
+            );
         }
         let trace_text = format!(
             "{indent}  {}  {}",

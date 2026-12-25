@@ -349,6 +349,22 @@ with Session("run", "stop.dfl", "--config", "init.dfl") as tty:
 assert Path("count").read_text().splitlines() == ["before", "before"]
 assert sorted(statuses(p)[-1] for p in set(Path(".dfl/runs").iterdir()) - prior) == ["done", "interrupted"]
 
+# Rebuild the table from Markdown, not from already wrapped screen rows.
+Path("table.dfl").write_text('(dfl 1) (return "Component | Description\n--- | ---\nFrontend | A long description for the result panel")')
+with Session("run", "table.dfl", "--config", "init.dfl") as tty:
+    tty.expect("Completed", "r rerun")
+    tty.send(b"3")
+    tty.expect("┌───────────┬", "result panel")
+    for cols, expected in [
+        (26, "Component: Frontend"),
+        (36, "┌" + "─" * 11 + "┬" + "─" * 17 + "┐"),
+        (160, "A long description for the result panel"),
+    ]:
+        tty.output = b""
+        fcntl.ioctl(tty.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, cols, 0, 0))
+        tty.expect(expected)
+    tty.close_result()
+
 # A repeat starts over in a fresh run; editing never changes the old journal.
 Path("again.dfl").write_text('(dfl 1 :params ((task)))\n(bash "echo {{task}} >> attempts")\n')
 previous = set(Path(".dfl/runs").iterdir())
@@ -577,6 +593,10 @@ with Session("resume", run.name) as tty:
     assert b"**archived-result**" not in tty.output
     assert b"  ok  " not in tty.output and b"activity" not in tty.output.lower()
     assert b"failed" not in tty.output
+    for cols, expected in [(24, "Value: 42"), (160, "┘")]:
+        tty.output = b""
+        fcntl.ioctl(tty.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 80, cols, 0, 0))
+        tty.expect(expected)
     tty.send(b"r\x12\r")
     tty.expect("Read only", "Details", "Esc back")
     tty.send(b"\x1b")

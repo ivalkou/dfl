@@ -157,7 +157,7 @@ fn plain(text: &str) -> String {
 
 #[derive(Default)]
 struct State {
-    messages: Vec<(String, bool)>,
+    messages: Vec<(super::ReportBlock, bool)>,
     steps: HashMap<String, Entry>,
     summary: Option<String>,
     stats: String,
@@ -229,13 +229,17 @@ fn live_stop() {
 
 pub(crate) fn defer(text: &str, stderr: bool) {
     let text = safe_block(text, usize::MAX);
+    defer_block(super::ReportBlock::Text(text), stderr);
+}
+
+pub(super) fn defer_block(text: super::ReportBlock, stderr: bool) {
     if let Some(state) = lock().as_mut() {
         state.messages.push((text, stderr));
     }
 }
 
 // Only copy new output; a long answer should not block the runner on every tick.
-pub fn partial_report(from: usize) -> Vec<String> {
+pub fn partial_report(from: usize) -> Vec<super::ReportBlock> {
     let state = lock();
     let Some(state) = state.as_ref() else {
         return vec![];
@@ -249,7 +253,7 @@ pub fn partial_report(from: usize) -> Vec<String> {
         .collect()
 }
 
-pub fn live_report(failed: bool) -> Option<(Vec<String>, String)> {
+pub fn live_report(failed: bool) -> Option<(Vec<super::ReportBlock>, String)> {
     let state = lock();
     let state = state.as_ref()?;
     Some((
@@ -257,17 +261,17 @@ pub fn live_report(failed: bool) -> Option<(Vec<String>, String)> {
             .messages
             .iter()
             .filter(|(_, stderr)| !stderr)
-            .map(|(text, _)| text)
-            .chain(std::iter::once(state.summary.as_ref()?))
+            .map(|(text, _)| text.clone())
+            .chain(std::iter::once(super::ReportBlock::Text(
+                state.summary.clone()?,
+            )))
             .chain(
                 state
                     .messages
                     .iter()
                     .filter(|(_, stderr)| failed && *stderr)
-                    .map(|(text, _)| text),
+                    .map(|(text, _)| text.clone()),
             )
-            .flat_map(|s| s.lines())
-            .map(str::to_owned)
             .collect(),
         state.stats.clone(),
     ))
@@ -277,7 +281,9 @@ pub fn live_finish() {
     let state = lock().take();
     live_stop();
     if let Some(state) = state {
-        for (text, stderr) in state.messages {
+        let width = super::output_wrap_width();
+        for (block, stderr) in state.messages {
+            let text = block.render(width, super::color_out());
             if stderr {
                 super::stderr_line(&text);
             } else {

@@ -1128,18 +1128,17 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             };
             let format = ctx.runner.output_format();
             console::live_answer(output.as_deref());
-            let text = if format == OutputFormat::Text {
-                console::return_block(output.as_deref(), &"  ".repeat(ctx.indent))
-            } else {
-                String::new()
-            };
-            report::emit_unlimited_block(format, &text, || {
-                format!(
-                    "{{\"type\":\"return\",\"run_id\":{},\"text\":{}}}",
-                    json_string(ctx.run_id),
-                    json_optional_string(output.as_deref()),
-                )
-            });
+            report::emit_unlimited_block(
+                format,
+                || console::return_block(output.as_deref(), &"  ".repeat(ctx.indent)),
+                || {
+                    format!(
+                        "{{\"type\":\"return\",\"run_id\":{},\"text\":{}}}",
+                        json_string(ctx.run_id),
+                        json_optional_string(output.as_deref()),
+                    )
+                },
+            );
             if let Some(journal) = journal {
                 journal.record_leaf_ok(addr, output.as_deref())?;
             }

@@ -70,9 +70,13 @@ pub fn emit_wrapped_block(format: OutputFormat, text: &str, event: impl FnOnce()
 
 /// Like [`emit_block`], but text-mode lines are not truncated to the terminal
 /// width (used for full agent responses).
-pub fn emit_unlimited_block(format: OutputFormat, text: &str, event: impl FnOnce() -> String) {
+pub fn emit_unlimited_block(
+    format: OutputFormat,
+    text: impl FnOnce() -> console::ReportBlock,
+    event: impl FnOnce() -> String,
+) {
     match format {
-        OutputFormat::Text => console::stdout_unlimited_block(text),
+        OutputFormat::Text => text().emit(),
         OutputFormat::Jsonl => console::stdout_jsonl(&event()),
         OutputFormat::Exec => {}
     }

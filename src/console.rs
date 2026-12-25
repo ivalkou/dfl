@@ -897,19 +897,66 @@ pub(crate) fn output_wrap_width() -> Option<usize> {
     }
 }
 
+/// Keep Markdown until the destination pane's width is known.
+#[derive(Clone)]
+pub enum ReportBlock {
+    Text(String),
+    Markdown {
+        text: String,
+        indent: String,
+        header: String,
+    },
+}
+
+impl ReportBlock {
+    fn markdown(text: &str, indent: &str, header: String) -> Self {
+        Self::Markdown {
+            text: text.to_owned(),
+            indent: indent.to_owned(),
+            header,
+        }
+    }
+
+    fn render(&self, width: Option<usize>, colors: bool) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Markdown {
+                text,
+                indent,
+                header,
+            } => decorated_response_block(text, indent, header, colors, width),
+        }
+    }
+
+    pub fn lines(&self, width: usize) -> Vec<String> {
+        self.render(Some(width), color_out())
+            .lines()
+            .flat_map(|line| wrap_visible_words(line, width))
+            .collect()
+    }
+
+    pub(crate) fn emit(self) {
+        if live_active() {
+            live::defer_block(self, false);
+        } else {
+            stdout_unlimited_block(&self.render(output_wrap_width(), color_out()));
+        }
+    }
+}
+
 /// Use the final response renderer on terminals, and keep plain logs on one line.
-pub fn return_block(text: Option<&str>, indent: &str) -> String {
+pub fn return_block(text: Option<&str>, indent: &str) -> ReportBlock {
     let Some(text) = text else {
-        return format!(
+        return ReportBlock::Text(format!(
             "{indent}{} {} {}",
             cyan(marker_return()),
             bold("return"),
             dim("(no output)")
-        );
+        ));
     };
     let header = format!("{} return", marker_return());
     if decorations_enabled() {
-        return decorated_response_block(text, indent, &header, color_out(), output_wrap_width());
+        return ReportBlock::markdown(text, indent, header);
     }
     let mut line = format!("{indent}{header} ");
     for ch in text.chars() {
@@ -921,20 +968,19 @@ pub fn return_block(text: Option<&str>, indent: &str) -> String {
             ch => line.push(ch),
         }
     }
-    line
+    ReportBlock::Text(line)
 }
 
 /// Renders the final agent response block for text mode. On decorated TTYs
 /// (TTY stdout with `TERM` not `dumb`) this returns a prominent Markdown-styled
 /// block; otherwise it preserves the legacy plain `final:` layout.
-pub fn final_response_block(text: &str, indent: &str, step: usize, agent: &str) -> String {
-    final_response_block_with(
+pub fn final_response_block(text: &str, indent: &str, step: usize, agent: &str) -> ReportBlock {
+    final_block(
         text,
         indent,
         step,
         agent,
         decorations_enabled(),
-        color_out(),
         output_wrap_width(),
     )
 }
@@ -948,15 +994,11 @@ pub fn agent_label(name: &str, agent: &str) -> String {
 }
 
 /// Saved leaves have an ordinal but no reliable agent or execution step ID.
-pub fn saved_output_block(text: &str, ordinal: usize) -> String {
-    let width = if VERBOSE.load(Ordering::Relaxed) {
-        None
-    } else {
-        terminal_width(1)
-    };
-    decorated_response_block(text, "", &format!("◆ Output {ordinal}"), color_out(), width)
+pub fn saved_output_block(text: &str, ordinal: usize) -> ReportBlock {
+    ReportBlock::markdown(text, "", format!("◆ Output {ordinal}"))
 }
 
+#[cfg(test)]
 fn final_response_block_with(
     text: &str,
     indent: &str,
@@ -966,6 +1008,17 @@ fn final_response_block_with(
     colors: bool,
     wrap_width: Option<usize>,
 ) -> String {
+    final_block(text, indent, step, agent, decorated, wrap_width).render(wrap_width, colors)
+}
+
+fn final_block(
+    text: &str,
+    indent: &str,
+    step: usize,
+    agent: &str,
+    decorated: bool,
+    wrap_width: Option<usize>,
+) -> ReportBlock {
     if !decorated {
         let mut block_lines = vec![format!("{indent}  final:")];
         for line in text.lines() {
@@ -975,10 +1028,10 @@ fn final_response_block_with(
                 None => block_lines.push(body),
             }
         }
-        return block_lines.join("\n");
+        return ReportBlock::Text(block_lines.join("\n"));
     }
     let header_text = format!("◆ final  step {step}  {}", sanitize_decorated_line(agent));
-    decorated_response_block(text, indent, &header_text, colors, wrap_width)
+    ReportBlock::markdown(text, indent, header_text)
 }
 
 fn decorated_response_block(

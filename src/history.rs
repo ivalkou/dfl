@@ -598,7 +598,7 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<StepSummary> {
 fn replay_steps(
     raw: &str,
     summary: &mut StepSummary,
-    report: &mut Vec<String>,
+    report: &mut Vec<console::ReportBlock>,
 ) -> Vec<(String, String, console::LiveStep)> {
     let mut steps = Vec::new();
     let mut previous: Option<(usize, String)> = None;
@@ -679,17 +679,13 @@ fn replay_steps(
         if let Some(output) = output.filter(|s| !s.is_empty()) {
             if let Some((index, last)) = &previous {
                 if last == output {
-                    report.push(console::dim(&format!(
+                    report.push(console::ReportBlock::Text(console::dim(&format!(
                         "  Output {count}: same as output {index}"
-                    )));
+                    ))));
                     continue;
                 }
             }
-            report.extend(
-                console::saved_output_block(&clean(output, true), count)
-                    .lines()
-                    .map(str::to_owned),
-            );
+            report.push(console::saved_output_block(&clean(output, true), count));
             previous = Some((count, output.to_owned()));
         } else {
             previous = None;
@@ -702,10 +698,14 @@ pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -
     let title = console::workflow_title(&journal.meta().root);
     let _title = console::begin_run_title(console::title_enabled(true), &title);
     let session = Session::new(dir, journal, raw, false);
+    use console::ReportBlock::Text;
     let mut report = vec![
-        format!("Read only — completed session: {}", session.workflow),
-        session.details(),
-        session.input_line().to_owned(),
+        Text(format!(
+            "Read only — completed session: {}",
+            session.workflow
+        )),
+        Text(session.details()),
+        Text(session.input_line().to_owned()),
     ];
     let mut summary = step_summary(dir, journal).unwrap_or_default();
     let steps = replay_steps(raw, &mut summary, &mut report);
@@ -714,12 +714,12 @@ pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -
     }
     let count = steps.len();
     if let Some(logs) = summary.logs {
-        report.push(format!("Logs: {logs}"));
+        report.push(Text(format!("Logs: {logs}")));
     }
-    report.push(format!(
+    report.push(Text(format!(
         "Artifacts: {}",
         clean(&dir.join("artifacts").to_string_lossy(), false)
-    ));
+    )));
     let elapsed = session
         .time
         .start
@@ -786,7 +786,10 @@ mod tests {
         assert_eq!(steps[1].1, "writer");
         assert_eq!(steps[1].2.answer.as_deref(), Some("same"));
         assert_eq!(steps[1].2.elapsed, Duration::from_millis(19));
-        assert!(report.iter().any(|line| line.contains("same as output 1")));
+        assert!(report
+            .iter()
+            .flat_map(|block| block.lines(80))
+            .any(|line| line.contains("same as output 1")));
         assert_eq!(steps[2].2.status, "failed");
         assert_eq!(steps[2].2.elapsed, Duration::ZERO);
     }

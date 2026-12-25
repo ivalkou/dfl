@@ -70,7 +70,7 @@ pub fn read_only(
     tty: &mut crate::terminal::Terminal,
     title: String,
     steps: Vec<(String, String, console::LiveStep)>,
-    report: Vec<String>,
+    report: Vec<console::ReportBlock>,
     stats: Vec<String>,
 ) -> dfl::Result<()> {
     let mut screen = Dashboard::new(Live::recorded(&steps), title, true);
@@ -235,7 +235,12 @@ impl Dashboard {
             Ok(()) => (Status::Completed, "completed"),
             Err(err) if err.is_interrupted() => (Status::Interrupted, "interrupted"),
             Err(err) => {
-                report.extend(err.to_string().lines().map(console::red));
+                report.extend(
+                    err.to_string()
+                        .lines()
+                        .map(console::red)
+                        .map(console::ReportBlock::Text),
+                );
                 (Status::Failed, "failed")
             }
         };
@@ -257,7 +262,7 @@ impl Dashboard {
         &mut self,
         tty: &mut crate::terminal::Terminal,
         status: Status,
-        report: &[String],
+        report: &[console::ReportBlock],
         stats: &str,
         steps: &Steps,
         rerun: Option<(&Program, &dfl::ast::Params)>,
@@ -300,10 +305,7 @@ impl Dashboard {
             if mode == "Result" {
                 if w != report_width {
                     report_width = w;
-                    content = report
-                        .iter()
-                        .flat_map(|s| console::wrap_visible_words(s, w))
-                        .collect();
+                    content = report.iter().flat_map(|block| block.lines(w)).collect();
                 }
                 lines.extend(Self::result_rows(&mut self.result_scroll, &content, rows));
             } else {
@@ -473,11 +475,7 @@ impl Dashboard {
             let incoming = console::partial_report(self.seen);
             self.seen += incoming.len();
             for block in incoming {
-                self.partial.extend(
-                    block
-                        .lines()
-                        .flat_map(|line| console::wrap_visible_words(line, w)),
-                );
+                self.partial.extend(block.lines(w));
             }
             if self.partial.is_empty() && body > 0 {
                 lines.push(console::dim(" No output yet"));
