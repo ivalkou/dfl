@@ -6,6 +6,7 @@
 
 ## Requirements
 
+- **Operating system:** macOS or Linux. Windows is not yet supported.
 - **Build from source:** Rust 1.70 or later and Cargo. Make is optional.
 - **Clone and update the repository:** Git. The worked example also uses Git
   to capture the patch for review.

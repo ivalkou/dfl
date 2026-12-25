@@ -6,14 +6,17 @@ DFL is a small language for orchestrating AI agents. It uses Lisp-style
 S-expressions. Write a workflow or [ask your coding agent to write it](#you-dont-have-to-write-dfl-yourself).
 Run it from the terminal with [Pi](https://pi.dev/) or [Codex](https://developers.openai.com/codex/).
 
+**Deterministic control flow · Separate agent contexts · Lower orchestration costs · Testable workflows**
+
 ## Contents
 
-- **Install:** [Install with an agent](#install-with-an-agent) · [Install manually](#install-manually) · [Editor setup](docs/installation.md#editor-support) · [Update DFL](docs/installation.md#update-dfl)
-- **Explore:** [Demo](#demo) · [Ask an agent to write DFL](#you-dont-have-to-write-dfl-yourself) · [Why DFL?](#why-dfl) · [Philosophy](#philosophy) · [What DFL does not do](#what-dfl-does-not-do)
-- **Quick start:** [Setup](#quick-start) · [Try without a model](#try-dfl-without-a-model) · [Run your first agent](#run-your-first-agent) · [Starter workflows](#ready-to-run-developer-workflows)
-- **Write workflows:** [Worked example](docs/writing.md#example-add-a-cli-command-test-it-and-review-the-diff) · [Test with mocks](docs/writing.md#test-workflows-without-agents) · [Model profiles](#share-workflows-across-machines)
-- **Run workflows:** [Preview](docs/running.md#preview-a-workflow) · [Save for reuse](docs/running.md#save-workflows-for-reuse) · [Interrupt, resume or inspect](docs/running.md#interrupt-resume-or-inspect-a-run)
-- **Reference:** [Language](docs/language.md) · [CLI and configuration](docs/runtime.md) · [Development](docs/development.md) · [All guides](#guides-and-references)
+- **Install:** [Install with an agent](#install-with-an-agent) · [Install manually](#install-manually) · [Requirements](docs/installation.md#requirements) · [Install the authoring skill](docs/installation.md#install-the-authoring-skill) · [Editor support](docs/installation.md#editor-support) · [Update DFL](docs/installation.md#update-dfl)
+- **Explore:** [Demo](#demo) · [You don't have to write DFL yourself](#you-dont-have-to-write-dfl-yourself) · [Why DFL?](#why-dfl) · [Philosophy](#philosophy) · [What DFL does not do](#what-dfl-does-not-do)
+- **[Quick start](#quick-start):** [Try DFL without a model](#try-dfl-without-a-model) · [Run your first agent](#run-your-first-agent) · [Ready-to-run developer workflows](#ready-to-run-developer-workflows) · [Share workflows across machines](#share-workflows-across-machines)
+- **Write workflows:** [Worked example](docs/writing.md#example-add-a-cli-command-test-it-and-review-the-diff) · [Reuse an agent](docs/writing.md#reuse-an-agent) · [Share agents between workflows](docs/writing.md#share-agents-between-workflows) · [Check a Markdown handoff](docs/writing.md#check-a-markdown-handoff)
+- **Authoring tools:** [Test workflows without agents](docs/writing.md#test-workflows-without-agents) · [Format DFL files](docs/writing.md#format-dfl-files) · [Examples](examples/README.md)
+- **Run workflows:** [Preview a workflow](docs/running.md#preview-a-workflow) · [Save workflows for reuse](docs/running.md#save-workflows-for-reuse) · [Interrupt, resume or inspect a run](docs/running.md#interrupt-resume-or-inspect-a-run)
+- **[Guides and references](#guides-and-references):** [Language](docs/language.md) · [CLI and configuration](docs/runtime.md) · [Model profiles](docs/runtime.md#model-profiles-and-defaults) · [Development](docs/development.md) · [Changelog](CHANGELOG.md)
 
 ## Demo
 
@@ -89,11 +92,20 @@ results and verdicts always leads to the same retry decisions.
 
 | What you want to do | How DFL helps |
 | --- | --- |
+| Spend fewer tokens on orchestration | DFL handles branching and retries locally. In long workflows, this can significantly reduce token usage compared with calling an orchestrator agent at each step. |
+| Keep agent contexts focused | Pass selected outputs and files between agents instead of forwarding the entire conversation. |
+| Match model cost to the task | Use [model profiles](#share-workflows-across-machines) to assign a cheaper model to routine work and a stronger one to complex problems. |
+| Verify results directly | Run tests, linters and builds as [Bash steps](examples/bash.dfl). Check the outcome instead of relying on an agent's report. |
+| Limit retries | Set a maximum number of attempts and define what happens when the workflow reaches it. |
 | Test the retry rule without spending tokens | [Mock agent replies and Bash results](docs/writing.md#test-workflows-without-agents) with `dfl test`. |
-| Run independent reviews at the same time | Put the calls in [`parallel`](examples/parallel.dfl). |
+| Get an independent review | Give a separate reviewer the diff and test log without the developer’s conversation history. Run multiple reviews in [parallel](examples/parallel.dfl). |
 | Check a handoff before the next agent starts | [Specify required sections](docs/writing.md#check-a-markdown-handoff) and allow corrections. |
 | See what happened | Inspect the [execution graph, tool calls and results](docs/running.md#interrupt-resume-or-inspect-a-run). |
 | Continue after an interruption | Use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps. |
+| Version your process | Keep workflows alongside the code, review changes in pull requests and revert them with Git. |
+| Share workflows across tools | Run the same workflow with Pi or Codex using local model settings. Check [adapter differences](docs/runtime.md#agent-options-by-adapter) for tool restrictions. |
+| Integrate with CI/CD | Use [`dfl exec`](docs/runtime.md#dfl-exec) for return values and exit codes, or `dfl run FILE --output jsonl` for machine-readable events. |
+| Avoid extra infrastructure | DFL is a single local binary with no external Rust dependencies. It needs no orchestration server or database. |
 
 ## Philosophy
 
@@ -203,10 +215,10 @@ adapter's default model. See [model profiles](docs/runtime.md#model-profiles-and
 
 ## What DFL does not do
 
-DFL runs locally without a separate orchestration service. It does not replace
-your coding agent or guarantee that its answers are correct. A workspace is
-not a sandbox. Agents and shell commands can change files, and DFL does not
-roll back changes after a failed attempt.
+- **Windows is not yet supported.** Use macOS or Linux.
+- DFL does not replace your coding agent or guarantee that its answers are correct.
+- A workspace is not a sandbox. Agents and shell commands can change files.
+  DFL does not roll back changes after a failed attempt.
 
 ## Guides and references
 
