@@ -164,9 +164,13 @@ Simple terminals use a numbered prompt instead.
 The picker asks for declared parameters that you did not supply.
 
 Live: [1] Tree, [2] Graph, [3] Result, [4] Changes. Tab and Shift+Tab cycle.
-A dot marks an unread result. In Changes, use Left/Right to switch ranges,
-Up/Down to scroll and [ or ] to move between files.
-Arrows select, Enter details, Space fold, f follow.
+A dot marks an unread result. In Changes, select a checkpoint with Up/Down,
+then Right to browse files. Enter opens the full diff; Esc goes back.
+After an isolated run, press a on any tab outside the full diff, then Enter
+to apply. If you quit with pending edits, press 4 to review or q to leave
+without applying. In Changes: u rollback, a reapply, x discard, f fork
+from a checkpoint. History is read-only.
+In Tree and Graph: arrows select, Enter details, Space fold, f follow.
 Result and Details follow new output. Use the arrows to scroll.
 In Details, press l to expand or collapse the log.
 Esc closes Details. Ctrl+C interrupts. After interruption, press r to resume

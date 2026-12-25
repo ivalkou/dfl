@@ -800,12 +800,8 @@ work continues. Use ↑/↓ to scroll Result or select a step, ←/→ to pan, S
 to fold and Enter to inspect the selected step from Tree, Graph or Result.
 Finishing or interrupting a run preserves the view, selection,
 folds and scroll position. Esc closes Details and returns to the active tab.
-Outside Details, Esc does nothing on the dashboard. Press `f` to follow again.
-
-Changes shows the [workspace patch](#inspect-changes). Scroll with ↑/↓,
-page down with Space or up with Backspace, and jump between files with
-`[` and `]`. For an isolated run, ←/→ cycles through all changes, live
-edits since the latest checkpoint and individual checkpoint patches.
+In Tree and Graph, press `f` to follow again. [Changes](#changes-tab) has
+separate controls for browsing files and managing isolated runs.
 
 Result uses the full content area for output. It has no Activity panel.
 Like Details, it opens at the end and follows new output. Press ↑ to read
@@ -838,7 +834,7 @@ during execution may not appear in the preview.
 | Interrupted | Press r to resume from the journal. DFL skips completed work and restarts the interrupted step. Press Ctrl+R to open the rerun menu instead. |
 | Completed or Failed | Press r to open the rerun menu. |
 | Rerun menu | Review the previous inputs. Use ←/→ and Backspace to edit, Ctrl+U to clear, Enter to advance, ↑ to go back and Esc to cancel. Press Enter on the confirmation screen to start over with a new run ID. Without inputs, the menu opens directly on that screen. |
-| Completed, Failed or Interrupted | Scroll with ↑/↓. Press 1, 2, 3 or 4 to open Tree, Graph, Result or Changes. Tab cycles forward and Shift+Tab backward. Press q or Ctrl+C to exit with code 0, 1 or 130 respectively for success, failure or interruption. |
+| Completed, Failed or Interrupted | Scroll with ↑/↓. Press 1, 2, 3 or 4 to open Tree, Graph, Result or Changes. Tab cycles forward and Shift+Tab backward. Press q or Ctrl+C to exit. DFL may [warn about pending changes](#changes-tab) first. Exit codes are 0 for success, 1 for failure and 130 for interruption. |
 | Viewing a completed run | Tree opens first with recorded steps and Activity. Press 3 for Result. Only q appears as an exit shortcut. Both q and Ctrl+C close the view with code 0. Neither r nor Ctrl+R starts work. |
 
 After completion, failure or interruption, a persistent status line replaces
@@ -862,6 +858,62 @@ verbose execution exits with code 130.
 DFL waits for child processes to stop. Before you retry, check for partial
 changes: DFL does not undo them,
 and restarting the step can repeat its side effects.
+
+#### Changes tab
+
+Press `4` to inspect [workspace edits](#inspect-changes) as they happen.
+Browsing does not change the run or the workspace. Direct runs open in
+**FILES**. Isolated runs start in **CHECKPOINTS** above **FILES** on the left.
+**DIFF** on the right previews the selected file. Narrow terminals use a
+compact layout.
+
+- **CHECKPOINTS:** Use ↑/↓ to select a comparison. **All changes** compares
+  the initial snapshot with the live workspace. **Live** shows edits since
+  the latest checkpoint. **#0 Initial** is the starting state. Each later
+  checkpoint shows what changed since the preceding checkpoint, with a
+  label for the step. Press → or Enter to move to **FILES**.
+- **FILES:** Use ↑/↓ to select a file and update the preview. Each row shows
+  added (A), modified (M) or deleted (D) and the counts of added and removed
+  lines (`+N -N`). Press Enter for a full-screen diff. In isolated runs,
+  ← or Esc returns to **CHECKPOINTS**.
+- **Full-screen diff:** Scroll with ↑/↓, page down with Space or up with
+  Backspace, and switch files with ←/→. Press Esc to return to **FILES**.
+
+The dashboard shows publication status separately from execution status.
+After an isolated run stops, **Changes** offers only the actions available
+for that status. Read-only history and the full-screen diff have no actions.
+**Selecting a file never limits an action to that file.** Review the target
+and effect, then press Enter to confirm or Esc to cancel.
+
+When an isolated run stops with publication **Pending**, the writable
+dashboard highlights **[a] Apply changes** on every tab except in the
+full-screen diff. Press `a` to open the confirmation, then Enter to apply.
+
+In this state, pressing `q` or Ctrl+C to exit checks the whole workspace
+against the initial snapshot, regardless of the selected checkpoint or file.
+If DFL finds changes or cannot determine whether the workspace changed,
+it shows a warning:
+
+- Press Esc to return to the dashboard.
+- Press `4` (**Review**) to open **Changes**.
+- Press `a` to open the usual Apply confirmation.
+- Press `q` again to exit without applying. DFL keeps the run and its edits.
+
+DFL skips this warning for an empty diff, direct runs, read-only history,
+other publication states and noninteractive sessions.
+
+| Key | Action | When available |
+| --- | --- | --- |
+| `a` (ф) | Apply all workspace changes to the original directory. Applying partial edits disables resume. | Pending |
+| `u` (г) | Roll back only the changes DFL published. | Applied |
+| `a` (ф) | Reapply the saved publication, not later workspace edits. | Rolled back |
+| `x` (ч) | Discard the private workspace and snapshots. Published changes stay in place. Recovery ends. | Pending, Applied or Rolled back |
+| `f` (а) | Fork a new run from the selected checkpoint and follow it on the dashboard. | Select a numbered checkpoint, including #0, before discard. |
+
+**Discarded** runs have no actions. The same [publication and recovery
+checks](#recover-or-publish-isolated-work) apply as on the command line.
+Before rollback or reapplication, review `dfl diff ID --applied` rather than
+relying on the live preview.
 
 ### `dfl resume`
 

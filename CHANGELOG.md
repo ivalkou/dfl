@@ -4,10 +4,19 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-25
+
 ### Run isolation and recovery
 
 - Inspect live Git workspace edits in **[4] Changes** or with `dfl diff ID`.
-  `dfl workspace ID` prints the working directory.
+  Browse files by checkpoint, preview line counts and diffs, or press Enter
+  on a file for a full-screen diff. `dfl workspace ID` prints the working directory.
+- After an isolated run stops, use **Changes** to apply or reapply (`a`),
+  roll back (`u`), discard (`x`) or fork from a selected checkpoint (`f`).
+  Each action requires confirmation. Session history stays read-only.
+- Apply pending changes from any dashboard tab with `a` and Enter. Before
+  exiting, DFL warns if the isolated workspace has changes or the diff is
+  unavailable. Review the edits, apply them or leave the run intact for later.
 - Use `dfl run --isolate` or `(set :isolate #t)` in `init.dfl` for a private
   snapshot. Runs still work in place by default. Use `--no-isolate` to
   override the setting, including for `dfl exec`.

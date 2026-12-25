@@ -1,5 +1,7 @@
 //! The terminal monitor owns the alternate screen. Workers only publish progress.
 mod changes;
+mod publication;
+use publication::Operation;
 mod repeat;
 use crate::{
     terminal::{Frame, Key, Tail},
@@ -82,6 +84,7 @@ pub struct Dashboard {
 pub enum Action {
     Exit,
     Resume,
+    Fork(String),
     Rerun(dfl::ast::Params),
 }
 
@@ -93,7 +96,14 @@ pub fn publication_label(state: &str, auto_apply: Option<bool>) -> String {
         Some(false) => "off",
         None => "unknown",
     };
-    format!("Isolated  ·  {state}  ·  auto-apply: {policy}")
+    let state = match state {
+        "pending" => "Pending",
+        "applied" => "Applied",
+        "rolled_back" => "Rolled back",
+        "discarded" => "Discarded",
+        other => other,
+    };
+    format!("Isolated  ·  {state}  ·  Auto-apply {policy}")
 }
 
 pub fn read_only(
@@ -301,13 +311,17 @@ impl Dashboard {
     ) -> dfl::Result<Action> {
         self.changes.invalidate();
         let interrupted = matches!(status, Status::Interrupted);
+        let partial = matches!(status, Status::Failed | Status::Interrupted);
         let publication_failed = matches!(status, Status::AutoApplyFailed);
         let rerun_key = if interrupted { '\u{12}' } else { 'r' };
         let notice = status.notice();
         let status = status.label();
         let mut unread = notice.is_some();
         let mut report_width = 0;
+        let mut hide_resume = false;
         let mut content = Vec::new();
+        self.attach_run();
+        let revision = self.changes.run.as_deref().and_then(publication::revision);
         loop {
             let size = console::terminal_size_for_fd(1).unwrap_or((24, 80));
             let h = size.0.max(1);
@@ -316,17 +330,59 @@ impl Dashboard {
             self.observe(w, false);
             let changes = self.view == View::Changes;
             let show_notice = (!changes || publication_failed) && notice.is_some() && h >= 5;
-            let publication = self.changes.publication_label().filter(|_| h >= 6);
+            let pending = !self.read_only && self.changes.publication() == Some("pending");
+            let offer_apply = pending && !(changes && self.changes.fullscreen());
+            let publication = self
+                .changes
+                .publication_label()
+                .filter(|_| h >= 6)
+                .map(|label| {
+                    if offer_apply {
+                        let review = if changes { "" } else { "   [4] Review" };
+                        format!(
+                            "{}{review}   ·   {label}",
+                            console::bold_yellow("[a] Apply changes")
+                        )
+                    } else {
+                        label
+                    }
+                });
             let notices = usize::from(show_notice) + usize::from(publication.is_some());
-            let actions = if self.read_only {
+            if partial
+                && !hide_resume
+                && !matches!(self.changes.publication(), None | Some("pending"))
+            {
+                hide_resume = true;
+                report_width = 0;
+                console::live_clear_resume();
+            }
+            let resumable = interrupted && !hide_resume;
+            let operations = if changes && !self.read_only {
+                Operation::available(&self.changes)
+            } else if offer_apply {
+                vec![Operation::Apply]
+            } else {
+                vec![]
+            };
+            let mut actions = String::new();
+            for op in &operations {
+                if matches!(op, Operation::Apply) && publication.is_some() {
+                    continue;
+                }
+                let (key, label) = op.binding();
+                actions.push_str(&format!("{key} {label}  "));
+            }
+            actions.push_str(if self.read_only {
                 "q exit"
-            } else if interrupted {
+            } else if resumable {
                 "r resume  Ctrl+R rerun  q exit"
+            } else if interrupted {
+                "Ctrl+R rerun  q exit"
             } else {
                 "r rerun  q exit"
-            };
+            });
             let max_hints = h.saturating_sub(3 + notices).clamp(1, 3);
-            let shortcuts = shortcut_rows(&self.hints(actions), w, max_hints);
+            let shortcuts = shortcut_rows(&self.hints(&actions), w, max_hints);
             let reserved = 1 + shortcuts.len() + notices;
             let footer: Vec<_> = stats
                 .lines()
@@ -347,7 +403,13 @@ impl Dashboard {
             if mode == "Result" {
                 if w != report_width {
                     report_width = w;
-                    content = report.iter().flat_map(|block| block.lines(w)).collect();
+                    content = report
+                        .iter()
+                        .filter(|block| {
+                            !hide_resume || !matches!(block, console::ReportBlock::Resume(_))
+                        })
+                        .flat_map(|block| block.lines(w))
+                        .collect();
                 }
                 lines.extend(Self::result_rows(&mut self.result_scroll, &content, rows));
             } else {
@@ -391,8 +453,36 @@ impl Dashboard {
             } else {
                 tty.view_key(size)?
             };
-            match key.shortcut() {
-                Key::Char('r') if interrupted => return Ok(Action::Resume),
+            let mut key = key.shortcut();
+            let leaving = pending && matches!(key, Key::Exit | Key::Char('q'));
+            if leaving {
+                key = publication::exit_prompt(tty, &mut self.frame, &mut self.changes)?;
+                if key == Key::Char('4') {
+                    self.changes.show_all();
+                }
+            }
+            let operation = if leaving && key == Key::Char('a') {
+                Some(Operation::Apply)
+            } else {
+                operations
+                    .into_iter()
+                    .find(|op| key == Key::Char(op.binding().0))
+            };
+            if let Some(operation) = operation {
+                if let Some(action) =
+                    operation.confirm(tty, &mut self.frame, &self.changes, partial, revision)?
+                {
+                    // A pending confirmation can be interrupted with Ctrl+C.
+                    // Leave the signal set so the next read uses the exit prompt.
+                    if !pending || !matches!(action, Action::Exit) {
+                        return Ok(action);
+                    }
+                }
+                self.changes.invalidate();
+                continue;
+            }
+            match key {
+                Key::Char('r') if resumable => return Ok(Action::Resume),
                 Key::Exit | Key::Char('q') => return Ok(Action::Exit),
                 Key::Char(ch) if ch == rerun_key => {
                     if let Some((program, params)) = rerun {
@@ -416,10 +506,7 @@ impl Dashboard {
     }
     fn hints(&self, actions: &str) -> String {
         let nav = match self.mode() {
-            "Changes" if self.changes.has_steps() => {
-                "←→ range  ↑↓ scroll  [] file  Space/Backspace page"
-            }
-            "Changes" => "↑↓ scroll  [] file  Space/Backspace page",
+            "Changes" => self.changes.hints(),
             "Tree" => "↑↓ step  Enter details  Space fold",
             "Graph" => "↑↓ step  Enter details  ←→ pan",
             "Details" if self.pane.expanded() => "Esc back  l collapse  ↑↓ scroll",
@@ -486,12 +573,15 @@ impl Dashboard {
             let _ = self.frame.draw(&mut io::stdout().lock(), &lines, size);
         });
     }
-    fn observe(&mut self, width: usize, running: bool) {
+    fn attach_run(&mut self) {
         if !self.read_only && self.changes.run.is_none() {
             if let Some(run) = console::live_run_dir() {
                 self.changes.attach_live(run);
             }
         }
+    }
+    fn observe(&mut self, width: usize, running: bool) {
+        self.attach_run();
         self.changes.publication_changed();
         match self.view {
             View::Changes => self.changes.refresh(width, running),

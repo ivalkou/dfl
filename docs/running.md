@@ -110,11 +110,20 @@ and pass the path directly: `dfl run .dfl/workflows/feature.dfl`.
 
 Use `dfl run FILE --isolate --no-auto-apply` in a Git project.
 All steps work in one private copy of your current files, including
-uncommitted changes. Press **4** to watch
-edits, or run `dfl diff ID` in a second terminal. Use `dfl workspace ID` to
-open the copy in an editor. Replace `ID` with the run ID.
+uncommitted changes. Press **4** to open [Changes](runtime.md#changes-tab).
+Start with **All changes**, or use **↓** to see **Live** edits since the last
+checkpoint, **#0 Initial** and then each completed step. Press **→** to browse
+files. Use **↑/↓** to preview a file, **Enter** to read its diff full screen
+and **Esc** to go back.
 
-After the run stops, choose what to do:
+After the run stops, press **a** to apply or reapply, **u** to roll back,
+**x** to discard or **f** to fork from a numbered checkpoint. These actions
+affect the run, not just the selected file. Press **Enter** to confirm or
+**Esc** to cancel. Reopened history is read-only.
+
+From another terminal, use `dfl workspace ID` to locate the copy or `dfl diff ID`
+to watch edits. Replace `ID` with the run ID. After the run stops, you can
+also use the following commands:
 
 - **Keep the edits:** After success, review `dfl diff ID`, then run
   `dfl apply ID`. DFL refuses conflicts and does not stage changes.
@@ -146,7 +155,7 @@ must be terminals and `TERM` must not be `dumb`.
 - The header shows **[1] Tree**, **[2] Graph**, **[3] Result** and **[4] Changes**.
   **▶** marks the active tab. Press a number to select a tab. **Tab** cycles forward and
   **Shift+Tab** cycles backward. Result shows available output before the
-  workflow finishes. Use **↑/↓** to select a step, **Enter** for details,
+  workflow finishes. In Tree and Graph, use **↑/↓** to select a step, **Enter** for details,
   **Space** to fold, and **f** to follow active work. Activity scrolls
   automatically. Result and Details open at the end and follow new output.
   Press **↑** to read earlier lines, or scroll back to the end with **↓** to

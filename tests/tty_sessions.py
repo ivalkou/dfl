@@ -651,3 +651,208 @@ with Session("resume") as tty:
     tty.exit(b"q")
     assert titles(tty)[-1] == ""
 assert snapshot() == before
+
+# The harness supplies a disposable cwd. Keep publication away from the earlier
+# session fixtures, and use neither the developer's Git config nor their index.
+Path("changes").mkdir()
+os.chdir("changes")
+
+
+def git(*args):
+    subprocess.run(["git", *args], check=True, env=dict(PATH="/usr/bin:/bin", HOME=os.getcwd()))
+
+
+alpha, beta = Path("alpha.txt"), Path("beta.txt")
+alpha.write_text("original\n")
+Path("init.dfl").write_text("(dfl 1)\n")
+Path("edit.dfl").write_text(r'''(dfl 1)
+(bash prepare "echo intermediate > alpha.txt; until test -f \"$DFL_TMP_DIR/release\"; do (( SECONDS < 30 )) || exit 1; sleep 0.05; done")
+(bash finish "echo published > alpha.txt; echo companion > beta.txt")
+''')
+git("init", "-q")
+git("add", "alpha.txt", "init.dfl", "edit.dfl")
+git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial")
+index = Path(".git/index").read_bytes()
+runs = Path(".dfl/runs")
+down, right, left = b"\x1b[B", b"\x1b[C", b"\x1b[D"
+with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
+    tty.expect("Ctrl+C interrupt")
+    tty.send(b"4")
+    tty.expect("▶ [4] Changes", "Checkpoints", "Files", "Diff", "+intermediate")
+    parent, = runs.iterdir()
+    tty.send(b"a1")  # Running edits are never publishable from the dashboard.
+    tty.expect("▶ [1] Tree")
+    assert b"Apply changes?" not in tty.output
+    tty.send(b"4")
+    tty.expect("▶ [4] Changes", "+intermediate")
+    (parent / "tmp/release").touch()
+    tty.expect("Completed", "Pending", "+published", "beta.txt")
+    assert alpha.read_text() == "original\n" and not beta.exists()
+
+    # All → Live → Initial → first completed step. Fork the saved intermediate
+    # state, not the current workspace. Only the second step can finish unaided.
+    tty.send(down * 3)
+    tty.expect("+intermediate")
+    tty.send("а".encode())  # Russian F
+    tty.expect("Fork from checkpoint #1?")
+    tty.send(b"\r")
+    tty.wait(lambda: len(list(runs.glob("*/journal.jsonl"))) == 2, "forked run")
+    child, = set(runs.iterdir()) - {parent}
+    assert (child / "fork-origin").read_text().split() == [parent.name, "1"]
+    tty.wait(lambda: b'"status":"done"' in (child / "journal.jsonl").read_bytes(), "completed fork")
+    tty.expect("Completed", "Pending", "r rerun")
+    tty.send(b"14")  # Re-enter even if the child kept the Changes tab.
+    tty.expect("▶ [4] Changes", "All changes", "alpha.txt", "beta.txt", "+1 -1", "+1 -0", "+published")
+    tty.send(right + down)
+    tty.expect("+companion")
+    tty.send(b"\r")
+    tty.expect("Esc", "+companion")
+    tty.send(b"a" + left)
+    tty.expect("+published")
+    assert b"Apply changes?" not in tty.output
+    tty.send(b"\x1b")
+    tty.expect("Checkpoints", "Files", "beta.txt")
+    tty.send(down)
+    tty.expect("+companion")
+
+    # Cancel from the file list, then publish the whole run, not just beta.
+    tty.send(b"a")
+    tty.expect("Apply changes?", "Enter", "Esc")
+    tty.send(b"\x1b")
+    tty.expect("Pending", "Files")
+    assert alpha.read_text() == "original\n" and not beta.exists()
+    tty.send(b"exit\r")  # The trailing pasted newline must not confirm discard.
+    tty.expect("Discard run data?")
+    tty.send(b"\x1b")
+    tty.expect("Pending", "Files")
+    assert (child / "workspace").is_dir()
+    alpha.write_text("user edit\n")
+    tty.send(b"a")
+    tty.expect("Apply changes?")
+    tty.send(b"\r")
+    tty.expect("Apply failed", "conflict", "Esc back")
+    assert alpha.read_text() == "user edit\n" and not beta.exists()
+    alpha.write_text("original\n")
+    tty.send(b"\x1b")
+    tty.expect("Pending", "Files")
+    for key, question, status, published in [
+        ("ф", "Apply changes?", "Applied", True),
+        ("u", "Rollback changes?", "Rolled back", False),
+        ("a", "Reapply changes?", "Applied", True),
+        ("ч", "Discard run data?", "Discarded", True),
+    ]:
+        snapshot_files = (alpha.read_bytes(), beta.read_bytes() if beta.exists() else None)
+        tty.send(key.encode())
+        tty.expect(question)
+        assert (child / "workspace").is_dir()
+        assert (alpha.read_bytes(), beta.read_bytes() if beta.exists() else None) == snapshot_files
+        tty.send(b"\r")
+        tty.expect(status)
+        assert alpha.read_text() == ("published\n" if published else "original\n")
+        if published:
+            assert beta.read_text() == "companion\n"
+        else:
+            assert not beta.exists()
+    assert not (child / "workspace").exists()
+    assert (parent / "workspace").is_dir()
+    assert Path(".git/index").read_bytes() == index
+    tty.send(b"q")
+    tty.finish()
+
+# A completed parent remains inspectable, but no action opens a dialog here.
+before = snapshot()
+with Session("resume", parent.name) as tty:
+    tty.expect("Read only")
+    tty.send(b"4")
+    tty.expect("Checkpoints", "Files", "+published")
+    tty.send(down * 3)
+    tty.expect("+intermediate")
+    tty.send(b"auxf1")
+    tty.expect("▶ [1] Tree")
+    assert b"changes?" not in tty.output and b"Discard run data?" not in tty.output
+    assert b"Fork from checkpoint" not in tty.output
+    tty.send(b"q")
+    tty.finish()
+after = snapshot()
+assert after == before, [str(p) for p in set(before) | set(after) if before.get(p) != after.get(p)][:10]
+
+with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
+    tty.expect("Ctrl+C interrupt")
+    tty.send(b"4")
+    tty.expect("+intermediate")
+    tty.send(b"\x03")
+    tty.expect("Interrupted", "r resume")
+    tty.send(b"x")
+    tty.expect("Discard run data?")
+    tty.send(b"\r")
+    tty.expect("Discarded", "Ctrl+R rerun")
+    assert b"r resume" not in tty.output
+    tty.send(b"3")
+    tty.expect("Result", "Interrupted")
+    assert b"dfl resume" not in tty.output
+    tty.send(b"q")
+    tty.finish(130)
+    assert b"dfl resume" not in tty.output
+
+# A stopped run must offer publication without a prior visit to Changes.
+Path("quick.dfl").write_text('(dfl 1)\n(bash "echo private > quick.txt")\n')
+quick = ("run", "quick.dfl", "--config", "init.dfl", "--isolate")
+original = Path("quick.txt")
+hint = "[a] Apply changes"
+warning = "Unapplied changes"
+previous = set(runs.iterdir())
+with Session(*quick) as tty:
+    tty.expect("Completed", "▶ [1] Tree", hint)
+    pending, = set(runs.iterdir()) - previous
+    private = pending / "workspace/quick.txt"
+    tty.send(b"q")
+    tty.expect(warning, "Review", "Esc")
+    tty.send(b"\x1b")
+    tty.expect("▶ [1] Tree", hint)
+    tty.send(b"3")
+    tty.expect("▶ [3] Result", "Workflow completed")
+    tty.send(b"a")  # The unchanged hint row is not redrawn on tab switches.
+    tty.expect("Apply changes?", "Enter", "Esc")
+    tty.send(b"\x1b")
+    tty.expect("▶ [3] Result", hint)
+    tty.send(b"\x03")
+    tty.expect(warning)
+    tty.send(b"4")
+    tty.expect("▶ [4] Changes", "All changes", "+private")
+    tty.send(down * 2)  # Initial has no diff; exit must still check the whole run.
+    tty.expect("Initial snapshot", "Checkpoints")
+    tty.send(b"q")
+    tty.expect(warning)
+    tty.send(b"q")
+    tty.finish()
+assert not original.exists() and private.read_text() == "private\n"
+assert statuses(pending)[-1] == "done"
+
+previous = set(runs.iterdir())
+with Session(*quick) as tty:
+    tty.expect("Completed", "▶ [1] Tree", hint)
+    empty, = set(runs.iterdir()) - previous
+    tty.send(b"4")
+    tty.expect("▶ [4] Changes", "+private")
+    tty.send(b"1")
+    tty.expect("▶ [1] Tree", hint)
+    # Undo the only edit after review. Exit must not use the cached diff.
+    (empty / "workspace/quick.txt").unlink()
+    tty.send(b"q")
+    tty.finish()
+    assert warning.encode() not in tty.output
+
+with Session(*quick) as tty:
+    tty.expect("Completed", "▶ [1] Tree", hint)
+    tty.send(b"q")
+    tty.expect(warning)
+    tty.send(b"a")
+    tty.expect("Apply changes?", "Enter", "Esc")
+    assert not original.exists()
+    tty.send(b"\r")
+    tty.expect("Applied")
+    assert original.read_text() == "private\n"
+    tty.send(b"q")
+    tty.finish()
+    assert warning.encode() not in tty.output
+assert Path(".git/index").read_bytes() == index

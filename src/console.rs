@@ -901,6 +901,7 @@ pub(crate) fn output_wrap_width() -> Option<usize> {
 #[derive(Clone)]
 pub enum ReportBlock {
     Text(String),
+    Resume(String),
     Markdown {
         text: String,
         indent: String,
@@ -919,7 +920,7 @@ impl ReportBlock {
 
     fn render(&self, width: Option<usize>, colors: bool) -> String {
         match self {
-            Self::Text(text) => text.clone(),
+            Self::Text(text) | Self::Resume(text) => text.clone(),
             Self::Markdown {
                 text,
                 indent,

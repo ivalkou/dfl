@@ -398,7 +398,12 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   and stdout are terminals and `TERM` is not `dumb`. The header shows
   `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
   Press a number to select a tab. Tab cycles forward and Shift+Tab backward.
-  Enter opens Details at the end.
+  In [Changes](runtime.md#changes-tab), select a comparison for an isolated
+  run and press → to browse files. Direct runs start in the file list.
+  Enter on a file opens its diff full screen. Esc returns to the list.
+  After an isolated run stops, confirmed actions affect the run, not the
+  selected file. History stays read-only.
+  In the other tabs, Enter opens Details at the end.
   The log starts collapsed. Press `l` to expand or collapse it.
   Scroll up to read older lines or back to the end to resume following. Esc
   closes Details. A dot marks unread results. Ctrl+C interrupts work.

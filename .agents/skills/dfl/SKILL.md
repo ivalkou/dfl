@@ -3,7 +3,7 @@ name: dfl
 description: "Write, edit, validate, and review DFL (Dark Factory Language) workflow files and init.dfl configs using the dfl CLI. Use when creating, changing, debugging, or reviewing .dfl files or turning a plain-language process description into a DFL workflow."
 compatibility: "Requires the dfl CLI (an installed dfl binary or `cargo run --` in the DFL repository) for formatting and validation."
 metadata:
-  version: "0.6.0"
+  version: "0.7.0"
 ---
 
 # Author and check DFL files
@@ -125,7 +125,9 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    for the session picker, run controls and completed results. Press `q` to
    close the dashboard after execution. `3` opens Result without starting work.
    The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
-   Tab cycles forward and Shift+Tab backward. Enter opens Details. Press `l` to expand or collapse
+   Tab cycles forward and Shift+Tab backward. In [Changes](references/runtime.md#changes-tab),
+   select a file to preview its diff. Enter on a file opens it full screen.
+   In the other tabs, Enter opens Details. Press `l` to expand or collapse
    the log. Esc closes Details. Ctrl+C
    interrupts work. After interruption, `r` resumes and Ctrl+R opens the rerun
    menu. After success or failure, `r` opens that menu. Confirm with Enter.

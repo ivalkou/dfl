@@ -1305,11 +1305,7 @@ impl AgentRunner for SubprocessRunner {
                 }
             }
             if live {
-                if let Some(line) = resume_line {
-                    text.push('\n');
-                    text.push_str(&line);
-                }
-                return console::live_summary(text, stats);
+                return console::live_summary(text, stats, resume_line);
             }
             console::stdout_block(&text);
             if let Some(line) = resume_line {
@@ -2003,7 +1999,7 @@ fn format_pi_stats_line(stats: &PiStats, width: Option<usize>) -> String {
     line
 }
 
-fn shell_quote(value: &str) -> String {
+pub fn shell_quote(value: &str) -> String {
     let needs_quotes = value.chars().any(|ch| {
         ch.is_whitespace()
             || matches!(

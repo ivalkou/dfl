@@ -101,7 +101,7 @@ results and verdicts always leads to the same retry decisions.
 | Get an independent review | Give a separate reviewer the diff and test log without the developer’s conversation history. Run multiple reviews in [parallel](examples/parallel.dfl). |
 | Check a handoff before the next agent starts | [Specify required sections](docs/writing.md#check-a-markdown-handoff) and allow corrections. |
 | See what happened | Inspect the [execution graph, tool calls and results](docs/running.md#interrupt-resume-or-inspect-a-run). |
-| Review edits before applying them | Use [`dfl run --isolate --no-auto-apply`](docs/running.md#review-isolated-changes) in a Git project. Watch **[4] Changes**, then apply, discard or fork from a checkpoint. |
+| Review edits before applying them | Use [`dfl run --isolate --no-auto-apply`](docs/running.md#review-isolated-changes) in a Git project. Preview files by checkpoint in **[4] Changes**, then [apply, discard or fork](docs/runtime.md#changes-tab). |
 | Publish on success | Use `dfl run --auto-apply`. Inspect `dfl diff ID --applied` before a [safe rollback](docs/runtime.md#recover-or-publish-isolated-work) with `dfl rollback ID`. |
 | Continue after an interruption | Use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps. |
 | Version your process | Keep workflows alongside the code, review changes in pull requests and revert them with Git. |
@@ -219,8 +219,12 @@ adapter's default model. See [model profiles](docs/runtime.md#model-profiles-and
 
 - **Windows is not yet supported.** Use macOS or Linux.
 - DFL does not replace your coding agent or guarantee that its answers are correct.
-- A workspace is not a sandbox. Agents and shell commands can change files.
-  DFL does not roll back changes after a failed attempt.
+- **Isolation is not a sandbox.** Agents and shell commands can still modify
+  files outside the workspace or call external services.
+- DFL does not automatically undo edits when a step fails. With `--isolate`,
+  those edits stay in the private workspace unless you apply them.
+  [`dfl rollback ID`](docs/runtime.md#recover-or-publish-isolated-work) can undo
+  only the file changes DFL applied to your project.
 
 ## Guides and references
 

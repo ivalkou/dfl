@@ -1,10 +1,21 @@
-//! Run one observation at a time. Git and patch layout never run on the
-//! terminal thread or under the live console lock.
+//! Observe one comparison at a time. Git and patch layout never run on the
+//! terminal thread or under the live console lock. Resizing and file selection
+//! only reflow the cached patch; they never request another Git diff.
+mod patch;
+mod render;
+#[cfg(test)]
+mod tests;
+
 use crate::{terminal::Key, view::Live};
 use dfl::{console, isolation, journal, recovery};
+use patch::{plain, Patch};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        mpsc::{self, Receiver, TryRecvError},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -16,118 +27,70 @@ enum Range {
     Step(usize),
 }
 
-#[derive(Default)]
-struct Patch {
-    lines: Vec<String>,
-    files: Vec<usize>,
-    summary: String,
-}
-
-fn plain(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
-}
-
-impl Patch {
-    fn render(diff: &str, width: usize) -> Self {
-        let mut patch = Self::default();
-        let (mut added, mut removed) = (0, 0);
-        let mut hunk = false;
-        let mut truncated = false;
-        let mut files = 0;
-        for line in diff.lines() {
-            let file = line.starts_with("diff --git ");
-            if file {
-                files += 1;
-                hunk = false;
-            } else if line.starts_with("@@ ") {
-                hunk = true;
-            }
-            let plus = hunk && line.starts_with('+');
-            let minus = hunk && line.starts_with('-');
-            added += usize::from(plus);
-            removed += usize::from(minus);
-            // Bound layout work for generated files and very long lines. The
-            // summary still includes the whole diff; the CLI has no UI cap.
-            if width == 0 {
-                continue;
-            }
-            if truncated || patch.lines.len() >= 20_000 || line.len() > 64 * 1024 {
-                truncated = true;
-                continue;
-            }
-            if file {
-                patch.files.push(patch.lines.len());
-            }
-            for row in console::wrap_visible_line(&plain(&line.replace('\t', "    ")), width) {
-                patch.lines.push(if file {
-                    console::bold_cyan(&row)
-                } else if plus {
-                    console::green(&row)
-                } else if minus {
-                    console::red(&row)
-                } else if line.starts_with("@@ ") {
-                    console::dim(&row)
-                } else {
-                    row
-                });
-            }
+impl Range {
+    fn index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Live => 1,
+            Self::Step(n) => n + 2,
         }
-        if truncated {
-            patch
-                .lines
-                .push("Preview truncated. Use dfl diff for the full patch.".into());
-        }
-        patch.summary = format!(
-            "{files} {}  +{added} -{removed}",
-            if files == 1 { "file" } else { "files" }
-        );
-        patch
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Query {
-    range: Range,
-    width: usize, // zero for the Graph summary
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Focus {
+    #[default]
+    Checkpoints,
+    Files,
+    Diff,
 }
 
 #[derive(Default)]
 struct Observation {
-    workspace: String,
     steps: Vec<(usize, String)>,
-    patch: Patch,
+    patch: Arc<Patch>,
 }
 
 impl Observation {
-    fn read(run: &Path, query: Query) -> Self {
-        let isolated = isolation::isolated(run);
-        let mode = if isolated { "Isolated" } else { "Shared" };
+    fn read(run: &Path, isolated: bool, range: Range, previous: Option<Arc<Patch>>) -> Self {
         let mut data = Self::default();
         let result = (|| {
-            let dir = isolation::workspace(run)?;
-            let id = run.file_name().unwrap_or_default().to_string_lossy();
-            data.workspace = plain(&format!("{mode}  {id}  ·  {}", dir.display()));
             if isolated {
                 data.steps = recovery::steps(run)?;
             }
-            match query.range {
+            // Past checkpoints are immutable. While running, poll only the
+            // journal for new choices, not Git for the same two trees.
+            if let Range::Step(n) = range {
+                if previous.as_ref().is_some_and(|p| p.error.is_none()) {
+                    return Ok(None);
+                }
+                if n == 0 {
+                    return Ok(Some(String::new()));
+                }
+            }
+            match range {
                 Range::All => recovery::diff(run, None),
                 Range::Live => recovery::live_diff(run, data.steps.last().map(|s| s.0)),
                 Range::Step(n) => recovery::diff(run, Some(n)),
             }
+            .map(Some)
         })();
-        match result {
-            Ok(diff) => data.patch = Patch::render(&diff, query.width),
-            Err(err) => {
-                data.patch.summary = "Diff unavailable".into();
-                data.patch.lines =
-                    console::wrap_visible_line(&plain(&err.to_string()), query.width);
-            }
-        }
+        data.patch = match result {
+            Ok(None) => previous.unwrap(),
+            Ok(Some(diff)) => match previous {
+                Some(old) if old.error.is_none() && old.raw == diff => old,
+                _ => Arc::new(Patch::parse(diff)),
+            },
+            Err(err) => Arc::new(Patch::unavailable(&err.to_string())),
+        };
         data
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Request {
+    Graph,
+    Changes(Range),
 }
 
 #[derive(Default)]
@@ -136,12 +99,18 @@ pub(super) struct Changes {
     pub auto_apply: Option<bool>,
     publication: Option<&'static str>,
     range: Range,
-    pending: Option<(Query, Receiver<Observation>)>,
-    displayed: Option<Query>,
+    focus: Focus,
+    pending: Option<(Request, Receiver<Observation>)>,
+    graph: Option<Observation>,
+    displayed: Option<Range>,
+    fresh: bool,
     next: Option<Instant>,
     data: Observation,
+    totals: BTreeMap<usize, String>,
+    file: usize,
     scroll: usize,
     page: usize,
+    preview: render::Preview,
 }
 
 impl Changes {
@@ -155,11 +124,15 @@ impl Changes {
         self.run = Some(run);
     }
 
+    fn isolated(&self) -> bool {
+        self.publication.is_some() || self.auto_apply.is_some()
+    }
+
     // Publication can change from another terminal while the finished run is open.
     // Never use the background patch (which can predate completion) for this label.
     pub fn publication_changed(&mut self) -> bool {
         let Some(run) = &self.run else { return false };
-        if self.publication.is_none() && self.auto_apply.is_none() {
+        if !self.isolated() {
             return false;
         }
         let state = isolation::publication_status(run);
@@ -167,9 +140,44 @@ impl Changes {
             return false;
         }
         self.publication = Some(state);
-        self.displayed = None;
         self.invalidate();
+        if state == "discarded" {
+            self.displayed = None;
+            self.data = Observation::default();
+            self.totals.clear();
+            self.preview = render::Preview::default();
+            self.range = Range::All;
+            self.focus = Focus::Checkpoints;
+        }
         true
+    }
+
+    pub fn publication(&self) -> Option<&'static str> {
+        self.publication
+    }
+
+    fn all(&self) -> Option<&Observation> {
+        self.graph
+            .as_ref()
+            .or_else(|| (self.fresh && self.displayed == Some(Range::All)).then_some(&self.data))
+    }
+
+    pub fn show_all(&mut self) {
+        self.range = Range::All;
+        self.focus = Focus::Checkpoints;
+        self.file = 0;
+        self.scroll = 0;
+        self.invalidate();
+    }
+
+    pub fn all_empty(&self) -> bool {
+        self.all()
+            .is_some_and(|o| o.patch.error.is_none() && o.patch.raw.is_empty())
+    }
+
+    pub fn all_summary(&self) -> Option<&str> {
+        let patch = &self.all()?.patch;
+        patch.error.is_none().then_some(patch.summary.as_str())
     }
 
     pub fn publication_label(&self) -> Option<String> {
@@ -177,76 +185,121 @@ impl Changes {
     }
 
     pub fn invalidate(&mut self) {
+        // Keep the patch identity for file selection and layout reuse, but
+        // don't advertise its totals while the replacement scan is pending.
+        self.fresh = false;
+        self.graph = None;
         self.next = None;
     }
 
-    pub fn has_steps(&self) -> bool {
-        !self.data.steps.is_empty()
+    pub fn waiting(&self) -> bool {
+        self.pending.is_some() || self.preview.waiting()
     }
 
-    pub fn waiting(&self) -> bool {
-        self.pending.is_some()
+    fn accept(&mut self, range: Range, data: Observation) {
+        if let Range::Step(n) = range {
+            if data.patch.error.is_none() && n != 0 {
+                self.totals.insert(n, data.patch.totals.clone());
+            }
+        }
+        if !Arc::ptr_eq(&self.data.patch, &data.patch) {
+            // A live edit can insert files before the cursor. Keep following the
+            // same path, or select its nearest neighbour if the file disappears.
+            let files = &data.patch.files;
+            let old = self.data.patch.files.get(self.file);
+            let retained = old
+                .filter(|_| self.displayed == Some(range))
+                .and_then(|f| files.iter().position(|new| new.name == f.name));
+            if retained.is_none() {
+                self.scroll = 0;
+            }
+            self.file = retained.unwrap_or_else(|| self.file.min(files.len().saturating_sub(1)));
+            if self.fullscreen() && files.is_empty() {
+                self.focus = Focus::Files;
+            }
+        }
+        self.data = data;
+        self.displayed = Some(range);
+        self.fresh = true;
+        self.graph = None;
+    }
+
+    fn complete(&mut self, request: Request, data: Observation) {
+        match request {
+            Request::Graph => self.graph = Some(data),
+            Request::Changes(range) => self.accept(range, data),
+        }
     }
 
     pub fn refresh(&mut self, width: usize, running: bool) {
-        let Some(run) = &self.run else { return };
-        let query = Query {
-            range: if width == 0 { Range::All } else { self.range },
-            width,
+        self.preview.poll();
+        if self.run.is_none() || self.publication == Some("discarded") {
+            self.pending = None;
+            return;
+        }
+        let (target, range) = if width == 0 {
+            (Request::Graph, Range::All)
+        } else {
+            (Request::Changes(self.range), self.range)
         };
+        let delay = Duration::from_millis(if width == 0 || matches!(range, Range::Step(_)) {
+            1800
+        } else {
+            800
+        });
         if let Some((request, rx)) = &self.pending {
             match rx.try_recv() {
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => self.next = None,
-                Ok(_) if self.next.is_none() => {} // Invalidated while reading.
-                Ok(data) => {
-                    self.data = data;
-                    self.displayed = Some(*request);
+                Ok(data) if *request == target && self.next.is_some() => {
+                    self.complete(target, data);
+                    self.next = Some(Instant::now() + delay);
                 }
+                Ok(_) => {} // Changed comparison or invalidated while reading.
             }
             self.pending = None;
         }
-        if self.displayed == Some(query)
+        let previous = match target {
+            Request::Graph => self.graph.as_ref(),
+            Request::Changes(_) => (self.displayed == Some(range)).then_some(&self.data),
+        };
+        if previous.is_some()
+            && (target == Request::Graph || self.fresh)
             && self.next.is_some_and(|t| !running || Instant::now() < t)
         {
             return;
         }
+        let previous = previous.map(|data| data.patch.clone());
         let (tx, rx) = mpsc::channel();
-        let path = run.clone();
-        self.next = Some(
-            Instant::now()
-                + Duration::from_millis(if width == 0 || matches!(query.range, Range::Step(_)) {
-                    1800
-                } else {
-                    800
-                }),
-        );
+        let path = self.run.clone().unwrap();
+        let isolated = self.isolated();
+        self.next = Some(Instant::now() + delay);
         if std::thread::Builder::new()
             .spawn(move || {
-                let _ = tx.send(Observation::read(&path, query));
+                let _ = tx.send(Observation::read(&path, isolated, range, previous));
             })
             .is_ok()
         {
-            self.pending = Some((query, rx));
+            self.pending = Some((target, rx));
         } else {
-            self.displayed = Some(query);
-            self.data.patch = Patch {
-                summary: "Diff unavailable".into(),
-                lines: vec!["Cannot start diff viewer".into()],
-                ..Patch::default()
-            };
+            self.complete(
+                target,
+                Observation {
+                    patch: Arc::new(Patch::unavailable("Cannot start diff viewer")),
+                    ..Observation::default()
+                },
+            );
         }
     }
 
     pub fn summary(&self, selected: &str) -> String {
-        if !self.displayed.is_some_and(|q| q.range == Range::All) {
+        let Some(data) = self.all() else {
             return String::new();
-        }
-        let mut text = format!("  ·  Changes: {}", self.data.patch.summary);
-        if let Some((last, _)) = self.data.steps.last() {
+        };
+        let mut text = format!("  ·  Changes: {}", data.patch.summary);
+        if let Some((last, _)) = data.steps.last() {
             text.push_str(&format!("  ·  latest #{last}"));
-            if let Some((n, _)) = self
-                .data
+            if let Some((n, _)) = data
                 .steps
                 .iter()
                 .rev()
@@ -258,226 +311,87 @@ impl Changes {
         text
     }
 
+    fn focus(&self) -> Focus {
+        if !self.isolated() && self.focus == Focus::Checkpoints {
+            Focus::Files
+        } else {
+            self.focus
+        }
+    }
+
+    pub fn fullscreen(&self) -> bool {
+        self.focus == Focus::Diff
+    }
+
+    pub fn selected_checkpoint(&self) -> Option<usize> {
+        match self.range {
+            Range::Step(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    pub fn hints(&self) -> &'static str {
+        if self.publication == Some("discarded") {
+            return "";
+        }
+        match self.focus() {
+            Focus::Checkpoints => "↑↓ checkpoint  →/Enter files",
+            Focus::Files if self.isolated() => "↑↓ file  Enter full diff  ←/Esc checkpoints",
+            Focus::Files => "↑↓ file  Enter full diff",
+            Focus::Diff => "↑↓ scroll  Space/Backspace page  ←→ file  Esc back",
+        }
+    }
+
+    fn files(&self) -> &[patch::File] {
+        if self.displayed == Some(self.range) {
+            &self.data.patch.files
+        } else {
+            &[]
+        }
+    }
+
     pub fn key(&mut self, key: &Key) {
-        match key {
-            Key::Up => self.scroll = self.scroll.saturating_sub(1),
-            Key::Down => self.scroll += 1,
-            Key::Char(' ') => self.scroll += self.page,
-            Key::Backspace => self.scroll = self.scroll.saturating_sub(self.page),
-            Key::Char('[') => {
-                self.scroll = self
-                    .data
-                    .patch
-                    .files
-                    .iter()
-                    .rev()
-                    .find(|&&i| i < self.scroll)
-                    .copied()
-                    .unwrap_or(0)
-            }
-            Key::Char(']') => {
-                if let Some(&next) = self.data.patch.files.iter().find(|&&i| i > self.scroll) {
-                    self.scroll = next;
+        let count = self.files().len();
+        match (self.focus(), key) {
+            (Focus::Checkpoints, Key::Up | Key::Down) => {
+                let i = self.range.index();
+                let target = if *key == Key::Up {
+                    i.saturating_sub(1)
+                } else {
+                    (i + 1).min(self.data.steps.len() + 1)
+                };
+                if target != i {
+                    self.range = match target {
+                        0 => Range::All,
+                        1 => Range::Live,
+                        n => Range::Step(n - 2),
+                    };
+                    self.file = 0;
+                    self.scroll = 0;
                 }
             }
-            Key::Left | Key::Right if !self.data.steps.is_empty() => {
-                let mut ranges = vec![Range::All, Range::Live];
-                ranges.extend(
-                    self.data
-                        .steps
-                        .iter()
-                        .filter(|(n, _)| *n > 0)
-                        .map(|&(n, _)| Range::Step(n)),
-                );
-                let index = ranges.iter().position(|&r| r == self.range).unwrap_or(0);
-                let advance = if matches!(key, Key::Right) {
-                    1
-                } else {
-                    ranges.len() - 1
-                };
-                self.range = ranges[(index + advance) % ranges.len()];
+            (Focus::Checkpoints, Key::Right | Key::Enter) => self.focus = Focus::Files,
+            (Focus::Files, Key::Left | Key::Esc) if self.isolated() => {
+                self.focus = Focus::Checkpoints
+            }
+            (Focus::Files, Key::Enter) if count > 0 => self.focus = Focus::Diff,
+            (Focus::Files, Key::Up) | (Focus::Diff, Key::Left) if self.file > 0 => {
+                self.file -= 1;
                 self.scroll = 0;
             }
+            (Focus::Files, Key::Down) | (Focus::Diff, Key::Right) if self.file + 1 < count => {
+                self.file += 1;
+                self.scroll = 0;
+            }
+            (Focus::Diff, Key::Esc) => {
+                self.focus = Focus::Files;
+                self.scroll = 0;
+            }
+            (Focus::Diff, Key::Up) => self.scroll = self.scroll.saturating_sub(1),
+            (Focus::Diff, Key::Down) => self.scroll += 1,
+            (Focus::Diff, Key::Char(' ')) => self.scroll += self.page,
+            (Focus::Diff, Key::Backspace) => self.scroll = self.scroll.saturating_sub(self.page),
             _ => {}
         }
-    }
-
-    pub fn lines(&mut self, rows: usize, width: usize, pane: &Live) -> Vec<String> {
-        if rows == 0 {
-            return vec![];
-        }
-        let steps = &self.data.steps;
-        let range = match self.range {
-            Range::All => "All changes".to_owned(),
-            Range::Live => format!("Live since #{}", steps.last().map_or(0, |s| s.0)),
-            Range::Step(n) => format!("Step #{n}"),
-        };
-        if self.run.is_none() {
-            return vec!["Waiting for run workspace…".into()];
-        }
-        if self.displayed
-            != Some(Query {
-                range: self.range,
-                width,
-            })
-        {
-            return vec![format!("{range}  ·  Loading…")];
-        }
-        let patch = &self.data.patch;
-        self.page = rows - usize::from(rows >= 2) - usize::from(rows >= 6);
-        self.scroll = self.scroll.min(patch.lines.len().saturating_sub(self.page));
-        let mut lines = vec![];
-        if rows >= 2 {
-            let mut heading = format!("{range}  ·  {}", patch.summary);
-            if patch.lines.len() > self.page {
-                heading.push_str(&format!(
-                    "  ·  {}–{}/{}",
-                    self.scroll + 1,
-                    self.scroll + self.page,
-                    patch.lines.len()
-                ));
-            }
-            lines.push(console::bold_cyan(&heading));
-        }
-        if rows >= 6 {
-            let context = match self.range {
-                Range::Step(n) => steps
-                    .iter()
-                    .find(|s| s.0 == n)
-                    .map(|s| {
-                        let id = journal::static_step_id(&s.1);
-                        plain(pane.step_title(&id).unwrap_or(&id))
-                    })
-                    .unwrap_or_default(),
-                _ => self.data.workspace.clone(),
-            };
-            lines.push(console::dim(&context));
-        }
-
-        if patch.lines.is_empty() {
-            lines.push("No changes".into());
-        } else {
-            lines.extend(
-                patch
-                    .lines
-                    .iter()
-                    .skip(self.scroll)
-                    .take(self.page)
-                    .cloned(),
-            );
-        }
-        lines
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DIFF: &str = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n--- old\n+++ new\ndiff --git a/b b/b\n@@ -0,0 +1 @@\n+hello\x1b[2J\tworld\x07\n";
-
-    #[test]
-    fn publication_is_independent_of_diff_and_policy() {
-        let mut changes = Changes::default();
-        assert!(changes.publication_label().is_none());
-        changes.auto_apply = Some(true);
-        changes.publication = Some("pending");
-        let pending = changes.publication_label().unwrap();
-        assert!(pending.contains("Isolated") && pending.contains("pending"));
-        assert!(pending.contains("auto-apply: on"));
-        changes.publication = Some("applied");
-        assert!(!changes.publication_label().unwrap().contains("pending"));
-        changes.auto_apply = Some(false);
-        changes.publication = Some("rolled_back");
-        let rolled_back = changes.publication_label().unwrap();
-        assert!(rolled_back.contains("rolled_back") && rolled_back.contains("auto-apply: off"));
-    }
-
-    #[test]
-    fn patch_counts_only_hunks_and_renders_control_characters_as_text() {
-        let patch = Patch::render(DIFF, 12);
-        assert_eq!(patch.summary, "2 files  +2 -1");
-        assert_eq!(patch.files.len(), 2);
-        assert!(patch.lines.iter().all(|l| console::visible_width(l) <= 12));
-        let text = patch.lines.join("\n");
-        assert!(!text.contains("\x1b[2J") && !text.contains(['\t', '\x07']));
-        let graph = Patch::render(DIFF, 0);
-        assert_eq!(graph.summary, patch.summary);
-        assert!(graph.lines.is_empty());
-    }
-
-    #[test]
-    fn navigation_scrolls_files_and_never_labels_a_stale_response_as_a_step() {
-        let mut screen = super::super::test_dashboard();
-        screen.key(&Key::Char('4'));
-        let changes = &mut screen.changes;
-        changes.run = Some("test".into());
-        let query = Query {
-            range: Range::All,
-            width: 80,
-        };
-        changes.displayed = Some(query);
-        changes.data = Observation {
-            workspace: "Isolated".into(),
-            steps: vec![(0, "root".into()), (1, "root/6:stmt:0".into())],
-            patch: Patch::render(DIFF, 80),
-        };
-        assert!(changes.summary("root/stmt:0").contains("selected #1"));
-        screen.key(&Key::Char(']'));
-        assert!(screen.workflow(4, 80, &Default::default())[1].contains("b/b"));
-        screen.key(&Key::Char('['));
-        assert!(screen.workflow(4, 80, &Default::default())[1].contains("a/a"));
-        screen.key(&Key::Char(' '));
-        assert_eq!(screen.changes.scroll, 3);
-        screen.key(&Key::Backspace);
-        assert_eq!(screen.changes.scroll, 0);
-        screen.key(&Key::Right);
-        assert!(screen.workflow(4, 80, &Default::default())[0].contains("Live since #1"));
-        screen.key(&Key::Right);
-        let lines = screen.workflow(6, 80, &Default::default()).join("\n");
-        assert!(lines.contains("Step #1") && !lines.contains("a/a"));
-        screen.key(&Key::Right);
-        assert!(screen.changes.range == Range::All);
-        screen.key(&Key::Left);
-        assert!(screen.changes.range == Range::Step(1));
-    }
-
-    #[test]
-    fn unavailable_workspace_is_not_an_empty_patch() {
-        let observation = Observation::read(
-            Path::new(""),
-            Query {
-                range: Range::All,
-                width: 40,
-            },
-        );
-        assert_eq!(observation.patch.summary, "Diff unavailable");
-        assert!(!observation.patch.lines.is_empty());
-    }
-
-    #[test]
-    fn pending_observation_does_not_block_navigation_or_queue_another_scan() {
-        let mut changes = Changes {
-            run: Some("test".into()),
-            ..Default::default()
-        };
-        let query = Query {
-            range: Range::All,
-            width: 40,
-        };
-        let (tx, rx) = mpsc::channel();
-        changes.pending = Some((query, rx));
-        changes.next = Some(Instant::now() + Duration::from_secs(60));
-        changes.refresh(40, true);
-        changes.key(&Key::Down);
-        tx.send(Observation {
-            patch: Patch::render(DIFF, 40),
-            ..Default::default()
-        })
-        .unwrap();
-        changes.refresh(40, true);
-        assert!(!changes.waiting());
-        assert_eq!(changes.scroll, 1);
-        assert!(changes.summary("").contains("2 files"));
     }
 }

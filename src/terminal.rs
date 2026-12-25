@@ -28,6 +28,9 @@ impl Key {
             Self::Char('й' | 'Й') => Self::Char('q'),
             Self::Char('к' | 'К') => Self::Char('r'),
             Self::Char('а' | 'А') => Self::Char('f'),
+            Self::Char('ф' | 'Ф') => Self::Char('a'),
+            Self::Char('г' | 'Г') => Self::Char('u'),
+            Self::Char('ч' | 'Ч') => Self::Char('x'),
             Self::Char('о' | 'О') => Self::Char('j'),
             Self::Char('л' | 'Л') => Self::Char('k'),
             Self::Char('д' | 'Д') => Self::Char('l'),
@@ -41,9 +44,9 @@ impl Key {
 
 #[test]
 fn russian_shortcuts_preserve_control_keys_and_unrelated_text() {
-    for (input, expected) in "йкаолдхъЙКАОЛДХЪя\x12"
+    for (input, expected) in "фгчФГЧйкаолдхъЙКАОЛДХЪя\x12"
         .chars()
-        .zip("qrfjkl[]qrfjkl[]я\x12".chars())
+        .zip("auxauxqrfjkl[]qrfjkl[]я\x12".chars())
     {
         assert!(Key::Char(input).shortcut() == Key::Char(expected));
     }
@@ -244,6 +247,21 @@ impl Terminal {
                 return Ok(key);
             }
         }
+    }
+
+    // A pasted command (for example `exit` followed by a newline) must
+    // not both open a destructive dialog and accept it. Wait for idle input
+    // before showing the prompt. Never discard an interrupt or disconnect.
+    pub fn fresh_prompt(&mut self) -> Result<bool> {
+        self.pending = None;
+        while !cancel::stopping() {
+            match tty::byte().map_err(input_error)? {
+                None => return Ok(true),
+                Some(3 | 4) => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(false)
     }
 
     // A background diff may become available without a key or a resize.

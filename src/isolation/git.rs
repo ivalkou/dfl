@@ -79,9 +79,12 @@ pub(super) fn objects(
     private_git(&db)?;
     let mut cmd = git(&db);
     if let Some(dir) = scratch {
-        // Read existing objects, but keep live diff writes disposable.
-        cmd.env("GIT_OBJECT_DIRECTORY", dir)
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", "objects");
+        // Git freshens existing loose objects even in an alternate store
+        // when writing. Only the read-only diff may see retained objects.
+        cmd.env("GIT_OBJECT_DIRECTORY", dir);
+        if args.contains(&"diff") {
+            cmd.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", "objects");
+        }
     }
     execute(cmd.arg("--git-dir=.").args(args), input)
 }
@@ -386,7 +389,12 @@ impl Trees {
                 input.push_str(children);
                 input.push('\0');
             }
-            let output = objects(run, scratch, &["mktree", "--batch", "-z"], input.as_bytes())?;
+            let mut args = vec!["mktree", "--batch", "-z"];
+            if scratch.is_some() {
+                // Unchanged blobs stay in the retained store until diff.
+                args.push("--missing");
+            }
+            let output = objects(run, scratch, &args, input.as_bytes())?;
             let mut hashes = std::str::from_utf8(&output).map_err(error)?.lines();
             for dir in level.keys() {
                 let hash = hashes
@@ -482,20 +490,52 @@ pub(super) fn save(
             return Err(error(format!("unsupported file or submodule {name:?}")));
         }
     }
-    let hashes = objects(
-        run,
-        scratch,
-        &["hash-object", "-w", "--no-filters", "--stdin-paths"],
-        paths.as_bytes(),
-    )?;
-    let mut hashes = std::str::from_utf8(&hashes).map_err(error)?.lines();
+    let write = ["hash-object", "-w", "--no-filters", "--stdin-paths"];
+    let hash_only = ["hash-object", "--no-filters", "--stdin-paths"];
+    let args: &[&str] = if scratch.is_some() {
+        &hash_only
+    } else {
+        &write
+    };
+    let raw = objects(run, scratch, args, paths.as_bytes())?;
+    let mut hashes = std::str::from_utf8(&raw).map_err(error)?.lines();
+    let mut missing = String::new();
+    let mut pending = Vec::new();
+    let mut names = paths.lines();
     for (mode, name) in regular {
         let hash = hashes.next().ok_or_else(|| error("missing file hash"))?;
         check_id(hash)?;
+        if scratch.is_some() {
+            let path = names.next().ok_or_else(|| error("missing file path"))?;
+            if !db
+                .join("objects")
+                .join(&hash[..2])
+                .join(&hash[2..])
+                .is_file()
+            {
+                missing.push_str(path);
+                missing.push('\n');
+                pending.push((mode, name));
+                continue;
+            }
+        }
         trees.insert(&name, mode, "blob", hash);
     }
     if hashes.next().is_some() {
         return Err(error("unexpected file hash"));
+    }
+    if !missing.is_empty() {
+        // A live file can change after the probe. Reference only the blob Git wrote.
+        let raw = objects(run, scratch, &write, missing.as_bytes())?;
+        let mut hashes = std::str::from_utf8(&raw).map_err(error)?.lines();
+        for (mode, name) in pending {
+            let hash = hashes.next().ok_or_else(|| error("missing file hash"))?;
+            check_id(hash)?;
+            trees.insert(&name, mode, "blob", hash);
+        }
+        if hashes.next().is_some() {
+            return Err(error("unexpected file hash"));
+        }
     }
     let tree = trees.write(run, scratch)?;
     if scratch.is_none() {
@@ -653,6 +693,30 @@ pub(super) fn restore(run: &Path, root: &Path, tree: &str) -> Result<()> {
         return Err(error("cannot restore snapshot"));
     }
     Ok(())
+}
+
+#[test]
+fn scratch_reuses_retained_blobs_without_touching_them() {
+    let run = temporary(&fs::canonicalize(std::env::temp_dir()).unwrap());
+    private_dir(&run).unwrap();
+    init(&store(&run), true).unwrap();
+    let scratch = run.join("scratch");
+    private_dir(&scratch).unwrap();
+    fs::write(run.join("b"), "retained").unwrap();
+    let base = save(&run, &run, BTreeSet::from(["b".into()]), None).unwrap();
+    let hash = &entries(&run, &base).unwrap()["b"].hash;
+    let blob = Path::new(&hash[..2]).join(&hash[2..]);
+    let retained = store(&run).join("objects").join(&blob);
+    let modified = || fs::metadata(&retained).unwrap().modified().unwrap();
+    let before = modified();
+    fs::write(run.join("a"), "first").unwrap();
+    fs::write(run.join("c"), "last").unwrap();
+    let files = BTreeSet::from(["a".into(), "b".into(), "c".into()]);
+    let tree = save(&run, &run, files.clone(), Some(&scratch)).unwrap();
+    assert_eq!(modified(), before);
+    assert!(!scratch.join(blob).exists());
+    assert_eq!(tree, save(&run, &run, files, None).unwrap());
+    fs::remove_dir_all(run).unwrap();
 }
 
 #[test]

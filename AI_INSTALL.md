@@ -333,7 +333,9 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   session, `dfl resume` opens a picker and completed runs open read-only.
   The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
   Press a number to select a tab. Tab cycles forward and Shift+Tab backward.
-  A dot marks unread results. Enter opens Details. Press `l` to expand or collapse the log.
+  A dot marks unread results. In [Changes](docs/runtime.md#changes-tab),
+  select a file to preview its diff. Enter on a file opens it full screen.
+  In the other tabs, Enter opens Details. Press `l` to expand or collapse the log.
   Esc closes Details. Ctrl+C interrupts
   work. After interruption, press `r` to resume or Ctrl+R to rerun. After
   success or failure, `r` opens the rerun menu. Confirm with Enter.

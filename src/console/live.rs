@@ -168,6 +168,7 @@ struct State {
     steps: HashMap<String, Entry>,
     restored_logs: HashMap<String, std::path::PathBuf>,
     summary: Option<String>,
+    resume_line: Option<String>,
     stats: String,
     current: HashMap<ThreadId, Vec<String>>,
     order: usize,
@@ -283,6 +284,7 @@ pub fn live_report(failed: bool) -> Option<(Vec<super::ReportBlock>, String)> {
             .chain(std::iter::once(super::ReportBlock::Text(
                 state.summary.clone()?,
             )))
+            .chain(state.resume_line.clone().map(super::ReportBlock::Resume))
             .chain(
                 state
                     .messages
@@ -311,14 +313,24 @@ pub fn live_finish() {
         if let Some(text) = state.summary {
             super::stdout_unlimited_block(&state.stats);
             super::stdout_unlimited_block(&text);
+            if let Some(line) = state.resume_line {
+                super::stdout_unlimited_line(&line);
+            }
         }
     }
 }
 
-pub(crate) fn live_summary(text: String, stats: String) {
+pub fn live_clear_resume() {
+    if let Some(state) = lock().as_mut() {
+        state.resume_line = None;
+    }
+}
+
+pub(crate) fn live_summary(text: String, stats: String, resume_line: Option<String>) {
     if let Some(state) = lock().as_mut() {
         state.stats = stats;
         state.summary = Some(text);
+        state.resume_line = resume_line;
     }
 }
 
@@ -559,8 +571,34 @@ mod tests {
         assert_eq!(plain(&format!("{prefix}x")), format!("{prefix}…"));
     }
 
+    static LIVE_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn clearing_resume_preserves_summary_and_agent_text() {
+        let _guard = LIVE_TEST.lock().unwrap();
+        live_start();
+        defer("dfl resume test", false);
+        live_summary(
+            "interrupted".into(),
+            "stats".into(),
+            Some("dfl resume test".into()),
+        );
+        let (before, _) = live_report(false).unwrap();
+        live_clear_resume();
+        let (after, stats) = live_report(false).unwrap();
+        live_stop();
+        assert!(matches!(
+            before.last(),
+            Some(super::super::ReportBlock::Resume(_))
+        ));
+        assert_eq!(stats, "stats");
+        let lines: Vec<_> = after.iter().flat_map(|block| block.lines(80)).collect();
+        assert_eq!(lines, ["dfl resume test", "interrupted"]);
+    }
+
     #[test]
     fn tracks_nested_and_parallel_steps_and_replaces_tool_previews() {
+        let _guard = LIVE_TEST.lock().unwrap();
         live_start();
         let dir = std::path::Path::new("workspace/.dfl/runs/test");
         live_set_run_dir(dir);

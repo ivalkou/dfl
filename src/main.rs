@@ -822,6 +822,7 @@ impl Launch {
             if let Some(mut screen) = screen {
                 match screen.finish(tty, &result, &self.program, &self.params)? {
                     dashboard::Action::Exit => {}
+                    dashboard::Action::Fork(id) => return Ok(Some(id)),
                     dashboard::Action::Resume => {
                         *resume_screen = Some(screen);
                         return Ok(runner.run_id().map(str::to_owned));
