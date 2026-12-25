@@ -1693,6 +1693,7 @@ impl AgentRunner for SubprocessRunner {
             )
             .map(|_| None),
             RunnerCommand::Pi(_) | RunnerCommand::Codex(_) => {
+                console::live_agent_log(&step_log);
                 let stderr_log = Self::stderr_log_path(&step_log);
                 let mut stats = PiStats::default();
                 {

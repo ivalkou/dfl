@@ -118,7 +118,8 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    for the session picker, run controls and completed results. Press `q` to
    close the dashboard after execution. `3` opens Result without starting work.
    The header shows `[1] Tree`, `[2] Graph` and `[3] Result`; Tab cycles forward
-   and Shift+Tab backward. Enter opens details. Esc closes Details. Ctrl+C
+   and Shift+Tab backward. Enter opens Details. Press `l` to expand or collapse
+   the log. Esc closes Details. Ctrl+C
    interrupts work. After interruption, `r` resumes and Ctrl+R opens the rerun
    menu. After success or failure, `r` opens that menu. Confirm with Enter.
 5. Report changed paths, which checks ran, their outcomes and any remaining

@@ -481,6 +481,7 @@ impl Usage {
 }
 
 struct LoggedStep {
+    agent_log: Option<PathBuf>,
     name: String,
     elapsed: Duration,
     ok: Option<bool>,
@@ -489,7 +490,7 @@ struct LoggedStep {
 
 #[derive(Default)]
 struct StepSummary {
-    logs: Option<String>,
+    logs: Option<PathBuf>,
     steps: HashMap<String, std::collections::VecDeque<LoggedStep>>,
     usage: Usage,
 }
@@ -500,7 +501,12 @@ impl StepSummary {
         // alone: earlier logs without IDs retain numbered labels.
         let attempts = self.steps.get_mut(id)?;
         let ts = event.get("ts")?.as_u64()?;
-        let ok = event.get("ok")?.as_bool()?;
+        // A correction consumes a successful adapter attempt before the final leaf.
+        let ok = match event.get("type")?.as_str()? {
+            "retry" if event.get("feedback").and_then(Json::as_str).is_some() => true,
+            "leaf" => event.get("ok")?.as_bool()?,
+            _ => return None,
+        };
         while attempts.front().is_some_and(|s| s.end <= ts) {
             let step = attempts.pop_front()?;
             if step.ok == Some(ok) {
@@ -513,6 +519,12 @@ impl StepSummary {
 
 // Log files are optional and are not authoritative. Never follow step_log paths
 // from records or expose the recorded environment, commands or system prompts.
+fn agent_log(logs: &Path, recorded: &str) -> Option<PathBuf> {
+    let name = Path::new(recorded).file_name()?.to_str()?;
+    let number = name.strip_suffix("-agent.jsonl")?;
+    (number.len() >= 3 && number.bytes().all(|b| b.is_ascii_digit())).then(|| logs.join(name))
+}
+
 fn step_summary(dir: &Path, journal: &Journal) -> Option<StepSummary> {
     let meta = journal.meta();
     let logs = match &meta.log_root {
@@ -533,7 +545,7 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<StepSummary> {
     }
     let raw = fs::read_to_string(&path).ok()?;
     let mut summary = StepSummary {
-        logs: Some(clean(&logs.to_string_lossy(), false)),
+        logs: Some(logs.clone()),
         ..StepSummary::default()
     };
     let mut names = HashMap::new();
@@ -576,7 +588,13 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<StepSummary> {
                 let (Some(id), Some(end)) = (id, end) else {
                     continue;
                 };
+                let agent_log = event
+                    .get("step_log")
+                    .and_then(Json::as_str)
+                    .filter(|_| kind == "agent" && meta.agent_command.is_none())
+                    .and_then(|path| agent_log(&logs, path));
                 summary.steps.entry(id).or_default().push_back(LoggedStep {
+                    agent_log,
                     name,
                     elapsed: ms.map(Duration::from_millis).unwrap_or(Duration::ZERO),
                     ok,
@@ -586,13 +604,33 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<StepSummary> {
             _ => {}
         }
     }
-    if meta.agent_command.is_none()
-        && summary.usage.tokens.is_none()
-        && summary.usage.cost.is_none()
-    {
-        summary.usage.read_logs(&logs);
-    }
     Some(summary)
+}
+
+pub fn restore_logs(journal: &Journal, raw: &str) {
+    let Some(mut summary) = journal
+        .path()
+        .parent()
+        .and_then(|dir| step_summary(dir, journal))
+    else {
+        return;
+    };
+    let mut logs = HashMap::new();
+    for event in records(raw).filter_map(parse_json_line) {
+        if dfl::cancel::stopping() {
+            break;
+        }
+        let Some(stmt) = event.get("stmt").and_then(Json::as_str) else {
+            continue;
+        };
+        let log = summary.match_leaf(&event, &journal::static_step_id(stmt));
+        if event.get("type").and_then(Json::as_str) == Some("leaf") {
+            if let Some(path) = log.and_then(|s| s.agent_log) {
+                logs.insert(stmt.to_owned(), path);
+            }
+        }
+    }
+    console::live_restore_logs(logs);
 }
 
 fn replay_steps(
@@ -607,12 +645,16 @@ fn replay_steps(
             break;
         }
         let kind = event.get("type").and_then(Json::as_str);
-        if !matches!(kind, Some("leaf" | "decision")) {
+        if !matches!(kind, Some("leaf" | "decision" | "retry")) {
             continue;
         }
         let count = steps.len() + 1;
         let stmt = event.get("stmt").and_then(Json::as_str).unwrap_or_default();
         let id = journal::static_step_id(stmt);
+        if kind == Some("retry") {
+            summary.match_leaf(&event, &id);
+            continue;
+        }
         if kind == Some("decision") {
             let Some(value) = event.get("value").and_then(Json::as_bool) else {
                 continue;
@@ -649,13 +691,14 @@ fn replay_steps(
                     order: count,
                     answer: None,
                     activity: vec![activity],
+                    agent_log: None,
                 },
             ));
             continue;
         }
-        let (name, elapsed) = match summary.match_leaf(&event, &id) {
-            Some(log) => (log.name, log.elapsed),
-            None => (format!("Step {count}"), Duration::ZERO),
+        let (name, elapsed, agent_log) = match summary.match_leaf(&event, &id) {
+            Some(log) => (log.name, log.elapsed, log.agent_log),
+            None => (format!("Step {count}"), Duration::ZERO, None),
         };
         let output = event.get("output").and_then(Json::as_str);
         let step = console::LiveStep {
@@ -666,6 +709,7 @@ fn replay_steps(
             },
             elapsed,
             order: count,
+            agent_log,
             answer: output.map(|s| clean(s, true).into()),
             activity: event
                 .get("error")
@@ -714,7 +758,16 @@ pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -
     }
     let count = steps.len();
     if let Some(logs) = summary.logs {
-        report.push(Text(format!("Logs: {logs}")));
+        if journal.meta().agent_command.is_none()
+            && summary.usage.tokens.is_none()
+            && summary.usage.cost.is_none()
+        {
+            summary.usage.read_logs(&logs);
+        }
+        report.push(Text(format!(
+            "Logs: {}",
+            clean(&logs.to_string_lossy(), false)
+        )));
     }
     report.push(Text(format!(
         "Artifacts: {}",
@@ -763,17 +816,19 @@ mod tests {
     #[test]
     fn replay_keeps_loop_occurrences_even_when_outputs_repeat() {
         let raw = r#"{"type":"leaf","stmt":"root/6:iter:1/6:stmt:0","ok":true,"ts":10,"output":"same"}
+{"type":"retry","stmt":"root/6:iter:2/6:stmt:0","feedback":"fix","ts":16}
 {"type":"leaf","stmt":"root/6:iter:2/6:stmt:0","ok":true,"ts":20,"output":"same"}
 {"type":"leaf","stmt":"root/6:stmt:1","ok":false,"ts":21,"output":null}
 "#;
         let mut summary = StepSummary::default();
-        for end in [9, 19] {
+        for end in [9, 15, 19] {
             summary
                 .steps
                 .entry("root/stmt:0".into())
                 .or_default()
                 .push_back(LoggedStep {
                     name: "writer".into(),
+                    agent_log: Some(format!("{end:03}-agent.jsonl").into()),
                     elapsed: Duration::from_millis(end),
                     ok: Some(true),
                     end,
@@ -783,6 +838,15 @@ mod tests {
         let steps = replay_steps(raw, &mut summary, &mut report);
         assert_eq!(steps.len(), 3);
         assert_ne!(steps[0].0, steps[1].0);
+        assert_eq!(
+            steps[1].2.agent_log.as_deref(),
+            Some(Path::new("019-agent.jsonl"))
+        );
+        assert_eq!(
+            agent_log(Path::new("logs"), "../009-agent.jsonl"),
+            Some("logs/009-agent.jsonl".into())
+        );
+        assert!(agent_log(Path::new("logs"), "../env").is_none());
         assert_eq!(steps[1].1, "writer");
         assert_eq!(steps[1].2.answer.as_deref(), Some("same"));
         assert_eq!(steps[1].2.elapsed, Duration::from_millis(19));
@@ -902,7 +966,7 @@ mod tests {
             "{\"run_id\":\"run-1\",\"step\":1,\"type\":\"step_end\",\"ok\":true,\"duration_ms\":1000}\n",
         )).unwrap();
         let summary = step_summary(&dir, &journal).unwrap();
-        assert!(summary.logs.unwrap().ends_with("/logs"));
+        assert_eq!(summary.logs.unwrap(), dir.join("logs"));
         assert!(summary.steps.is_empty(), "legacy log without step IDs");
         fs::remove_dir_all(base).unwrap();
     }

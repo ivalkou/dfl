@@ -2,6 +2,7 @@
 mod export;
 mod layout;
 mod live;
+mod step_log;
 pub use live::Live;
 mod screen;
 use crate::{

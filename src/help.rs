@@ -161,6 +161,7 @@ Live: [1] Tree, [2] Graph, [3] Result. Tab moves forward, Shift+Tab back.
 A dot marks an unread result.
 Arrows select, Enter details, Space fold, f follow.
 Result and Details follow new output. Use the arrows to scroll.
+In Details, press l to expand or collapse the log.
 Esc closes Details. Ctrl+C interrupts. After interruption, press r to resume
 or Ctrl+R to rerun. After success or failure, r opens the rerun menu.
 Confirm a new run with Enter. Press q to exit. Use --verbose for streaming text.
@@ -183,6 +184,7 @@ interactive text session, omit the ID to browse runs or open a completed run
 read-only in Tree with recorded steps and Activity. Press 3 for Result.
 Tab and Shift+Tab cycle through views. Use / to search. Enter opens step
 details. Result and Details follow new output. Use the arrows to scroll.
+In Details, press l to expand or collapse the log.
 Esc closes Details. Ctrl+C interrupts. After interruption, press r to resume
 or Ctrl+R to rerun. After success or failure, r opens the rerun menu.
 Confirm a new run with Enter. Press q to exit. Read-only sessions cannot rerun.

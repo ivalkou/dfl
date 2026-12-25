@@ -618,6 +618,25 @@ fn string<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Json::as_str)
 }
 
+pub(super) fn tool_name<'a>(item: &'a Json, kind: &'a str) -> Option<&'a str> {
+    Some(match kind {
+        "command_execution" => "bash",
+        "mcp_tool_call" | "dynamic_tool_call" => string(item, "tool").unwrap_or(kind),
+        "file_change" | "web_search" | "collab_tool_call" | "image_view" => kind,
+        _ => return None,
+    })
+}
+
+pub(super) fn tool_failed(item: &Json) -> bool {
+    matches!(
+        string(item, "status"),
+        Some("failed" | "declined" | "cancelled")
+    ) || item
+        .get("exit_code")
+        .and_then(Json::as_f64)
+        .is_some_and(|code| code != 0.0)
+}
+
 impl CodexStream {
     fn new(display: PiStreamSummary, last_message: PathBuf) -> Self {
         Self {
@@ -646,11 +665,8 @@ impl CodexStream {
         if kind == "agent_message" && event == "item.completed" {
             string(item, "text").ok_or("missing codex agent_message text")?;
         }
-        let tool = match kind {
-            "command_execution" => "bash",
-            "mcp_tool_call" | "dynamic_tool_call" => string(item, "tool").unwrap_or(kind),
-            "file_change" | "web_search" | "collab_tool_call" | "image_view" => kind,
-            _ => return Ok(()),
+        let Some(tool) = tool_name(item, kind) else {
+            return Ok(());
         };
         let id = string(item, "id");
         match event {
@@ -660,13 +676,7 @@ impl CodexStream {
                 item.get("arguments").unwrap_or(item),
             ),
             "item.completed" => {
-                let failed = matches!(
-                    string(item, "status"),
-                    Some("failed" | "declined" | "cancelled")
-                ) || item
-                    .get("exit_code")
-                    .and_then(Json::as_f64)
-                    .is_some_and(|code| code != 0.0);
+                let failed = tool_failed(item);
                 let result = item.get("aggregated_output").or_else(|| item.get("result"));
                 self.display.end_tool(id, tool, failed, result);
             }

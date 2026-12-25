@@ -640,6 +640,8 @@ must be terminals and `TERM` must not be `dumb`.
   automatically. Result and Details open at the end and follow new output.
   Press **↑** to read earlier lines, or scroll back to the end with **↓** to
   resume following. **Esc** closes Details without switching tabs.
+  Details shows compact tool calls, including in read-only sessions. Press
+  **l** to expand the log with arguments and results or to collapse it again.
 - **Ctrl+C** interrupts the run and keeps the current view open. Press **r**
   to resume from the journal. DFL skips completed steps and restarts the
   interrupted step. Check for partial changes before you retry.

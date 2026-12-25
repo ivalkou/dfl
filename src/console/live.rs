@@ -15,6 +15,7 @@ pub struct LiveStep {
     pub elapsed: Duration,
     pub order: usize,
     pub activity: Vec<String>,
+    pub agent_log: Option<std::path::PathBuf>,
     pub answer: Option<Arc<str>>,
 }
 
@@ -27,6 +28,7 @@ struct Entry {
     elapsed: Option<Duration>,
     order: usize,
     agent_step: Option<usize>,
+    agent_log: Option<std::path::PathBuf>,
     activity: Vec<(Option<String>, String)>,
     answer: Option<Arc<str>>,
 }
@@ -79,6 +81,10 @@ impl Entry {
 fn tool_block(text: &str) -> String {
     safe_block(text.trim_start(), MAX_CHARS)
 }
+pub fn replay_tool_block(text: &str) -> String {
+    safe_block(text.trim_start(), usize::MAX)
+}
+
 fn safe_block(text: &str, mut remaining: usize) -> String {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
@@ -159,6 +165,7 @@ fn plain(text: &str) -> String {
 struct State {
     messages: Vec<(super::ReportBlock, bool)>,
     steps: HashMap<String, Entry>,
+    restored_logs: HashMap<String, std::path::PathBuf>,
     summary: Option<String>,
     stats: String,
     current: HashMap<ThreadId, Vec<String>>,
@@ -368,6 +375,7 @@ pub fn live_steps() -> HashMap<String, LiveStep> {
                 status: step.status,
                 elapsed,
                 answer: step.answer.clone(),
+                agent_log: step.agent_log.clone(),
                 order: step.order,
                 activity: step
                     .activity
@@ -422,6 +430,7 @@ pub(crate) fn live_track<T>(addr: &str, exec: impl FnOnce() -> Result<T>) -> Res
                 elapsed: None,
                 order: state.order,
                 agent_step: None,
+                agent_log: state.restored_logs.remove(addr),
                 activity: Vec::new(),
                 answer: None,
             };
@@ -451,6 +460,20 @@ pub(crate) fn live_failed() {
     if live_active() {
         if let Some(step) = lock().as_mut().and_then(State::current) {
             step.finish("failed");
+        }
+    }
+}
+
+pub fn live_restore_logs(logs: HashMap<String, std::path::PathBuf>) {
+    if let Some(state) = lock().as_mut() {
+        state.restored_logs = logs;
+    }
+}
+
+pub(crate) fn live_agent_log(path: &std::path::Path) {
+    if live_active() {
+        if let Some(step) = lock().as_mut().and_then(State::current) {
+            step.agent_log = Some(path.to_owned());
         }
     }
 }

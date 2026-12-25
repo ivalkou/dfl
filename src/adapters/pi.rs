@@ -1493,7 +1493,7 @@ fn render_tool_result(
 }
 
 fn tool_parallel_tag(step: usize, agent: &str) -> String {
-    if console::active_count() > 1 {
+    if !agent.is_empty() && console::active_count() > 1 {
         format!(
             "{}  ",
             console::parallel_label(step, &format!("[step {step} {agent}]"))
@@ -1640,6 +1640,94 @@ fn tool_success_stat(
             }
         }
         _ => None,
+    }
+}
+
+// Replay only visible messages and tool events, without adapter side effects.
+// A completed call replaces its preview, just as it does in live Activity.
+#[derive(Default)]
+pub struct ToolReplay {
+    pending: Vec<(String, ToolCall)>,
+}
+
+impl ToolReplay {
+    pub fn active(&self) -> impl Iterator<Item = String> + '_ {
+        self.pending
+            .iter()
+            .map(|(_, call)| render_active_tool_line(0, "", Some(call), &call.tool))
+    }
+
+    pub fn event(&mut self, event: &Json, expanded: bool) -> Option<(bool, String)> {
+        let kind = event.get("type")?.as_str()?;
+        let (id, tool, args, result, failed, start) = match kind {
+            "message_end" if expanded => {
+                let message = event.get("message")?;
+                if message.get("role")?.as_str()? != "assistant" {
+                    return None;
+                }
+                return Some((true, extract_tool_result_text(message)));
+            }
+            "tool_execution_start" | "tool_execution_end" => (
+                event.get("toolCallId"),
+                event.get("toolName")?.as_str()?,
+                event.get("args"),
+                event.get("result"),
+                event.get("isError").and_then(Json::as_bool) == Some(true),
+                kind == "tool_execution_start",
+            ),
+            "item.started" | "item.completed" => {
+                let item = event.get("item")?;
+                let ty = item.get("type")?.as_str()?;
+                if expanded && ty == "agent_message" && kind == "item.completed" {
+                    return Some((true, item.get("text")?.as_str()?.to_owned()));
+                }
+                (
+                    item.get("id"),
+                    super::codex::tool_name(item, ty)?,
+                    Some(item.get("arguments").unwrap_or(item)),
+                    item.get("aggregated_output")
+                        .or_else(|| item.get("result"))
+                        .or_else(|| item.get("error")),
+                    super::codex::tool_failed(item),
+                    kind == "item.started",
+                )
+            }
+            _ => return None,
+        };
+        let id = id.and_then(Json::as_str).unwrap_or(tool);
+        let build = |args| build_tool_call(tool, args, Path::new(""), "", expanded);
+        if start {
+            self.pending.push((id.to_owned(), build(args?)));
+            return None;
+        }
+        let call = self
+            .pending
+            .iter()
+            .position(|(key, _)| key == id)
+            .map(|index| self.pending.remove(index).1)
+            .or_else(|| args.map(build));
+        let mut text = result.map(extract_tool_result_text).unwrap_or_default();
+        if text.is_empty() {
+            if let Some(message) = result.and_then(|r| r.get("message")).and_then(Json::as_str) {
+                text.push_str(message);
+            }
+        }
+        let details = result.and_then(|r| r.get("details"));
+        let mut block =
+            render_tool_event(0, "", call.as_ref(), tool, failed, &text, details, expanded);
+        if expanded
+            && !failed
+            && !text.is_empty()
+            && matches!(
+                call.as_ref().map(|c| &c.render),
+                Some(ToolRender::Write { .. } | ToolRender::Edit { .. })
+            )
+        {
+            for line in text.lines() {
+                push_tool_input_line(&mut block, "", line);
+            }
+        }
+        Some((false, block))
     }
 }
 

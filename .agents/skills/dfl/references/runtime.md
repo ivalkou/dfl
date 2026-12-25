@@ -649,7 +649,7 @@ not `dumb`. These controls do not apply to `--dry-run`, `--output jsonl` or
 The [workflow picker](#interactive-workflow-picker) for `dfl run` without a
 filename has separate terminal requirements.
 
-With a Russian keyboard layout, use й, к, а, о and л for q, r, f, j and k,
+With a Russian keyboard layout, use й, к, а, о, л and д for q, r, f, j, k and l,
 respectively. In the pickers, . or ё also starts a search. Search fields and
 the rerun editor keep the characters you type.
 
@@ -672,12 +672,18 @@ In Tree and Graph, Activity automatically shows the latest events for the
 selected step alongside a preview of its answer. It never takes focus.
 In Graph, Activity shrinks to keep the selected card visible. It disappears
 if fewer than two rows remain for its heading and an event.
-Press Enter to open Details at the end of the selected step's activity and
-output. Press ↑ to read earlier lines without following new output. Scroll
+Press Enter to open Details at the end of the selected step's output.
+The log starts collapsed each time. Press `l` to expand it or press `l` again
+to collapse it. This works during execution, after execution and in read-only
+sessions. Press ↑ to read earlier lines without following new output. Scroll
 back to the end with ↓ to resume following. Activity shows the branch for
 `if`, the iteration number, limit and condition result for `until`, and progress
 for sequences and parallel branches. Unvisited steps show `Not visited`.
-Details shows step information, activity and the full answer in that order.
+Details shows compact tool calls before the full answer, using the same
+format as Activity. Expand the log to see formatted arguments, text results,
+diffs, errors and intermediate Markdown messages. For Pi and Codex, DFL reads
+the attempt's agent log when you open Details.
+If the file is unavailable, DFL shows `Log unavailable` and any saved activity.
 The answer uses Markdown formatting. A spinner marks each
 running step and active tool. The tree is a static preview with live status:
 ○ not visited, ✓ completed, ✗ failed,

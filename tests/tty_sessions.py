@@ -313,7 +313,7 @@ Path("choices.dfl").write_text('''(dfl 1)
 prior = set(Path(".dfl/runs").iterdir())
 with Session("run", "choices.dfl", "--config", "init.dfl") as tty:
     tty.expect("Completed", "Tree")
-    tty.send(b"\x1b[A" * 8 + b"\r")
+    tty.send(b"\x1b[A" * 8 + b"\rl")
     tty.expect("Details", "Activity", "if #f → else")
     tty.send(b"\x1b")
     tty.expect("Tree", "if #f → else")
@@ -327,7 +327,7 @@ choice_run, = set(Path(".dfl/runs").iterdir()) - prior
 with Session("resume", choice_run.name) as tty:
     tty.expect("Read only", "▶ [1] Tree", "Activity")
     tty.send(b"\r")
-    tty.expect("Details", "Activity", "if #f")
+    tty.expect("Details", "l expand", "if #f")
     tty.send(b"\x1b")
     tty.expect("Tree")
     tty.send(b"\x1b[B" * 3)
@@ -430,7 +430,7 @@ with Session("resume") as tty:
     assert snapshot() == before
     journal.write_bytes(original)
 
-# Details opens on the latest events. Up reviews history; Down returns to the end.
+# Expanded Details shows the latest events. Up reviews history; Down returns to the end.
 Path("scroll.dfl").write_text('(dfl 1) (until #f :max 16 :on-limit (log "limit") (log "tick"))')
 prior = set(Path(".dfl/runs").iterdir())
 with Session("run", "scroll.dfl", "--config", "init.dfl") as tty:
@@ -439,7 +439,7 @@ with Session("run", "scroll.dfl", "--config", "init.dfl") as tty:
     tty.expect("Graph", "Iteration 16/16: #f → on-limit")
     assert b"[a]" not in tty.output and b"a activity" not in tty.output
     fcntl.ioctl(tty.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 160, 0, 0))
-    tty.send(b"a\r")
+    tty.send(b"a\rl")
     tty.expect("Details", "Iteration 16/16", "Esc back")
     assert b"Iteration 1/16" not in tty.output
     tty.send(b"\x1b[A" * 50)
@@ -502,6 +502,7 @@ stub = Path("fake-pi")
 stub.write_text("#!/bin/sh\nsleep 0.5\ncat events\n")
 stub.chmod(0o700)
 args = ("run", "parallel.dfl", "--config", "init.dfl", "--adapter", "pi", "--pi-command", "./fake-pi")
+prior = set(Path(".dfl/runs").iterdir())
 with Session(*args, colors=True) as tty:
     tty.expect("Tree", "left", "right")
     # Use the same subdued selection as dfl view, including on running steps.
@@ -540,11 +541,28 @@ with Session(*args, colors=True) as tty:
     tty.send(b"\t")
     tty.expect("Tree", "left", "right")
     tty.send(b"\r")
-    tty.expect("Details", "ERROR[E01]", "location:", "5 lines", "3 more lines")
+    tty.expect("Details", "l expand", "compile", "ERROR[E01]", "3 more lines")
+    assert b"extra detail" not in tty.output
+    assert b"\x1b[1mbash\x1b[0m" in tty.output
+    tty.send(b"l")
+    tty.expect("l collapse", "ERROR[E01]", "location:", "extra detail", "last detail")
+    assert b"\x1b[31mextra detail\x1b[0m" in tty.output
     tty.send(b"\x1b")
     tty.expect("Tree")
     tty.close_result()
 assert any(b"extra detail" in p.read_bytes() for p in Path(".dfl/runs").glob("*/logs/*-agent.jsonl"))
+parallel_run, = set(Path(".dfl/runs").iterdir()) - prior
+with Session("resume", parallel_run.name) as tty:
+    tty.expect("Read only", "Recorded steps")
+    tty.send(b"\r")
+    tty.expect("Details", "l expand", "bash", "compile", "3 more lines")
+    assert b"extra detail" not in tty.output
+    tty.send("д".encode())
+    tty.expect("l collapse", "compile", "ERROR[E01]", "extra detail", "last detail")
+    tty.send(b"l")
+    tty.expect("l expand", "compile", "3 more lines")
+    assert b"extra detail" not in tty.output
+    tty.exit()
 with Session(*args, "--verbose") as tty:
     tty.expect("done", "building", "extra detail", "last detail")
     assert b"3 more lines" not in tty.output
@@ -621,7 +639,7 @@ with Session("resume") as tty:
     assert b"Ctrl+C" not in tty.output
     assert titles(tty)[-1] == "dfl - history"
     tty.send(b"\r")
-    tty.expect("Details", "Activity", "Esc back")
+    tty.expect("Details", "l expand", "Esc back")
     tty.send(b"3")
     tty.expect("Read only", "▶ [3] Result", "archived-result")
     tty.exit(b"q")

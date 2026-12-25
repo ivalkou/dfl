@@ -398,6 +398,7 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   and stdout are terminals and `TERM` is not `dumb`. The header shows
   `[1] Tree`, `[2] Graph` and `[3] Result`. Press a number to select a tab.
   Tab cycles forward and Shift+Tab backward. Enter opens Details at the end.
+  The log starts collapsed. Press `l` to expand or collapse it.
   Scroll up to read older lines or back to the end to resume following. Esc
   closes Details. A dot marks unread results. Ctrl+C interrupts work.
   After interruption, press `r` to resume or Ctrl+R to rerun. After success

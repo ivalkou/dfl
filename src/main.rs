@@ -575,7 +575,7 @@ impl Launch {
     fn execute(
         &mut self,
         mut terminal: Option<&mut Terminal>,
-        mut journal: Option<Journal>,
+        mut journal: Option<(Journal, String)>,
         resume_screen: &mut Option<dashboard::Dashboard>,
     ) -> Result<Option<String>> {
         let enabled = console::title_enabled(self.output.is_text());
@@ -584,11 +584,17 @@ impl Launch {
         loop {
             let _running = console::begin_run_title(enabled, &title);
             let mut runner = self.runner()?;
-            if let Some(j) = &journal {
+            if let Some((j, _)) = &journal {
                 runner = runner.for_resume(j.meta().run_id.clone());
             }
             let mut run = || match journal.take() {
-                Some(j) => interp::resume_program_from_file(&self.program, &mut runner, j),
+                Some((j, raw)) => {
+                    if console::live_active() {
+                        history::restore_logs(&j, &raw);
+                    }
+                    drop(raw);
+                    interp::resume_program_from_file(&self.program, &mut runner, j)
+                }
                 None => interp::run_program_from_file_with_config_and_params_and_journal(
                     &self.program,
                     &self.base,
@@ -689,7 +695,6 @@ fn run_resume(
                 None,
             ));
         }
-        drop(raw);
         for warning in config::model_profile_warnings(&meta.models, &meta.agent_vars) {
             emit_warning(&warning);
         }
@@ -728,7 +733,8 @@ fn run_resume(
             },
         };
         dfl::cancel::install();
-        let Some(next) = launch.execute(terminal.as_mut(), Some(journal), &mut screen)? else {
+        let Some(next) = launch.execute(terminal.as_mut(), Some((journal, raw)), &mut screen)?
+        else {
             return Ok(());
         };
         id = next;

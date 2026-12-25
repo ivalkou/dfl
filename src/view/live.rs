@@ -10,6 +10,9 @@ pub struct Live {
     graph: bool,
     graph_leaves: HashSet<usize>,
     details: bool,
+    expanded: bool,
+    reveal_log: bool,
+    log: super::step_log::StepLog,
     follow: bool,
     details_scroll: Tail,
     left: usize,
@@ -81,12 +84,19 @@ impl Live {
             graph: false,
             graph_leaves: HashSet::new(),
             details: false,
+            expanded: false,
+            reveal_log: false,
+            log: Default::default(),
             follow: true,
             details_scroll: Tail::default(),
             left: 0,
             panned: false,
             other_pan: (0, false),
         }
+    }
+
+    pub fn expanded(&self) -> bool {
+        self.expanded
     }
 
     pub fn following(&self) -> bool {
@@ -155,6 +165,14 @@ impl Live {
             Key::Enter if self.details => {}
             Key::Enter | Key::Backspace | Key::Esc => {
                 self.details = matches!(key, Key::Enter);
+                self.expanded = false;
+                self.reveal_log = false;
+                self.log = Default::default();
+                self.details_scroll = Tail::default();
+            }
+            Key::Char('l') if self.details => {
+                self.expanded = !self.expanded;
+                self.reveal_log = self.expanded;
                 self.details_scroll = Tail::default();
             }
             Key::Up if self.details => self.details_scroll.up(),
@@ -255,6 +273,8 @@ impl Live {
             .unwrap();
         if self.details {
             let mut lines = screen::details(node, cols);
+            let mut events: &[String] = &[];
+            let mut output = Vec::new();
             if let Some(step) = steps.get(&self.selected) {
                 let label = format!("{}{}  ·  {}", node.badge, step.status, node.title);
                 lines.push(match step.status {
@@ -263,32 +283,55 @@ impl Live {
                     "interrupted" => console::bold_yellow(&label),
                     _ => console::bold_cyan(&label),
                 });
-                lines.push(console::bold_cyan("Activity"));
-                if step.activity.is_empty() {
-                    lines.push(step.status.to_owned());
-                } else {
-                    for event in &step.activity {
-                        for line in event.lines() {
-                            lines.extend(console::wrap_visible_words(line, cols));
+                if self.expanded || step.agent_log.is_some() {
+                    lines.push(console::bold_cyan("Activity"));
+                    if let Some(path) = &step.agent_log {
+                        match self
+                            .log
+                            .lines(path, cols, self.expanded, step.answer.as_deref())
+                        {
+                            Some(log) => events = log,
+                            None => lines.push(console::dim("Log unavailable")),
+                        }
+                    }
+                    if events.is_empty() || step.status == "failed" {
+                        // Runtime diagnostics are not part of the adapter stream.
+                        let target = if events.is_empty() {
+                            &mut lines
+                        } else {
+                            &mut output
+                        };
+                        for event in &step.activity {
+                            for line in event.lines() {
+                                target.extend(console::wrap_visible_words(line, cols));
+                            }
                         }
                     }
                 }
                 if let Some(answer) = step.answer.as_deref() {
-                    lines.push(String::new());
-                    lines.push(console::bold_cyan("Output"));
-                    lines.extend(console::live_markdown(answer, cols));
+                    output.push(String::new());
+                    output.push(console::bold_cyan("Output"));
+                    output.extend(console::live_markdown(answer, cols));
                 }
             } else {
                 lines.push(console::bold_cyan("Activity"));
                 lines.push(console::dim("Not visited"));
             }
-            let start = self.details_scroll.start(lines.len(), rows);
+            // A long answer would otherwise hide the entire newly expanded log.
+            if std::mem::take(&mut self.reveal_log) && output.len() >= rows {
+                self.details_scroll.show(lines.len() + events.len(), rows);
+            }
+            let start = self
+                .details_scroll
+                .start(lines.len() + events.len() + output.len(), rows);
             return (
                 lines
-                    .into_iter()
+                    .iter()
+                    .chain(events)
+                    .chain(&output)
                     .skip(start)
                     .take(rows)
-                    .map(|s| console::truncate_visible(&s, cols, "…"))
+                    .map(|s| console::truncate_visible(s, cols, "…"))
                     .collect(),
                 0,
             );
@@ -352,6 +395,7 @@ mod tests {
             status,
             elapsed: Duration::from_millis(1250),
             order,
+            agent_log: None,
             activity: vec!["reading notes".into()],
             answer: None,
         }
@@ -402,9 +446,20 @@ mod tests {
         assert_eq!(live.mode(), "Details");
         steps.insert("root/stmt:1".into(), step("running", 2));
         steps.get_mut("root/stmt:0").unwrap().answer = Some("long answer".into());
+        let collapsed = live.render(20, 80, &steps).join("\n");
+        assert!(collapsed.contains("long answer") && !collapsed.contains("reading notes"));
+        live.key(&Key::Char('l'));
         let details = live.render(20, 80, &steps).join("\n");
         assert!(details.find("Activity").unwrap() < details.find("long answer").unwrap());
         assert!(details.contains("reading notes") && details.contains("echo compact"));
+        live.key(&Key::Char('l'));
+        assert_eq!(live.render(20, 80, &steps).join("\n"), collapsed);
+        live.key(&Key::Char('l'));
+        assert!(live
+            .render(2, 80, &steps)
+            .join("\n")
+            .contains("reading notes"));
+        live.key(&Key::Char('l'));
         assert!(live.render(1, 80, &steps)[0].contains("long answer"));
         live.key(&Key::Up);
         assert!(live.render(1, 80, &steps)[0].contains("Output"));
@@ -422,6 +477,7 @@ mod tests {
         running.activity = (0..5).map(|i| format!("event-{i}")).collect();
         let mut steps = HashMap::from([(id.clone(), running)]);
         live.key(&Key::Enter);
+        live.key(&Key::Char('l'));
         assert_eq!(live.render(2, 80, &steps), ["event-3", "event-4"]);
         steps.get_mut(&id).unwrap().activity.push("event-5".into());
         assert_eq!(live.render(2, 80, &steps), ["event-4", "event-5"]);

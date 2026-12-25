@@ -4,6 +4,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+- Details shows compact tool calls like Activity, including in saved Pi and
+  Codex sessions. Press `l` to expand or collapse formatted arguments, results,
+  diffs and intermediate messages.
+
 - On short terminals, Graph shrinks or hides Activity to keep the selected
   card visible.
 

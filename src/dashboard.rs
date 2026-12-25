@@ -357,7 +357,8 @@ impl Dashboard {
         let nav = match self.mode() {
             "Tree" => "↑↓ step  Enter details  Space fold",
             "Graph" => "↑↓ step  Enter details  ←→ pan",
-            "Details" => "Esc back  ↑↓ scroll",
+            "Details" if self.pane.expanded() => "Esc back  l collapse  ↑↓ scroll",
+            "Details" => "Esc back  l expand  ↑↓ scroll",
             _ => "↑↓ scroll  Enter details",
         };
         if self.in_details() {
@@ -693,6 +694,7 @@ fn activity_and_details_show_latest_events() {
                 status: "running",
                 elapsed: Default::default(),
                 order: 1,
+                agent_log: None,
                 activity: (0..20).map(|i| format!("event-{i}")).collect(),
                 answer: None,
             },
@@ -706,6 +708,13 @@ fn activity_and_details_show_latest_events() {
             assert!(!lines.contains("[a]"));
         }
         screen.key(&Key::Enter);
+        assert!(screen.hints("").contains("l expand"));
+        assert!(!screen
+            .workflow(8, 80, &steps)
+            .join("\n")
+            .contains("event-19"));
+        screen.key(&Key::Char('l'));
+        assert!(screen.hints("").contains("l collapse"));
         assert!(screen
             .workflow(8, 80, &steps)
             .join("\n")

@@ -30,6 +30,7 @@ impl Key {
             Self::Char('а' | 'А') => Self::Char('f'),
             Self::Char('о' | 'О') => Self::Char('j'),
             Self::Char('л' | 'Л') => Self::Char('k'),
+            Self::Char('д' | 'Д') => Self::Char('l'),
             Self::Char('.' | 'ё') => Self::Char('/'),
             other => other,
         }
@@ -38,7 +39,8 @@ impl Key {
 
 #[test]
 fn russian_shortcuts_preserve_control_keys_and_unrelated_text() {
-    for (input, expected) in "йкаолЙКАОЛя\x12".chars().zip("qrfjkqrfjkя\x12".chars()) {
+    for (input, expected) in "йкаолдЙКАОЛДя\x12".chars().zip("qrfjklqrfjklя\x12".chars())
+    {
         assert!(Key::Char(input).shortcut() == Key::Char(expected));
     }
 }
@@ -51,6 +53,10 @@ pub struct Tail {
 }
 
 impl Tail {
+    pub fn show(&mut self, end: usize, rows: usize) {
+        self.top = Some(end.saturating_sub(rows));
+    }
+
     pub fn up(&mut self) {
         let top = self.top.unwrap_or(self.end);
         if top > 0 {
