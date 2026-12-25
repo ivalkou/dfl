@@ -4,6 +4,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+- Activity now follows the latest events without taking focus. Use Enter and
+  ↑/↓ to scroll the event history in Details instead of pressing `a`.
+
 ## 0.5.0 — 2026-12-24
 
 ### Added

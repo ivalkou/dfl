@@ -159,7 +159,7 @@ The picker asks for declared parameters that you did not supply.
 
 Live: Tab cycles views. 1 Tree, 2 Graph, 3 Result. A dot marks an unread result.
 Arrows select, Enter details, Space fold, f follow.
-In Tree and Graph, press a to focus Activity and use the arrows to scroll.
+Activity scrolls automatically. Use the arrows to scroll Details.
 Esc goes back. Press p to pause. Ctrl+C interrupts. Press r to resume when
 paused or edit inputs for a new run after execution. Press q to exit after
 execution. Use --verbose for streaming text.
@@ -181,7 +181,7 @@ sources. DFL skips completed steps and retries interrupted steps. In an
 interactive text session, omit the ID to browse runs or open a completed run
 read-only. Tab cycles through Tree, Graph and Result, including in read-only
 mode. Press 1, 2 or 3 for direct access. Use / to search. Enter opens step
-details. In Tree and Graph, press a to scroll Activity.
+details. Use the arrows to scroll Details. Activity scrolls automatically.
 Esc goes back. Press p to pause.
 Press r to resume when paused or rerun after execution with confirmation.
 Press q to exit after execution.

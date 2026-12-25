@@ -10,7 +10,6 @@ pub struct Live {
     graph_leaves: HashSet<usize>,
     details: bool,
     follow: bool,
-    pub activity_offset: Option<usize>,
     offset: usize,
     left: usize,
     panned: bool,
@@ -81,7 +80,6 @@ impl Live {
             graph_leaves: HashSet::new(),
             details: false,
             follow: true,
-            activity_offset: None,
             offset: 0,
             left: 0,
             panned: false,
@@ -89,7 +87,7 @@ impl Live {
     }
 
     pub fn following(&self) -> bool {
-        self.follow && !self.details && self.activity_offset.is_none()
+        self.follow && !self.details
     }
 
     pub fn step_title(&self, id: &str) -> Option<&str> {
@@ -207,9 +205,9 @@ impl Live {
     }
 
     pub fn refresh(&mut self, steps: &HashMap<String, LiveStep>) {
+        let following = self.following();
         if let Some((_, id)) = self.root.refresh(steps) {
-            if self.follow && !self.details && self.activity_offset.is_none() && self.selected != id
-            {
+            if following && self.selected != id {
                 self.selected = id.to_owned();
                 self.panned = false;
                 // Reopen only ancestors of the running step, preserving unrelated folds.

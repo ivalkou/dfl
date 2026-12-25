@@ -20,7 +20,6 @@ enum View {
 
 struct Location {
     view: View,
-    activity: Option<usize>,
     details: Option<usize>,
 }
 
@@ -110,7 +109,6 @@ fn shortcut_rows(text: &str, width: usize, rows: usize) -> Vec<String> {
             } else if compact {
                 match hint {
                     "Enter details" => "Enter info",
-                    "a activity" => "a log",
                     "Ctrl+C exit" => "^C exit",
                     "↑ edit parameters" => "↑ edit",
                     "Backspace delete" => "Backspace del",
@@ -361,9 +359,6 @@ impl Dashboard {
         }
     }
     fn hints(&self, actions: &str) -> String {
-        if self.pane.activity_offset.is_some() && !self.in_details() {
-            return format!("↑↓ scroll  Esc back  Enter details  {actions}");
-        }
         let nav = match self.mode() {
             "Tree" => "Tab graph  ↑↓ step  Enter details  Space fold",
             "Graph" => "Tab result  ↑↓ step  Enter details  ←→ pan",
@@ -372,10 +367,8 @@ impl Dashboard {
         };
         if self.in_details() {
             format!("{nav}  {actions}")
-        } else if self.result {
-            format!("{actions}  {nav}  Esc back")
         } else {
-            format!("{actions}  a activity  {nav}  Esc back")
+            format!("{actions}  {nav}  Esc back")
         }
     }
     fn result_rows(offset: &mut usize, content: &[String], rows: usize) -> Vec<String> {
@@ -395,7 +388,6 @@ impl Dashboard {
         };
         Location {
             view,
-            activity: self.pane.activity_offset,
             details: self.pane.details_offset(),
         }
     }
@@ -404,7 +396,6 @@ impl Dashboard {
         if !self.result && self.pane.graph() != (location.view == View::Graph) {
             self.pane.key(&Key::Char('\t'));
         }
-        self.pane.activity_offset = location.activity;
         self.pane.set_details(location.details);
     }
     pub fn key(&mut self, key: &Key) {
@@ -420,39 +411,14 @@ impl Dashboard {
                     View::Result => View::Tree,
                 },
             };
-            if previous.view != view || previous.activity.is_some() || previous.details.is_some() {
+            if previous.view != view || previous.details.is_some() {
                 self.history.push(previous);
                 self.show(Location {
                     view,
-                    activity: None,
                     details: None,
                 });
             }
             return;
-        }
-        if !self.result && !self.in_details() {
-            if let Some(offset) = self.pane.activity_offset.as_mut() {
-                match key {
-                    Key::Up => {
-                        *offset = offset.saturating_sub(1);
-                        return;
-                    }
-                    Key::Down => {
-                        *offset = offset.saturating_add(1);
-                        return;
-                    }
-                    Key::Esc | Key::Char('a') => {
-                        self.pane.activity_offset = None;
-                        return;
-                    }
-                    Key::Char('f') => self.pane.activity_offset = None,
-                    Key::Enter => {}
-                    _ => return,
-                }
-            } else if matches!(key, Key::Char('a')) {
-                self.pane.activity_offset = Some(usize::MAX);
-                return;
-            }
         }
         match key {
             Key::Esc if !self.in_details() => {
@@ -564,20 +530,6 @@ impl Dashboard {
             (rows / 3).clamp(2, 10)
         }
     }
-    fn activity_window(&mut self, content: &[String], rows: usize) -> Vec<String> {
-        let mut tail = usize::MAX;
-        let focused = self.pane.activity_offset.is_some();
-        let offset = self.pane.activity_offset.as_mut().unwrap_or(&mut tail);
-        let visible = Self::result_rows(offset, content, rows.saturating_sub(1));
-        let heading = if focused {
-            format!(" ▶ Activity  {}/{}", *offset + visible.len(), content.len())
-        } else {
-            " Activity  [a]".into()
-        };
-        std::iter::once(console::bold_cyan(&heading))
-            .chain(visible)
-            .collect()
-    }
     fn workflow(&mut self, body: usize, w: usize, steps: &Steps) -> Vec<String> {
         let mode = self.mode();
         let side = w >= 119 && mode == "Tree" && body >= 4;
@@ -618,28 +570,25 @@ impl Dashboard {
                 console::dim(" Not visited")
             });
         }
-        let recent = if self.pane.activity_offset.is_some() {
-            self.activity_window(&content, available)
-        } else {
-            let preview = selected
-                .and_then(|s| s.answer.as_deref())
-                .filter(|_| room >= 3)
-                .map(|text| console::live_markdown(text, text_width))
-                .unwrap_or_default();
-            let count = preview.len().min(room.saturating_sub(1) / 2);
-            let mut recent =
-                self.activity_window(&content, available - count - usize::from(count > 0));
-            if count > 0 {
-                recent.push(console::bold_cyan(" Output"));
-                recent.extend(
-                    preview
-                        .into_iter()
-                        .take(count)
-                        .map(|line| format!(" {line}")),
-                );
-            }
-            recent
-        };
+        let preview = selected
+            .and_then(|s| s.answer.as_deref())
+            .filter(|_| room >= 3)
+            .map(|text| console::live_markdown(text, text_width))
+            .unwrap_or_default();
+        let count = preview.len().min(room.saturating_sub(1) / 2);
+        let slots = room - count - usize::from(count > 0);
+        let mut recent = vec![console::bold_cyan(" Activity")];
+        let start = content.len().saturating_sub(slots);
+        recent.extend(content.into_iter().skip(start));
+        if count > 0 {
+            recent.push(console::bold_cyan(" Output"));
+            recent.extend(
+                preview
+                    .into_iter()
+                    .take(count)
+                    .map(|line| format!(" {line}")),
+            );
+        }
         if side {
             pane.resize(body, String::new());
             for (i, line) in pane.iter_mut().enumerate() {
@@ -669,8 +618,7 @@ impl Drop for Dashboard {
 
 #[test]
 fn shortcuts_wrap_without_splitting_bindings() {
-    let hints =
-        "q exit  r rerun  a activity  Tab graph  ↑↓ step  Enter details  Space fold  Esc back";
+    let hints = "q exit  r rerun  Tab graph  ↑↓ step  Enter details  Space fold  Esc back";
     for width in [35, 42, 55, 79, 119] {
         let rows = shortcut_rows(hints, width, 3);
         assert!(
@@ -689,10 +637,10 @@ fn shortcuts_wrap_without_splitting_bindings() {
     assert_eq!(shortcut_rows(hints, 79, 3).len(), 1);
 }
 
-#[test]
-fn fits_resized_viewports_in_all_modes() {
+#[cfg(test)]
+fn test_dashboard() -> std::mem::ManuallyDrop<Dashboard> {
     let program = dfl::check_source("(dfl 1)(bash test \"echo test\")").unwrap();
-    let mut screen = std::mem::ManuallyDrop::new(Dashboard {
+    std::mem::ManuallyDrop::new(Dashboard {
         pane: Live::new(&program, Path::new("."), Path::new("test.dfl")),
         title: "dfl - test".into(),
         started: Instant::now(),
@@ -704,7 +652,44 @@ fn fits_resized_viewports_in_all_modes() {
         partial: vec![],
         partial_width: 0,
         seen: 0,
-    });
+    })
+}
+
+#[test]
+fn activity_follows_latest_events_and_only_details_scrolls_manually() {
+    let mut screen = test_dashboard();
+    for key in [Key::Other, Key::Char('2')] {
+        screen.key(&key);
+        let id = screen.pane.selected().to_owned();
+        let mut steps = Steps::new();
+        steps.insert(
+            id.clone(),
+            console::LiveStep {
+                status: "running",
+                elapsed: Default::default(),
+                order: 1,
+                activity: (0..20).map(|i| format!("event-{i}")).collect(),
+                answer: None,
+            },
+        );
+        for width in [80, 120] {
+            screen.key(&Key::Char('a'));
+            assert!(screen.pane.following());
+            assert!(!screen.hints("").contains("a activity"));
+            let lines = screen.workflow(12, width, &steps).join("\n");
+            assert!(lines.contains("event-19") && !lines.contains("event-0"));
+            assert!(!lines.contains("[a]"));
+        }
+        screen.key(&Key::Enter);
+        screen.key(&Key::Down);
+        assert_eq!(screen.pane.details_offset(), Some(1));
+        screen.key(&Key::Esc);
+    }
+}
+
+#[test]
+fn fits_resized_viewports_in_all_modes() {
+    let mut screen = test_dashboard();
     for key in [Key::Other, Key::Char('\t'), Key::Enter] {
         screen.key(&key);
         for (h, w) in [(24, 79), (16, 119), (8, 40), (4, 16), (1, 1)] {

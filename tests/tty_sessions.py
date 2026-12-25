@@ -420,33 +420,33 @@ with Session("resume") as tty:
     assert snapshot() == before
     journal.write_bytes(original)
 
-# Activity owns the arrows only while focused. Esc must not change the view.
-Path("scroll.dfl").write_text('(dfl 1) (until #f :max 12 :on-limit (log "limit") (log "tick"))')
+# Activity follows the latest event. Only Details scrolls the event history.
+Path("scroll.dfl").write_text('(dfl 1) (until #f :max 16 :on-limit (log "limit") (log "tick"))')
 prior = set(Path(".dfl/runs").iterdir())
 with Session("run", "scroll.dfl", "--config", "init.dfl") as tty:
     tty.expect("Completed", "Tree")
     tty.send(b"\x1b[A" * 4 + b"\t")
-    tty.expect("Graph", "Iteration 12/12: #f → on-limit")
-    tty.send(b"a")
-    tty.expect("▶ Activity", "24/24", "Esc back")
-    tty.send(b"\x1b[A")
-    tty.expect("23/24")
-    tty.send(b"\x1b[B")
-    tty.expect("24/24")
+    tty.expect("Graph", "Iteration 16/16: #f → on-limit")
+    assert b"[a]" not in tty.output and b"a activity" not in tty.output
+    tty.send(b"a\r")
+    tty.expect("Details", "Activity", "Iteration 1/16", "Esc back")
+    tty.send(b"\x1b[B" * 10)
+    tty.expect("Loop body and condition")
     tty.send(b"\x1b")
-    tty.expect("Activity  [a]", "Tab result")
+    tty.expect("Activity", "Tab result", "Iteration 16/16: #f → on-limit")
     tty.send(b"\t")
     tty.expect("Result", "Tab tree")
     assert b"activity" not in tty.output.lower()
     tty.send(b"a\x1b")
-    tty.expect("Graph", "Tab result", "Activity  [a]")
+    tty.expect("Graph", "Tab result", "Activity")
     tty.close_result()
 scroll_run, = set(Path(".dfl/runs").iterdir()) - prior
 with Session("resume", scroll_run.name) as tty:
     tty.expect("Read only", "Tab tree")
     assert b"activity" not in tty.output.lower()
     tty.send(b"a\t")
-    tty.expect("Tree", "Activity  [a]")
+    tty.expect("Tree", "Activity")
+    assert b"[a]" not in tty.output
     tty.exit()
 
 # A nested run in the adapter's background process group must finish without

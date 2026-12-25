@@ -636,8 +636,8 @@ must be terminals and `TERM` must not be `dumb`.
   to open a view directly. Result shows available
   output before the workflow finishes. Use **↑/↓** to select a
   step, **Enter** for details, **Space** to fold, and **f** to follow active work.
-  In Tree and Graph, press **a** to scroll Activity with **↑/↓**. **Esc** goes back without
-  pausing or exiting.
+  Activity scrolls automatically. Use **↑/↓** to scroll Details. **Esc** goes
+  back without pausing or exiting.
 - Press **p** to stop active work and keep the session open. Press **r**
   after a pause to resume from the journal. The interrupted step
   starts over, so check for partial changes before you retry.

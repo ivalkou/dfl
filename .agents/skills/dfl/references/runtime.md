@@ -661,11 +661,9 @@ scroll position. Esc returns from Details or undoes one Tab switch. If there
 is no previous view, Esc does nothing. Direct switches also support Esc. It never pauses or exits the dashboard. Press `f` to follow again.
 
 Result uses the full content area for output. It has no Activity panel.
-In Tree and Graph, press `a` to focus Activity and ↑/↓ to scroll events without
-moving the selected step. Esc returns focus to the main view. While Activity
-has focus, Follow waits and the answer preview gives way to the event log.
-Tree and Graph show events for the selected step
-and a preview of its answer. Activity shows the selected branch for `if`,
+In Tree and Graph, Activity automatically shows the latest events for the
+selected step alongside a preview of its answer. It never takes focus.
+Press Enter to open Details and use ↑/↓ to scroll. Activity shows the selected branch for `if`,
 the iteration number, limit and condition result for `until`, and progress
 for sequences and parallel branches. Unvisited steps show `Not visited`.
 Details shows step activity before the full answer with Markdown formatting. A spinner marks each
