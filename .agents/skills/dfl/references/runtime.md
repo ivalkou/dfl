@@ -20,7 +20,7 @@ goes to stdout, including checks that report errors.
 | --- | --- |
 | `0` | Success, including closing a read-only result or cancellation of a picker. |
 | `1` | Error, including an unhandled step timeout, or `fmt --check` found a formatting difference. |
-| `130` | SIGINT or SIGTERM during execution, or Ctrl+C while running or paused. |
+| `130` | SIGINT or SIGTERM during execution, or Ctrl+C while running. |
 
 ## Configuration (`init.dfl`)
 
@@ -653,11 +653,11 @@ The default live screen fits the terminal. Follow highlights the newest running
 step in Tree and Graph. With color disabled, look for the ▶ marker.
 The header shows three tabs: `[1] Tree`, `[2] Graph` and `[3] Result`.
 Press a number to select a tab. Tab cycles forward and Shift+Tab cycles
-backward during execution, on pause, after execution and in read-only sessions.
+backward during execution, after execution and in read-only sessions.
 The ▶ marker identifies the active tab. Result shows available output while
 work continues. Use ↑/↓ to scroll Result or select a step, ←/→ to pan, Space
 to fold and Enter to inspect the selected step from Tree, Graph or Result.
-Pausing, finishing or interrupting a run preserves the view, selection,
+Finishing or interrupting a run preserves the view, selection,
 folds and scroll position. Esc closes Details and returns to the active tab.
 Outside Details, Esc does nothing on the dashboard. Press `f` to follow again.
 
@@ -675,18 +675,17 @@ Details shows step information, activity and the full answer in that order.
 The answer uses Markdown formatting. A spinner marks each
 running step and active tool. The tree is a static preview with live status:
 ○ not visited, ✓ completed, ✗ failed,
-Ⅱ interrupted. A loop shows the latest visit to each step. Children generated
+■ interrupted. A loop shows the latest visit to each step. Children generated
 during execution may not appear in the preview.
 
 | State | Action |
 | --- | --- |
-| Running in any view, including Details | Press p to request cooperative cancellation immediately. DFL stops active work and keeps the session open. |
-| Paused | Press r in any view to resume from the journal. DFL skips completed work and restarts the interrupted step. |
-| Running | Ctrl+C stops active work and sets the status to Interrupted. SIGTERM exits without waiting. |
-| Paused | Ctrl+C exits with code 130. |
+| Running in any view, including Details | Ctrl+C stops active work and sets the status to Interrupted. SIGTERM exits without waiting for input. |
+| Interrupted | Press r to resume from the journal. DFL skips completed work and restarts the interrupted step. Press Ctrl+R to open the rerun menu instead. |
+| Completed or Failed | Press r to open the rerun menu. |
+| Rerun menu | Review the previous inputs. Use ←/→ and Backspace to edit, Ctrl+U to clear, Enter to advance, ↑ to go back and Esc to cancel. Press Enter on the confirmation screen to start over with a new run ID. Without inputs, the menu opens directly on that screen. |
 | Completed, Failed or Interrupted | Scroll with ↑/↓. Press 1, 2 or 3 to open Tree, Graph or Result. Tab cycles forward and Shift+Tab backward. Press q or Ctrl+C to exit with code 0, 1 or 130 respectively for success, failure or interruption. |
-| Completed, Failed or Interrupted | Press r to review the previous inputs. Use ←/→ and Backspace to edit, Ctrl+U to clear, Enter to advance, ↑ to go back and Esc to cancel. Press Ctrl+R to confirm a new run from the beginning with a new run ID. |
-| Viewing a completed run | Tree opens first with recorded steps and Activity. Press 3 for Result. Press q or Ctrl+C to close with code 0. Rerun is disabled. |
+| Viewing a completed run | Tree opens first with recorded steps and Activity. Press 3 for Result. Only q appears as an exit shortcut. Both q and Ctrl+C close the view with code 0. Neither r nor Ctrl+R starts work. |
 
 After completion, failure or interruption, a persistent status line replaces
 the running step above the statistics. A green dot next to Result and a hint
@@ -694,8 +693,8 @@ to press `3` appear until you view the final result. If Result is already open,
 it updates without an unread marker. There is no sound or desktop notification.
 
 The new run uses the same workflow and settings. If the root source or its
-libraries or resources changed, launch the workflow again from the CLI. To skip completed steps instead,
-exit and use `dfl resume <run_id>`. Statistics stay above the keyboard hints
+libraries or resources changed, launch the workflow again from the CLI.
+To resume after exiting, use `dfl resume <run_id>`. Statistics stay above the keyboard hints
 while you scroll or switch views. Above the statistics, the activity line shows
 running step numbers, agent names or Bash labels, models when available,
 step times and active tools. Selecting another step does not change this line.
@@ -706,8 +705,8 @@ step details or logs for diagnostics. Short terminals show the first statistics 
 `--verbose` streams text and exits without a result screen. Ctrl+C during
 verbose execution exits with code 130.
 
-Pausing does not freeze a process. Cancellation can take time while child processes
-stop. Before you retry, check for partial changes: DFL does not undo them,
+DFL waits for child processes to stop. Before you retry, check for partial
+changes: DFL does not undo them,
 and restarting the step can repeat its side effects.
 
 ### `dfl resume`
@@ -1166,7 +1165,7 @@ longer than the available width are split by characters); the `final:` and
 
 DFL uses OSC 2 with an ST terminator to show `dfl - workflow` during execution,
 resumption and read-only viewing. The name is the workflow filename without
-its extension, shortened to 35 characters. Pausing adds ` [paused]`. The
+its extension, shortened to 35 characters. The
 dashboard adds ` [completed]`, ` [failed]` or ` [interrupted]` while you
 inspect the outcome. A new attempt restores the running title. Steps
 and input values never appear in the title. The session picker shows
@@ -1751,7 +1750,7 @@ attempt logs and does not capture external stdout as an agent output.
 
 In text mode the external command's stdout and stderr are inherited (DFL adds
 only its step start/end lines). The live screen temporarily yields the terminal
-to external commands. The pause key (`p`) and Ctrl+C still work. In `jsonl` mode the command's stdout is
+to external commands. Ctrl+C still interrupts the run. In `jsonl` mode the command's stdout is
 redirected to stderr so stdout remains a clean NDJSON event stream. `exec`
 also routes command stdout to stderr. Stderr stays on stderr in both modes.
 Dry-run does not execute the command and sets JSONL `dry_run.argv` to `null`.

@@ -612,7 +612,7 @@ fn style_label(
     match status {
         Some('✓') => console::green(part),
         Some('✗') => console::red(part),
-        Some('Ⅱ') => console::yellow(part),
+        Some('■') => console::yellow(part),
         Some('○') => console::dim(part),
         _ if running => console::bold_cyan(part),
         _ => match kind {

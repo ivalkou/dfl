@@ -326,9 +326,10 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   session, `dfl resume` opens a picker and completed runs open read-only.
   The header shows `[1] Tree`, `[2] Graph` and `[3] Result`. Press a number
   to select a tab. Tab cycles forward and Shift+Tab backward. A dot marks
-  unread results. Enter opens details. Esc closes Details. Press `p` to pause
-  and `r` to resume. After execution,
-  press `q` to close the dashboard or `r` to edit inputs for a new run.
+  unread results. Enter opens details. Esc closes Details. Ctrl+C interrupts
+  work. After interruption, press `r` to resume or Ctrl+R to rerun. After
+  success or failure, `r` opens the rerun menu. Confirm with Enter.
+  Press `q` to close the dashboard.
   Use `--verbose` for streaming text or `--output jsonl`
   for machine-readable events. Noninteractive `resume` requires an unfinished run ID.
   `dfl exec <file.dfl>` prints only

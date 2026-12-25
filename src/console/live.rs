@@ -200,7 +200,7 @@ pub(crate) fn external(line: &str) -> External {
         super::write_stdout_raw(b"\x1b[0m\x1b[?25h\x1b[?1049l");
     }
     external.0 += 1;
-    super::write_stdout_raw(format!("{}  Esc pause  ^C stop\n", plain(line)).as_bytes());
+    super::write_stdout_raw(format!("{}  Ctrl+C interrupt\n", plain(line)).as_bytes());
     External
 }
 

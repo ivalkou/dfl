@@ -94,6 +94,9 @@ impl Editor {
 
     // Return true only on explicit confirmation, even when there are no fields.
     fn key(&mut self, key: &Key) -> bool {
+        if *key == Key::Enter && self.index == self.fields.len() {
+            return true;
+        }
         if matches!(key, Key::Up | Key::Down | Key::Enter) {
             let next = if *key == Key::Up {
                 self.index.saturating_sub(1)
@@ -107,8 +110,7 @@ impl Editor {
             return false;
         }
         let Some((_, value)) = self.fields.get_mut(self.index) else {
-            // A pasted newline followed by ordinary text must never start work.
-            return *key == Key::Char('\u{12}');
+            return false;
         };
         match key {
             Key::Left | Key::Backspace if self.cursor > 0 => {
@@ -185,9 +187,9 @@ impl Editor {
         let hints = if !confirm {
             "Enter next  Esc back  ↑↓ field  ←→ move  Ctrl+U clear  Backspace delete"
         } else if count > 0 {
-            "Ctrl+R start  Esc back  ↑ edit parameters"
+            "Enter start  Esc back  ↑ edit parameters"
         } else {
-            "Ctrl+R start  Esc back"
+            "Enter start  Esc back"
         };
         let max_hints = height.saturating_sub(lines.len() + 1).min(3);
         let shortcuts = super::shortcut_rows(hints, width, max_hints);
@@ -318,14 +320,14 @@ mod tests {
             Key::Up,
             Key::Char('x'),
             Key::Enter,
-            Key::Enter,
         ] {
             assert!(!editor.key(&key));
         }
         assert_eq!(editor.fields[0].1, "yé!");
         assert_eq!(editor.fields[1].1, "x");
         assert!(!editor.key(&Key::Char('y')));
-        assert!(editor.key(&Key::Char('\u{12}')));
+        assert!(!editor.key(&Key::Char('\u{12}')));
+        assert!(editor.key(&Key::Enter));
     }
 
     #[test]
@@ -340,9 +342,9 @@ mod tests {
         let literal = dfl::check_source(r#"(dfl 1)(log "{{prompt}}")"#).unwrap();
         let mut empty = Editor::new(&literal, &Params::new());
         assert!(empty.fields.is_empty());
-        assert!(!empty.key(&Key::Enter));
         assert!(!empty.key(&Key::Char('Y')));
-        assert!(empty.key(&Key::Char('\u{12}')));
+        assert!(!empty.key(&Key::Char('\u{12}')));
+        assert!(empty.key(&Key::Enter));
     }
 
     #[test]

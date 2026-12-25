@@ -1034,10 +1034,12 @@ Real `dfl run` launches are resumable through an internal run journal (operation
 resumable. In the interactive dashboard, the header shows tabs `[1] Tree`,
 `[2] Graph` and `[3] Result`. Press a number to select a tab, or cycle with
 Tab and Shift+Tab. Enter opens step details at the end, and Esc closes them
-without switching tabs. `p` pauses work and `r` resumes from the journal. The
+without switching tabs. Ctrl+C interrupts work. The
 [current view](runtime.md#interactive-sessions) stays open after success,
-failure or interruption. Press `3` to see the result. Then `r` starts a new
-run after input review and confirmation. `dfl resume` lists sessions. A completed run
+failure or interruption. Press `3` to see the result. After interruption, `r`
+resumes the run and Ctrl+R opens the rerun menu. After success or failure,
+`r` opens that menu. Confirm a new run with Enter. Press `q` to exit.
+`dfl resume` lists sessions. A completed run
 opens read-only; noninteractive `resume` requires an ID and rejects completed
 runs. For an unfinished run, `dfl resume <run_id>` replays the program from the start,
 skips completed top-level and nested operations, reuses recorded `if`/`until`

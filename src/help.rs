@@ -161,9 +161,9 @@ Live: [1] Tree, [2] Graph, [3] Result. Tab moves forward, Shift+Tab back.
 A dot marks an unread result.
 Arrows select, Enter details, Space fold, f follow.
 Result and Details follow new output. Use the arrows to scroll.
-Esc closes Details. Press p to pause. Ctrl+C interrupts. Press r to resume when
-paused or edit inputs for a new run after execution. Press q to exit after
-execution. Use --verbose for streaming text.
+Esc closes Details. Ctrl+C interrupts. After interruption, press r to resume
+or Ctrl+R to rerun. After success or failure, r opens the rerun menu.
+Confirm a new run with Enter. Press q to exit. Use --verbose for streaming text.
 
   --dry-run               Preview steps without starting agents or shell commands."
         }
@@ -183,9 +183,9 @@ interactive text session, omit the ID to browse runs or open a completed run
 read-only in Tree with recorded steps and Activity. Press 3 for Result.
 Tab and Shift+Tab cycle through views. Use / to search. Enter opens step
 details. Result and Details follow new output. Use the arrows to scroll.
-Esc closes Details. Press p to pause.
-Press r to resume when paused or rerun after execution with confirmation.
-Press q to exit after execution.
+Esc closes Details. Ctrl+C interrupts. After interruption, press r to resume
+or Ctrl+R to rerun. After success or failure, r opens the rerun menu.
+Confirm a new run with Enter. Press q to exit. Read-only sessions cannot rerun.
 
   --workspace <dir>       Locate the saved run relative to this directory."
         }

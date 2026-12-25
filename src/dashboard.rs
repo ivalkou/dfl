@@ -20,7 +20,6 @@ enum View {
 
 enum Status {
     ReadOnly,
-    Paused,
     Completed,
     Failed,
     Interrupted,
@@ -30,7 +29,6 @@ impl Status {
     fn label(&self) -> String {
         match self {
             Self::ReadOnly => "Read only".into(),
-            Self::Paused => console::bold_yellow("Paused"),
             Self::Completed => console::bold_green("Completed"),
             Self::Failed => console::bold_red("Failed"),
             Self::Interrupted => console::bold_yellow("Interrupted"),
@@ -41,7 +39,7 @@ impl Status {
         match self {
             Self::Completed => Some(console::bold_green("✓ Workflow completed")),
             Self::Failed => Some(console::bold_red("✗ Workflow failed")),
-            Self::Interrupted => Some(console::bold_yellow("Ⅱ Workflow interrupted")),
+            Self::Interrupted => Some(console::bold_yellow("■ Workflow interrupted")),
             _ => None,
         }
     }
@@ -103,7 +101,7 @@ fn shortcut_rows(text: &str, width: usize, rows: usize) -> Vec<String> {
             } else if compact {
                 match hint {
                     "Enter details" => "Enter info",
-                    "Ctrl+C exit" => "^C exit",
+                    "Ctrl+C interrupt" => "^C interrupt",
                     "↑ edit parameters" => "↑ edit",
                     "Backspace delete" => "Backspace del",
                     "Ctrl+U clear" => "^U clear",
@@ -224,7 +222,6 @@ impl Dashboard {
         &mut self,
         tty: &mut crate::terminal::Terminal,
         result: &dfl::Result<()>,
-        paused: bool,
         program: &Program,
         params: &dfl::ast::Params,
     ) -> dfl::Result<Action> {
@@ -234,25 +231,13 @@ impl Dashboard {
         let Some((mut report, stats)) = console::live_report(failed) else {
             return Ok(Action::Exit);
         };
-        let status = match result {
-            _ if paused => {
-                report.push(
-                    "Press r to resume from the journal and restart unfinished steps.".into(),
-                );
-                Status::Paused
-            }
-            Ok(()) => Status::Completed,
-            Err(err) if err.is_interrupted() => Status::Interrupted,
+        let (status, suffix) = match result {
+            Ok(()) => (Status::Completed, "completed"),
+            Err(err) if err.is_interrupted() => (Status::Interrupted, "interrupted"),
             Err(err) => {
                 report.extend(err.to_string().lines().map(console::red));
-                Status::Failed
+                (Status::Failed, "failed")
             }
-        };
-        let suffix = match status {
-            Status::Completed => "completed",
-            Status::Failed => "failed",
-            Status::Interrupted => "interrupted",
-            _ => "paused",
         };
         let _title = console::begin_run_title(
             console::title_enabled(true),
@@ -264,7 +249,7 @@ impl Dashboard {
             &report,
             &stats,
             &console::live_steps(),
-            (!paused).then_some((program, params)),
+            Some((program, params)),
         )
     }
 
@@ -277,7 +262,8 @@ impl Dashboard {
         steps: &Steps,
         rerun: Option<(&Program, &dfl::ast::Params)>,
     ) -> dfl::Result<Action> {
-        let paused = matches!(status, Status::Paused);
+        let interrupted = matches!(status, Status::Interrupted);
+        let rerun_key = if interrupted { '\u{12}' } else { 'r' };
         let notice = status.notice();
         let status = status.label();
         let mut unread = notice.is_some();
@@ -289,12 +275,12 @@ impl Dashboard {
             let w = size.1.saturating_sub(1).max(1);
             // Reserve at least one content row, even in a short split pane.
             let show_notice = notice.is_some() && h >= 5;
-            let actions = if paused {
-                "r resume  q exit"
-            } else if self.read_only {
-                "q exit  Ctrl+C exit"
+            let actions = if self.read_only {
+                "q exit"
+            } else if interrupted {
+                "r resume  Ctrl+R rerun  q exit"
             } else {
-                "q exit  r rerun"
+                "r rerun  q exit"
             };
             let max_hints = h.saturating_sub(3 + usize::from(show_notice)).clamp(1, 3);
             let shortcuts = shortcut_rows(&self.hints(actions), w, max_hints);
@@ -343,9 +329,9 @@ impl Dashboard {
                 .draw(&mut io::stdout().lock(), &lines, size)
                 .map_err(|e| dfl::Error::runtime(format!("terminal output: {e}"), None))?;
             match tty.view_key(size)? {
-                Key::Char('r') if paused => return Ok(Action::Resume),
+                Key::Char('r') if interrupted => return Ok(Action::Resume),
                 Key::Exit | Key::Char('q') => return Ok(Action::Exit),
-                Key::Char('r') => {
+                Key::Char(ch) if ch == rerun_key => {
                     if let Some((program, params)) = rerun {
                         if let Some(values) =
                             repeat::edit(tty, &mut self.frame, program, params, &self.title, stats)?
@@ -469,9 +455,9 @@ impl Dashboard {
         }
         let status = if h >= 5 { console::live_status() } else { None };
         let actions = if self.in_details() {
-            "p pause  ^C stop"
+            "Ctrl+C interrupt"
         } else {
-            "p pause  ^C stop  f follow"
+            "Ctrl+C interrupt  f follow"
         };
         let reserved = usize::from(h >= 3) + usize::from(status.is_some());
         let max_hints = h.saturating_sub(lines.len() + reserved + 1).min(3);

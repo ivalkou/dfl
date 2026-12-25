@@ -50,7 +50,7 @@ See the [changelog](CHANGELOG.md) for release notes and the
 ## Contents
 
 - **Get started:** [Philosophy](#philosophy) · [Requirements](#requirements) · [Installation](#installation) · [Authoring skill](#install-the-authoring-skill) · [Editor support](#editor-support) · [Update DFL](#update-dfl)
-- **Run workflows:** [Starter workflows](#ready-to-run-developer-workflows) · [Save workflows](#save-workflows-for-reuse) · [Pause, retry or inspect a run](#pause-retry-or-inspect-a-run)
+- **Run workflows:** [Starter workflows](#ready-to-run-developer-workflows) · [Save workflows](#save-workflows-for-reuse) · [Interrupt, resume or inspect a run](#interrupt-resume-or-inspect-a-run)
 - **Write workflows:** [Worked example](#example-add-a-cli-command-test-it-and-review-the-diff) · [Reuse an agent](#reuse-an-agent) · [Share agents](#share-agents-between-workflows) · [Check a Markdown handoff](#check-a-markdown-handoff)
 - **Authoring tools:** [Test workflows](#test-workflows-without-agents) · [Format files](#format-workflows-libraries-and-configuration-files) · [Ask an agent to write DFL](#you-dont-have-to-write-dfl-yourself)
 - **Explore:** [More examples](#what-to-try-next) · [Development](#development) · [Guides and references](#guides-and-references)
@@ -626,7 +626,7 @@ those two directories, not in subdirectories. The local search starts where
 you launch `dfl`, not at `--workspace`. For scripts or CI, skip the picker
 and pass the path directly: `dfl run .dfl/workflows/feature.dfl`.
 
-## Pause, retry or inspect a run
+## Interrupt, resume or inspect a run
 
 These controls work for foreground text `run` and `resume` commands on macOS
 and Linux (64-bit x86 and Arm, glibc or musl on Linux). Both stdin and stdout
@@ -640,20 +640,20 @@ must be terminals and `TERM` must not be `dumb`.
   automatically. Result and Details open at the end and follow new output.
   Press **↑** to read earlier lines, or scroll back to the end with **↓** to
   resume following. **Esc** closes Details without switching tabs.
-- Press **p** to stop active work and keep the session open. Press **r**
-  after a pause to resume from the journal. The interrupted step
-  starts over, so check for partial changes before you retry.
-- **Ctrl+C** interrupts the run. The current view, selection and scroll position
-  stay in place on pause, completion, failure or interruption. Press **q** or **Ctrl+C** to exit (code 0, 1 or 130).
+- **Ctrl+C** interrupts the run and keeps the current view open. Press **r**
+  to resume from the journal. DFL skips completed steps and restarts the
+  interrupted step. Check for partial changes before you retry.
+- To start over, press **Ctrl+R** after interruption or **r** after success
+  or failure. Review the inputs. **Ctrl+U** clears a field. Press **Enter** to
+  advance, then **Enter** on the confirmation screen to start a **new run**.
+  **Esc** cancels.
+- Press **q** to exit (code 0, 1 or 130 for success, failure or interruption).
   The terminal keeps a `dfl resume` command to continue unfinished work or
   reopen a completed run read-only.
-- After execution, press **r** to edit the previous inputs. **Ctrl+U** clears a field. Press
-  **Enter** to advance, then **Ctrl+R** to confirm a **new run from the start**.
-  To skip completed steps instead, exit and use `dfl resume <run_id>`.
 - Use `--verbose` for streaming text without a result screen.
 
 The terminal title shows the workflow filename without its extension, for example
-`dfl - research`. The dashboard adds `[paused]`, `[completed]`, `[failed]` or
+`dfl - research`. The dashboard adds `[completed]`, `[failed]` or
 `[interrupted]` to the title. A status line above the statistics shows the
 outcome. A green dot marks an unread Result. Press **3** to view it.
 

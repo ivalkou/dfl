@@ -4,6 +4,12 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+- The dashboard marks interrupted steps and runs with a yellow `■` instead of a pause icon.
+- Removed the dashboard pause key. Ctrl+C interrupts the run. Press `r` to
+  resume or Ctrl+R to rerun after interruption. After success or failure,
+  `r` still opens the rerun menu. Enter now confirms a new run. Read-only
+  sessions show only `q` for exit, but Ctrl+C still closes them.
+
 - Completed sessions open read-only in Tree with recorded steps and Activity.
   Press `3` to see the saved Result.
 - Result and Details open at the end and follow new output. Details also

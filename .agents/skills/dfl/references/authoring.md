@@ -399,10 +399,11 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   `[1] Tree`, `[2] Graph` and `[3] Result`. Press a number to select a tab.
   Tab cycles forward and Shift+Tab backward. Enter opens Details at the end.
   Scroll up to read older lines or back to the end to resume following. Esc
-  closes Details. A dot marks unread results. `p` pauses work.
-  Enter opens step details. `r` resumes a paused run. Ctrl+C interrupts work.
-  The current view stays open: `q` exits and `r` edits inputs for a new run. Use `--verbose` for streaming
-  text or `dfl resume` to retry failures without repeating completed steps.
+  closes Details. A dot marks unread results. Ctrl+C interrupts work.
+  After interruption, press `r` to resume or Ctrl+R to rerun. After success
+  or failure, press `r` to rerun. Confirm a new run with Enter. Press `q` to
+  exit the dashboard. Use `--verbose` for streaming text or `dfl resume` to
+  retry failures without repeating completed steps.
   `dfl resume` opens a session picker; completed runs show a read-only summary
   and saved outputs. Otherwise `resume` requires an ID and rejects completed runs.
 - `dfl resume <run_id>` resumes an interrupted/failed real run from

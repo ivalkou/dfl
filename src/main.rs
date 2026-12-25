@@ -25,7 +25,7 @@ mod terminal;
 mod view;
 use dfl::cancel;
 use dfl::interp::AgentRunner;
-use terminal::{Key, Terminal};
+use terminal::Terminal;
 
 fn main() {
     if let Err(err) = run_cli() {
@@ -571,12 +571,12 @@ impl Launch {
             .with_bash_timeout(setup.bash_timeout))
     }
 
-    // Only a pause reuses a journal. A confirmed rerun always gets a fresh runner.
+    // Resume reuses the journal. A confirmed rerun always gets a fresh runner.
     fn execute(
         &mut self,
         mut terminal: Option<&mut Terminal>,
         mut journal: Option<Journal>,
-        paused_screen: &mut Option<dashboard::Dashboard>,
+        resume_screen: &mut Option<dashboard::Dashboard>,
     ) -> Result<Option<String>> {
         let enabled = console::title_enabled(self.output.is_text());
         let title = console::workflow_title(&self.file);
@@ -603,39 +603,23 @@ impl Launch {
             let Some(tty) = terminal.as_deref_mut() else {
                 return run().map(|_| None);
             };
-            let mut screen = paused_screen.take().or_else(|| {
+            let mut screen = resume_screen.take().or_else(|| {
                 (!self.verbose && !self.program.body.is_empty())
                     .then(|| dashboard::Dashboard::open(&self.program, &self.base, &self.file))
             });
             let result = tty.watch(screen.as_mut(), run);
-            let paused = cancel::take_pause();
-            let interrupted = screen.is_some()
-                && result.as_ref().is_err_and(Error::is_interrupted)
-                && cancel::take_interrupt();
+            if screen.is_some() && result.as_ref().is_err_and(Error::is_interrupted) {
+                cancel::clear_interrupt();
+            }
             if cancel::stopping() {
                 return Err(Error::interrupted("execution interrupted"));
             }
-            let paused =
-                paused && !interrupted && result.as_ref().is_err_and(Error::is_interrupted);
-            if paused && screen.is_none() {
-                let _paused = console::begin_run_title(enabled, &format!("{title} [paused]"));
-                console::stdout_unlimited_line(
-                    "Paused · r resume (restart unfinished steps) · Ctrl+C exit",
-                );
-                loop {
-                    match tty.key()? {
-                        Key::Char('r') => return Ok(runner.run_id().map(str::to_owned)),
-                        Key::Exit => return Err(Error::interrupted("execution interrupted")),
-                        _ => {}
-                    }
-                }
-            }
             let result = result.map_err(console::compact_run_error);
             if let Some(mut screen) = screen {
-                match screen.finish(tty, &result, paused, &self.program, &self.params)? {
+                match screen.finish(tty, &result, &self.program, &self.params)? {
                     dashboard::Action::Exit => {}
                     dashboard::Action::Resume => {
-                        *paused_screen = Some(screen);
+                        *resume_screen = Some(screen);
                         return Ok(runner.run_id().map(str::to_owned));
                     }
                     dashboard::Action::Rerun(params) => {

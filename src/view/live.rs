@@ -22,7 +22,7 @@ fn badge(step: &LiveStep) -> String {
         "running" => console::spinner_frame(step.elapsed),
         "done" => "✓",
         "failed" => "✗",
-        "interrupted" => "Ⅱ",
+        "interrupted" => "■",
         _ => "○",
     };
     let secs = step.elapsed.as_secs();
@@ -476,7 +476,7 @@ mod tests {
         }
         for _ in 0..2 {
             let full = live.render(100, 160, &steps).join("\n");
-            assert!(full.contains('✗') && full.contains('Ⅱ'));
+            assert!(full.contains('✗') && full.contains('■'));
             for cols in [0, 1, 2, 11] {
                 let lines = live.render(3, cols, &steps);
                 assert!(lines.len() <= 3);

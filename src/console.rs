@@ -2034,11 +2034,7 @@ fn render_spinner_line(state: &StdoutState) -> String {
 
 fn render_footer_line(footer: &StatusFooter) -> String {
     let separator = format!("  {}  ", dim("·"));
-    let mut line = dim(if crate::cancel::interactive() {
-        "Esc pause · Ctrl+C stop"
-    } else {
-        "Ctrl+C interrupt"
-    });
+    let mut line = dim("Ctrl+C interrupt");
     let mut location = footer.workspace.clone();
     if let Some(branch) = footer.branch.as_deref().filter(|branch| !branch.is_empty()) {
         if !location.is_empty() {
@@ -2622,12 +2618,12 @@ mod tests {
     fn title_guards_only_clear_their_own_run() {
         let _lock = lock_title_tests();
         let running = begin_run_title(true, "dfl - research");
-        let paused = begin_run_title(true, "dfl - research [paused]");
+        let interrupted = begin_run_title(true, "dfl - research [interrupted]");
         let id = lock_stdout_state().title_run_id.unwrap();
         drop(running);
         drop(begin_run_title(false, "ignored"));
         assert_eq!(lock_stdout_state().title_run_id, Some(id));
-        drop(paused);
+        drop(interrupted);
         assert_eq!(lock_stdout_state().title_run_id, None);
     }
     #[test]

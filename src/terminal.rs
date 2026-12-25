@@ -130,13 +130,11 @@ impl Terminal {
         {
             return Ok(None);
         }
-        let terminal = Self {
+        Ok(Some(Self {
             _signals: cancel::install_scoped(),
             saved: tty::enable().map_err(input_error)?,
             pending: None,
-        };
-        cancel::set_interactive(true);
-        Ok(Some(terminal))
+        }))
     }
 
     // Only the monitor reads input during execution. Join it before asking
@@ -159,7 +157,6 @@ impl Terminal {
                         next = std::time::Instant::now() + std::time::Duration::from_millis(100);
                     }
                     match self.poll_key() {
-                        Ok(Key::Char('p')) => cancel::request_pause(),
                         Ok(Key::Exit) => cancel::request_stop(),
                         Err(error) => {
                             cancel::request_stop();
@@ -271,7 +268,6 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        cancel::set_interactive(false);
         let _ = tty::set(&self.saved);
     }
 }

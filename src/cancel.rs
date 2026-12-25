@@ -42,25 +42,9 @@ impl Drop for SignalGuard {
     }
 }
 
-// A pause uses the same child teardown, but must never clear a concurrent signal.
-static PAUSE: AtomicBool = AtomicBool::new(false);
-static INTERACTIVE: AtomicBool = AtomicBool::new(false);
-
-pub fn set_interactive(enabled: bool) {
-    INTERACTIVE.store(enabled, Ordering::Relaxed);
-}
-pub fn interactive() -> bool {
-    INTERACTIVE.load(Ordering::Relaxed)
-}
-pub fn request_pause() {
-    PAUSE.store(true, Ordering::Relaxed);
-}
-pub fn take_pause() -> bool {
-    PAUSE.swap(false, Ordering::Relaxed)
-}
 // Consume only SIGINT after children have stopped. SIGTERM is never cleared.
-pub fn take_interrupt() -> bool {
-    INTERRUPT.swap(false, Ordering::AcqRel)
+pub fn clear_interrupt() {
+    INTERRUPT.store(false, Ordering::Relaxed);
 }
 pub fn request_stop() {
     CANCELLED.store(true, Ordering::Relaxed);
@@ -71,7 +55,7 @@ pub fn stopping() -> bool {
 
 /// Returns true when the current attempt must stop.
 pub fn is_cancelled() -> bool {
-    stopping() || PAUSE.load(Ordering::Relaxed)
+    stopping()
 }
 
 /// Sends SIGTERM (or SIGKILL when `force` is true) to a child process group.
