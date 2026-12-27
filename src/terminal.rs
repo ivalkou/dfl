@@ -364,7 +364,7 @@ mod tty {
     )
 ))]
 mod tty {
-    use std::ffi::c_int;
+    use std::ffi::{c_int, c_void};
     use std::io;
 
     // Native termios layouts. There is no portable termios binding in std.
@@ -440,7 +440,7 @@ mod tty {
         fn tcgetattr(fd: c_int, attr: *mut Termios) -> c_int;
         fn tcsetattr(fd: c_int, action: c_int, attr: *const Termios) -> c_int;
         fn poll(fds: *mut PollFd, count: Count, timeout: c_int) -> c_int;
-        fn read(fd: c_int, buf: *mut u8, len: usize) -> isize;
+        fn read(fd: c_int, buf: *mut c_void, len: usize) -> isize;
     }
     pub fn foreground() -> bool {
         let group = unsafe { tcgetpgrp(0) };
@@ -484,7 +484,7 @@ mod tty {
                 return Err(io::Error::new(io::ErrorKind::Other, "terminal poll failed"));
             }
             1 if fd.returned & POLLIN == 0 => return Ok(None),
-            1 => match unsafe { read(0, &mut b, 1) } {
+            1 => match unsafe { read(0, &mut b as *mut u8 as *mut c_void, 1) } {
                 1 => return Ok(Some(b)),
                 0 => return Ok(None),
                 _ => {}

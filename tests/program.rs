@@ -6719,6 +6719,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         .current_dir(&temp.path)
         .env("DFL_BIN", env!("CARGO_BIN_EXE_dfl"))
         .env("TERM", "xterm-256color")
+        .env("SHELL", "/bin/sh")
         .env("NO_COLOR", "1")
         .output()
         .unwrap();
@@ -6789,6 +6790,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         .current_dir(&temp.path)
         .env("DFL_BIN", env!("CARGO_BIN_EXE_dfl"))
         .env("TERM", "xterm-256color")
+        .env("SHELL", "/bin/sh")
         .env("NO_COLOR", "1")
         .output()
         .unwrap();
@@ -6839,6 +6841,7 @@ printf '%s\n' '{{"type":"agent_settled","aborted":false}}'
         .current_dir(&temp.path)
         .env("DFL_BIN", env!("CARGO_BIN_EXE_dfl"))
         .env("TERM", "xterm-256color")
+        .env("SHELL", "/bin/sh")
         .env("NO_COLOR", "1")
         .output()
         .unwrap();
