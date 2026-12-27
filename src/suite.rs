@@ -170,7 +170,7 @@ fn expectation(form: &Sexp, args: &[Sexp]) -> Result<Check> {
     }
 }
 fn user_tests() -> Option<PathBuf> {
-    crate::workflow_picker::global_workflows_dir().map(|dir| dir.with_file_name("tests"))
+    crate::workflows::global_workflows_dir().map(|dir| dir.with_file_name("tests"))
 }
 
 fn workflow_path(base: &Path, target: &Sexp) -> Result<PathBuf> {

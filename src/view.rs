@@ -9,7 +9,7 @@ use crate::{
     launch,
     terminal::{Key, Terminal},
 };
-use dfl::{ast::*, console, interp, report::OutputFormat, workflow_picker, Error, Result};
+use dfl::{ast::*, console, interp, report::OutputFormat, workflows, Error, Result};
 use layout::Layout;
 use screen::browse;
 use std::{
@@ -75,9 +75,9 @@ fn run_view(args: &[String]) -> Result<()> {
                     None,
                 ));
             };
-            let dirs = workflow_picker::default_workflow_dirs(&cwd);
+            let dirs = workflows::default_workflow_dirs(&cwd);
             // Preview accepts both adapters; skip Pi-only option conflicts.
-            let scan = workflow_picker::scan_workflow_dirs_for_adapter(&dirs, true);
+            let scan = workflows::scan_workflow_dirs_for_adapter(&dirs, true);
             for warning in scan.warnings {
                 console::stderr_line(&clean(&warning));
             }

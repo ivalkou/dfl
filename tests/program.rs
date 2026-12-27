@@ -5318,7 +5318,7 @@ fn include_picker_and_execution_targets() {
     )
     .unwrap();
     fs::write(&visible, r#"(dfl 1) (run-file "internal.dfl")"#).unwrap();
-    let scan = dfl::workflow_picker::scan_workflow_dirs(std::slice::from_ref(&dir));
+    let scan = dfl::workflows::scan_workflow_dirs(std::slice::from_ref(&dir));
     assert!(scan.warnings.is_empty(), "{:?}", scan.warnings);
     assert_eq!(scan.candidates.len(), 1);
     assert_eq!(scan.candidates[0].path, visible);

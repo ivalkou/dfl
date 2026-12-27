@@ -22,7 +22,7 @@ mod style;
 pub mod suite;
 mod text;
 pub mod validate;
-pub mod workflow_picker;
+pub mod workflows;
 
 pub use error::{Error, Phase, Result};
 pub use loader::{load_preview, Unit as PreviewUnit};

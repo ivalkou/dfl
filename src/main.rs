@@ -13,7 +13,7 @@ use dfl::interp;
 use dfl::journal::{self, Journal};
 use dfl::report::OutputFormat;
 use dfl::runner::{DryRunRunner, SubprocessRunner};
-use dfl::workflow_picker::{self, escape_info_value, SelectionOutcome};
+use dfl::workflows;
 use dfl::{isolation, recovery};
 
 mod dashboard;
@@ -24,6 +24,8 @@ mod history;
 mod launch;
 mod terminal;
 mod view;
+mod workflow_picker;
+use crate::workflow_picker::{escape_info_value, SelectionOutcome};
 use dfl::cancel;
 use dfl::interp::AgentRunner;
 use terminal::Terminal;
@@ -1006,8 +1008,8 @@ fn select_run_workflow(
             None,
         ));
     }
-    let dirs = workflow_picker::default_workflow_dirs(launch_dir);
-    let scan = workflow_picker::scan_workflow_dirs_for_adapter(&dirs, codex);
+    let dirs = workflows::default_workflow_dirs(launch_dir);
+    let scan = workflows::scan_workflow_dirs_for_adapter(&dirs, codex);
     for warning in &scan.warnings {
         console::stderr_line(&console::stderr_warning_line(warning));
     }

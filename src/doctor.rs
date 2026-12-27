@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use dfl::config::{self, Config};
 use dfl::error::{Error, Result};
 use dfl::report::{emit_line, json_string, OutputFormat};
-use dfl::{console, interp, workflow_picker};
+use dfl::{console, interp, workflows};
 
 struct Report {
     output: OutputFormat,
@@ -322,7 +322,7 @@ pub fn run(
     }
     for (name, path) in ["project workflows", "global workflows"]
         .iter()
-        .zip(workflow_picker::default_workflow_dirs(&cwd))
+        .zip(workflows::default_workflow_dirs(&cwd))
     {
         report.directory(name, &path, true);
     }
