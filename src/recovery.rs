@@ -22,12 +22,14 @@ pub fn publish(run: &Path, operation: &str, output: OutputFormat) -> Result<()> 
     let id = run.file_name().unwrap_or_default().to_string_lossy();
     let emit = |kind: &str, error: Option<&str>| {
         if output.is_jsonl() {
-            crate::console::stdout_jsonl(&format!(
-                r#"{{"type":{},"run_id":{},"error":{}}}"#,
-                json_string(kind),
-                json_string(&id),
-                crate::report::json_optional_string(error)
-            ));
+            crate::report::emit_jsonl(|| {
+                format!(
+                    r#"{{"type":{},"run_id":{},"error":{}}}"#,
+                    json_string(kind),
+                    json_string(&id),
+                    crate::report::json_optional_string(error)
+                )
+            });
         }
     };
     if operation != "discard" {

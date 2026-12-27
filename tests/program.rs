@@ -427,6 +427,39 @@ fn bundled_examples_are_formatted_valid_and_documented() {
     }
 }
 
+#[test]
+fn jsonl_stdout_emission_is_centralized() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let allowed = [src.join("console.rs"), src.join("report.rs")];
+    let mut dirs = vec![src];
+    let mut violations = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs")
+                || allowed.contains(&path)
+            {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            if source.contains("stdout_jsonl(") {
+                violations.push(path.display().to_string());
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "direct stdout_jsonl calls outside src/console.rs and src/report.rs: {}",
+        violations.join(", ")
+    );
+}
+
 fn suite_cli(temp: &TempDir) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
     command

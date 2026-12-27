@@ -541,11 +541,13 @@ impl Journal {
     }
 
     fn emit_checkpoint(&self, n: usize, stmt: &str) {
-        crate::console::stdout_jsonl(&format!(
-            r#"{{"type":"checkpoint","run_id":{},"checkpoint":{n},"stmt":{}}}"#,
-            json_string(&self.meta.run_id),
-            json_string(stmt)
-        ));
+        crate::report::emit_jsonl(|| {
+            format!(
+                r#"{{"type":"checkpoint","run_id":{},"checkpoint":{n},"stmt":{}}}"#,
+                json_string(&self.meta.run_id),
+                json_string(stmt)
+            )
+        });
     }
 
     pub fn isolated(&self) -> bool {

@@ -1153,7 +1153,7 @@ impl AgentRunner for SubprocessRunner {
                     cost,
                     pi_stats.cost_reported,
                 );
-                console::stdout_jsonl(&stats_event);
+                report::emit_jsonl(|| stats_event);
             }
             let logs = logs_path
                 .as_ref()
@@ -1175,7 +1175,7 @@ impl AgentRunner for SubprocessRunner {
                 artifacts,
                 error,
             );
-            console::stdout_jsonl(&done_event);
+            report::emit_jsonl(|| done_event);
         } else if self.output_format.is_text() {
             let (symbol, status_text) = match status {
                 "ok" => (Some(console::marker_ok()), console::green(status)),

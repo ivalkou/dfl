@@ -38,12 +38,17 @@ impl OutputFormat {
     }
 }
 
+/// Writes one JSON object as a single NDJSON line to stdout.
+pub fn emit_jsonl(event: impl FnOnce() -> String) {
+    console::stdout_jsonl(&event());
+}
+
 /// Emits a single console line: `text` in text mode, or the JSON object
 /// returned by `event` as one NDJSON line in `jsonl` mode.
 pub fn emit_line(format: OutputFormat, text: &str, event: impl FnOnce() -> String) {
     match format {
         OutputFormat::Text => console::stdout_line(text),
-        OutputFormat::Jsonl => console::stdout_jsonl(&event()),
+        OutputFormat::Jsonl => emit_jsonl(event),
         OutputFormat::Exec => {}
     }
 }
@@ -53,7 +58,7 @@ pub fn emit_line(format: OutputFormat, text: &str, event: impl FnOnce() -> Strin
 pub fn emit_block(format: OutputFormat, text: &str, event: impl FnOnce() -> String) {
     match format {
         OutputFormat::Text => console::stdout_block(text),
-        OutputFormat::Jsonl => console::stdout_jsonl(&event()),
+        OutputFormat::Jsonl => emit_jsonl(event),
         OutputFormat::Exec => {}
     }
 }
@@ -63,7 +68,7 @@ pub fn emit_block(format: OutputFormat, text: &str, event: impl FnOnce() -> Stri
 pub fn emit_wrapped_block(format: OutputFormat, text: &str, event: impl FnOnce() -> String) {
     match format {
         OutputFormat::Text => console::stdout_wrapped_block(text),
-        OutputFormat::Jsonl => console::stdout_jsonl(&event()),
+        OutputFormat::Jsonl => emit_jsonl(event),
         OutputFormat::Exec => {}
     }
 }
@@ -77,7 +82,7 @@ pub fn emit_unlimited_block(
 ) {
     match format {
         OutputFormat::Text => text().emit(),
-        OutputFormat::Jsonl => console::stdout_jsonl(&event()),
+        OutputFormat::Jsonl => emit_jsonl(event),
         OutputFormat::Exec => {}
     }
 }
