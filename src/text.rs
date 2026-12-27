@@ -63,7 +63,7 @@ pub fn visible_width(text: &str) -> usize {
     width
 }
 
-pub(crate) fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+pub fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     match chars.next() {
         Some('[') => {
             for ch in chars.by_ref() {
@@ -292,7 +292,7 @@ pub fn wrap_visible_line(line: &str, width: usize) -> Vec<String> {
     lines
 }
 
-pub(crate) fn collect_escape_sequence(
+pub fn collect_escape_sequence(
     first: char,
     chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
 ) -> String {
@@ -552,7 +552,7 @@ pub fn wrap_visible_words(line: &str, width: usize) -> Vec<String> {
     state.lines
 }
 
-pub(crate) fn wrap_output_block(block: &str, width: usize) -> String {
+pub fn wrap_output_block(block: &str, width: usize) -> String {
     let mut out = String::with_capacity(block.len());
     for (line_index, line) in block.split('\n').enumerate() {
         if line_index > 0 {
@@ -568,7 +568,7 @@ pub(crate) fn wrap_output_block(block: &str, width: usize) -> String {
     out
 }
 
-pub(crate) fn paint(enabled: bool, code: &str, text: &str) -> String {
+pub fn paint(enabled: bool, code: &str, text: &str) -> String {
     if enabled {
         format!("\x1b[{code}m{text}\x1b[0m")
     } else {
@@ -585,7 +585,7 @@ pub fn agent_label(name: &str, agent: &str) -> String {
 }
 
 /// Pick the first useful error and its context, or the tail for unstructured text.
-pub(crate) fn error_excerpt(text: &str, limit: usize) -> (Vec<&str>, usize) {
+pub fn error_excerpt(text: &str, limit: usize) -> (Vec<&str>, usize) {
     let lines: Vec<_> = text
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -606,7 +606,7 @@ pub(crate) fn error_excerpt(text: &str, limit: usize) -> (Vec<&str>, usize) {
     (shown.to_vec(), lines.len() - shown.len())
 }
 
-pub(crate) fn omitted_lines(n: usize) -> String {
+pub fn omitted_lines(n: usize) -> String {
     format!("… {n} more {}", if n == 1 { "line" } else { "lines" })
 }
 

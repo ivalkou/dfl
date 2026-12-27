@@ -3,12 +3,13 @@ mod changes;
 mod publication;
 use publication::Operation;
 mod repeat;
+use crate::console;
 use crate::{
     terminal::{Frame, Key, Tail},
     view::Live,
 };
 use changes::Changes;
-use dfl::{ast::Program, console};
+use dfl::ast::Program;
 use std::{
     io::{self, Write},
     path::Path,

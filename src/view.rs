@@ -5,11 +5,12 @@ mod live;
 mod step_log;
 pub use live::Live;
 mod screen;
+use crate::console;
 use crate::{
     launch,
     terminal::{Key, Terminal},
 };
-use dfl::{ast::*, console, interp, report::OutputFormat, workflows, Error, Result};
+use dfl::{ast::*, interp, report::OutputFormat, workflows, Error, Result};
 use layout::Layout;
 use screen::browse;
 use std::{

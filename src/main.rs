@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use dfl::adapters::pi::{parse_command_line, validate_pi_command};
 use dfl::ast::{ModelProfiles, Program};
 use dfl::config::{self, Config};
-use dfl::console;
 use dfl::error::{Error, Result};
 use dfl::interp;
 use dfl::journal::{self, Journal};
@@ -16,6 +15,7 @@ use dfl::runner::{DryRunRunner, SubprocessRunner};
 use dfl::workflows;
 use dfl::{isolation, recovery};
 
+mod console;
 mod dashboard;
 mod doctor;
 mod fmt_cli;
@@ -31,6 +31,7 @@ use dfl::interp::AgentRunner;
 use terminal::Terminal;
 
 fn main() {
+    console::install_backend();
     if let Err(err) = run_cli() {
         if err.is_interrupted() {
             console::stderr_line("Interrupted");

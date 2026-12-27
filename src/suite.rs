@@ -572,11 +572,13 @@ fn run_cases(cases: &[Case]) -> usize {
     let mut failed = 0;
     for case in cases {
         match case.run() {
-            Ok(()) => println!("{}  {}", report::bold_green("PASS"), case.name),
+            Ok(()) => {
+                report::stdout_line(&format!("{}  {}", report::bold_green("PASS"), case.name))
+            }
             Err(err) => {
                 failed += 1;
-                println!("{}  {}", report::bold_red("FAIL"), case.name);
-                eprintln!("  {}: {err}", report::stderr_red(&case.name));
+                report::stdout_line(&format!("{}  {}", report::bold_red("FAIL"), case.name));
+                report::stderr_line(&format!("  {}: {err}", report::stderr_red(&case.name)));
             }
         }
     }
@@ -634,7 +636,7 @@ pub fn run(args: &[String]) -> Result<()> {
             continue;
         }
         if file.is_none() {
-            println!("{}", report::bold_cyan(&path.display().to_string()));
+            report::stdout_line(&report::bold_cyan(&path.display().to_string()));
         }
         match forms.and_then(|items| parse(&items, &path)) {
             Ok(cases) => {
@@ -644,7 +646,7 @@ pub fn run(args: &[String]) -> Result<()> {
             Err(err) if file.is_some() => return Err(err),
             Err(err) => {
                 invalid += 1;
-                eprintln!("{}: {err}", path.display());
+                report::stderr_line(&format!("{}: {err}", path.display()));
             }
         }
     }
@@ -654,7 +656,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "all" => ".dfl/tests/ or ~/.dfl/tests/",
             _ => ".dfl/tests/",
         };
-        println!("No test suites found in {location}");
+        report::stdout_line(&format!("No test suites found in {location}"));
         return Ok(());
     }
     let passed = format!("{} passed", total - failed);
@@ -662,7 +664,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if invalid > 0 {
         failures.push_str(&format!(", {invalid} invalid"));
     }
-    println!(
+    report::stdout_line(&format!(
         "{}, {}",
         report::green(&passed),
         if failed == 0 && invalid == 0 {
@@ -670,7 +672,7 @@ pub fn run(args: &[String]) -> Result<()> {
         } else {
             report::bold_red(&failures)
         }
-    );
+    ));
     if invalid > 0 {
         return Err(Error::runtime(
             format!("invalid test suites: {invalid}"),

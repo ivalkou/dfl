@@ -1,4 +1,5 @@
-use dfl::{adapters::pi::ToolReplay, console, json::parse_json_line};
+use crate::console;
+use dfl::{adapters::pi::ToolReplay, json::parse_json_line};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};

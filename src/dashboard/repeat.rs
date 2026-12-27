@@ -1,6 +1,7 @@
+use crate::console;
 use crate::terminal::{Frame, Key, Terminal};
 use dfl::ast::{parse_template, Params, Program, Stmt, StmtKind, TemplatePart};
-use dfl::{console, Error, Result};
+use dfl::{Error, Result};
 use std::io;
 
 pub(super) fn edit(

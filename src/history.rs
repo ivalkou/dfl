@@ -7,8 +7,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::console;
 use crate::terminal::{Key, Terminal};
-use dfl::console;
 use dfl::error::{Error, Result};
 use dfl::journal::{self, Journal, JOURNAL_FILE};
 use dfl::json::{parse_json_line, Json};

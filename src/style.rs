@@ -15,13 +15,13 @@ use std::io::{self, IsTerminal};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-pub(crate) static VERBOSE: AtomicBool = AtomicBool::new(false);
+pub static VERBOSE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static INDENT: Cell<usize> = const { Cell::new(0) };
 }
 
-pub(crate) fn stdout_tty() -> bool {
+pub fn stdout_tty() -> bool {
     static TTY: OnceLock<bool> = OnceLock::new();
     *TTY.get_or_init(|| io::stdout().is_terminal())
 }
@@ -101,7 +101,7 @@ pub fn terminal_size_for_fd(_fd: i32) -> Option<(usize, usize)> {
     None
 }
 
-pub(crate) fn terminal_width(fd: i32) -> Option<usize> {
+pub fn terminal_width(fd: i32) -> Option<usize> {
     terminal_size_for_fd(fd)
         .map(|(_, columns)| columns)
         .or_else(|| {
@@ -127,7 +127,7 @@ pub fn fit_output_line(line: &str) -> String {
     truncate_visible(line, limit, ellipsis())
 }
 
-pub(crate) fn fit_output_lines(text: &str) -> String {
+pub fn fit_output_lines(text: &str) -> String {
     if VERBOSE.load(Ordering::Relaxed) || !stdout_tty() {
         return text.to_string();
     }
@@ -140,15 +140,15 @@ pub(crate) fn fit_output_lines(text: &str) -> String {
         .join("\n")
 }
 
-pub(crate) fn decorations_for(tty: bool, term: Option<&str>) -> bool {
+pub fn decorations_for(tty: bool, term: Option<&str>) -> bool {
     tty && term != Some("dumb")
 }
 
-pub(crate) fn title_enabled_for(text_mode: bool, tty: bool, term: Option<&str>) -> bool {
+pub fn title_enabled_for(text_mode: bool, tty: bool, term: Option<&str>) -> bool {
     text_mode && decorations_for(tty, term)
 }
 
-pub(crate) fn color_for(tty: bool, term: Option<&str>, no_color: bool) -> bool {
+pub fn color_for(tty: bool, term: Option<&str>, no_color: bool) -> bool {
     decorations_for(tty, term) && !no_color
 }
 
@@ -172,7 +172,7 @@ pub fn title_enabled(text_mode: bool) -> bool {
     title_enabled_for(text_mode, stdout_tty(), term.as_deref())
 }
 
-pub(crate) fn color_out() -> bool {
+pub fn color_out() -> bool {
     let term = term_value();
     color_for(stdout_tty(), term.as_deref(), no_color_set())
 }
@@ -211,7 +211,7 @@ pub fn yellow(text: &str) -> String {
 }
 
 /// Keep parallel labels distinct without using success or failure colors.
-pub(crate) fn parallel_label(step: usize, text: &str) -> String {
+pub fn parallel_label(step: usize, text: &str) -> String {
     let palette = ["1;36", "1;35", "1;94", "1;33"];
     paint(
         color_out(),
@@ -240,7 +240,7 @@ pub fn bold_yellow(text: &str) -> String {
     paint(color_out(), "1;33", text)
 }
 
-pub(crate) fn output_wrap_width() -> Option<usize> {
+pub fn output_wrap_width() -> Option<usize> {
     if VERBOSE.load(Ordering::Relaxed) || !stdout_tty() {
         None
     } else {
@@ -269,7 +269,7 @@ impl ReportBlock {
         }
     }
 
-    pub(crate) fn render(&self, width: Option<usize>, colors: bool) -> String {
+    pub fn render(&self, width: Option<usize>, colors: bool) -> String {
         match self {
             Self::Text(text) | Self::Resume(text) => text.clone(),
             Self::Markdown {
@@ -334,8 +334,7 @@ pub fn saved_output_block(text: &str, ordinal: usize) -> ReportBlock {
     ReportBlock::markdown(text, "", format!("◆ Output {ordinal}"))
 }
 
-#[cfg(test)]
-pub(crate) fn final_response_block_with(
+pub fn final_response_block_with(
     text: &str,
     indent: &str,
     step: usize,
@@ -761,7 +760,7 @@ fn render_decorated_lines(
     lines
 }
 
-pub(crate) fn diagnostic_text(line: &str) -> String {
+pub fn diagnostic_text(line: &str) -> String {
     sanitize_decorated_line(line).replace('\t', "    ")
 }
 
@@ -769,11 +768,11 @@ pub(crate) fn terminal_diagnostics() -> bool {
     decorations_enabled() && stderr_tty()
 }
 
-pub(crate) fn compact_stderr() -> bool {
+pub fn compact_stderr() -> bool {
     terminal_diagnostics() && !VERBOSE.load(Ordering::Relaxed)
 }
 
-pub(crate) fn fit_diagnostic(line: &str) -> String {
+pub fn fit_diagnostic(line: &str) -> String {
     match terminal_width(2) {
         Some(width) => truncate_visible(line, width.saturating_sub(1).max(1), "…"),
         None => line.to_string(),

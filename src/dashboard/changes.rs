@@ -6,8 +6,8 @@ mod render;
 #[cfg(test)]
 mod tests;
 
-use crate::{terminal::Key, view::Live};
-use dfl::{console, isolation, journal, recovery};
+use crate::{console, terminal::Key, view::Live};
+use dfl::{isolation, journal, recovery};
 use patch::{plain, Patch};
 use std::{
     collections::BTreeMap,

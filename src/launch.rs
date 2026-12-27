@@ -1,7 +1,7 @@
 //! Full-screen workflow selection on stderr. Parameter input stays line-based.
+use crate::console;
 use crate::terminal::Key;
 use crate::workflow_picker::escape_info_value;
-use dfl::console;
 use dfl::error::{Error, Result};
 use dfl::workflows::WorkflowCandidate;
 use std::io::Write;

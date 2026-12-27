@@ -4,10 +4,10 @@
 //! `OutputFormat::Jsonl` turns every emitted console event into a single-line
 //! JSON object (NDJSON) on stdout.
 
-use crate::console;
+use crate::backend::backend;
 use crate::error::{Error, Result};
 
-pub(crate) use crate::console::StatusUsage;
+pub(crate) use crate::backend::StatusUsage;
 pub(crate) use crate::style::IndentGuard;
 pub use crate::style::ReportBlock;
 
@@ -44,14 +44,14 @@ impl OutputFormat {
 
 /// Writes one JSON object as a single NDJSON line to stdout.
 pub fn emit_jsonl(event: impl FnOnce() -> String) {
-    console::stdout_jsonl(&event());
+    backend().stdout_jsonl(&event());
 }
 
 /// Emits a single console line: `text` in text mode, or the JSON object
 /// returned by `event` as one NDJSON line in `jsonl` mode.
 pub fn emit_line(format: OutputFormat, text: &str, event: impl FnOnce() -> String) {
     match format {
-        OutputFormat::Text => console::stdout_line(text),
+        OutputFormat::Text => backend().stdout_line(text),
         OutputFormat::Jsonl => emit_jsonl(event),
         OutputFormat::Exec => {}
     }
@@ -61,7 +61,7 @@ pub fn emit_line(format: OutputFormat, text: &str, event: impl FnOnce() -> Strin
 /// JSON object returned by `event` as one NDJSON line in `jsonl` mode.
 pub fn emit_block(format: OutputFormat, text: &str, event: impl FnOnce() -> String) {
     match format {
-        OutputFormat::Text => console::stdout_block(text),
+        OutputFormat::Text => backend().stdout_block(text),
         OutputFormat::Jsonl => emit_jsonl(event),
         OutputFormat::Exec => {}
     }
@@ -71,7 +71,7 @@ pub fn emit_block(format: OutputFormat, text: &str, event: impl FnOnce() -> Stri
 /// width instead of truncated (used for tool blocks).
 pub fn emit_wrapped_block(format: OutputFormat, text: &str, event: impl FnOnce() -> String) {
     match format {
-        OutputFormat::Text => console::stdout_wrapped_block(text),
+        OutputFormat::Text => backend().stdout_wrapped_block(text),
         OutputFormat::Jsonl => emit_jsonl(event),
         OutputFormat::Exec => {}
     }
@@ -85,7 +85,17 @@ pub fn emit_unlimited_block(
     event: impl FnOnce() -> String,
 ) {
     match format {
-        OutputFormat::Text => text().emit(),
+        OutputFormat::Text => {
+            let block = text();
+            let backend = backend();
+            if backend.live_active() {
+                backend.defer_block(block, false);
+            } else {
+                let rendered =
+                    block.render(crate::style::output_wrap_width(), crate::style::color_out());
+                backend.stdout_unlimited_block(&rendered);
+            }
+        }
         OutputFormat::Jsonl => emit_jsonl(event),
         OutputFormat::Exec => {}
     }
@@ -102,7 +112,7 @@ pub fn emit_unlimited_block(
 
 /// Returns the number of currently registered active activities.
 pub(crate) fn active_count() -> usize {
-    console::active_count()
+    backend().active_count()
 }
 
 /// Formats a run/step label, adding the agent name only when it differs.
@@ -112,7 +122,7 @@ pub(crate) fn agent_label(name: &str, agent: &str) -> String {
 
 /// Starts or updates an active tool line until it finishes.
 pub(crate) fn begin_tool_line(key: &str, line: &str) {
-    console::begin_tool_line(key, line)
+    backend().begin_tool_line(key, line)
 }
 
 /// Styles text bold for standard output.
@@ -162,7 +172,7 @@ pub(crate) fn dim(text: &str) -> String {
 
 /// Removes an active tool line without printing a final block.
 pub(crate) fn discard_tool_line(key: &str) {
-    console::discard_tool_line(key)
+    backend().discard_tool_line(key)
 }
 
 /// Echoes the tail of a step stderr log with optional compaction.
@@ -172,7 +182,7 @@ pub(crate) fn echo_step_stderr(
     verbose: bool,
     text_mode: bool,
 ) {
-    console::echo_step_stderr(path, prefix, verbose, text_mode)
+    backend().echo_step_stderr(path, prefix, verbose, text_mode)
 }
 
 /// Returns the ellipsis marker for the current output mode.
@@ -197,7 +207,7 @@ pub(crate) fn final_response_block(
 
 /// Replaces an active tool line with its final block.
 pub(crate) fn finish_tool_line(key: &str, block: &str) {
-    console::finish_tool_line(key, block)
+    backend().finish_tool_line(key, block)
 }
 
 /// Fits one status-area line to the terminal width.
@@ -317,7 +327,7 @@ pub(crate) fn stderr_dim(text: &str) -> String {
 
 /// Writes one stderr line atomically.
 pub(crate) fn stderr_line(line: &str) {
-    console::stderr_line(line)
+    backend().stderr_line(line)
 }
 
 /// Styles text red for stderr diagnostics.
@@ -337,22 +347,22 @@ pub(crate) fn stderr_warning_line(message: &str) -> String {
 
 /// Writes a stdout block with terminal-width fitting.
 pub(crate) fn stdout_block(block: &str) {
-    console::stdout_block(block)
+    backend().stdout_block(block)
 }
 
 /// Writes one stdout line with terminal-width fitting.
 pub(crate) fn stdout_line(line: &str) {
-    console::stdout_line(line)
+    backend().stdout_line(line)
 }
 
 /// Writes one stdout line without terminal-width truncation.
 pub(crate) fn stdout_unlimited_line(line: &str) {
-    console::stdout_unlimited_line(line)
+    backend().stdout_unlimited_line(line)
 }
 
 /// Writes a stdout block, wrapping long lines on interactive terminals.
 pub(crate) fn stdout_wrapped_block(block: &str) {
-    console::stdout_wrapped_block(block)
+    backend().stdout_wrapped_block(block)
 }
 
 /// Whether diagnostics use terminal decorations on stderr.

@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use crate::error::Result;
-use crate::style::{color_out, output_wrap_width, ReportBlock};
-use crate::text::{collect_escape_sequence, format_cost, format_count, skip_escape};
+use dfl::backend::TrackOutcome;
+use dfl::style::{color_out, output_wrap_width, ReportBlock};
+use dfl::text::{collect_escape_sequence, format_cost, format_count, skip_escape};
 
 #[derive(Clone, Debug)]
 pub struct LiveStep {
@@ -435,11 +435,15 @@ impl Drop for Scope {
     }
 }
 
-pub(crate) fn live_track<T>(addr: &str, exec: impl FnOnce() -> Result<T>) -> Result<T> {
+struct TrackGuard {
+    scope: Scope,
+}
+
+pub fn track_begin(addr: &str) -> Box<dyn std::any::Any> {
     if !live_active() {
-        return exec();
+        return Box::new(());
     }
-    let id = crate::journal::static_step_id(addr);
+    let id = dfl::journal::static_step_id(addr);
     {
         let mut guard = lock();
         if let Some(state) = guard.as_mut() {
@@ -462,17 +466,24 @@ pub(crate) fn live_track<T>(addr: &str, exec: impl FnOnce() -> Result<T>) -> Res
                 .push(id);
         }
     }
-    let mut scope = Scope("failed");
-    let result = exec();
-    scope.0 = match &result {
-        Ok(_) => "done",
-        Err(err) if err.is_interrupted() => "interrupted",
-        Err(err) => {
-            live_activity(&err.message);
-            "failed"
-        }
+    Box::new(TrackGuard {
+        scope: Scope("failed"),
+    })
+}
+
+pub fn track_end(mut guard: Box<dyn std::any::Any>, outcome: TrackOutcome<'_>) {
+    let Some(tracked) = guard.downcast_mut::<TrackGuard>() else {
+        return;
     };
-    result
+    match outcome {
+        TrackOutcome::Done => tracked.scope.0 = "done",
+        TrackOutcome::Interrupted => tracked.scope.0 = "interrupted",
+        TrackOutcome::Failed(message) => {
+            live_activity(message);
+            tracked.scope.0 = "failed";
+        }
+    }
+    drop(guard);
 }
 
 // A successful :on-fail branch must not turn its failed caller into a success.
@@ -550,7 +561,7 @@ pub(super) fn live_tool(key: &str, text: &str, finished: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Error;
+    use dfl::error::Error;
 
     #[test]
     fn tool_preview_preserves_error_rows_but_not_terminal_controls() {
@@ -566,6 +577,18 @@ mod tests {
         );
         let prefix = "界".repeat(MAX_CHARS);
         assert_eq!(plain(&format!("{prefix}x")), format!("{prefix}…"));
+    }
+
+    fn live_track<T>(addr: &str, exec: impl FnOnce() -> dfl::Result<T>) -> dfl::Result<T> {
+        let guard = track_begin(addr);
+        let result = exec();
+        let outcome = match &result {
+            Ok(_) => TrackOutcome::Done,
+            Err(err) if err.is_interrupted() => TrackOutcome::Interrupted,
+            Err(err) => TrackOutcome::Failed(&err.message),
+        };
+        track_end(guard, outcome);
+        result
     }
 
     static LIVE_TEST: Mutex<()> = Mutex::new(());
@@ -586,7 +609,7 @@ mod tests {
         live_stop();
         assert!(matches!(
             before.last(),
-            Some(crate::style::ReportBlock::Resume(_))
+            Some(dfl::style::ReportBlock::Resume(_))
         ));
         assert_eq!(stats, "stats");
         let lines: Vec<_> = after.iter().flat_map(|block| block.lines(80)).collect();

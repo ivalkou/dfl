@@ -430,7 +430,11 @@ fn bundled_examples_are_formatted_valid_and_documented() {
 #[test]
 fn jsonl_stdout_emission_is_centralized() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let allowed = [src.join("console.rs"), src.join("report.rs")];
+    let allowed = [
+        src.join("backend.rs"),
+        src.join("console.rs"),
+        src.join("report.rs"),
+    ];
     let mut dirs = vec![src];
     let mut violations = Vec::new();
     while let Some(dir) = dirs.pop() {
@@ -455,7 +459,7 @@ fn jsonl_stdout_emission_is_centralized() {
     violations.sort();
     assert!(
         violations.is_empty(),
-        "direct stdout_jsonl calls outside src/console.rs and src/report.rs: {}",
+        "direct stdout_jsonl calls outside src/backend.rs, src/console.rs and src/report.rs: {}",
         violations.join(", ")
     );
 }
@@ -463,13 +467,7 @@ fn jsonl_stdout_emission_is_centralized() {
 #[test]
 fn live_console_calls_are_centralized_in_progress() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let allowed_files = [
-        "console.rs",
-        "progress.rs",
-        "main.rs",
-        "dashboard.rs",
-        "history.rs",
-    ];
+    let allowed_files = ["console.rs", "main.rs", "dashboard.rs", "history.rs"];
     let allowed_dirs = ["console/", "dashboard/", "view/"];
     let forbidden = [
         "console::live_",
@@ -513,7 +511,7 @@ fn live_console_calls_are_centralized_in_progress() {
     violations.sort();
     assert!(
         violations.is_empty(),
-        "direct live console calls outside src/progress.rs and TUI modules: {}",
+        "direct live console calls outside src/console.rs and TUI modules: {}",
         violations.join(", ")
     );
 }
@@ -523,8 +521,6 @@ fn core_modules_never_call_console_directly() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let allowed_files = [
         "console.rs",
-        "report.rs",
-        "progress.rs",
         "main.rs",
         "dashboard.rs",
         "view.rs",
@@ -572,6 +568,78 @@ fn core_modules_never_call_console_directly() {
     assert!(
         violations.is_empty(),
         "direct console calls in core modules: {}",
+        violations.join(", ")
+    );
+}
+
+#[test]
+fn library_console_free() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let lib_source = fs::read_to_string(src.join("lib.rs")).unwrap();
+    assert!(
+        !lib_source.contains("console"),
+        "src/lib.rs must not declare the binary console module"
+    );
+    let allowed_files = [
+        "console.rs",
+        "main.rs",
+        "dashboard.rs",
+        "view.rs",
+        "history.rs",
+        "terminal.rs",
+        "launch.rs",
+        "doctor.rs",
+        "workflow_picker.rs",
+        "help.rs",
+        "fmt_cli.rs",
+        "backend.rs",
+    ];
+    let allowed_dirs = ["console/", "dashboard/", "view/"];
+    let mut dirs = vec![src.clone()];
+    let mut violations = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(&src)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if allowed_files.contains(&rel.as_str())
+                || allowed_dirs.iter().any(|prefix| rel.starts_with(prefix))
+            {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            let console_import = source.lines().any(|line| {
+                let trimmed = line.trim_start();
+                (trimmed.starts_with("use ") || trimmed.starts_with("pub use "))
+                    && trimmed.contains("console")
+            });
+            let direct_print = source.contains("println!")
+                || source.contains("eprintln!")
+                || source.contains("print!(");
+            if source.contains("console::")
+                || source.contains("crate::console")
+                || console_import
+                || direct_print
+            {
+                violations.push(path.display().to_string());
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "console references or direct printing in library modules: {}",
         violations.join(", ")
     );
 }

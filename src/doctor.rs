@@ -4,10 +4,11 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::console;
 use dfl::config::{self, Config};
 use dfl::error::{Error, Result};
 use dfl::report::{emit_line, json_string, OutputFormat};
-use dfl::{console, interp, workflows};
+use dfl::{interp, workflows};
 
 struct Report {
     output: OutputFormat,

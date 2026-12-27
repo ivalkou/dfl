@@ -1,8 +1,8 @@
 pub mod adapters;
 pub mod ast;
+pub mod backend;
 pub mod cancel;
 pub mod config;
-pub mod console;
 pub(crate) mod contracts;
 pub mod error;
 pub mod format;
@@ -18,9 +18,9 @@ pub mod recovery;
 pub mod report;
 pub mod runner;
 pub mod sexp;
-mod style;
+pub mod style;
 pub mod suite;
-mod text;
+pub mod text;
 pub mod validate;
 pub mod workflows;
 

@@ -107,7 +107,7 @@ impl Frame {
                 continue;
             }
             write!(batch, "\x1b[{};1H{line}", i + 1).unwrap();
-            if dfl::console::visible_width(line) < cols {
+            if crate::console::visible_width(line) < cols {
                 batch.push_str("\x1b[K");
             }
             old.clear();
@@ -242,7 +242,7 @@ impl Terminal {
             }
             let key = self.poll_key()?;
             if key != Key::Other
-                || dfl::console::terminal_size_for_fd(1).unwrap_or((24, 80)) != size
+                || crate::console::terminal_size_for_fd(1).unwrap_or((24, 80)) != size
             {
                 return Ok(key);
             }

@@ -1,6 +1,6 @@
 use super::{console, screen, HashSet, Key, Layout, Node, Path, Preview, Program};
+use crate::console::LiveStep;
 use crate::terminal::Tail;
-use dfl::console::LiveStep;
 use std::collections::HashMap;
 
 pub struct Live {

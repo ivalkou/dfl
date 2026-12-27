@@ -1,5 +1,5 @@
+use crate::console;
 use dfl::ast::{ParamSpec, Params, Program};
-use dfl::console;
 use dfl::error::{Error, Result};
 use dfl::workflows::WorkflowCandidate;
 use std::io::{BufRead, Write};

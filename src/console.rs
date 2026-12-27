@@ -8,7 +8,11 @@
 //! also maintain an OSC 2 terminal title that is cleared on completion.
 
 mod live;
-pub use crate::style::{
+pub use dfl::backend::StatusUsage;
+use dfl::backend::{Backend, TrackOutcome};
+use dfl::style::fit_diagnostic;
+#[allow(unused_imports)]
+pub use dfl::style::{
     bold, bold_cyan, bold_green, bold_red, bold_yellow, compact_run_error, current_indent, cyan,
     decorations_enabled, dim, ellipsis, error_prefix, final_response_block, fit_output_line, green,
     line_indent, magenta, marker_failed, marker_interrupted, marker_log, marker_ok, marker_return,
@@ -18,20 +22,21 @@ pub use crate::style::{
     stderr_dim, stderr_error_line, stderr_red, stderr_warn, stderr_warning_line, stderr_yellow,
     terminal_size_for_fd, title_enabled, warning_prefix, yellow, IndentGuard, ReportBlock,
 };
-use crate::style::{color_out, fit_diagnostic};
-pub(crate) use crate::style::{
+#[allow(unused_imports)]
+pub use dfl::style::{
     compact_stderr, diagnostic_text, fit_output_lines, output_wrap_width, parallel_label,
     stdout_tty, terminal_width, VERBOSE,
 };
 #[cfg(test)]
-pub(crate) use crate::text::error_excerpt;
-pub(crate) use crate::text::omitted_lines;
-use crate::text::wrap_output_block;
-pub use crate::text::{
+pub use dfl::text::error_excerpt;
+pub use dfl::text::omitted_lines;
+use dfl::text::wrap_output_block;
+pub use dfl::text::{
     agent_label, char_width, format_cost, format_count, format_duration, truncate_visible,
     visible_width, wrap_visible_line, wrap_visible_words,
 };
 pub use live::*;
+use std::any::Any;
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -53,13 +58,6 @@ struct Activity {
     agent: String,
     model: Option<String>,
     started: Instant,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct StatusUsage {
-    pub total_tokens: u64,
-    pub cost_total: f64,
-    pub cost_reported: bool,
 }
 
 struct StatusFooter {
@@ -114,16 +112,6 @@ pub fn spinner_enabled() -> bool {
 /// Whether transient live tool previews may be redrawn on stdout.
 pub fn live_output_enabled() -> bool {
     !VERBOSE.load(Ordering::Relaxed) && decorations_enabled()
-}
-
-impl ReportBlock {
-    pub(crate) fn emit(self) {
-        if live_active() {
-            live::defer_block(self, false);
-        } else {
-            stdout_unlimited_block(&self.render(output_wrap_width(), color_out()));
-        }
-    }
 }
 
 pub(crate) fn echo_step_stderr(
@@ -722,11 +710,156 @@ pub fn stderr_line(line: &str) {
     draw_status(&mut state);
 }
 
+struct ConsoleBackend;
+
+static CONSOLE_BACKEND: ConsoleBackend = ConsoleBackend;
+
+/// Installs the terminal console as the process output and progress backend.
+pub fn install_backend() {
+    // The CLI installs its backend once at startup. Repeated installation is
+    // harmless in tests and nested entry points, so keep the first backend.
+    let _ = dfl::backend::install(&CONSOLE_BACKEND);
+}
+
+impl Backend for ConsoleBackend {
+    fn stdout_jsonl(&self, line: &str) {
+        stdout_jsonl(line);
+    }
+
+    fn stdout_line(&self, line: &str) {
+        stdout_line(line);
+    }
+
+    fn stdout_block(&self, block: &str) {
+        stdout_block(block);
+    }
+
+    fn stdout_wrapped_block(&self, block: &str) {
+        stdout_wrapped_block(block);
+    }
+
+    fn stdout_unlimited_line(&self, line: &str) {
+        stdout_unlimited_line(line);
+    }
+
+    fn stdout_unlimited_block(&self, block: &str) {
+        stdout_unlimited_block(block);
+    }
+
+    fn stderr_line(&self, line: &str) {
+        stderr_line(line);
+    }
+
+    fn echo_step_stderr(
+        &self,
+        path: &std::path::Path,
+        prefix: &str,
+        verbose: bool,
+        text_mode: bool,
+    ) {
+        echo_step_stderr(path, prefix, verbose, text_mode);
+    }
+
+    fn active_count(&self) -> usize {
+        active_count()
+    }
+
+    fn begin_tool_line(&self, key: &str, line: &str) {
+        begin_tool_line(key, line);
+    }
+
+    fn finish_tool_line(&self, key: &str, block: &str) {
+        finish_tool_line(key, block);
+    }
+
+    fn discard_tool_line(&self, key: &str) {
+        discard_tool_line(key);
+    }
+
+    fn defer_block(&self, block: ReportBlock, stderr: bool) {
+        live::defer_block(block, stderr);
+    }
+
+    fn live_active(&self) -> bool {
+        live_active()
+    }
+
+    fn live_activity(&self, text: &str) {
+        live_activity(text);
+    }
+
+    fn live_answer(&self, text: Option<&str>) {
+        live_answer(text);
+    }
+
+    fn live_failed(&self) {
+        live_failed();
+    }
+
+    fn live_set_run_dir(&self, dir: &std::path::Path) {
+        live_set_run_dir(dir);
+    }
+
+    fn live_agent_log(&self, path: &std::path::Path) {
+        live_agent_log(path);
+    }
+
+    fn defer(&self, text: &str, stderr: bool) {
+        live::defer(text, stderr);
+    }
+
+    fn set_status_footer(
+        &self,
+        workspace: String,
+        branch: Option<String>,
+        started: Instant,
+        usage: StatusUsage,
+    ) {
+        set_status_footer(workspace, branch, started, usage);
+    }
+
+    fn set_status_usage(&self, usage: StatusUsage) {
+        set_status_usage(usage);
+    }
+
+    fn clear_status_footer(&self) {
+        clear_status_footer();
+    }
+
+    fn start_activity(&self, step: usize, agent: &str, model: Option<&str>) -> Box<dyn Any> {
+        Box::new(start_activity(step, agent, model))
+    }
+
+    fn register_activity(&self, step: usize, agent: &str, model: Option<&str>) -> Box<dyn Any> {
+        Box::new(register_activity(step, agent, model))
+    }
+
+    fn external(&self, line: &str) -> Box<dyn Any> {
+        Box::new(live::external(line))
+    }
+
+    fn live_summary(&self, text: String, stats: String, resume_line: Option<String>) {
+        live_summary(text, stats, resume_line);
+    }
+
+    fn live_output_enabled(&self) -> bool {
+        live_output_enabled()
+    }
+
+    fn track_begin(&self, addr: &str) -> Box<dyn Any> {
+        live::track_begin(addr)
+    }
+
+    fn track_end(&self, guard: Box<dyn Any>, outcome: TrackOutcome<'_>) {
+        live::track_end(guard, outcome);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::style::{color_for, decorations_for, final_response_block_with, title_enabled_for};
-    use crate::text::paint;
+    use dfl::style::{color_for, decorations_for, final_response_block_with, title_enabled_for};
+    use dfl::text::paint;
 
     fn strip_sgr(text: &str) -> String {
         let mut out = String::new();
