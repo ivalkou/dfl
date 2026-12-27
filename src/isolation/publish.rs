@@ -736,7 +736,7 @@ fn finish_publication(run: &Path) {
 }
 
 fn warn(message: &str) {
-    crate::console::stderr_line(&crate::console::stderr_warning_line(message));
+    crate::report::stderr_line(&crate::report::stderr_warning_line(message));
 }
 
 #[cfg(test)]

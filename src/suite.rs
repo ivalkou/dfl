@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::ast::{is_valid_param_name, AgentSpec, Params, Program};
-use crate::console;
 use crate::interp::{self, resolve_in_workspace, AgentRunner, BashRequest, RunDirs};
-use crate::report::OutputFormat;
+use crate::report::{self, OutputFormat};
 use crate::sexp::{self, Sexp, SexpKind};
 use crate::{Error, Result};
 
@@ -573,11 +572,11 @@ fn run_cases(cases: &[Case]) -> usize {
     let mut failed = 0;
     for case in cases {
         match case.run() {
-            Ok(()) => println!("{}  {}", console::bold_green("PASS"), case.name),
+            Ok(()) => println!("{}  {}", report::bold_green("PASS"), case.name),
             Err(err) => {
                 failed += 1;
-                println!("{}  {}", console::bold_red("FAIL"), case.name);
-                eprintln!("  {}: {err}", console::stderr_red(&case.name));
+                println!("{}  {}", report::bold_red("FAIL"), case.name);
+                eprintln!("  {}: {err}", report::stderr_red(&case.name));
             }
         }
     }
@@ -635,7 +634,7 @@ pub fn run(args: &[String]) -> Result<()> {
             continue;
         }
         if file.is_none() {
-            println!("{}", console::bold_cyan(&path.display().to_string()));
+            println!("{}", report::bold_cyan(&path.display().to_string()));
         }
         match forms.and_then(|items| parse(&items, &path)) {
             Ok(cases) => {
@@ -665,11 +664,11 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     println!(
         "{}, {}",
-        console::green(&passed),
+        report::green(&passed),
         if failed == 0 && invalid == 0 {
-            console::dim(&failures)
+            report::dim(&failures)
         } else {
-            console::bold_red(&failures)
+            report::bold_red(&failures)
         }
     );
     if invalid > 0 {

@@ -44,7 +44,7 @@ pub fn publish(run: &Path, operation: &str, output: OutputFormat) -> Result<()> 
                 emit(&format!("{operation}_done"), None);
             }
             if output.is_text() {
-                crate::console::stdout_line(&format!("{operation} completed  run {id}"));
+                crate::report::stdout_line(&format!("{operation} completed  run {id}"));
             }
         }
         Err(err) => {

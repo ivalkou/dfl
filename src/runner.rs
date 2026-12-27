@@ -18,7 +18,6 @@ use crate::adapters::step_command;
 use crate::ast::{AgentPath, AgentSpec};
 use crate::cancel;
 use crate::config;
-use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, BashRequest, RunDirs};
 use crate::json::{parse_json_line, Json};
@@ -87,11 +86,11 @@ fn push_dry_run_text(
     if !verbose || !value.contains('\n') {
         lines.push(format!(
             "{indent}  {}{}",
-            console::dim(label),
+            report::dim(label),
             value.lines().next().unwrap_or("")
         ));
     } else {
-        lines.push(format!("{indent}  {}", console::dim(label.trim_end())));
+        lines.push(format!("{indent}  {}", report::dim(label.trim_end())));
         for line in value.lines() {
             lines.push(format!("{indent}    {line}"));
         }
@@ -121,7 +120,7 @@ impl AgentRunner for DryRunRunner {
         workspace: &Path,
         name: &str,
     ) -> Result<Option<String>> {
-        let label = console::agent_label(name, &agent.name);
+        let label = report::agent_label(name, &agent.name);
         if agent.retries > 0 && self.pi_tokens.is_none() && self.codex_tokens.is_none() {
             return Err(unsupported_retries(agent));
         }
@@ -135,37 +134,37 @@ impl AgentRunner for DryRunRunner {
             .map(|tokens| dry_argv(tokens, agent))
             .transpose()?;
         let step = self.next_step.fetch_add(1, Ordering::SeqCst) + 1;
-        let indent = console::line_indent();
+        let indent = report::line_indent();
         let mut lines = Vec::new();
         lines.push(format!(
             "{indent}{} {}  step {step}  {}  {} {}",
-            console::cyan(console::marker_step_start()),
-            console::bold("dry-run"),
-            console::bold_cyan(&label),
-            console::dim("workspace"),
-            console::dim(&workspace.display().to_string())
+            report::cyan(report::marker_step_start()),
+            report::bold("dry-run"),
+            report::bold_cyan(&label),
+            report::dim("workspace"),
+            report::dim(&workspace.display().to_string())
         ));
         if let Some((tokens, flags)) = &flags {
             lines.push(format!(
                 "{indent}  {} {} -- <prompt>",
-                console::dim("pi argv:"),
+                report::dim("pi argv:"),
                 format_pi_argv(&tokens[0], flags, self.verbose)
             ));
         } else if let Some(args) = &codex_args {
             let argv = format_pi_argv(&args[0], &args[1..], self.verbose);
-            lines.push(format!("{indent}  {} {argv}", console::dim("codex argv:")));
+            lines.push(format!("{indent}  {} {argv}", report::dim("codex argv:")));
         }
         if agent.retries > 0 {
             lines.push(format!(
                 "{indent}  {} {}",
-                console::dim("retries:"),
+                report::dim("retries:"),
                 agent.retries
             ));
         }
         if !agent.reads.is_empty() {
             lines.push(format!(
                 "{indent}  {} {}",
-                console::dim("reads: "),
+                report::dim("reads: "),
                 agent
                     .reads
                     .iter()
@@ -193,18 +192,15 @@ impl AgentRunner for DryRunRunner {
             );
         }
         if let Some(model) = &agent.vars.model {
-            lines.push(format!("{indent}  {} {model}", console::dim("model:")));
+            lines.push(format!("{indent}  {} {model}", report::dim("model:")));
         }
         if let Some(thinking) = &agent.vars.thinking {
-            lines.push(format!(
-                "{indent}  {} {thinking}",
-                console::dim("thinking:")
-            ));
+            lines.push(format!("{indent}  {} {thinking}", report::dim("thinking:")));
         }
         if !agent.writes.is_empty() {
             lines.push(format!(
                 "{indent}  {} {}",
-                console::dim("writes:"),
+                report::dim("writes:"),
                 agent
                     .writes
                     .iter()
@@ -222,12 +218,12 @@ impl AgentRunner for DryRunRunner {
             if tools.is_empty() {
                 lines.push(format!(
                     "{indent}  {} (none){ignored}",
-                    console::dim("tools: ")
+                    report::dim("tools: ")
                 ));
             } else {
                 lines.push(format!(
                     "{indent}  {} {}{ignored}",
-                    console::dim("tools: "),
+                    report::dim("tools: "),
                     tools.join(", ")
                 ));
             }
@@ -235,17 +231,17 @@ impl AgentRunner for DryRunRunner {
         if !agent.exclude_tools.is_empty() {
             lines.push(format!(
                 "{indent}  {} {}{ignored}",
-                console::dim("exclude tools:"),
+                report::dim("exclude tools:"),
                 agent.exclude_tools.join(", ")
             ));
         }
         if let Some(mcp) = &agent.mcp {
             if mcp.is_empty() {
-                lines.push(format!("{indent}  {} (none)", console::dim("mcp:   ")));
+                lines.push(format!("{indent}  {} (none)", report::dim("mcp:   ")));
             } else {
                 lines.push(format!(
                     "{indent}  {} {}",
-                    console::dim("mcp:   "),
+                    report::dim("mcp:   "),
                     mcp.join(", ")
                 ));
             }
@@ -260,12 +256,12 @@ impl AgentRunner for DryRunRunner {
             } else {
                 entries.join(", ")
             };
-            lines.push(format!("{indent}  {} {list}", console::dim("skills:")));
+            lines.push(format!("{indent}  {} {list}", report::dim("skills:")));
         }
         if !agent.pi_flags.is_empty() {
             lines.push(format!(
                 "{indent}  {} {}{ignored}",
-                console::dim("pi flags:"),
+                report::dim("pi flags:"),
                 agent.pi_flags.join(" ")
             ));
         }
@@ -273,7 +269,7 @@ impl AgentRunner for DryRunRunner {
             let ignored = if self.uses_codex() { "" } else { " (ignored)" };
             lines.push(format!(
                 "{indent}  {} {}{ignored}",
-                console::dim("codex flags:"),
+                report::dim("codex flags:"),
                 agent.codex_flags.join(" ")
             ));
         }
@@ -323,7 +319,7 @@ impl AgentRunner for DryRunRunner {
 
     fn run_bash(&self, bash: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
         let step = self.next_step.fetch_add(1, Ordering::SeqCst) + 1;
-        let indent = console::line_indent();
+        let indent = report::line_indent();
         let mut lines = Vec::new();
         let label = match bash.name {
             Some(name) => format!("bash {name}"),
@@ -331,15 +327,15 @@ impl AgentRunner for DryRunRunner {
         };
         lines.push(format!(
             "{indent}{} {}  step {step}  {}  {} {}",
-            console::cyan(console::marker_step_start()),
-            console::bold("dry-run"),
-            console::bold_cyan(&label),
-            console::dim("workspace"),
-            console::dim(&bash.workspace.display().to_string())
+            report::cyan(report::marker_step_start()),
+            report::bold("dry-run"),
+            report::bold_cyan(&label),
+            report::dim("workspace"),
+            report::dim(&bash.workspace.display().to_string())
         ));
         lines.push(format!(
             "{indent}  {} {}",
-            console::dim("timeout:"),
+            report::dim("timeout:"),
             config::format_timeout(bash.timeout)
         ));
         if !bash.env.is_empty() {
@@ -526,12 +522,12 @@ impl SubprocessRunner {
         crate::interp::resolve_in_workspace(&dirs.run_dir, "logs", None)
     }
 
-    fn status_usage_from(state: &RunnerState) -> console::StatusUsage {
+    fn status_usage_from(state: &RunnerState) -> report::StatusUsage {
         let mut stats = state.pi_stats.clone();
         for live in state.live_stats.values() {
             stats.merge(live);
         }
-        console::StatusUsage {
+        report::StatusUsage {
             total_tokens: stats.total_tokens,
             cost_total: stats.cost_total,
             cost_reported: stats.cost_reported,
@@ -641,10 +637,10 @@ impl SubprocessRunner {
         let title = if self.resume { "resume" } else { "run" };
         let text = format!(
             "{} {}\n  {}  {}",
-            console::bold_cyan(title),
+            report::bold_cyan(title),
             self.run_id,
-            console::dim("logs"),
-            console::dim(&dir.display().to_string())
+            report::dim("logs"),
+            report::dim(&dir.display().to_string())
         );
         report::emit_line(self.output_format, &text, || {
             let artifacts = run_dirs
@@ -833,12 +829,12 @@ impl SubprocessRunner {
     fn failure_log(&self, step: usize, path: &Path) {
         if self.output_format.is_text()
             && !self.verbose
-            && console::compact_stderr()
+            && report::compact_stderr()
             && path.metadata().is_ok_and(|m| m.len() > 0)
         {
-            console::stderr_line(&console::stderr_dim(&format!(
+            report::stderr_line(&report::stderr_dim(&format!(
                 "    log  step {step}  {}",
-                console::diagnostic_text(&path.to_string_lossy())
+                report::diagnostic_text(&path.to_string_lossy())
             )));
         }
     }
@@ -1179,15 +1175,15 @@ impl AgentRunner for SubprocessRunner {
             report::emit_jsonl(|| done_event);
         } else if self.output_format.is_text() {
             let (symbol, status_text) = match status {
-                "ok" => (Some(console::marker_ok()), console::green(status)),
-                "interrupted" => (Some(console::marker_interrupted()), console::yellow(status)),
-                _ => (Some(console::marker_failed()), console::red(status)),
+                "ok" => (Some(report::marker_ok()), report::green(status)),
+                "interrupted" => (Some(report::marker_interrupted()), report::yellow(status)),
+                _ => (Some(report::marker_failed()), report::red(status)),
             };
-            let marker = if console::decorations_enabled() {
+            let marker = if report::decorations_enabled() {
                 match symbol {
-                    Some("✓") => format!("{} ", console::green("✓")),
-                    Some("✗") => format!("{} ", console::red("✗")),
-                    Some("!") => format!("{} ", console::yellow("!")),
+                    Some("✓") => format!("{} ", report::green("✓")),
+                    Some("✗") => format!("{} ", report::red("✗")),
+                    Some("!") => format!("{} ", report::yellow("!")),
                     _ => String::new(),
                 }
             } else {
@@ -1196,8 +1192,8 @@ impl AgentRunner for SubprocessRunner {
             let live = progress::active();
             let heading = format!(
                 "{marker}{} {status_text}  {} {}",
-                console::bold("done"),
-                console::dim("run"),
+                report::bold("done"),
+                report::dim("run"),
                 self.run_id
             );
             let mut stats = String::new();
@@ -1209,8 +1205,8 @@ impl AgentRunner for SubprocessRunner {
                 };
                 let mut text = format!(
                     " {}  {}  ·  {steps} {}",
-                    console::bold_cyan("stats"),
-                    console::format_duration(duration),
+                    report::bold_cyan("stats"),
+                    report::format_duration(duration),
                     if steps == 1 { "step" } else { "steps" }
                 );
                 if status != "ok" && steps_failed > 0 {
@@ -1221,30 +1217,30 @@ impl AgentRunner for SubprocessRunner {
                 if pi_steps > 0 {
                     text.push_str(&format!(
                         "\n {} {}",
-                        console::bold("tokens"),
-                        console::format_count(pi_stats.total_tokens)
+                        report::bold("tokens"),
+                        report::format_count(pi_stats.total_tokens)
                     ));
                     if pi_stats.cost_reported {
                         text.push_str(&format!(
                             "  {} {}",
-                            console::bold("cost"),
-                            console::format_cost(pi_stats.cost_total)
+                            report::bold("cost"),
+                            report::format_cost(pi_stats.cost_total)
                         ));
                     }
                     text.push_str(&format!(
                         "  {}",
-                        console::dim(&format!(
+                        report::dim(&format!(
                             "(in {}, out {}, cache {})",
-                            console::format_count(pi_stats.input_tokens),
-                            console::format_count(pi_stats.output_tokens),
-                            console::format_count(pi_stats.cache_read_tokens)
+                            report::format_count(pi_stats.input_tokens),
+                            report::format_count(pi_stats.output_tokens),
+                            report::format_count(pi_stats.cache_read_tokens)
                         ))
                     ));
                     text.push_str(&format!(
                         "\n {} {}  {} {}",
-                        console::bold("tools"),
+                        report::bold("tools"),
                         pi_stats.tools,
-                        console::bold("turns"),
+                        report::bold("turns"),
                         pi_stats.turns
                     ));
                 }
@@ -1253,28 +1249,28 @@ impl AgentRunner for SubprocessRunner {
             } else {
                 format!(
                     "{heading}  steps {steps}  ok {steps_ok}  failed {steps_failed}  {}",
-                    console::dim(&console::format_duration(duration))
+                    report::dim(&report::format_duration(duration))
                 )
             };
             if let Some(logs) = &logs_path {
                 text.push_str(&format!(
                     "\n  {} {}",
-                    console::bold(&format!("{:<10}", "logs")),
-                    console::dim(&logs.display().to_string())
+                    report::bold(&format!("{:<10}", "logs")),
+                    report::dim(&logs.display().to_string())
                 ));
             }
             if let Some(dirs) = &run_dirs {
                 text.push_str(&format!(
                     "\n  {} {}",
-                    console::bold(&format!("{:<10}", "artifacts")),
-                    console::dim(&dirs.artifacts_dir.display().to_string())
+                    report::bold(&format!("{:<10}", "artifacts")),
+                    report::dim(&dirs.artifacts_dir.display().to_string())
                 ));
             }
             if pi_steps > 0 && !live {
                 text.push('\n');
                 text.push_str(&format_pi_stats_line(
                     &pi_stats,
-                    console::output_wrap_width(),
+                    report::output_wrap_width(),
                 ));
             }
             let mut resume_line = None;
@@ -1293,7 +1289,7 @@ impl AgentRunner for SubprocessRunner {
                     }
                     resume_line = Some(format!(
                         "  {} {}",
-                        console::bold(&format!(
+                        report::bold(&format!(
                             "{:<10}",
                             if status == "ok" {
                                 "read only"
@@ -1308,9 +1304,9 @@ impl AgentRunner for SubprocessRunner {
             if live {
                 return progress::summary(text, stats, resume_line);
             }
-            console::stdout_block(&text);
+            report::stdout_block(&text);
             if let Some(line) = resume_line {
-                console::stdout_unlimited_line(&line);
+                report::stdout_unlimited_line(&line);
             }
         }
     }
@@ -1369,20 +1365,20 @@ impl AgentRunner for SubprocessRunner {
             json_string(&step_log_text),
         );
         self.append_line(&run_log, &start_line)?;
-        let indent = console::line_indent();
+        let indent = report::line_indent();
         let label = match bash.name {
             Some(name) => format!("bash {name}"),
             None => "bash".to_string(),
         };
         let step_start_line = format!(
             "{indent}{} {}  {}  {} {}  {} {}",
-            console::cyan(console::marker_step_start()),
-            console::bold(&format!("step {step}")),
-            console::bold_cyan(&label),
-            console::dim("timeout"),
+            report::cyan(report::marker_step_start()),
+            report::bold(&format!("step {step}")),
+            report::bold_cyan(&label),
+            report::dim("timeout"),
             config::format_timeout(bash.timeout),
-            console::dim("workspace"),
-            console::dim(&bash.workspace.display().to_string())
+            report::dim("workspace"),
+            report::dim(&bash.workspace.display().to_string())
         );
         let start_event = format!(
             "{{\"type\":\"bash_start\",\"run_id\":{},\"step\":{step},\"step_id\":{},\"name\":{},\"command\":{},\"workspace\":{},\"timeout_secs\":{}}}",
@@ -1478,16 +1474,16 @@ impl AgentRunner for SubprocessRunner {
             &result,
         );
         let styled_marker = if result.is_ok() {
-            console::green(console::marker_ok())
+            report::green(report::marker_ok())
         } else {
-            console::red(console::marker_failed())
+            report::red(report::marker_failed())
         };
         let step_end_text = format!(
             "{indent}{} {}  {}  {}",
             styled_marker,
-            console::bold(&format!("step {step}")),
-            console::bold_cyan(&label),
-            console::dim(&console::format_duration(duration))
+            report::bold(&format!("step {step}")),
+            report::bold_cyan(&label),
+            report::dim(&report::format_duration(duration))
         );
         report::emit_line(self.output_format, &step_end_text, || {
             let error = match &result {
@@ -1506,7 +1502,7 @@ impl AgentRunner for SubprocessRunner {
             )
         });
         if result.is_err() {
-            console::echo_step_stderr(
+            report::echo_step_stderr(
                 &stderr_log,
                 &format!("stderr  step {step}  {label}  "),
                 self.verbose,
@@ -1528,7 +1524,7 @@ impl AgentRunner for SubprocessRunner {
         workspace: &Path,
         name: &str,
     ) -> Result<Option<String>> {
-        let label = console::agent_label(name, &agent.name);
+        let label = report::agent_label(name, &agent.name);
         if cancel::is_cancelled() {
             return Err(Error::interrupted(format!(
                 "agent '{}' interrupted",
@@ -1584,23 +1580,23 @@ impl AgentRunner for SubprocessRunner {
             json_string(&step_log_text)
         );
         self.append_line(&run_log, &start_line)?;
-        let indent = console::line_indent();
+        let indent = report::line_indent();
         let mut step_start_line = format!(
             "{indent}{} {}  {}",
-            console::cyan(console::marker_step_start()),
-            console::bold(&format!("step {step}")),
-            console::bold_cyan(&label)
+            report::cyan(report::marker_step_start()),
+            report::bold(&format!("step {step}")),
+            report::bold_cyan(&label)
         );
         if let Some(model) = &agent.vars.model {
-            step_start_line.push_str(&format!("  {} {model}", console::dim("model")));
+            step_start_line.push_str(&format!("  {} {model}", report::dim("model")));
         }
         if let Some(thinking) = &agent.vars.thinking {
-            step_start_line.push_str(&format!("  {} {thinking}", console::dim("thinking")));
+            step_start_line.push_str(&format!("  {} {thinking}", report::dim("thinking")));
         }
         step_start_line.push_str(&format!(
             "  {} {}",
-            console::dim("workspace"),
-            console::dim(&workspace.display().to_string())
+            report::dim("workspace"),
+            report::dim(&workspace.display().to_string())
         ));
         let step_start_event = format!(
             "{{\"type\":\"step_start\",\"run_id\":{},\"step\":{step},\"step_id\":{},\"agent\":{},\"name\":{},\"workspace\":{},\"model\":{},\"thinking\":{}}}",
@@ -1757,15 +1753,15 @@ impl AgentRunner for SubprocessRunner {
                 // A failed or invalid stream can bypass the adapter's final report.
                 // On a terminal, echo stderr here once for either outcome.
                 if self.output_format.is_text()
-                    && console::terminal_diagnostics()
+                    && report::terminal_diagnostics()
                     && !result.as_ref().is_err_and(|e| e.is_interrupted())
                 {
                     let prefix = format!(
                         "{indent}{}  step {step}  {}  ",
-                        console::stderr_warn("stderr"),
+                        report::stderr_warn("stderr"),
                         agent.name
                     );
-                    console::echo_step_stderr(&stderr_log, &prefix, self.verbose, true);
+                    report::echo_step_stderr(&stderr_log, &prefix, self.verbose, true);
                 }
                 pi_step_stats = Some(stats);
                 result
@@ -1803,16 +1799,16 @@ impl AgentRunner for SubprocessRunner {
             }
         }
         let styled_marker = if result.is_ok() {
-            console::green(console::marker_ok())
+            report::green(report::marker_ok())
         } else {
-            console::red(console::marker_failed())
+            report::red(report::marker_failed())
         };
         let step_end_text = format!(
             "{indent}{} {}  {}  {}",
             styled_marker,
-            console::bold(&format!("step {step}")),
-            console::bold_cyan(&label),
-            console::dim(&console::format_duration(duration))
+            report::bold(&format!("step {step}")),
+            report::bold_cyan(&label),
+            report::dim(&report::format_duration(duration))
         );
         report::emit_line(self.output_format, &step_end_text, || {
             let error = match &result {
@@ -1962,35 +1958,35 @@ fn read_git_head(git_dir: &Path) -> Option<String> {
 fn format_pi_stats_line(stats: &PiStats, width: Option<usize>) -> String {
     let counts = format!(
         "  {} {} {}  {} {}  {} {}",
-        console::bold(&format!("{:<10}", "stats")),
-        console::dim("tools"),
+        report::bold(&format!("{:<10}", "stats")),
+        report::dim("tools"),
         stats.tools,
-        console::dim("errors"),
+        report::dim("errors"),
         stats.tool_errors,
-        console::dim("turns"),
+        report::dim("turns"),
         stats.turns,
     );
     let mut usage = format!(
         "{} {} (in {}, out {}, cache {})",
-        console::dim("tokens"),
-        console::format_count(stats.total_tokens),
-        console::format_count(stats.input_tokens),
-        console::format_count(stats.output_tokens),
-        console::format_count(stats.cache_read_tokens)
+        report::dim("tokens"),
+        report::format_count(stats.total_tokens),
+        report::format_count(stats.input_tokens),
+        report::format_count(stats.output_tokens),
+        report::format_count(stats.cache_read_tokens)
     );
     if stats.cost_reported {
         usage.push_str(&format!(
             "  {} {}",
-            console::dim("cost"),
-            console::format_cost(stats.cost_total)
+            report::dim("cost"),
+            report::format_cost(stats.cost_total)
         ));
     }
     let line = format!("{counts}  {usage}");
     if let Some(width) = width {
-        if console::visible_width(&line) > width {
-            let mut rows = console::wrap_visible_words(&counts, width);
+        if report::visible_width(&line) > width {
+            let mut rows = report::wrap_visible_words(&counts, width);
             let padding = if width >= 32 { "             " } else { "  " };
-            rows.extend(console::wrap_visible_words(
+            rows.extend(report::wrap_visible_words(
                 &format!("{padding}{usage}"),
                 width,
             ));

@@ -7,6 +7,9 @@
 use crate::console;
 use crate::error::{Error, Result};
 
+pub use crate::console::ReportBlock;
+pub(crate) use crate::console::{IndentGuard, StatusUsage};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OutputFormat {
     #[default]
@@ -77,7 +80,7 @@ pub fn emit_wrapped_block(format: OutputFormat, text: &str, event: impl FnOnce()
 /// width (used for full agent responses).
 pub fn emit_unlimited_block(
     format: OutputFormat,
-    text: impl FnOnce() -> console::ReportBlock,
+    text: impl FnOnce() -> ReportBlock,
     event: impl FnOnce() -> String,
 ) {
     match format {
@@ -85,6 +88,290 @@ pub fn emit_unlimited_block(
         OutputFormat::Jsonl => emit_jsonl(event),
         OutputFormat::Exec => {}
     }
+}
+
+// ---------------------------------------------------------------------------
+// Presentation facade for core modules.
+//
+// Core code reaches console output through these thin forwarders instead of
+// naming `console` directly. Signatures and behavior match `console` exactly;
+// keep this section as pure forwarding and update it when core needs a new
+// presentation helper.
+// ---------------------------------------------------------------------------
+
+/// Returns the number of currently registered active activities.
+pub(crate) fn active_count() -> usize {
+    console::active_count()
+}
+
+/// Formats a run/step label, adding the agent name only when it differs.
+pub(crate) fn agent_label(name: &str, agent: &str) -> String {
+    console::agent_label(name, agent)
+}
+
+/// Starts or updates an active tool line until it finishes.
+pub(crate) fn begin_tool_line(key: &str, line: &str) {
+    console::begin_tool_line(key, line)
+}
+
+/// Styles text bold for standard output.
+pub(crate) fn bold(text: &str) -> String {
+    console::bold(text)
+}
+
+/// Styles text bold cyan for standard output.
+pub(crate) fn bold_cyan(text: &str) -> String {
+    console::bold_cyan(text)
+}
+
+/// Styles text bold green for standard output.
+pub(crate) fn bold_green(text: &str) -> String {
+    console::bold_green(text)
+}
+
+/// Styles text bold red for standard output.
+pub(crate) fn bold_red(text: &str) -> String {
+    console::bold_red(text)
+}
+
+/// Whether echoed diagnostics use compact terminal formatting.
+pub(crate) fn compact_stderr() -> bool {
+    console::compact_stderr()
+}
+
+/// Styles text cyan for standard output.
+pub(crate) fn cyan(text: &str) -> String {
+    console::cyan(text)
+}
+
+/// Whether decorative markers and the spinner may be used on stdout.
+pub(crate) fn decorations_enabled() -> bool {
+    console::decorations_enabled()
+}
+
+/// Sanitizes one diagnostic line for terminal display.
+pub(crate) fn diagnostic_text(line: &str) -> String {
+    console::diagnostic_text(line)
+}
+
+/// Styles text dim for standard output.
+pub(crate) fn dim(text: &str) -> String {
+    console::dim(text)
+}
+
+/// Removes an active tool line without printing a final block.
+pub(crate) fn discard_tool_line(key: &str) {
+    console::discard_tool_line(key)
+}
+
+/// Echoes the tail of a step stderr log with optional compaction.
+pub(crate) fn echo_step_stderr(
+    path: &std::path::Path,
+    prefix: &str,
+    verbose: bool,
+    text_mode: bool,
+) {
+    console::echo_step_stderr(path, prefix, verbose, text_mode)
+}
+
+/// Returns the ellipsis marker for the current output mode.
+pub(crate) fn ellipsis() -> &'static str {
+    console::ellipsis()
+}
+
+/// Picks the first useful error and its context, or the tail for plain text.
+pub(crate) fn error_excerpt(text: &str, limit: usize) -> (Vec<&str>, usize) {
+    console::error_excerpt(text, limit)
+}
+
+/// Renders the final agent response block for text mode.
+pub(crate) fn final_response_block(
+    text: &str,
+    indent: &str,
+    step: usize,
+    agent: &str,
+) -> ReportBlock {
+    console::final_response_block(text, indent, step, agent)
+}
+
+/// Replaces an active tool line with its final block.
+pub(crate) fn finish_tool_line(key: &str, block: &str) {
+    console::finish_tool_line(key, block)
+}
+
+/// Fits one status-area line to the terminal width.
+pub(crate) fn fit_output_line(line: &str) -> String {
+    console::fit_output_line(line)
+}
+
+/// Formats a cost value for summaries.
+pub(crate) fn format_cost(cost: f64) -> String {
+    console::format_cost(cost)
+}
+
+/// Formats a token or item count for summaries.
+pub(crate) fn format_count(value: u64) -> String {
+    console::format_count(value)
+}
+
+/// Formats a duration for summaries.
+pub(crate) fn format_duration(duration: std::time::Duration) -> String {
+    console::format_duration(duration)
+}
+
+/// Styles text green for standard output.
+pub(crate) fn green(text: &str) -> String {
+    console::green(text)
+}
+
+/// Returns the current visual indentation prefix.
+pub(crate) fn line_indent() -> String {
+    console::line_indent()
+}
+
+/// Returns the failure marker for the current output mode.
+pub(crate) fn marker_failed() -> &'static str {
+    console::marker_failed()
+}
+
+/// Returns the interrupted marker for the current output mode.
+pub(crate) fn marker_interrupted() -> &'static str {
+    console::marker_interrupted()
+}
+
+/// Returns the log marker for the current output mode.
+pub(crate) fn marker_log() -> &'static str {
+    console::marker_log()
+}
+
+/// Returns the success marker for the current output mode.
+pub(crate) fn marker_ok() -> &'static str {
+    console::marker_ok()
+}
+
+/// Returns the nested-file marker for the current output mode.
+pub(crate) fn marker_run_file() -> &'static str {
+    console::marker_run_file()
+}
+
+/// Returns the step-start marker for the current output mode.
+pub(crate) fn marker_step_start() -> &'static str {
+    console::marker_step_start()
+}
+
+/// Returns the active-tool marker for the current output mode.
+pub(crate) fn marker_tool_active() -> &'static str {
+    console::marker_tool_active()
+}
+
+/// Returns the failed-tool marker for the current output mode.
+pub(crate) fn marker_tool_error() -> &'static str {
+    console::marker_tool_error()
+}
+
+/// Returns the completed-tool marker for the current output mode.
+pub(crate) fn marker_tool_ok() -> &'static str {
+    console::marker_tool_ok()
+}
+
+/// Returns the loop marker for the current output mode.
+pub(crate) fn marker_until() -> &'static str {
+    console::marker_until()
+}
+
+/// Formats the "more lines omitted" note.
+pub(crate) fn omitted_lines(n: usize) -> String {
+    console::omitted_lines(n)
+}
+
+/// Returns the width for wrapped output, if output is width-limited.
+pub(crate) fn output_wrap_width() -> Option<usize> {
+    console::output_wrap_width()
+}
+
+/// Styles a parallel step label without success or failure colors.
+pub(crate) fn parallel_label(step: usize, text: &str) -> String {
+    console::parallel_label(step, text)
+}
+
+/// Styles text red for standard output.
+pub(crate) fn red(text: &str) -> String {
+    console::red(text)
+}
+
+/// Renders the `return` block for text mode.
+pub(crate) fn return_block(text: Option<&str>, indent: &str) -> ReportBlock {
+    console::return_block(text, indent)
+}
+
+/// Sets the visual nesting level for the calling thread until the guard drops.
+pub(crate) fn set_indent(level: usize) -> IndentGuard {
+    console::set_indent(level)
+}
+
+/// Styles text dim for stderr diagnostics.
+pub(crate) fn stderr_dim(text: &str) -> String {
+    console::stderr_dim(text)
+}
+
+/// Writes one stderr line atomically.
+pub(crate) fn stderr_line(line: &str) {
+    console::stderr_line(line)
+}
+
+/// Styles text red for stderr diagnostics.
+pub(crate) fn stderr_red(text: &str) -> String {
+    console::stderr_red(text)
+}
+
+/// Styles text for echoed stderr warnings.
+pub(crate) fn stderr_warn(text: &str) -> String {
+    console::stderr_warn(text)
+}
+
+/// Formats a prefixed warning line for stderr diagnostics.
+pub(crate) fn stderr_warning_line(message: &str) -> String {
+    console::stderr_warning_line(message)
+}
+
+/// Writes a stdout block with terminal-width fitting.
+pub(crate) fn stdout_block(block: &str) {
+    console::stdout_block(block)
+}
+
+/// Writes one stdout line with terminal-width fitting.
+pub(crate) fn stdout_line(line: &str) {
+    console::stdout_line(line)
+}
+
+/// Writes one stdout line without terminal-width truncation.
+pub(crate) fn stdout_unlimited_line(line: &str) {
+    console::stdout_unlimited_line(line)
+}
+
+/// Writes a stdout block, wrapping long lines on interactive terminals.
+pub(crate) fn stdout_wrapped_block(block: &str) {
+    console::stdout_wrapped_block(block)
+}
+
+/// Whether diagnostics use terminal decorations on stderr.
+pub(crate) fn terminal_diagnostics() -> bool {
+    console::terminal_diagnostics()
+}
+
+/// Returns the visible display width of text, ignoring ANSI escapes.
+pub(crate) fn visible_width(text: &str) -> usize {
+    console::visible_width(text)
+}
+
+/// Wraps a line on visible word boundaries to the given width.
+pub(crate) fn wrap_visible_words(line: &str, width: usize) -> Vec<String> {
+    console::wrap_visible_words(line, width)
+}
+
+/// Styles text yellow for standard output.
+pub(crate) fn yellow(text: &str) -> String {
+    console::yellow(text)
 }
 
 /// Quotes a string as a JSON string literal.

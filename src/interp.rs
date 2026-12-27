@@ -13,7 +13,6 @@ use crate::ast::{
     Expr, ExprKind, ModelProfiles, Params, Program, Stmt, StmtKind, TemplatePart,
 };
 use crate::cancel;
-use crate::console;
 use crate::contracts::Checks;
 use crate::error::{Error, Result};
 use crate::isolation;
@@ -1161,7 +1160,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             let format = ctx.runner.output_format();
             let indent = "  ".repeat(ctx.indent);
             progress::activity(message);
-            let text = format!("{indent}{} {message}", console::cyan(console::marker_log()));
+            let text = format!("{indent}{} {message}", report::cyan(report::marker_log()));
             progress::defer_line(&text);
             report::emit_line(format, &text, || {
                 format!(
@@ -1208,7 +1207,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             progress::answer(output.as_deref());
             report::emit_unlimited_block(
                 format,
-                || console::return_block(output.as_deref(), &"  ".repeat(ctx.indent)),
+                || report::return_block(output.as_deref(), &"  ".repeat(ctx.indent)),
                 || {
                     format!(
                         "{{\"type\":\"return\",\"run_id\":{},\"text\":{}}}",
@@ -1390,8 +1389,8 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                 let indent = "  ".repeat(ctx.indent);
                 let text = format!(
                     "{indent}{} {} {iteration}/{max}",
-                    console::cyan(console::marker_until()),
-                    console::bold("until")
+                    report::cyan(report::marker_until()),
+                    report::bold("until")
                 );
                 report::emit_line(format, &text, || {
                     format!(
@@ -1541,7 +1540,7 @@ fn exec_run(
         explicit_model.is_some(),
     )?;
     if let Some(warning) = warning {
-        console::stderr_line(&console::stderr_warning_line(&warning));
+        report::stderr_line(&report::stderr_warning_line(&warning));
     }
     spec.vars = vars;
     if let Some(restrictions) = spec.restrictions.take() {
@@ -1624,7 +1623,7 @@ fn exec_run(
             Some(span),
         ));
     }
-    let _indent_guard = console::set_indent(ctx.indent);
+    let _indent_guard = report::set_indent(ctx.indent);
     loop {
         check_cancel()?;
         let description = checks.before(reads, writes)?;
@@ -1825,14 +1824,14 @@ fn exec_run_file(
     let depth = ctx.depth + 1;
     let indent = "  ".repeat(ctx.indent);
     let target_label = match name {
-        Some(name) => format!("{} {}", console::bold(name), console::bold_cyan(target)),
-        None => console::bold_cyan(target),
+        Some(name) => format!("{} {}", report::bold(name), report::bold_cyan(target)),
+        None => report::bold_cyan(target),
     };
     let text = format!(
         "{indent}{} {} {target_label}  {} {depth}",
-        console::cyan(console::marker_run_file()),
-        console::bold("run-file"),
-        console::dim("depth")
+        report::cyan(report::marker_run_file()),
+        report::bold("run-file"),
+        report::dim("depth")
     );
     report::emit_line(format, &text, || {
         format!(

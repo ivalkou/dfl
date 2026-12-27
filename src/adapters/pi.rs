@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use super::{build_agent_prompt, execute, Stream};
 use crate::ast::AgentSpec;
-use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::RunDirs;
 use crate::json::{parse_json_line, Json};
@@ -601,10 +600,10 @@ impl PiStreamSummary {
             let rendered = render_active_tool_line(self.step, &self.agent, Some(&call), tool);
             if self.live_output {
                 let key = self.live_key(id);
-                console::begin_tool_line(&key, &rendered);
+                report::begin_tool_line(&key, &rendered);
                 live_key = Some(key);
             } else {
-                console::stdout_wrapped_block(&rendered);
+                report::stdout_wrapped_block(&rendered);
             }
         }
         self.tool_calls.insert(
@@ -644,8 +643,8 @@ impl PiStreamSummary {
                 self.verbose,
             );
             match entry.as_ref().and_then(|entry| entry.live_key.as_deref()) {
-                Some(key) => console::finish_tool_line(key, &text),
-                None => console::stdout_wrapped_block(&text),
+                Some(key) => report::finish_tool_line(key, &text),
+                None => report::stdout_wrapped_block(&text),
             }
         } else {
             let detail_event = entry
@@ -817,11 +816,11 @@ impl Stream for PiStreamSummary {
 }
 impl PiStreamSummary {
     pub(super) fn report(&mut self, step_log: &Path, stderr_log: &Path) -> Option<String> {
-        let indent = console::line_indent();
+        let indent = report::line_indent();
         if !self.last_text.is_empty() {
             report::emit_unlimited_block(
                 self.output_format,
-                || console::final_response_block(&self.last_text, &indent, self.step, &self.agent),
+                || report::final_response_block(&self.last_text, &indent, self.step, &self.agent),
                 || {
                     format!(
                     "{{\"type\":\"agent_final\",\"run_id\":{},\"step\":{},\"agent\":{},\"text\":{}}}",
@@ -835,8 +834,8 @@ impl PiStreamSummary {
         }
         let trace_text = format!(
             "{indent}  {}  {}",
-            console::dim("trace"),
-            console::dim(&step_log.display().to_string())
+            report::dim("trace"),
+            report::dim(&step_log.display().to_string())
         );
         report::emit_line(self.output_format, &trace_text, || {
             format!(
@@ -848,14 +847,14 @@ impl PiStreamSummary {
             )
         });
         // For TTY text the runner also covers streams that never reach report().
-        if !(self.output_format.is_text() && console::terminal_diagnostics()) {
+        if !(self.output_format.is_text() && report::terminal_diagnostics()) {
             let prefix = format!(
                 "{indent}{}  step {}  {}  ",
-                console::stderr_warn("stderr"),
+                report::stderr_warn("stderr"),
                 self.step,
                 self.agent
             );
-            console::echo_step_stderr(
+            report::echo_step_stderr(
                 stderr_log,
                 &prefix,
                 self.verbose,
@@ -870,7 +869,7 @@ impl Drop for PiStreamSummary {
     fn drop(&mut self) {
         for entry in self.tool_calls.values() {
             if let Some(key) = entry.live_key.as_deref() {
-                console::discard_tool_line(key);
+                report::discard_tool_line(key);
             }
         }
     }
@@ -908,7 +907,7 @@ fn extract_tool_result_text(result: &Json) -> String {
 }
 
 fn call_display_path(raw: &str, workspace: &Path, run_id: &str) -> String {
-    display_path(raw, workspace, run_id, true, console::ellipsis())
+    display_path(raw, workspace, run_id, true, report::ellipsis())
 }
 
 fn scalar_field(args: &Json, keys: &[&str]) -> Option<String> {
@@ -1042,7 +1041,7 @@ fn generic_render(args: &Json, verbose: bool) -> ToolRender {
     let summary = if verbose {
         summary
     } else {
-        truncate_right(&summary, 160, console::ellipsis())
+        truncate_right(&summary, 160, report::ellipsis())
     };
     let verbose_lines = if verbose {
         generic_verbose_lines(args)
@@ -1108,7 +1107,7 @@ fn build_tool_call(
             limit: scalar_field(args, &["limit"]),
         },
         "subagent" | "task" => ToolRender::Subagent {
-            summary: describe_subagent(args, verbose, console::ellipsis()),
+            summary: describe_subagent(args, verbose, report::ellipsis()),
         },
         _ => generic_render(args, verbose),
     };
@@ -1142,25 +1141,25 @@ fn details_diff_lines(details: Option<&Json>) -> Vec<String> {
 
 fn diff_line_style(line: &str) -> String {
     if line.starts_with('+') {
-        console::green(line)
+        report::green(line)
     } else if line.starts_with('-') {
-        console::red(line)
+        report::red(line)
     } else {
-        console::dim(line)
+        report::dim(line)
     }
 }
 
 fn push_tool_input_line(out: &mut String, indent: &str, text: &str) {
-    out.push_str(&format!("\n{indent}    {}", console::dim(text)));
+    out.push_str(&format!("\n{indent}    {}", report::dim(text)));
 }
 
 fn push_omitted_line(out: &mut String, indent: &str, omitted: usize) {
     let noun = if omitted == 1 { "line" } else { "lines" };
     out.push_str(&format!(
         "\n{indent}    {}",
-        console::yellow(&format!(
+        report::yellow(&format!(
             "{} {omitted} {noun} omitted (use --verbose)",
-            console::ellipsis()
+            report::ellipsis()
         ))
     ));
 }
@@ -1261,18 +1260,18 @@ fn render_tool_call(
     is_error: bool,
     verbose: bool,
 ) -> String {
-    let indent = console::line_indent();
+    let indent = report::line_indent();
     let marker = if is_error {
-        console::red(console::marker_tool_error())
+        report::red(report::marker_tool_error())
     } else {
-        console::green(console::marker_tool_ok())
+        report::green(report::marker_tool_ok())
     };
     let tag = tool_parallel_tag(step, agent);
     let title_text = call.map(|call| call.tool.as_str()).unwrap_or(fallback_tool);
     let title = if is_error {
-        console::bold_red(title_text)
+        report::bold_red(title_text)
     } else {
-        console::bold(title_text)
+        report::bold(title_text)
     };
     let mut out = format!("{indent}  {marker} {tag}{title}");
     match call.map(|call| &call.render) {
@@ -1282,7 +1281,7 @@ fn render_tool_call(
             let lines = trimmed_lines(command);
             if !lines.is_empty() {
                 let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-                push_preview_lines(&mut out, &indent, &refs, verbose, console::dim);
+                push_preview_lines(&mut out, &indent, &refs, verbose, report::dim);
             }
         }
         Some(ToolRender::Bash { command: None }) => {}
@@ -1312,7 +1311,7 @@ fn render_tool_call(
                         &refs,
                         TOOL_WRITE_PREVIEW_LINES,
                         verbose,
-                        console::dim,
+                        report::dim,
                     );
                 }
             }
@@ -1367,7 +1366,7 @@ fn render_tool_call(
         }) => {
             if verbose && !verbose_lines.is_empty() {
                 let refs: Vec<&str> = verbose_lines.iter().map(String::as_str).collect();
-                push_preview_lines(&mut out, &indent, &refs, true, console::dim);
+                push_preview_lines(&mut out, &indent, &refs, true, report::dim);
             } else if let Some(summary) = summary {
                 if !summary.is_empty() {
                     push_tool_input_line(&mut out, &indent, summary);
@@ -1391,7 +1390,7 @@ fn render_tool_result(
     let mut out = String::new();
     let style = |line: &str| {
         if is_error {
-            console::red(line)
+            report::red(line)
         } else {
             line.to_string()
         }
@@ -1493,10 +1492,10 @@ fn render_tool_result(
 }
 
 fn tool_parallel_tag(step: usize, agent: &str) -> String {
-    if !agent.is_empty() && console::active_count() > 1 {
+    if !agent.is_empty() && report::active_count() > 1 {
         format!(
             "{}  ",
-            console::parallel_label(step, &format!("[step {step} {agent}]"))
+            report::parallel_label(step, &format!("[step {step} {agent}]"))
         )
     } else {
         String::new()
@@ -1508,7 +1507,7 @@ fn collapse_whitespace(text: &str) -> String {
 }
 
 fn tool_call_summary(call: Option<&ToolCall>) -> Option<String> {
-    let ellipsis = console::ellipsis();
+    let ellipsis = report::ellipsis();
     let detail = match call.map(|call| &call.render) {
         Some(ToolRender::Bash { command }) => command
             .as_deref()
@@ -1737,14 +1736,14 @@ fn render_active_tool_line(
     call: Option<&ToolCall>,
     fallback_tool: &str,
 ) -> String {
-    let indent = console::line_indent();
-    let marker = console::cyan(console::marker_tool_active());
+    let indent = report::line_indent();
+    let marker = report::cyan(report::marker_tool_active());
     let tag = tool_parallel_tag(step, agent);
     let title_text = call.map(|call| call.tool.as_str()).unwrap_or(fallback_tool);
-    let mut out = format!("{indent}  {marker} {tag}{}", console::bold(title_text));
+    let mut out = format!("{indent}  {marker} {tag}{}", report::bold(title_text));
     if let Some(summary) = tool_call_summary(call) {
         out.push(' ');
-        out.push_str(&console::dim(&summary));
+        out.push_str(&report::dim(&summary));
     }
     out
 }
@@ -1758,52 +1757,52 @@ fn render_tool_line(
     result_text: &str,
     result_details: Option<&Json>,
 ) -> String {
-    let indent = console::line_indent();
+    let indent = report::line_indent();
     let marker = if is_error {
-        console::red(console::marker_tool_error())
+        report::red(report::marker_tool_error())
     } else {
-        console::green(console::marker_tool_ok())
+        report::green(report::marker_tool_ok())
     };
     let tag = tool_parallel_tag(step, agent);
     let title_text = call.map(|call| call.tool.as_str()).unwrap_or(fallback_tool);
-    let title = console::bold(title_text);
+    let title = report::bold(title_text);
     let mut out = format!("{indent}  {marker} {tag}{title}");
     if let Some(summary) = tool_call_summary(call) {
         out.push(' ');
-        out.push_str(&console::dim(&summary));
+        out.push_str(&report::dim(&summary));
     }
-    if is_error && console::decorations_enabled() {
-        let (lines, omitted) = console::error_excerpt(result_text, 2);
+    if is_error && report::decorations_enabled() {
+        let (lines, omitted) = report::error_excerpt(result_text, 2);
         if omitted > 0 {
             out.push_str(&format!(
                 "  {}",
-                console::dim(&format!("{} lines", lines.len() + omitted))
+                report::dim(&format!("{} lines", lines.len() + omitted))
             ));
         }
         for line in lines {
             out.push('\n');
-            out.push_str(&console::fit_output_line(&format!(
+            out.push_str(&report::fit_output_line(&format!(
                 "{indent}    {}",
-                console::red(&console::diagnostic_text(line))
+                report::red(&report::diagnostic_text(line))
             )));
         }
         if omitted > 0 {
             out.push('\n');
-            out.push_str(&console::fit_output_line(&format!(
+            out.push_str(&report::fit_output_line(&format!(
                 "{indent}    {}",
-                console::dim(&console::omitted_lines(omitted))
+                report::dim(&report::omitted_lines(omitted))
             )));
         }
     } else if is_error {
         let error = result_text.trim_end();
         if !error.is_empty() {
             for line in error.lines() {
-                out.push_str(&format!("\n{indent}    {}", console::red(line)));
+                out.push_str(&format!("\n{indent}    {}", report::red(line)));
             }
         }
     } else if let Some(stat) = tool_success_stat(call, result_text, result_details) {
         out.push_str("  ");
-        out.push_str(&console::dim(&stat));
+        out.push_str(&report::dim(&stat));
     }
     out
 }
@@ -1832,7 +1831,7 @@ fn render_tool_event(
     }
     let mut out = render_tool_call(step, agent, call, fallback_tool, is_error, true);
     if let Some(result) = render_tool_result(
-        &console::line_indent(),
+        &report::line_indent(),
         call,
         is_error,
         result_text,

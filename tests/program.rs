@@ -518,6 +518,64 @@ fn live_console_calls_are_centralized_in_progress() {
     );
 }
 
+#[test]
+fn core_modules_never_call_console_directly() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let allowed_files = [
+        "console.rs",
+        "report.rs",
+        "progress.rs",
+        "main.rs",
+        "dashboard.rs",
+        "view.rs",
+        "history.rs",
+        "terminal.rs",
+        "launch.rs",
+        "doctor.rs",
+        "workflow_picker.rs",
+    ];
+    let allowed_dirs = ["console/", "dashboard/", "view/"];
+    let mut dirs = vec![src.clone()];
+    let mut violations = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(&src)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if allowed_files.contains(&rel.as_str())
+                || allowed_dirs.iter().any(|prefix| rel.starts_with(prefix))
+            {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            let console_import = source.lines().any(|line| {
+                let trimmed = line.trim_start();
+                trimmed.starts_with("use ") && trimmed.contains("console")
+            });
+            if source.contains("console::") || source.contains("crate::console") || console_import {
+                violations.push(path.display().to_string());
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "direct console calls in core modules: {}",
+        violations.join(", ")
+    );
+}
+
 fn suite_cli(temp: &TempDir) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
     command
