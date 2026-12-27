@@ -19,6 +19,7 @@ export of declarations, steps and expressions, see the [workflow JSON schema](ru
 | Task | Reference |
 | --- | --- |
 | Write a file | [First workflow](#first-workflow) · [Header](#program-and-header) · [Strings and comments](#lexical-syntax) · [Block strings](#block-strings) |
+| Track versions | [Language versions and compatibility](#language-versions-and-compatibility) |
 | Pass data | [Parameters and templates](#parameters-and-templates) · [Step outputs](#step-outputs) · [Files and artifacts](#paths-and-workspaces) |
 | Check Markdown | [Document contracts](#document-contracts) · [validate](#validate) · [Corrections](#corrections) |
 | Share agents | [Libraries and include](#libraries-and-include) · [Static agent text](#static-agent-text) |
@@ -104,6 +105,45 @@ at least one `agent`, `spec` or `include` and no statements. A library of just i
 
 A [test suite](#test-suites) starts with `(dfl 1 :type test)`. Put test cases
 in this file, not in the workflow under test.
+
+## Language versions and compatibility
+
+The current language version is `1`. The integer in `(dfl 1)` identifies the
+language contract of one source file. It is independent from the package
+version printed by `dfl version`, the journal format version, and
+`schema_version` in the [workflow JSON schema](runtime.md#workflow-json-schema).
+Every workflow, library and test suite declares its version, and `init.dfl`
+requires the exact bare header `(dfl 1)`. A binary rejects a language version
+it does not implement; it does not interpret that file under the rules of
+another version.
+
+DFL keeps language version `1` for compatible additions. An addition is
+compatible when every previously valid `(dfl 1)` file keeps the same
+validation result and runtime behavior. Examples include a new optional header
+key, form or built-in function, and an optional key on an existing form whose
+keyword set is closed.
+
+An optional key is compatible only when omitting it preserves the previous
+behavior and the new syntax was not previously valid. A required key, a
+changed default or meaning, rejecting a previously valid file, or removing an
+accepted form or key is incompatible. Incompatible syntax or semantics uses a
+new language version, such as `(dfl 2)`, and also follows the package
+versioning policy in `CHANGELOG.md`. The journal format has its own version;
+change it only for an incompatible journal change.
+
+Keyword sets are closed for most forms: an unknown key is a parse error.
+`run-file` is the exception because it accepts arbitrary parameter names for
+the child workflow. Adding a special keyword to `run-file` can collide with an
+existing parameter of that name and is therefore incompatible unless the name
+was already reserved; `:on-fail` is reserved for the fallback clause and
+cannot be used as a parameter name.
+
+The language header protects old files from newer binaries. A compatible
+addition also means that an older binary may reject a file that uses it, for
+example with `unknown key`, because that binary implements the same language
+version without the extension. There is no automatic migration between
+language versions; incompatible changes require migration notes under the
+package versioning policy.
 
 ## Libraries and include
 
