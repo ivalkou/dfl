@@ -8,6 +8,7 @@ use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use crate::error::Result;
+use crate::style::{color_out, output_wrap_width, ReportBlock};
 use crate::text::{collect_escape_sequence, format_cost, format_count, skip_escape};
 
 #[derive(Clone, Debug)]
@@ -99,7 +100,7 @@ fn safe_block(text: &str, mut remaining: usize) -> String {
         match c {
             '\x1b' => {
                 let code = collect_escape_sequence(c, &mut chars);
-                if super::color_out()
+                if color_out()
                     && matches!(
                         code.as_str(),
                         "\x1b[0m"
@@ -165,7 +166,7 @@ fn plain(text: &str) -> String {
 #[derive(Default)]
 struct State {
     run_dir: Option<std::path::PathBuf>,
-    messages: Vec<(super::ReportBlock, bool)>,
+    messages: Vec<(ReportBlock, bool)>,
     steps: HashMap<String, Entry>,
     restored_logs: HashMap<String, std::path::PathBuf>,
     summary: Option<String>,
@@ -249,17 +250,17 @@ fn live_stop() {
 
 pub(crate) fn defer(text: &str, stderr: bool) {
     let text = safe_block(text, usize::MAX);
-    defer_block(super::ReportBlock::Text(text), stderr);
+    defer_block(ReportBlock::Text(text), stderr);
 }
 
-pub(super) fn defer_block(text: super::ReportBlock, stderr: bool) {
+pub(super) fn defer_block(text: ReportBlock, stderr: bool) {
     if let Some(state) = lock().as_mut() {
         state.messages.push((text, stderr));
     }
 }
 
 // Only copy new output; a long answer should not block the runner on every tick.
-pub fn partial_report(from: usize) -> Vec<super::ReportBlock> {
+pub fn partial_report(from: usize) -> Vec<ReportBlock> {
     let state = lock();
     let Some(state) = state.as_ref() else {
         return vec![];
@@ -273,7 +274,7 @@ pub fn partial_report(from: usize) -> Vec<super::ReportBlock> {
         .collect()
 }
 
-pub fn live_report(failed: bool) -> Option<(Vec<super::ReportBlock>, String)> {
+pub fn live_report(failed: bool) -> Option<(Vec<ReportBlock>, String)> {
     let state = lock();
     let state = state.as_ref()?;
     Some((
@@ -282,10 +283,8 @@ pub fn live_report(failed: bool) -> Option<(Vec<super::ReportBlock>, String)> {
             .iter()
             .filter(|(_, stderr)| !stderr)
             .map(|(text, _)| text.clone())
-            .chain(std::iter::once(super::ReportBlock::Text(
-                state.summary.clone()?,
-            )))
-            .chain(state.resume_line.clone().map(super::ReportBlock::Resume))
+            .chain(std::iter::once(ReportBlock::Text(state.summary.clone()?)))
+            .chain(state.resume_line.clone().map(ReportBlock::Resume))
             .chain(
                 state
                     .messages
@@ -302,9 +301,9 @@ pub fn live_finish() {
     let state = lock().take();
     live_stop();
     if let Some(state) = state {
-        let width = super::output_wrap_width();
+        let width = output_wrap_width();
         for (block, stderr) in state.messages {
-            let text = block.render(width, super::color_out());
+            let text = block.render(width, color_out());
             if stderr {
                 super::stderr_line(&text);
             } else {
@@ -587,7 +586,7 @@ mod tests {
         live_stop();
         assert!(matches!(
             before.last(),
-            Some(super::super::ReportBlock::Resume(_))
+            Some(crate::style::ReportBlock::Resume(_))
         ));
         assert_eq!(stats, "stats");
         let lines: Vec<_> = after.iter().flat_map(|block| block.lines(80)).collect();

@@ -608,16 +608,21 @@ fn text_module_is_stateless() {
         "std::env",
         "std::io",
         "std::fs",
+        "fs::",
         "File",
         "Atomic",
         "Mutex",
         "OnceLock",
         "OnceCell",
         "thread_local!",
+        "Write",
+        "writeln!",
+        "write_all",
         "println!",
         "eprintln!",
         "stdout",
         "stderr",
+        "use crate::{",
     ];
     let mut violations = Vec::new();
     for path in &files {
@@ -631,6 +636,65 @@ fn text_module_is_stateless() {
     assert!(
         violations.is_empty(),
         "text module must remain stateless: {}",
+        violations.join(", ")
+    );
+}
+
+#[test]
+fn style_module_is_presentational() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    let mut dirs = vec![src.join("style")];
+    let style_rs = src.join("style.rs");
+    if style_rs.is_file() {
+        files.push(style_rs);
+    }
+    while let Some(dir) = dirs.pop() {
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    assert!(!files.is_empty(), "style module source not found");
+    let forbidden = [
+        "console::",
+        "crate::console",
+        "progress",
+        "live_",
+        "std::fs",
+        "fs::",
+        "Mutex",
+        "STDOUT_STATE",
+        "write_stdout",
+        "write_all",
+        "Write",
+        "writeln!",
+        "stdout_line",
+        "stderr_line",
+        "println!",
+        "eprintln!",
+        "use crate::{",
+    ];
+    let mut violations = Vec::new();
+    for path in &files {
+        let source = fs::read_to_string(path).unwrap();
+        for needle in forbidden {
+            if source.contains(needle) {
+                violations.push(format!("{}: {needle}", path.display()));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "style module must remain presentational: {}",
         violations.join(", ")
     );
 }

@@ -18,6 +18,7 @@ pub mod recovery;
 pub mod report;
 pub mod runner;
 pub mod sexp;
+mod style;
 pub mod suite;
 mod text;
 pub mod validate;
