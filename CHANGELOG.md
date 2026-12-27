@@ -4,6 +4,20 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-27
+
+### Internal architecture
+
+- Separated the core library from the terminal frontend. Core modules emit
+  output and progress through the `Backend` seam; terminal rendering, live
+  status and interactive UI live in binary-only modules under `src/tui/`.
+- Split workflow discovery (`dfl::workflows`) from the interactive picker and
+  extracted stateless text (`text`) and presentation (`style`) modules.
+- The Rust library module layout changed: `dfl::console` and the interactive
+  picker are no longer part of the library, and workflow discovery moved to
+  `dfl::workflows`. DFL files, configuration, the CLI and run data are
+  unchanged.
+
 ## 0.7.0 — 2026-12-25
 
 ### Run isolation and recovery
