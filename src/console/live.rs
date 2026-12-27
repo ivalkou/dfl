@@ -8,6 +8,7 @@ use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use crate::error::Result;
+use crate::text::{collect_escape_sequence, format_cost, format_count, skip_escape};
 
 #[derive(Clone, Debug)]
 pub struct LiveStep {
@@ -97,7 +98,7 @@ fn safe_block(text: &str, mut remaining: usize) -> String {
         remaining -= 1;
         match c {
             '\x1b' => {
-                let code = super::collect_escape_sequence(c, &mut chars);
+                let code = collect_escape_sequence(c, &mut chars);
                 if super::color_out()
                     && matches!(
                         code.as_str(),
@@ -138,7 +139,7 @@ fn plain(text: &str) -> String {
     let mut count = 0;
     while let Some(ch) = chars.next() {
         if ch == '\x1b' {
-            super::skip_escape(&mut chars);
+            skip_escape(&mut chars);
             continue;
         }
         if count == MAX_CHARS {
@@ -373,13 +374,10 @@ pub fn live_metrics() -> (String, String) {
     }
     let mut usage = String::new();
     if footer.usage.total_tokens > 0 {
-        usage = format!("{} tok", super::format_count(footer.usage.total_tokens));
+        usage = format!("{} tok", format_count(footer.usage.total_tokens));
     }
     if footer.usage.cost_reported {
-        usage.push_str(&format!(
-            "  {}",
-            super::format_cost(footer.usage.cost_total)
-        ));
+        usage.push_str(&format!("  {}", format_cost(footer.usage.cost_total)));
     }
     (path, usage)
 }

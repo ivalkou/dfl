@@ -106,7 +106,7 @@ pub(crate) fn active_count() -> usize {
 
 /// Formats a run/step label, adding the agent name only when it differs.
 pub(crate) fn agent_label(name: &str, agent: &str) -> String {
-    console::agent_label(name, agent)
+    crate::text::agent_label(name, agent)
 }
 
 /// Starts or updates an active tool line until it finishes.
@@ -181,7 +181,7 @@ pub(crate) fn ellipsis() -> &'static str {
 
 /// Picks the first useful error and its context, or the tail for plain text.
 pub(crate) fn error_excerpt(text: &str, limit: usize) -> (Vec<&str>, usize) {
-    console::error_excerpt(text, limit)
+    crate::text::error_excerpt(text, limit)
 }
 
 /// Renders the final agent response block for text mode.
@@ -206,17 +206,17 @@ pub(crate) fn fit_output_line(line: &str) -> String {
 
 /// Formats a cost value for summaries.
 pub(crate) fn format_cost(cost: f64) -> String {
-    console::format_cost(cost)
+    crate::text::format_cost(cost)
 }
 
 /// Formats a token or item count for summaries.
 pub(crate) fn format_count(value: u64) -> String {
-    console::format_count(value)
+    crate::text::format_count(value)
 }
 
 /// Formats a duration for summaries.
 pub(crate) fn format_duration(duration: std::time::Duration) -> String {
-    console::format_duration(duration)
+    crate::text::format_duration(duration)
 }
 
 /// Styles text green for standard output.
@@ -281,7 +281,7 @@ pub(crate) fn marker_until() -> &'static str {
 
 /// Formats the "more lines omitted" note.
 pub(crate) fn omitted_lines(n: usize) -> String {
-    console::omitted_lines(n)
+    crate::text::omitted_lines(n)
 }
 
 /// Returns the width for wrapped output, if output is width-limited.
@@ -361,12 +361,12 @@ pub(crate) fn terminal_diagnostics() -> bool {
 
 /// Returns the visible display width of text, ignoring ANSI escapes.
 pub(crate) fn visible_width(text: &str) -> usize {
-    console::visible_width(text)
+    crate::text::visible_width(text)
 }
 
 /// Wraps a line on visible word boundaries to the given width.
 pub(crate) fn wrap_visible_words(line: &str, width: usize) -> Vec<String> {
-    console::wrap_visible_words(line, width)
+    crate::text::wrap_visible_words(line, width)
 }
 
 /// Styles text yellow for standard output.

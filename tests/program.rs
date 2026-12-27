@@ -576,6 +576,65 @@ fn core_modules_never_call_console_directly() {
     );
 }
 
+#[test]
+fn text_module_is_stateless() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    let mut dirs = vec![src.join("text")];
+    let text_rs = src.join("text.rs");
+    if text_rs.is_file() {
+        files.push(text_rs);
+    }
+    while let Some(dir) = dirs.pop() {
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    assert!(!files.is_empty(), "text module source not found");
+    let forbidden = [
+        "console::",
+        "crate::console",
+        "progress",
+        "live_",
+        "std::env",
+        "std::io",
+        "std::fs",
+        "File",
+        "Atomic",
+        "Mutex",
+        "OnceLock",
+        "OnceCell",
+        "thread_local!",
+        "println!",
+        "eprintln!",
+        "stdout",
+        "stderr",
+    ];
+    let mut violations = Vec::new();
+    for path in &files {
+        let source = fs::read_to_string(path).unwrap();
+        for needle in forbidden {
+            if source.contains(needle) {
+                violations.push(format!("{}: {needle}", path.display()));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "text module must remain stateless: {}",
+        violations.join(", ")
+    );
+}
+
 fn suite_cli(temp: &TempDir) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
     command

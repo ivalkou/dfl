@@ -1,4 +1,5 @@
-use super::{inline_render, paint, sanitize_decorated_line, visible_width, wrap_visible_words};
+use super::{inline_render, sanitize_decorated_line};
+use crate::text::{paint, visible_width, wrap_visible_words};
 
 fn cells(line: &str) -> Option<Vec<String>> {
     let line = line.trim();
