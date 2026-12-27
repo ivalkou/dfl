@@ -460,6 +460,64 @@ fn jsonl_stdout_emission_is_centralized() {
     );
 }
 
+#[test]
+fn live_console_calls_are_centralized_in_progress() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let allowed_files = [
+        "console.rs",
+        "progress.rs",
+        "main.rs",
+        "dashboard.rs",
+        "history.rs",
+    ];
+    let allowed_dirs = ["console/", "dashboard/", "view/"];
+    let forbidden = [
+        "console::live_",
+        "console::start_activity",
+        "console::register_activity",
+        "console::external(",
+        "console::defer(",
+        "console::set_status_footer(",
+        "console::set_status_usage(",
+        "console::clear_status_footer(",
+    ];
+    let mut dirs = vec![src.clone()];
+    let mut violations = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(&src)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if allowed_files.contains(&rel.as_str())
+                || allowed_dirs.iter().any(|prefix| rel.starts_with(prefix))
+            {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            if forbidden.iter().any(|needle| source.contains(needle)) {
+                violations.push(path.display().to_string());
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "direct live console calls outside src/progress.rs and TUI modules: {}",
+        violations.join(", ")
+    );
+}
+
 fn suite_cli(temp: &TempDir) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dfl"));
     command

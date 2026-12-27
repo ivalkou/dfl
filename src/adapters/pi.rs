@@ -74,7 +74,7 @@ impl PiAdapter {
         command.args(args).stdin(Stdio::null());
         let mut summary =
             PiStreamSummary::new(step, &agent.name, run_id, workspace, output_format, verbose)
-                .with_live_output(console::live_output_enabled());
+                .with_live_output(crate::progress::output_enabled());
         if let Some(session) = &session {
             session.start()?;
         }

@@ -21,6 +21,7 @@ use crate::journal::RetryTurn;
 use crate::journal::{
     extend_addr, Journal, JournalMeta, JournalSetup, LeafOutcome, RunLock, JOURNAL_FILE,
 };
+use crate::progress;
 use crate::report::{self, json_optional_string, json_string, OutputFormat};
 use crate::sexp::Span;
 use crate::validate::{has_parent_component, validate_for_adapter};
@@ -955,8 +956,8 @@ fn insert_output(name: &str, output: Option<String>, ctx: &mut ExecCtx<'_>) {
 
 fn exec_body(body: &[Stmt], prefix: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
     for (index, stmt) in body.iter().enumerate() {
-        if console::live_active() && body.len() > 1 {
-            console::live_activity(&format!("Step {}/{}", index + 1, body.len()));
+        if body.len() > 1 {
+            progress::activity(&format!("Step {}/{}", index + 1, body.len()));
         }
         let addr = extend_addr(prefix, &format!("stmt:{index}"));
         if let flow @ Flow::Return(_) = exec_stmt(stmt, &addr, ctx)? {
@@ -968,7 +969,7 @@ fn exec_body(body: &[Stmt], prefix: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow>
 
 fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
     check_cancel()?;
-    console::live_track(addr, || exec_stmt_inner(stmt, addr, ctx))
+    progress::track(addr, || exec_stmt_inner(stmt, addr, ctx))
 }
 
 fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
@@ -1010,7 +1011,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             };
             let result = result.map(|output| {
                 if let StmtKind::Run { name, agent, .. } = &stmt.kind {
-                    console::live_answer(output.as_deref());
+                    progress::answer(output.as_deref());
                     insert_output(name.as_deref().unwrap_or(agent), output, ctx);
                 }
                 Flow::Continue
@@ -1028,7 +1029,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             params,
             on_fail,
         } => {
-            console::live_activity(target);
+            progress::activity(target);
             let journal = ctx.journal;
             let record_output = |output: Option<String>, ctx: &mut ExecCtx<'_>| {
                 if let Some(name) = name {
@@ -1065,7 +1066,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             };
             let result = match result {
                 Ok(output) => {
-                    console::live_answer(output.as_deref());
+                    progress::answer(output.as_deref());
                     record_output(output, ctx);
                     Ok(())
                 }
@@ -1159,11 +1160,9 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             }
             let format = ctx.runner.output_format();
             let indent = "  ".repeat(ctx.indent);
-            console::live_activity(message);
+            progress::activity(message);
             let text = format!("{indent}{} {message}", console::cyan(console::marker_log()));
-            if console::live_active() {
-                console::defer(&text, false);
-            }
+            progress::defer_line(&text);
             report::emit_line(format, &text, || {
                 format!(
                     "{{\"type\":\"log\",\"run_id\":{},\"message\":{}}}",
@@ -1206,7 +1205,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                 None => None,
             };
             let format = ctx.runner.output_format();
-            console::live_answer(output.as_deref());
+            progress::answer(output.as_deref());
             report::emit_unlimited_block(
                 format,
                 || console::return_block(output.as_deref(), &"  ".repeat(ctx.indent)),
@@ -1226,9 +1225,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
         StmtKind::Fail { message } => Err(Error::runtime(message.clone(), Some(stmt.span))),
         StmtKind::Seq { body } => exec_body(body, addr, ctx),
         StmtKind::Parallel { body } => {
-            if console::live_active() {
-                console::live_activity(&format!("Parallel: {} branches", body.len()));
-            }
+            progress::activity(&format!("Parallel: {} branches", body.len()));
             let agents = ctx.agents;
             let specs = ctx.specs;
             let workspace = ctx.workspace;
@@ -1316,8 +1313,8 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                     }
                 }
             }
-            if console::live_active() && interrupted_error.is_none() && first_error.is_none() {
-                console::live_activity("All branches completed");
+            if interrupted_error.is_none() && first_error.is_none() {
+                progress::activity("All branches completed");
             }
             match interrupted_error.or(first_error) {
                 Some(err) => Err(err),
@@ -1359,7 +1356,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                     value
                 }
             };
-            console::live_activity(match (condition, else_branch.is_some()) {
+            progress::activity(match (condition, else_branch.is_some()) {
                 (true, _) => "if #t → then",
                 (false, true) => "if #f → else",
                 (false, false) => "if #f → continue (no else)",
@@ -1402,17 +1399,13 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                         json_string(ctx.run_id),
                     )
                 });
-                if console::live_active() {
-                    console::live_activity(&format!("Iteration {iteration}/{max}"));
-                }
+                progress::activity(&format!("Iteration {iteration}/{max}"));
                 let iter_prefix = extend_addr(addr, &format!("iter:{iteration}"));
                 ctx.indent += 1;
                 let body_result = exec_body(body, &iter_prefix, ctx);
                 ctx.indent -= 1;
                 if let Flow::Return(output) = body_result? {
-                    if console::live_active() {
-                        console::live_activity(&format!("Iteration {iteration}/{max} → return"));
-                    }
+                    progress::activity(&format!("Iteration {iteration}/{max} → return"));
                     return Ok(Flow::Return(output));
                 }
                 let cond_key = extend_addr(addr, &format!("cond:{iteration}"));
@@ -1438,18 +1431,16 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                         value
                     }
                 };
-                if console::live_active() {
-                    let outcome = if condition {
-                        "#t → done"
-                    } else if iteration < max {
-                        "#f → repeat"
-                    } else if on_limit.is_some() {
-                        "#f → on-limit"
-                    } else {
-                        "#f → limit exceeded"
-                    };
-                    console::live_activity(&format!("Iteration {iteration}/{max}: {outcome}"));
-                }
+                let outcome = if condition {
+                    "#t → done"
+                } else if iteration < max {
+                    "#f → repeat"
+                } else if on_limit.is_some() {
+                    "#f → on-limit"
+                } else {
+                    "#f → limit exceeded"
+                };
+                progress::activity(&format!("Iteration {iteration}/{max}: {outcome}"));
                 if condition {
                     return Ok(Flow::Continue);
                 }
@@ -1477,9 +1468,9 @@ fn handle_on_fail(
         Err(err) if err.is_interrupted() => Err(err),
         Err(err) => match on_fail {
             Some(fallback) => {
-                console::live_activity(&err.message);
-                console::live_activity("Running on-fail");
-                console::live_failed();
+                progress::activity(&err.message);
+                progress::activity("Running on-fail");
+                progress::failed();
                 exec_stmt(fallback, fallback_addr, ctx)
             }
             None => Err(err),
@@ -1653,7 +1644,7 @@ fn exec_run(
             spec.correction = current.feedback.is_some();
         }
         if let Some(feedback) = turn.as_ref().and_then(|current| current.feedback.as_ref()) {
-            console::live_activity("Retrying after a contract violation");
+            progress::activity("Retrying after a contract violation");
             spec.prompt.clone_from(feedback);
         } else {
             spec.prompt.push_str(&description);
@@ -1735,7 +1726,7 @@ fn exec_bash(
         run_id: ctx.run_id,
         timeout,
     };
-    console::live_activity(command);
+    progress::activity(command);
     let raw = ctx.runner.run_bash(&request)?;
     if dry_run || name.is_none() {
         return Ok(None);

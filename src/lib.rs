@@ -13,6 +13,7 @@ pub mod json;
 mod loader;
 mod markdown;
 pub mod parser;
+mod progress;
 pub mod recovery;
 pub mod report;
 pub mod runner;

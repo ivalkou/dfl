@@ -22,6 +22,7 @@ use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, BashRequest, RunDirs};
 use crate::json::{parse_json_line, Json};
+use crate::progress;
 use crate::report::{
     self, json_optional_list, json_optional_string, json_string, json_string_array, OutputFormat,
 };
@@ -671,7 +672,7 @@ impl SubprocessRunner {
                 .as_ref()
                 .and_then(|dirs| git_branch(&dirs.workspace))
                 .map(|branch| shorten_branch(&branch));
-            console::set_status_footer(workspace, branch, started, initial_usage);
+            progress::set_status_footer(workspace, branch, started, initial_usage);
         }
         Ok(())
     }
@@ -1054,7 +1055,7 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn configure_run(&self, dirs: &RunDirs) {
-        console::live_set_run_dir(&dirs.run_dir);
+        progress::set_run_dir(&dirs.run_dir);
         let mut state = self
             .state
             .lock()
@@ -1101,7 +1102,7 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn finish_run(&self, result: &Result<()>) {
-        console::clear_status_footer();
+        progress::clear_status_footer();
         let (steps, steps_ok, started, run_dirs, pi_steps, pi_stats, base_workspace, resumable) = {
             let state = self
                 .state
@@ -1192,7 +1193,7 @@ impl AgentRunner for SubprocessRunner {
             } else {
                 String::new()
             };
-            let live = console::live_active();
+            let live = progress::active();
             let heading = format!(
                 "{marker}{} {status_text}  {} {}",
                 console::bold("done"),
@@ -1305,7 +1306,7 @@ impl AgentRunner for SubprocessRunner {
                 }
             }
             if live {
-                return console::live_summary(text, stats, resume_line);
+                return progress::summary(text, stats, resume_line);
             }
             console::stdout_block(&text);
             if let Some(line) = resume_line {
@@ -1398,7 +1399,7 @@ impl AgentRunner for SubprocessRunner {
         let mut exit_code = None;
         let result: Result<Option<Vec<u8>>> = (|| {
             let _activity =
-                console::live_active().then(|| console::register_activity(step, &label, None));
+                progress::active().then(|| progress::register_activity(step, &label, None));
             let stdout_file = OpenOptions::new()
                 .append(true)
                 .open(&stdout_log)
@@ -1679,8 +1680,8 @@ impl AgentRunner for SubprocessRunner {
 
         let started = Instant::now();
         let mut pi_step_stats: Option<PiStats> = None;
-        let _external = (console::live_active() && matches!(command, RunnerCommand::Shell(_)))
-            .then(|| console::external(&step_start_line));
+        let _external = (progress::active() && matches!(command, RunnerCommand::Shell(_)))
+            .then(|| progress::external(&step_start_line));
         let result = match command {
             RunnerCommand::Shell(command) => Self::spawn_shell(
                 command,
@@ -1693,7 +1694,7 @@ impl AgentRunner for SubprocessRunner {
             )
             .map(|_| None),
             RunnerCommand::Pi(_) | RunnerCommand::Codex(_) => {
-                console::live_agent_log(&step_log);
+                progress::agent_log(&step_log);
                 let stderr_log = Self::stderr_log_path(&step_log);
                 let mut stats = PiStats::default();
                 {
@@ -1705,7 +1706,7 @@ impl AgentRunner for SubprocessRunner {
                 }
                 let result = {
                     let _activity = if self.output_format.is_text() {
-                        Some(console::start_activity(
+                        Some(progress::start_activity(
                             step,
                             &agent.name,
                             agent.vars.model.as_deref(),
@@ -1723,7 +1724,7 @@ impl AgentRunner for SubprocessRunner {
                             Self::status_usage_from(&state)
                         };
                         if self.output_format.is_text() {
-                            console::set_status_usage(usage);
+                            progress::set_status_usage(usage);
                         }
                     };
                     macro_rules! run_agent {
@@ -1798,7 +1799,7 @@ impl AgentRunner for SubprocessRunner {
             let usage = Self::status_usage_from(&state);
             drop(state);
             if self.output_format.is_text() {
-                console::set_status_usage(usage);
+                progress::set_status_usage(usage);
             }
         }
         let styled_marker = if result.is_ok() {

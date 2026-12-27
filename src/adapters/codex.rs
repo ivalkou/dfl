@@ -10,7 +10,6 @@ use std::time::Duration;
 use super::pi::{PiStats, PiStreamSummary};
 use super::{build_agent_prompt, execute, AgentDeadline, Stream};
 use crate::ast::{validate_codex_flags, AgentSpec};
-use crate::console;
 use crate::error::{Error, Result};
 use crate::interp::RunDirs;
 use crate::json::{parse_json_line, Json};
@@ -98,7 +97,7 @@ impl CodexAdapter {
             .stdin(File::open(&stdin).map_err(|e| file_error(&stdin, e))?);
         let display =
             PiStreamSummary::new(step, &agent.name, run_id, workspace, output_format, verbose)
-                .with_live_output(console::live_output_enabled());
+                .with_live_output(crate::progress::output_enabled());
         let mut summary = CodexStream::new(display, temp.0.join("last-message"));
         if let Some(session) = &session {
             session.start()?;
