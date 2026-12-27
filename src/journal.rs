@@ -1843,7 +1843,21 @@ mod tests {
         let err = RunLock::acquire(&temp, "run-1").unwrap_err();
         assert!(err.message.contains("still active"), "{}", err.message);
         drop(first);
-        let second = RunLock::acquire(&temp, "run-1").unwrap();
+        // Another test may fork while the lock file is open; the child keeps
+        // the inherited flock until it execs, then the lock becomes free.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let second = loop {
+            match RunLock::acquire(&temp, "run-1") {
+                Ok(lock) => break lock,
+                Err(err)
+                    if err.message.contains("still active")
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(err) => panic!("{err}"),
+            }
+        };
         drop(second);
     }
 }

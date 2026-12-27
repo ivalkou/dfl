@@ -2448,8 +2448,18 @@ mod tests {
             }
             let mut first = None;
             for _ in 0..2 {
-                let journal = Journal::load(&path).unwrap();
-                let err = resume_program_from_file(&program, &mut runner, journal).unwrap_err();
+                let mut attempts = 0;
+                let err = loop {
+                    let journal = Journal::load(&path).unwrap();
+                    match resume_program_from_file(&program, &mut runner, journal) {
+                        Ok(()) => panic!("resume should fail"),
+                        Err(err) if err.message.contains("is still active") && attempts < 400 => {
+                            attempts += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Err(err) => break err,
+                    }
+                };
                 assert!(
                     err.message.contains(if mode == "exhausted" {
                         "missing"
