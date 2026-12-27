@@ -6,7 +6,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 
-use crate::{console, terminal::Key, view::Live};
+use crate::tui::{console, terminal::Key, view::Live};
 use dfl::{isolation, journal, recovery};
 use patch::{plain, Patch};
 use std::{

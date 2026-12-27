@@ -1,5 +1,5 @@
-use crate::console;
-use crate::terminal::{Frame, Key, Terminal};
+use crate::tui::console;
+use crate::tui::terminal::{Frame, Key, Terminal};
 use dfl::ast::{parse_template, Params, Program, Stmt, StmtKind, TemplatePart};
 use dfl::{Error, Result};
 use std::io;

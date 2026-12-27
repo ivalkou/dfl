@@ -7,8 +7,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::console;
-use crate::terminal::{Key, Terminal};
+use crate::tui::console;
+use crate::tui::terminal::{Key, Terminal};
 use dfl::error::{Error, Result};
 use dfl::journal::{self, Journal, JOURNAL_FILE};
 use dfl::json::{parse_json_line, Json};
@@ -345,7 +345,7 @@ pub fn pick(base: &Path, terminal: &mut Terminal) -> Result<Option<String>> {
             let mut title = session.workflow.clone();
             if let Some(auto) = session.auto_apply {
                 let state = dfl::isolation::publication_status(&session.dir);
-                let label = crate::dashboard::publication_label(state, Some(auto));
+                let label = crate::tui::dashboard::publication_label(state, Some(auto));
                 let _ = write!(title, "  ·  {label}");
             }
             if i == selected {
@@ -808,7 +808,7 @@ pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -
     if let Some(cost) = summary.usage.cost {
         stats.push(format!("Cost: {}", console::format_cost(cost)));
     }
-    crate::dashboard::read_only(
+    crate::tui::dashboard::read_only(
         terminal,
         dir,
         session.auto_apply,

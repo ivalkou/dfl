@@ -1,8 +1,8 @@
 //! Actions are offered only by the stopped, writable dashboard. Revalidate
 //! the run and its publication state under the same lock as the CLI.
 use super::{changes::Changes, Action};
-use crate::console;
-use crate::terminal::{Frame, Key, Terminal};
+use crate::tui::console;
+use crate::tui::terminal::{Frame, Key, Terminal};
 use dfl::{
     isolation,
     journal::{Journal, RunLock, JOURNAL_FILE},

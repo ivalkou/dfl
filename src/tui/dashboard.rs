@@ -3,8 +3,8 @@ mod changes;
 mod publication;
 use publication::Operation;
 mod repeat;
-use crate::console;
-use crate::{
+use crate::tui::console;
+use crate::tui::{
     terminal::{Frame, Key, Tail},
     view::Live,
 };
@@ -108,7 +108,7 @@ pub fn publication_label(state: &str, auto_apply: Option<bool>) -> String {
 }
 
 pub fn read_only(
-    tty: &mut crate::terminal::Terminal,
+    tty: &mut crate::tui::terminal::Terminal,
     dir: &Path,
     auto_apply: Option<bool>,
     title: String,
@@ -267,7 +267,7 @@ impl Dashboard {
     }
     pub fn finish(
         &mut self,
-        tty: &mut crate::terminal::Terminal,
+        tty: &mut crate::tui::terminal::Terminal,
         result: &dfl::Result<()>,
         program: &Program,
         params: &dfl::ast::Params,
@@ -303,7 +303,7 @@ impl Dashboard {
 
     fn browse(
         &mut self,
-        tty: &mut crate::terminal::Terminal,
+        tty: &mut crate::tui::terminal::Terminal,
         status: Status,
         report: &[console::ReportBlock],
         stats: &str,

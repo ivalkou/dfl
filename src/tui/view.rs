@@ -5,8 +5,8 @@ mod live;
 mod step_log;
 pub use live::Live;
 mod screen;
-use crate::console;
-use crate::{
+use crate::tui::console;
+use crate::tui::{
     launch,
     terminal::{Key, Terminal},
 };

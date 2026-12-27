@@ -432,7 +432,7 @@ fn jsonl_stdout_emission_is_centralized() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let allowed = [
         src.join("backend.rs"),
-        src.join("console.rs"),
+        src.join("tui/console.rs"),
         src.join("report.rs"),
     ];
     let mut dirs = vec![src];
@@ -459,16 +459,21 @@ fn jsonl_stdout_emission_is_centralized() {
     violations.sort();
     assert!(
         violations.is_empty(),
-        "direct stdout_jsonl calls outside src/backend.rs, src/console.rs and src/report.rs: {}",
+        "direct stdout_jsonl calls outside src/backend.rs, src/tui/console.rs and src/report.rs: {}",
         violations.join(", ")
     );
 }
 
 #[test]
-fn live_console_calls_are_centralized_in_progress() {
+fn live_console_calls_stay_in_tui() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let allowed_files = ["console.rs", "main.rs", "dashboard.rs", "history.rs"];
-    let allowed_dirs = ["console/", "dashboard/", "view/"];
+    let allowed_files = [
+        "tui/console.rs",
+        "main.rs",
+        "tui/dashboard.rs",
+        "tui/history.rs",
+    ];
+    let allowed_dirs = ["tui/console/", "tui/dashboard/", "tui/view/"];
     let forbidden = [
         "console::live_",
         "console::start_activity",
@@ -511,7 +516,7 @@ fn live_console_calls_are_centralized_in_progress() {
     violations.sort();
     assert!(
         violations.is_empty(),
-        "direct live console calls outside src/console.rs and TUI modules: {}",
+        "direct live console calls outside src/tui/console.rs and TUI modules: {}",
         violations.join(", ")
     );
 }
@@ -529,20 +534,21 @@ fn library_console_free() {
         "src/lib.rs must not declare the binary console module"
     );
     let allowed_files = [
-        "console.rs",
+        "tui.rs",
+        "tui/console.rs",
+        "tui/dashboard.rs",
+        "tui/view.rs",
+        "tui/history.rs",
+        "tui/terminal.rs",
+        "tui/launch.rs",
+        "tui/workflow_picker.rs",
         "main.rs",
-        "dashboard.rs",
-        "view.rs",
-        "history.rs",
-        "terminal.rs",
-        "launch.rs",
         "doctor.rs",
-        "workflow_picker.rs",
         "help.rs",
         "fmt_cli.rs",
         "backend.rs",
     ];
-    let allowed_dirs = ["console/", "dashboard/", "view/"];
+    let allowed_dirs = ["tui/console/", "tui/dashboard/", "tui/view/"];
     let mut dirs = vec![src.clone()];
     let mut violations = Vec::new();
     while let Some(dir) = dirs.pop() {

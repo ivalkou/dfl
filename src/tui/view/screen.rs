@@ -7,7 +7,7 @@ impl Drop for Screen {
         let _ = io::stdout().flush();
     }
 }
-fn draw(frame: &mut crate::terminal::Frame, lines: &[String]) -> Result<()> {
+fn draw(frame: &mut crate::tui::terminal::Frame, lines: &[String]) -> Result<()> {
     let size = console::terminal_size_for_fd(1).unwrap_or((24, 80));
     let lines: Vec<_> = lines
         .iter()
@@ -91,7 +91,7 @@ fn tab_names_the_destination() {
 pub(super) fn browse(tty: &mut Terminal, root: &Node) -> Result<()> {
     let mut graph = true;
     let _screen = Screen;
-    let mut frame = crate::terminal::Frame::default();
+    let mut frame = crate::tui::terminal::Frame::default();
     write!(io::stdout(), "\x1b[?1049h\x1b[?25l").map_err(io_error)?;
     let mut folded = HashSet::new();
     let mut selected = root.id();

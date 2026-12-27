@@ -107,7 +107,7 @@ impl Frame {
                 continue;
             }
             write!(batch, "\x1b[{};1H{line}", i + 1).unwrap();
-            if crate::console::visible_width(line) < cols {
+            if crate::tui::console::visible_width(line) < cols {
                 batch.push_str("\x1b[K");
             }
             old.clear();
@@ -176,7 +176,7 @@ impl Terminal {
     // for the next action, even when execution fails or unwinds.
     pub fn watch(
         &mut self,
-        mut screen: Option<&mut crate::dashboard::Dashboard>,
+        mut screen: Option<&mut crate::tui::dashboard::Dashboard>,
         run: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let finished = AtomicBool::new(false);
@@ -242,7 +242,7 @@ impl Terminal {
             }
             let key = self.poll_key()?;
             if key != Key::Other
-                || crate::console::terminal_size_for_fd(1).unwrap_or((24, 80)) != size
+                || crate::tui::console::terminal_size_for_fd(1).unwrap_or((24, 80)) != size
             {
                 return Ok(key);
             }

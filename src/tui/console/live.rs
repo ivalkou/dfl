@@ -629,8 +629,9 @@ mod tests {
                 scope.spawn(|| {
                     live_track("root/4:test/6:iter:1/8:branch:0", || {
                         let _writer =
-                            crate::console::start_activity(54321, "writer", Some("model"));
-                        let _other = crate::console::register_activity(54322, "bash build", None);
+                            crate::tui::console::start_activity(54321, "writer", Some("model"));
+                        let _other =
+                            crate::tui::console::register_activity(54322, "bash build", None);
                         thread::spawn(|| {
                             live_tool("run:54321:writer:t", "working", false);
                             let line = live_status().unwrap();

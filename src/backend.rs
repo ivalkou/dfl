@@ -29,8 +29,10 @@ pub enum TrackOutcome<'a> {
 
 /// CLI/TUI output and progress hook installed by the binary.
 ///
-/// The library never writes directly to the terminal; `report` and `progress`
-/// forward every output and live-status operation through this trait.
+/// The installed backend handles output and terminal interaction; `report` and
+/// `progress` forward every output and live-status operation through this
+/// trait. Without an installed backend, [`DefaultBackend`] writes plain text
+/// to stdout and stderr.
 pub trait Backend: Send + Sync {
     // Output.
     fn stdout_jsonl(&self, line: &str);

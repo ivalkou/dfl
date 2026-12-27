@@ -1,5 +1,5 @@
 use super::{HashSet, Kind, Node};
-use crate::console::{self, visible_width as width};
+use crate::tui::console::{self, visible_width as width};
 
 // Keep text separate from geometry. Clip before styling, never through an ANSI sequence.
 #[derive(Default)]

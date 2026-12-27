@@ -1,6 +1,6 @@
 //! Index Git's --no-renames patch once. Layout only the selected file, without
 //! another Git invocation, and bound the work for generated files.
-use crate::console;
+use crate::tui::console;
 
 pub(super) fn plain(text: &str) -> String {
     text.chars()

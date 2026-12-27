@@ -15,20 +15,15 @@ use dfl::runner::{DryRunRunner, SubprocessRunner};
 use dfl::workflows;
 use dfl::{isolation, recovery};
 
-mod console;
-mod dashboard;
 mod doctor;
 mod fmt_cli;
 mod help;
-mod history;
-mod launch;
-mod terminal;
-mod view;
-mod workflow_picker;
-use crate::workflow_picker::{escape_info_value, SelectionOutcome};
+mod tui;
+use crate::tui::terminal::Terminal;
+use crate::tui::workflow_picker::{escape_info_value, SelectionOutcome};
+use crate::tui::{console, dashboard, history, launch, view, workflow_picker};
 use dfl::cancel;
 use dfl::interp::AgentRunner;
-use terminal::Terminal;
 
 fn main() {
     console::install_backend();

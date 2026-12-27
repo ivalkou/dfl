@@ -104,10 +104,11 @@ pub fn emit_unlimited_block(
 // ---------------------------------------------------------------------------
 // Presentation facade for core modules.
 //
-// Core code reaches console output through these thin forwarders instead of
-// naming `console` directly. Signatures and behavior match `console` exactly;
-// keep this section as pure forwarding and update it when core needs a new
-// presentation helper.
+// Core code uses these thin forwarders instead of naming output, styling, or
+// text modules directly. `report` selects text/JSONL/exec output and delegates
+// terminal writes and live progress to the installed `backend`; pure
+// rendering and formatting lives in `style` and `text`. Keep this section as
+// pure forwarding and update it when core needs a new presentation helper.
 // ---------------------------------------------------------------------------
 
 /// Returns the number of currently registered active activities.

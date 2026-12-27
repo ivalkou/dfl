@@ -1,4 +1,4 @@
-use crate::console;
+use crate::tui::console;
 use dfl::ast::{ParamSpec, Params, Program};
 use dfl::error::{Error, Result};
 use dfl::workflows::WorkflowCandidate;
