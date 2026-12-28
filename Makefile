@@ -88,4 +88,7 @@ install-vscode:
 	    test "$$old" != "$$link" && test -L "$$old" && test "$$old" -ef "$$src" || continue; \
 	    printf '%s\n' "$${old##*/}" | grep -Eq '^dfl\.dfl-[0-9]+\.[0-9]+\.[0-9]+$$' || continue; \
 	    rm "$$old"; echo "Removed old link: $$old"; \
-	  done
+	  done; \
+	  if test -f "$$root/extensions.json" && command -v python3 >/dev/null 2>&1; then \
+	    python3 -c 'import json, os, sys; path, link, version = sys.argv[1:4]; data = json.load(open(path, encoding="utf-8")); matches = [item for item in data if item.get("identifier", {}).get("id") == "dfl.dfl"]; [(item.update({"version": version, "relativeLocation": os.path.basename(link)}), item.setdefault("location", {}).__setitem__("path", link)) for item in matches]; (lambda tmp: (json.dump(data, open(tmp, "w", encoding="utf-8"), separators=(",", ":"), ensure_ascii=False), os.replace(tmp, path), print("Updated VS Code extension registry: " + path)))(path + ".tmp") if matches else None' "$$root/extensions.json" "$$link" "$$version"; \
+	  fi

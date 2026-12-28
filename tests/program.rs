@@ -337,6 +337,14 @@ fn vscode_upgrade_only_replaces_links_to_this_checkout() {
     assert_eq!(fs::read_link(&link).unwrap(), temp.path);
     assert!(old.is_symlink());
     fs::remove_file(&link).unwrap();
+    fs::write(
+        root.join("extensions.json"),
+        format!(
+            r#"[{{"identifier":{{"id":"dfl.dfl"}},"version":"0.0.1","location":{{"$mid":1,"path":"{}","scheme":"file"}},"relativeLocation":"dfl.dfl-0.0.1"}}]"#,
+            old.display()
+        ),
+    )
+    .unwrap();
     for _ in 0..2 {
         let output = install();
         assert!(output.status.success(), "{output:?}");
@@ -345,6 +353,10 @@ fn vscode_upgrade_only_replaces_links_to_this_checkout() {
         assert_eq!(fs::read_link(&other).unwrap(), temp.path);
         assert_eq!(fs::read_link(&custom).unwrap(), src);
     }
+    let registry = fs::read_to_string(root.join("extensions.json")).unwrap();
+    assert!(registry.contains(env!("CARGO_PKG_VERSION")), "{registry}");
+    assert!(registry.contains("dfl.dfl-"), "{registry}");
+    assert!(!registry.contains("dfl.dfl-0.0.1"), "{registry}");
 }
 
 #[test]
