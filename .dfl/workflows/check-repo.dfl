@@ -1,0 +1,12 @@
+;; dfl exec .dfl/workflows/check-repo.dfl
+;; Run deterministic repository checks without an agent.
+(dfl 1
+  :name "Check repository invariants"
+  :description "Run version and workflow checks through the Make targets.")
+
+(shell check
+  "make check-repo"
+  :timeout "10m"
+  :on-fail (fail "Repository checks failed. Run make check-repo for details."))
+
+(return "Repository checks passed.")

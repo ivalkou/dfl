@@ -4,6 +4,12 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+### Development
+
+- Add `make check-versions` and `make check-workflows`, the scripts behind
+  them in `scripts/`, and the `.dfl/workflows/check-repo.dfl` wrapper.
+  `make check-repo` runs both deterministic checks.
+
 ### Examples
 
 - Add a `run-script` example and test suite, rename `bash.dfl` to `shell.dfl`,

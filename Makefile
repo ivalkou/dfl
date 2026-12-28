@@ -1,12 +1,15 @@
 PREFIX ?= $(HOME)/.local
 VSCODE_EXTENSIONS ?= $(if $(wildcard $(HOME)/.vscode-oss),$(HOME)/.vscode-oss/extensions,$(HOME)/.vscode/extensions)
 
-.PHONY: help verify sync-docs install install-cli install-skill install-workflows install-vscode
+.PHONY: help verify check-repo check-versions check-workflows sync-docs install install-cli install-skill install-workflows install-vscode
 
 help:
 	@printf '%s\n' 'DFL development' '' \
 	  '  help               Show this list (default)' \
 	  '  verify             Check formatting, lints, tests and release versions' \
+	  '  check-repo         Run version and workflow checks' \
+	  '  check-versions     Check versions in Cargo, skill and VS Code' \
+	  '  check-workflows    Format-check, validate and test all DFL files' \
 	  '  sync-docs          Copy the language and runtime docs into the DFL skill' \
 	  '  install            Install the CLI and link the DFL authoring skill' \
 	  '  install-cli        Install only the CLI under PREFIX (default: ~/.local)' \
@@ -18,6 +21,14 @@ verify:
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
 	cargo test
+
+check-repo: check-versions check-workflows
+
+check-versions:
+	@scripts/check-versions.sh
+
+check-workflows:
+	@scripts/check-workflows.sh
 
 sync-docs:
 	cp docs/language.md docs/runtime.md .agents/skills/dfl/references/

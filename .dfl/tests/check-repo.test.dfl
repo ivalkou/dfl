@@ -1,0 +1,17 @@
+;; dfl test .dfl/tests/check-repo.test.dfl
+(dfl 1 :type test)
+
+(test
+  "Return success after Make passes"
+  :workflow "check-repo.dfl"
+  (mock-shell check :output "ok")
+  (expect :order ("shell:check"))
+  (expect :calls "shell:check" 1)
+  (expect :return "Repository checks passed."))
+
+(test
+  "Report a failed repository check"
+  :workflow "check-repo.dfl"
+  (mock-shell check :error "exit status 2")
+  (expect :calls "shell:check" 1)
+  (expect :error "Repository checks failed"))

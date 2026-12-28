@@ -4,16 +4,18 @@
 
 ## Check the project workflows
 
-Run `dfl test` from this checkout to test both project workflows with mocks
+Run `dfl test` from this checkout to test all project workflows with mocks
 and fixtures. Run `(cd examples/tests && dfl test)` for the example project.
 
 - [Check documentation copies](../.dfl/workflows/check-docs.dfl): `dfl exec .dfl/workflows/check-docs.dfl` compares both skill references with `docs/` without an agent.
+- [Check repository invariants](../.dfl/workflows/check-repo.dfl): `dfl exec .dfl/workflows/check-repo.dfl` runs `make check-repo` without an agent. `make check-versions` runs [scripts/check-versions.sh](../scripts/check-versions.sh); `make check-workflows` runs [scripts/check-workflows.sh](../scripts/check-workflows.sh) to format-check, validate and test every DFL file with the working-tree binary.
 - [Review staged changes](../.dfl/workflows/review-staged.dfl): `dfl exec .dfl/workflows/review-staged.dfl` sends the staged Git diff to an agent. Check the patch for secrets first.
 
 ## Verify the build
 
 Run `make` at the repository root to list the targets. Use `make verify` to check
-formatting, run Clippy and run the test suite. The tests check that the CLI,
+formatting, run Clippy and run the test suite. `make check-repo` runs the
+deterministic version and workflow checks. The tests check that the CLI,
 authoring skill and VS Code extension share the version in `Cargo.toml`.
 After editing the language or runtime reference in `docs/`, run `make sync-docs`
 before verification. It overwrites the two bundled skill copies. See [AGENTS.md](../AGENTS.md#development-rules)
