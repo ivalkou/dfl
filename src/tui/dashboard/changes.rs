@@ -330,6 +330,14 @@ impl Changes {
         }
     }
 
+    pub fn review_hints(&self) -> &'static str {
+        match self.focus() {
+            Focus::Files if self.isolated() => "↑↓ file  Enter full diff  ← checkpoints",
+            Focus::Diff => "↑↓ scroll  Space/Backspace page  ←→ file  Enter files",
+            _ => self.hints(),
+        }
+    }
+
     pub fn hints(&self) -> &'static str {
         if self.publication == Some("discarded") {
             return "";

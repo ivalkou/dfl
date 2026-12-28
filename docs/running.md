@@ -116,10 +116,17 @@ checkpoint, **#0 Initial** and then each completed step. Press **→** to browse
 files. Use **↑/↓** to preview a file, **Enter** to read its diff full screen
 and **Esc** to go back.
 
-After the run stops, press **a** to apply or reapply, **u** to roll back,
-**x** to discard or **f** to fork from a numbered checkpoint. These actions
+After the run stops, press **p** (з) on the dashboard or in its exit warning
+for **Apply to workspace**. After rollback, **p** means **Reapply to workspace**.
+On the dashboard, press **u** to roll back, **x** to discard or **f** to fork
+from a numbered checkpoint. These actions
 affect the run, not just the selected file. Press **Enter** to confirm or
 **Esc** to cancel. Reopened history is read-only.
+
+At a [gate](runtime.md#dfl-gate), **4** opens a read-only workspace diff.
+Scroll with ↑/↓ and return with **Esc** or **4**. **A** continues the workflow;
+it does not publish edits. If you quit with a gate pending, `dfl apply ID`
+publishes partial work and prevents resume without approving the request.
 
 From another terminal, use `dfl workspace ID` to locate the copy or `dfl diff ID`
 to watch edits. Replace `ID` with the run ID. After the run stops, you can

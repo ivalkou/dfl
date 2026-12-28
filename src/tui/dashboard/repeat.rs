@@ -1,5 +1,5 @@
 use crate::tui::console;
-use crate::tui::terminal::{Frame, Key, Terminal};
+use crate::tui::terminal::{edit_line, input_line, printable, Frame, Key, Terminal};
 use dfl::ast::{parse_template, Params, Program, Stmt, StmtKind, TemplatePart};
 use dfl::{Error, Result};
 use std::io;
@@ -31,6 +31,16 @@ pub(super) fn edit(
 fn uses_prompt(stmt: &Stmt) -> bool {
     let template = |s: &str| parse_template(s).contains(&TemplatePart::Placeholder("prompt"));
     match &stmt.kind {
+        StmtKind::Gate {
+            instructions,
+            on_revise,
+            on_reject,
+            ..
+        } => {
+            template(instructions)
+                || on_revise.as_deref().is_some_and(uses_prompt)
+                || on_reject.as_deref().is_some_and(uses_prompt)
+        }
         StmtKind::Run {
             prompt, on_fail, ..
         } => template(prompt) || on_fail.as_deref().is_some_and(uses_prompt),
@@ -117,57 +127,10 @@ impl Editor {
             }
             return false;
         }
-        let Some((_, value)) = self.fields.get_mut(self.index) else {
-            return false;
-        };
-        match key {
-            Key::Left | Key::Backspace if self.cursor > 0 => {
-                self.cursor = value[..self.cursor].char_indices().next_back().unwrap().0;
-                if *key == Key::Backspace {
-                    value.remove(self.cursor);
-                }
-            }
-            Key::Right if self.cursor < value.len() => {
-                self.cursor += value[self.cursor..].chars().next().unwrap().len_utf8();
-            }
-            Key::Char('\u{15}') => {
-                value.clear();
-                self.cursor = 0;
-            }
-            Key::Char(ch) if !ch.is_control() => {
-                value.insert(self.cursor, *ch);
-                self.cursor += ch.len_utf8();
-            }
-            _ => {}
+        if let Some((_, value)) = self.fields.get_mut(self.index) {
+            edit_line(value, &mut self.cursor, key);
         }
         false
-    }
-
-    // Keep the insertion point visible even when the value is wider than its row.
-    fn input(&self, value: &str, width: usize) -> String {
-        let (left, right) = value.split_at(self.cursor);
-        let mut room = width.saturating_sub(1);
-        let mut before = Vec::new();
-        for ch in left.chars().rev().map(printable) {
-            let n = console::char_width(ch);
-            if n > room {
-                break;
-            }
-            room -= n;
-            before.push(ch);
-        }
-        let mut line: String = before.into_iter().rev().collect();
-        line.push('│');
-        for ch in right.chars().map(printable) {
-            let n = console::char_width(ch);
-            if n > room {
-                break;
-            }
-            room -= n;
-            line.push(ch);
-        }
-
-        line
     }
 
     fn lines(&self, height: usize, width: usize, title: &str, stats: &str) -> Vec<String> {
@@ -254,7 +217,7 @@ impl Editor {
             };
             let available = inner.saturating_sub(console::visible_width(&prefix));
             let text = if active {
-                self.input(value, available)
+                input_line(value, self.cursor, available)
             } else if value.is_empty() {
                 console::dim("(empty)")
             } else {
@@ -292,14 +255,6 @@ impl Editor {
             .into_iter()
             .map(|line| console::truncate_visible(&line, width, "…"))
             .collect()
-    }
-}
-
-fn printable(ch: char) -> char {
-    if ch.is_control() {
-        '�'
-    } else {
-        ch
     }
 }
 

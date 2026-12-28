@@ -100,6 +100,7 @@ results and verdicts always leads to the same retry decisions.
 | Test the retry rule without spending tokens | [Mock agent replies and shell results](docs/writing.md#test-workflows-without-agents) with `dfl test`. |
 | Get an independent review | Give a separate reviewer the diff and test log without the developer’s conversation history. Run multiple reviews in [parallel](examples/parallel.dfl). |
 | Check a handoff before the next agent starts | [Specify required sections](docs/writing.md#check-a-markdown-handoff) and allow corrections. |
+| Wait for an external decision | A [gate](docs/gates.md) pauses the workflow until a person or an external system approves, requests changes or rejects the step. |
 | See what happened | Inspect the [execution graph, tool calls and results](docs/running.md#interrupt-resume-or-inspect-a-run). |
 | Review edits before applying them | Use [`dfl run --isolate --no-auto-apply`](docs/running.md#review-isolated-changes) in a Git project. Preview files by checkpoint in **[4] Changes**, then [apply, discard or fork](docs/runtime.md#changes-tab). |
 | Publish on success | Use `dfl run --auto-apply`. Inspect `dfl diff ID --applied` before a [safe rollback](docs/runtime.md#recover-or-publish-isolated-work) with `dfl rollback ID`. |
@@ -116,11 +117,6 @@ general-purpose programming language.
 
 Agents do the reasoning. Shell commands do the computation. DFL defines the order
 of work, the conditions for success and what happens when something fails.
-
-DFL deliberately has no step that waits for human input or approval. If you
-need to make a decision, split the work into separate workflows. For example,
-run one workflow to draft a plan. Review or edit the plan, then start the next
-workflow to implement it.
 
 The goal is not to express everything in DFL. The goal is to make the workflow
 easy to read, verify and change.
@@ -230,7 +226,7 @@ adapter's default model. See [model profiles](docs/runtime.md#model-profiles-and
 
 - [Install and update DFL](docs/installation.md) · [Installation guide for AI agents](AI_INSTALL.md)
 - [Write and test workflows](docs/writing.md) · [Examples](examples/README.md) · [Authoring skill](.agents/skills/dfl/SKILL.md)
-- [Run and inspect workflows](docs/running.md) · [Controls and recovery](docs/running.md#interrupt-resume-or-inspect-a-run)
+- [Run and inspect workflows](docs/running.md) · [External decisions with gates](docs/gates.md) · [Controls and recovery](docs/running.md#interrupt-resume-or-inspect-a-run)
 - [Language reference](docs/language.md) · [CLI and configuration](docs/runtime.md) · [Adapter differences](docs/runtime.md#agent-options-by-adapter)
 - Editor support: [VS Code](editors/vscode/README.md) · [Neovim](editors/nvim/README.md) · [Emacs](editors/emacs/README.md)
 - [Development](docs/development.md) · [Changelog](CHANGELOG.md) · [Versioning policy](CHANGELOG.md#versioning-policy) · [MIT license](LICENSE)

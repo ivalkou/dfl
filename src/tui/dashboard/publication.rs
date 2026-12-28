@@ -71,7 +71,10 @@ pub(super) fn exit_prompt(
         } else {
             let mut rows = vec![console::bold_yellow("Unapplied changes")];
             rows.extend(super::shortcut_rows(
-                "a Apply  4 Review  q Exit without applying  Esc Back",
+                &format!(
+                    "{}  4 Review  q Exit without applying  Esc Back",
+                    Operation::Apply.hint()
+                ),
                 width,
                 4,
             ));
@@ -120,7 +123,7 @@ pub(super) fn exit_prompt(
             }
             Key::Exit => return Ok(Key::Exit),
             Key::Char('q') if !checking => return Ok(Key::Exit),
-            key @ Key::Char('a' | '4') if !checking => return Ok(key),
+            key @ Key::Char('p' | '4') if !checking => return Ok(key),
             _ => {}
         }
     }
@@ -146,11 +149,19 @@ impl Operation {
 
     pub fn binding(self) -> (char, &'static str) {
         match self {
-            Self::Apply => ('a', "Apply"),
-            Self::Reapply => ('a', "Reapply"),
+            Self::Apply => ('p', "Apply"),
+            Self::Reapply => ('p', "Reapply"),
             Self::Rollback => ('u', "Rollback"),
             Self::Discard => ('x', "Discard"),
             Self::Fork(_) => ('f', "Fork"),
+        }
+    }
+
+    pub fn hint(self) -> String {
+        let (key, verb) = self.binding();
+        match self {
+            Self::Apply | Self::Reapply => format!("[{key}] {verb} to workspace"),
+            _ => format!("{key} {verb}"),
         }
     }
 
@@ -211,9 +222,9 @@ impl Operation {
             _ => format!("{verb} changes?"),
         };
         let explanation = match self {
-            Self::Apply if partial => "Apply all partial edits from this stopped run. You will no longer be able to resume it.",
-            Self::Apply => "Apply all current workspace changes, not just the selection. Rollback will remain available.",
-            Self::Reapply => "Reapply the entire saved publication, not later workspace edits or the selection.",
+            Self::Apply if partial => "Publish all partial edits from this stopped run to the original workspace. You will no longer be able to resume it.",
+            Self::Apply => "Publish all private changes to the original workspace, not just the selection. Rollback will remain available.",
+            Self::Reapply => "Reapply the entire saved publication to the original workspace, not later edits or the selection.",
             Self::Rollback => "Undo the entire saved publication in the original project. Keep the run and checkpoints.",
             Self::Discard => "Permanently remove this workspace and its checkpoints. Published changes stay in the project. You will lose rollback and fork.",
             Self::Fork(_) => "Start an independent run after this checkpoint. The original run stays intact. Auto-apply is off.",

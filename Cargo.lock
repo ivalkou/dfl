@@ -4,4 +4,4 @@ version = 3
 
 [[package]]
 name = "dfl"
-version = "0.9.1"
+version = "0.10.0"

@@ -17,6 +17,7 @@ use dfl::{isolation, recovery};
 
 mod doctor;
 mod fmt_cli;
+mod gate_cli;
 mod help;
 mod tui;
 use crate::tui::terminal::Terminal;
@@ -70,6 +71,9 @@ fn run_cli() -> Result<()> {
     }
     if command == "test" {
         return dfl::suite::run(&args[1..]);
+    }
+    if command == "gate" {
+        return gate_cli::run(&args[1..]);
     }
     if command == "view" {
         return view::run(&args[1..]);
@@ -275,9 +279,9 @@ fn run_cli() -> Result<()> {
             &base,
             output_arg,
             verbose_arg,
-            terminal,
-            None,
+            (terminal, None),
             auto_apply_arg,
+            None,
         );
     }
 
@@ -592,18 +596,19 @@ fn run_cli() -> Result<()> {
                 }
                 let mut terminal = Terminal::open(output_arg)?;
                 let mut screen = None;
-                if let Some(id) = launch.execute(terminal.as_mut(), None, &mut screen)? {
-                    run_resume(
+                match launch.execute(terminal.as_mut(), None, &mut screen)? {
+                    LaunchResult::Next(id) => run_resume(
                         &id,
                         &launch.base,
                         output_arg,
                         verbose_arg,
-                        terminal,
-                        screen,
+                        (terminal, screen),
                         None,
-                    )
-                } else {
-                    Ok(())
+                        None,
+                    ),
+                    LaunchResult::ReviewError(error) => Err(error),
+                    LaunchResult::Stopped(status) => exit_gate(terminal, status),
+                    LaunchResult::Done => Ok(()),
                 }
             }
         }
@@ -746,10 +751,31 @@ fn saved_run_command(command: &str, args: &[String]) -> Result<()> {
             let terminal = Terminal::open(output)?;
             let child = recovery::fork(&run, from)?;
             drop(lock);
-            run_resume(&child, &base, output, verbose, terminal, None, auto_apply)
+            run_resume(
+                &child,
+                &base,
+                output,
+                verbose,
+                (terminal, None),
+                auto_apply,
+                None,
+            )
         }
         _ => unreachable!(),
     }
+}
+
+enum LaunchResult {
+    Done,
+    ReviewError(Error),
+    Next(String),
+    Stopped(&'static str),
+}
+
+fn exit_gate(terminal: Option<Terminal>, status: &str) -> ! {
+    // Restore the terminal before reporting a non-error stop to the caller.
+    drop(terminal);
+    std::process::exit(if status == "waiting" { 3 } else { 4 });
 }
 
 struct Launch {
@@ -790,7 +816,7 @@ impl Launch {
         mut terminal: Option<&mut Terminal>,
         mut journal: Option<(Journal, String)>,
         resume_screen: &mut Option<dashboard::Dashboard>,
-    ) -> Result<Option<String>> {
+    ) -> Result<LaunchResult> {
         let enabled = console::title_enabled(self.output.is_text());
         let title = console::workflow_title(&self.file);
         let original = self.file.canonicalize().ok();
@@ -800,6 +826,10 @@ impl Launch {
             if let Some((j, _)) = &journal {
                 runner = runner.for_resume(j.meta().run_id.clone());
             }
+            let reviewing = journal.as_ref().and_then(|(j, _)| {
+                j.gate_reply()
+                    .map(|reply| (j.path().to_owned(), reply.request_id))
+            });
             let mut run = || match journal.take() {
                 Some((j, raw)) => {
                     if console::live_active() {
@@ -820,10 +850,13 @@ impl Launch {
                 ),
             };
             let Some(tty) = terminal.as_deref_mut() else {
-                return run().map(|_| None);
+                run()?;
+                return Ok(runner
+                    .gate_status()
+                    .map_or(LaunchResult::Done, LaunchResult::Stopped));
             };
             let mut screen = resume_screen.take().or_else(|| {
-                (!self.verbose && !self.program.body.is_empty())
+                (self.output.is_text() && !self.verbose && !self.program.body.is_empty())
                     .then(|| dashboard::Dashboard::open(&self.program, &self.base, &self.file))
             });
             let result = tty.watch(screen.as_mut(), run);
@@ -834,13 +867,37 @@ impl Launch {
                 return Err(Error::interrupted("execution interrupted"));
             }
             let result = result.map_err(console::compact_run_error);
+            if let Some(status) = runner.gate_status() {
+                result?;
+                if status == "waiting" {
+                    // The interpreter has released its lock. Leave the live dashboard
+                    // before offering the durable request in the resume loop.
+                    if let Some(id) = runner.run_id() {
+                        return Ok(LaunchResult::Next(id.to_owned()));
+                    }
+                }
+                return Ok(LaunchResult::Stopped(status));
+            }
+            // An invalid document is a failed decision, not a failed workflow.
+            // Return to the same review only if the reply was not consumed.
+            if let (Err(error), Some((path, rid))) = (&result, reviewing) {
+                if error.span.is_some() && !error.is_interrupted() {
+                    let (snapshot, _) = Journal::inspect_snapshot(&path)?;
+                    if snapshot.pending_gate().is_some_and(|r| r.request_id == rid) {
+                        drop(screen);
+                        return Ok(LaunchResult::ReviewError(error.clone()));
+                    }
+                }
+            }
             if let Some(mut screen) = screen {
                 match screen.finish(tty, &result, &self.program, &self.params)? {
                     dashboard::Action::Exit => {}
-                    dashboard::Action::Fork(id) => return Ok(Some(id)),
+                    dashboard::Action::Fork(id) => return Ok(LaunchResult::Next(id)),
                     dashboard::Action::Resume => {
                         *resume_screen = Some(screen);
-                        return Ok(runner.run_id().map(str::to_owned));
+                        return Ok(runner
+                            .run_id()
+                            .map_or(LaunchResult::Done, |id| LaunchResult::Next(id.to_owned())));
                     }
                     dashboard::Action::Rerun(params) => {
                         let source = fs::read_to_string(&self.file).map_err(|e| {
@@ -869,7 +926,7 @@ impl Launch {
                     }
                 }
             }
-            return result.map(|_| None);
+            return result.map(|_| LaunchResult::Done);
         }
     }
 }
@@ -879,12 +936,14 @@ fn run_resume(
     base: &Path,
     output: OutputFormat,
     verbose: bool,
-    mut terminal: Option<Terminal>,
-    mut screen: Option<dashboard::Dashboard>,
+    (mut terminal, mut screen): (Option<Terminal>, Option<dashboard::Dashboard>),
     mut auto_apply: Option<bool>,
+    mut reply: Option<journal::GateDecision>,
 ) -> Result<()> {
     let mut id = run_id.to_owned();
     let mut workspace = base.to_owned();
+    let mut notice = String::new();
+    let mut refresh = tui::gate::Refresh::default();
     loop {
         let run_id = id.as_str();
         let run_dir = journal::locate_run_dir(&workspace, run_id)?;
@@ -901,6 +960,9 @@ fn run_resume(
                 None,
             ));
         }
+        if journal.status() == "rejected" {
+            return Err(Error::runtime(format!("run '{run_id}' was rejected"), None));
+        }
         if journal.status() == "done" {
             drop(screen);
             if let Some(tty) = terminal.as_mut() {
@@ -913,10 +975,6 @@ fn run_resume(
         }
         if auto_apply == Some(true) && !journal.isolated() {
             return Err(Error::parse("--auto-apply requires an isolated run", None));
-        }
-        let journal = journal.with_auto_apply_override(auto_apply.take());
-        for warning in config::model_profile_warnings(&meta.models, &meta.agent_vars) {
-            emit_warning(&warning);
         }
         journal.verify_sources()?;
         let source = fs::read_to_string(&meta.root).map_err(|err| {
@@ -931,6 +989,42 @@ fn run_resume(
             &meta.base_workspace,
             meta.codex_tokens.is_some(),
         )?;
+        // Show the effective policy, including a resume-time override, before approval.
+        let mut journal = journal.with_auto_apply_override(auto_apply.take());
+        if terminal.is_some() && reply.is_none() {
+            if let Some(request) = journal.pending_gate() {
+                journal.save_review_policy(&request.request_id)?;
+                drop(screen.take());
+                reply = tui::gate::review(
+                    &mut terminal,
+                    &mut refresh,
+                    &run_dir,
+                    &journal,
+                    &request,
+                    &program,
+                    std::mem::take(&mut notice),
+                )?;
+                if reply.is_none() {
+                    console::stdout_line(&format!(
+                        "{}  ·  dfl gate {run_id}",
+                        console::yellow("Review suspended")
+                    ));
+                    exit_gate(terminal, "waiting");
+                }
+            }
+        }
+        // During interactive refresh the existing review still owns the screen.
+        // Replay normally but suppress console output and the execution dashboard.
+        let refreshing =
+            terminal.is_some() && reply.as_ref().is_some_and(|d| d.action == "refresh");
+        if !refreshing {
+            for warning in config::model_profile_warnings(&meta.models, &meta.agent_vars) {
+                emit_warning(&warning);
+            }
+        }
+        if let Some(decision) = reply.take() {
+            journal.set_gate_reply(decision);
+        }
         if meta.codex_tokens.is_none() && meta.pi_tokens.is_none() && meta.agent_command.is_none() {
             return Err(Error::runtime(
                 "run journal has no adapter configuration",
@@ -944,7 +1038,11 @@ fn run_resume(
             params: meta.params,
             models: meta.models,
             vars: meta.agent_vars,
-            output,
+            output: if refreshing {
+                OutputFormat::Exec
+            } else {
+                output
+            },
             verbose,
             setup: journal::JournalSetup {
                 isolate: isolation::isolated(&run_dir),
@@ -960,11 +1058,15 @@ fn run_resume(
             },
         };
         dfl::cancel::install();
-        let Some(next) = launch.execute(terminal.as_mut(), Some((journal, raw)), &mut screen)?
-        else {
-            return Ok(());
+        id = match launch.execute(terminal.as_mut(), Some((journal, raw)), &mut screen)? {
+            LaunchResult::Next(next) => next,
+            LaunchResult::ReviewError(error) => {
+                notice = error.message;
+                continue;
+            }
+            LaunchResult::Stopped(status) => exit_gate(terminal, status),
+            LaunchResult::Done => return Ok(()),
         };
-        id = next;
         workspace = launch.base;
     }
 }

@@ -26,6 +26,8 @@ use crate::report::{self, json_optional_string, json_string, OutputFormat};
 use crate::sexp::Span;
 use crate::validate::{has_parent_component, validate_for_adapter};
 
+mod gate;
+
 /// Run-scoped directories shared by the interpreter and the agent runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunDirs {
@@ -145,6 +147,17 @@ pub trait AgentRunner: Send + Sync {
 
     /// Called once after the program finishes (successfully or with an error).
     fn finish_run(&self, _result: &Result<()>) {}
+
+    fn gate_pending(&self, _request: &crate::journal::GateRequest) {}
+
+    fn gate_resolved(
+        &self,
+        _request: &crate::journal::GateRequest,
+        _decision: &crate::journal::GateDecision,
+    ) {
+    }
+
+    fn gate_stopped(&self, _status: &str) {}
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>>;
 
@@ -592,6 +605,9 @@ fn run_program_with_source(
                     None,
                 ));
             }
+            if journal.status() == "rejected" {
+                return Err(Error::runtime(format!("run '{run_id}' was rejected"), None));
+            }
             let meta = journal.meta();
             if meta.run_id != run_id {
                 return Err(Error::runtime(
@@ -701,6 +717,25 @@ fn run_program_with_source(
         false,
         "root",
     );
+    let flow_result = match flow_result {
+        Ok(Flow::GateError(err)) => Err(err),
+        Ok(Flow::Continue | Flow::Return(_))
+            if journal
+                .as_ref()
+                .is_some_and(|j| j.unfinished_gate_under("root")) =>
+        {
+            Err(Error::runtime(
+                "cannot finish while a gate is unresolved",
+                None,
+            ))
+        }
+        other => other,
+    };
+    let stopped = match flow_result {
+        Ok(Flow::Waiting) => Some("waiting"),
+        Ok(Flow::Rejected) => Some("rejected"),
+        _ => None,
+    };
     let mut result = flow_result
         .as_ref()
         .map(|_| ())
@@ -708,13 +743,18 @@ fn run_program_with_source(
         .and_then(|_| check_cancel());
     if let Some(journal) = &journal {
         let status = match &result {
-            Ok(()) => "done",
+            Ok(()) => stopped.unwrap_or("done"),
             Err(err) if err.is_interrupted() => "interrupted",
+            Err(_) if journal.pending_gate().is_some() => "waiting",
             Err(_) => "failed",
         };
         if let Err(err) = journal.set_status(status) {
             result = Err(err);
         }
+    }
+    if let (Ok(()), Some(status)) = (&result, stopped) {
+        runner.gate_stopped(status);
+        return Ok(None);
     }
     // Execution is durable before publication. A failed apply is retried
     // separately, never by replaying the workflow. Keep the run lock held.
@@ -732,7 +772,7 @@ fn run_program_with_source(
     publication?;
     Ok(match flow_result {
         Ok(Flow::Return(output)) => output,
-        Ok(Flow::Continue) | Err(_) => None,
+        _ => None,
     })
 }
 pub fn resolve_program_workspace(program: &Program, base: &Path) -> Result<PathBuf> {
@@ -757,6 +797,10 @@ pub const MAX_RUN_FILE_DEPTH: usize = 16;
 enum Flow {
     Continue,
     Return(Option<String>),
+    Waiting,
+    Rejected,
+    // A child run-file's :on-fail must not swallow a gate or handler failure.
+    GateError(Error),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -993,8 +1037,9 @@ fn exec_body(body: &[Stmt], prefix: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow>
             progress::activity(&format!("Step {}/{}", index + 1, body.len()));
         }
         let addr = extend_addr(prefix, &format!("stmt:{index}"));
-        if let flow @ Flow::Return(_) = exec_stmt(stmt, &addr, ctx)? {
-            return Ok(flow);
+        match exec_stmt(stmt, &addr, ctx)? {
+            Flow::Continue => {}
+            flow => return Ok(flow),
         }
     }
     Ok(Flow::Continue)
@@ -1007,6 +1052,7 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
 
 fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
     match &stmt.kind {
+        StmtKind::Gate { .. } => Ok(gate::execute(stmt, addr, ctx).unwrap_or_else(Flow::GateError)),
         StmtKind::Run { on_fail, .. } | StmtKind::Validate { on_fail, .. } => {
             let journal = ctx.journal;
             let result = match journal.and_then(|j| j.leaf(addr)) {
@@ -1069,33 +1115,39 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                     insert_output(name, output, ctx);
                 }
             };
-            let result: Result<Option<String>> = if let Some(journal) = journal {
-                match journal.leaf(addr) {
-                    Some(LeafOutcome::Ok { output }) => Ok(output),
-                    Some(LeafOutcome::Failed { error }) => {
-                        Err(Error::runtime(error, Some(stmt.span)))
-                    }
-                    None => {
-                        match exec_run_file(name.as_deref(), target, params, ctx, stmt.span, addr) {
-                            Ok(output) => {
+            let result = match journal.and_then(|j| j.leaf(addr)) {
+                Some(LeafOutcome::Ok { output }) => Ok(output),
+                Some(LeafOutcome::Failed { error }) => Err(Error::runtime(error, Some(stmt.span))),
+                None => {
+                    match exec_run_file(name.as_deref(), target, params, ctx, stmt.span, addr) {
+                        Ok(flow) => {
+                            let output = match flow {
+                                Flow::Return(output) => output,
+                                Flow::Continue => None,
+                                stop => return Ok(stop),
+                            };
+                            if let Some(journal) = journal {
                                 journal.record_success(
                                     addr,
                                     output.as_deref(),
                                     !ctx.in_parallel,
                                 )?;
-                                Ok(output)
                             }
-                            Err(err) => {
+                            Ok(output)
+                        }
+                        Err(err) => {
+                            if let Some(journal) = journal {
+                                if journal.unfinished_gate_under(addr) {
+                                    return Ok(Flow::GateError(err));
+                                }
                                 if on_fail.is_some() && !err.is_interrupted() {
                                     journal.record_leaf_failed(addr, &err.message)?;
                                 }
-                                Err(err)
                             }
+                            Err(err)
                         }
                     }
                 }
-            } else {
-                exec_run_file(name.as_deref(), target, params, ctx, stmt.span, addr)
             };
             let result = match result {
                 Ok(output) => {
@@ -1378,6 +1430,11 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                     let execute = move || {
                         let result = match exec_stmt(child, &branch_addr, &mut branch) {
                             Ok(Flow::Continue) => Ok(()),
+                            Ok(Flow::GateError(err)) => Err(err),
+                            Ok(Flow::Waiting | Flow::Rejected) => Err(Error::runtime(
+                                "parallel: gates are not allowed inside parallel",
+                                Some(child.span),
+                            )),
                             Ok(Flow::Return(_)) => Err(Error::runtime(
                                 "parallel: return is not allowed inside parallel",
                                 Some(child.span),
@@ -1513,9 +1570,13 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                 ctx.indent += 1;
                 let body_result = exec_body(body, &iter_prefix, ctx);
                 ctx.indent -= 1;
-                if let Flow::Return(output) = body_result? {
-                    progress::activity(&format!("Iteration {iteration}/{max} → return"));
-                    return Ok(Flow::Return(output));
+                match body_result? {
+                    Flow::Continue => {}
+                    flow @ Flow::Return(_) => {
+                        progress::activity(&format!("Iteration {iteration}/{max} → return"));
+                        return Ok(flow);
+                    }
+                    stop => return Ok(stop),
                 }
                 let cond_key = extend_addr(addr, &format!("cond:{iteration}"));
                 let decision = if let Some(journal) = ctx.journal {
@@ -2021,7 +2082,7 @@ fn exec_run_file(
     ctx: &mut ExecCtx<'_>,
     span: Span,
     addr: &str,
-) -> Result<Option<String>> {
+) -> Result<Flow> {
     let label = target.path();
     let (source_key, child_source_root) = match &target.kind {
         LocatorKind::Workspace(_) => {
@@ -2066,7 +2127,14 @@ fn exec_run_file(
         )
     })?;
     if let Some(journal) = ctx.journal {
-        journal.ensure_source(&full, &source)?;
+        // Track the declared locator too: replay must not follow a retargeted
+        // symlink into a different program while a child gate is suspended.
+        let declared = match target.kind {
+            LocatorKind::Workspace(_) => ctx.workspace.join(label),
+            LocatorKind::Artifact(_) => ctx.run_dirs.artifacts_dir.join(label),
+            LocatorKind::Resource(_) => full.clone(),
+        };
+        journal.ensure_source(&declared, &source)?;
     }
     let child = crate::loader::load_tracked_in(
         &source,
@@ -2142,7 +2210,7 @@ fn exec_run_file(
     // Keep length-prefixed addresses stable across independent forks.
     let address_path = child_address_path(ctx, &full);
     let child_prefix = extend_addr(addr, &format!("child:{}", address_path.display()));
-    let flow = exec_program(
+    exec_program(
         &child,
         &child_workspace,
         &child_source_root,
@@ -2159,11 +2227,7 @@ fn exec_run_file(
         ctx.journal,
         ctx.in_parallel,
         &child_prefix,
-    )?;
-    Ok(match flow {
-        Flow::Return(output) => output,
-        Flow::Continue => None,
-    })
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2598,7 +2662,11 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn start_retry_test(source: &str, workspace: &Path, runner: &mut dyn AgentRunner) -> Error {
+    fn start_journal_test(
+        source: &str,
+        workspace: &Path,
+        runner: &mut dyn AgentRunner,
+    ) -> Result<()> {
         use crate::config::{DEFAULT_AGENT_TIMEOUT, DEFAULT_BASH_TIMEOUT};
         let root = workspace.join("source.dfl");
         fs::write(&root, source).unwrap();
@@ -2623,7 +2691,55 @@ mod tests {
                 bash_timeout: DEFAULT_BASH_TIMEOUT,
             },
         )
-        .unwrap_err()
+    }
+
+    #[test]
+    fn gate_replays_decisions_without_rechecking_historical_inputs_or_finishing_early() {
+        struct Review(std::sync::Mutex<Vec<String>>);
+        impl AgentRunner for Review {
+            fn run_id(&self) -> Option<&str> {
+                Some("test")
+            }
+            fn run(&self, _: &AgentSpec, _: &Path) -> Result<Option<String>> {
+                panic!("unexpected agent invocation")
+            }
+            fn gate_stopped(&self, status: &str) {
+                self.0.lock().unwrap().push(status.to_owned());
+            }
+            fn finish_run(&self, result: &Result<()>) {
+                assert!(result.is_ok());
+                self.0.lock().unwrap().push("done".into());
+            }
+        }
+        let source = r#"(dfl 1)
+            (gate first "Check input" :reads ("input"))
+            (gate second "Review {{output:first}}")
+            (if (not (equal? (output "first") "accepted")) (fail "missing decision"))"#;
+        let program = parse_program(source).unwrap();
+        let workspace = env::temp_dir().join(format!("dfl-gate-{}", new_run_id()));
+        fs::create_dir(&workspace).unwrap();
+        fs::write(workspace.join("input"), "draft").unwrap();
+        let mut runner = Review(std::sync::Mutex::default());
+        start_journal_test(source, &workspace, &mut runner).unwrap();
+        let path = workspace.join(".dfl/runs/test/journal.jsonl");
+        for (name, instructions) in [("first", "Check input"), ("second", "Review accepted")] {
+            let mut journal = Journal::load(&path).unwrap();
+            assert_eq!(journal.status(), "waiting");
+            let request = journal.pending_gate().unwrap();
+            assert_eq!(request.name, name);
+            assert_eq!(request.instructions, instructions);
+            if name == "second" {
+                fs::remove_file(workspace.join("input")).unwrap();
+            }
+            journal.set_gate_reply(crate::journal::GateDecision {
+                request_id: request.request_id,
+                action: "approve".into(),
+                comment: (name == "first").then(|| "accepted".into()),
+            });
+            resume_program_from_file(&program, &mut runner, journal).unwrap();
+        }
+        assert_eq!(*runner.0.lock().unwrap(), ["waiting", "waiting", "done"]);
+        fs::remove_dir_all(&workspace).unwrap();
     }
 
     #[cfg(unix)]
@@ -2673,7 +2789,7 @@ mod tests {
         fs::create_dir(&workspace).unwrap();
         fs::write(workspace.join("prior"), "# Title\n## Goal").unwrap();
         let mut runner = Retry(Mutex::new(vec![]));
-        let err = start_retry_test(source, &workspace, &mut runner);
+        let err = start_journal_test(source, &workspace, &mut runner).unwrap_err();
         assert!(err.is_interrupted(), "{err}");
         let path = workspace.join(".dfl/runs/test/journal.jsonl");
         let journal = Journal::load(&path).unwrap();
@@ -2727,7 +2843,7 @@ mod tests {
                 mode,
                 calls: std::sync::Mutex::new(vec![]),
             };
-            let err = start_retry_test(source, &workspace, &mut runner);
+            let err = start_journal_test(source, &workspace, &mut runner).unwrap_err();
             assert_eq!(err.is_interrupted(), mode != "exhausted");
             let path = workspace.join(".dfl/runs/test/journal.jsonl");
             let calls = runner.calls.lock().unwrap().clone();

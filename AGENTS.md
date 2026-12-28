@@ -19,7 +19,13 @@ logs, JSONL, adapters, and the picker.
 - **Closed language.** There is no `define`, `lambda`, `eval`, or support for
   user-defined functions or macros. The parser or validator must reject anything
   outside the allowlist of forms and expressions.
-- **No `ask-human`.** This form was removed. Workflows run noninteractively.
+- **No `ask-human`.** Use `gate` for external decisions. The engine saves the
+  request and releases the lock. Only the foreground CLI prompts for a
+  decision. Use `dfl gate` to respond later. Approval (`A`) continues the
+  workflow without directly publishing changes. Rejection does not undo edits.
+  Show direct or isolated execution and the isolated publication policy in
+  the gate header. Keep **[4] Changes** read-only (↑/↓ scroll, Esc or `4`
+  returns). Do not offer apply, rollback or discard in gate review.
 - **English only.** Use English for all error messages, logs, CLI usage text,
   dry-run output, source comments, parser, validator, and interpreter messages,
   and script prompts and instructions. Write all project instructions and user
@@ -150,7 +156,7 @@ Each file starts with `(dfl 1)`. The header can include options:
   Using the placeholder without supplying a prompt is a runtime error.
 - Use `(run [name] agent "prompt" [:reads (...)] [:writes (...)] [:retries N] [:on-fail statement])`.
   Each call requires a nonblank prompt. Its output key defaults to the agent
-  name. Explicit names must be unique across `run`, `shell`, `run-script` and `run-file` in
+  name. Explicit names must be unique across `run`, `gate`, `shell`, `run-script` and `run-file` in
   the file and cannot match any agent name. They never change the agent's
   identity. Use distinct names for independent calls, including in parallel.
 - Refer to the result by its key: `{{output:draft}}` for required text,
@@ -213,7 +219,9 @@ Each file starts with `(dfl 1)`. The header can include options:
   publication policy. `--auto-apply` implies isolation. `--no-auto-apply`
   retains isolation; `--no-isolate` disables both. Reject contradictory flags
   or config. Keep `exec` direct. Never publish dry runs. Only explicit
-  manual apply may publish partial edits from stopped runs.
+  manual apply may publish partial edits from stopped runs. `dfl apply ID`
+  prevents resume and does not approve a pending gate. Use `p` (з) for
+  dashboard Apply and Reapply and for Apply in the exit warning.
 - All steps share the private workspace. Checkpoint successful agent, Bash
   and child calls, or the whole parallel block. Resume keeps partial edits
   and saves publication overrides. Fork from a checkpoint with manual

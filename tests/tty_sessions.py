@@ -18,7 +18,7 @@ import time
 
 
 class Session:
-    def __init__(self, *args, term="xterm", colors=False):
+    def __init__(self, *args, term="xterm", colors=False, editor=None):
         self.args = args
         self.output = b""
         self.pid, self.fd = pty.fork()
@@ -27,6 +27,8 @@ class Session:
             env = dict(PATH="/usr/bin:/bin", HOME=os.getcwd(), TERM=term, NO_COLOR="1")
             if colors:
                 del env["NO_COLOR"]
+            if editor:
+                env["EDITOR"] = editor
             # Keep the slave open to check restoration before PTY hangup. Caught
             # signals reset to default on exec, so only this observer ignores them.
             for sig in (signal.SIGINT, signal.SIGTERM):
@@ -465,6 +467,114 @@ with Session("resume", scroll_run.name) as tty:
     assert b"[a]" not in tty.output
     tty.exit()
 
+# Foreground runs offer a decision at each gate round without an opt-in flag.
+Path("draft.md").write_text("First draft preview\n")
+Path("review.dfl").write_text('''(dfl 1)
+(gate editorial "Check the draft." :reads ("draft.md")
+  :on-revise (shell "echo revised: $NOTE > draft.md" :env (("NOTE" "{{output:editorial}}"))))
+(shell "touch approved")
+''')
+gate_actions = ("[A] Approve", "[R] Reject", "[Q] Suspend")
+comment = "Add café details"
+with Session("run", "review.dfl", "--config", "init.dfl") as tty:
+    tty.expect("editorial", "First draft preview", "[C] Request changes", "Direct workspace", "Rejection does not undo edits", *gate_actions)
+    tty.send(b"C")
+    tty.expect("Review comment:")
+    tty.send(comment[:-2].encode() + b"s\x1b[Dl\r")  # Insert before the final 's'.
+    tty.expect("editorial", f"revised: {comment}", "[C] Request changes", *gate_actions)
+    assert Path("draft.md").read_text() == f"revised: {comment}\n"
+    assert not Path("approved").exists()
+    tty.send(b"A")
+    tty.expect("Completed")
+    tty.close_result()
+assert Path("approved").exists()
+
+# Suspend without deciding, then answer the same request from a fresh terminal.
+Path("publish.dfl").write_text('''(dfl 1)
+(gate publication "Check the release." :reads ("draft.md"))
+(shell "touch published")
+''')
+prior = set(Path(".dfl/runs").iterdir())
+with Session("run", "publish.dfl", "--config", "init.dfl") as tty:
+    tty.expect("publication", f"revised: {comment}", *gate_actions)
+    assert b"[c] request changes" not in tty.output.lower()
+    tty.send(b"Q")
+    tty.finish(3)
+pending_run, = set(Path(".dfl/runs").iterdir()) - prior
+assert statuses(pending_run)[-1] == "waiting"
+with Session("gate", colors=True) as tty:
+    tty.expect("Pending gates", "publication", pending_run.name, "Enter review")
+    assert b"\x1b[?1049h" in tty.output
+    tty.send(b"/nonexistent-gate")
+    tty.expect("No matching gates")
+    tty.send(b"\x1b")
+    tty.expect("publication", "Enter review")
+    tty.send(b"\r")
+    tty.expect("publication", "Check the release.", *gate_actions)
+    tty.send(b"q")
+    tty.finish(3)
+    assert b"\x1b[?1049l" in tty.output
+    assert b"Review suspended" in tty.output
+with Session("gate", pending_run.name) as tty:
+    tty.expect("publication", f"revised: {comment}", *gate_actions)
+    assert b"[c] request changes" not in tty.output.lower()
+    tty.send(b"R")
+    tty.expect("Rejection reason")
+    tty.send(b"\r")
+    tty.finish(4)
+assert statuses(pending_run)[-1] == "rejected"
+assert not Path("published").exists()
+
+# Interactive editing refreshes, never approves. Explicit actions and JSONL
+# remain noninteractive even on a controlling terminal.
+Path("editing.dfl").write_text('''(dfl 1)
+(gate editing "Check draft." :reads ("draft.md" "notes.md") :writes ("draft.md"))
+(gate final-check "Final check.")
+''')
+Path("notes.md").write_text("First line of notes\n" + "note\n" * 34 + "Last line of notes\n")
+Path("editor.sh").write_text('printf "Edited draft\\n" > "$1"\n')
+prior = set(Path(".dfl/runs").iterdir())
+with Session("run", "editing.dfl", "--output", "jsonl", "--config", "init.dfl") as tty:
+    tty.finish(3)
+    assert b'[A] Approve' not in tty.output
+    assert b'"type":"gate_pending"' in tty.output
+edit_run, = set(Path(".dfl/runs").iterdir()) - prior
+with Session("resume", edit_run.name, editor="sh editor.sh") as tty:
+    tty.expect("[E] Edit", "1/2", *gate_actions)
+    tty.send(b"D")
+    tty.expect(str(Path("draft.md").resolve()), "hide details")
+    tty.send(b"D")
+    tty.expect("D details")
+    tty.send(b"\t")
+    tty.expect("2/2", "First line of notes", "read only")
+    assert b"Last line of notes" not in tty.output
+    tty.send(b"\x1b[B" * 10)
+    tty.expect("Last line of notes")
+    # Refresh the second file in place, keeping the scrolled viewport.
+    Path("notes.md").write_text(Path("notes.md").read_text().replace("Last line of notes", "Updated last line"))
+    tty.send(b"f")
+    tty.expect("Updated last line", "request")
+    assert b"\x1b[?1049" not in tty.output and b"\x1b[2J" not in tty.output
+    assert b"First line of notes" not in tty.output
+    tty.send(b"\x1b[D")
+    tty.expect("1/2", "[E] Edit")
+    tty.send(b"e")
+    tty.expect("Edited draft", *gate_actions)
+    # One handoff to the external editor; no intermediate workflow dashboard.
+    assert tty.output.count(b"\x1b[?1049l") == 1
+    assert tty.output.count(b"\x1b[?1049h") == 1
+    Path("draft.md").write_text("Edited outside DFL\n")
+    tty.send(b"a")
+    tty.expect("refresh the request", "Edited outside DFL", *gate_actions)
+    tty.send(b"f")
+    tty.expect("request")
+    assert b"\x1b[?1049" not in tty.output and b"\x1b[2J" not in tty.output
+    tty.send(b"\x1b")
+    tty.finish(3)
+with Session("gate", edit_run.name, "approve") as tty:
+    tty.finish(3)
+    assert b'final-check' in tty.output and b'[A] Approve' not in tty.output
+
 # A nested run in the adapter's background process group must finish without
 # reading the foreground session's keys.
 Path("inner.dfl").write_text('(dfl 1)\n(log "inner-result")\n')
@@ -680,13 +790,13 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.send(b"4")
     tty.expect("▶ [4] Changes", "Checkpoints", "Files", "Diff", "+intermediate")
     parent, = runs.iterdir()
-    tty.send(b"a1")  # Running edits are never publishable from the dashboard.
+    tty.send(b"p1")  # Running edits are never publishable from the dashboard.
     tty.expect("▶ [1] Tree")
     assert b"Apply changes?" not in tty.output
     tty.send(b"4")
     tty.expect("▶ [4] Changes", "+intermediate")
     (parent / "tmp/release").touch()
-    tty.expect("Completed", "Pending", "+published", "beta.txt")
+    tty.expect("Completed", "Private", "+published", "beta.txt")
     assert alpha.read_text() == "original\n" and not beta.exists()
 
     # All → Live → Initial → first completed step. Fork the saved intermediate
@@ -700,14 +810,14 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     child, = set(runs.iterdir()) - {parent}
     assert (child / "fork-origin").read_text().split() == [parent.name, "1"]
     tty.wait(lambda: b'"status":"done"' in (child / "journal.jsonl").read_bytes(), "completed fork")
-    tty.expect("Completed", "Pending", "r rerun")
+    tty.expect("Completed", "Private", "r rerun")
     tty.send(b"14")  # Re-enter even if the child kept the Changes tab.
     tty.expect("▶ [4] Changes", "All changes", "alpha.txt", "beta.txt", "+1 -1", "+1 -0", "+published")
     tty.send(right + down)
     tty.expect("+companion")
     tty.send(b"\r")
     tty.expect("Esc", "+companion")
-    tty.send(b"a" + left)
+    tty.send(b"p" + left)
     tty.expect("+published")
     assert b"Apply changes?" not in tty.output
     tty.send(b"\x1b")
@@ -716,29 +826,29 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.expect("+companion")
 
     # Cancel from the file list, then publish the whole run, not just beta.
-    tty.send(b"a")
+    tty.send(b"p")
     tty.expect("Apply changes?", "Enter", "Esc")
     tty.send(b"\x1b")
-    tty.expect("Pending", "Files")
+    tty.expect("Private", "Files")
     assert alpha.read_text() == "original\n" and not beta.exists()
     tty.send(b"exit\r")  # The trailing pasted newline must not confirm discard.
     tty.expect("Discard run data?")
     tty.send(b"\x1b")
-    tty.expect("Pending", "Files")
+    tty.expect("Private", "Files")
     assert (child / "workspace").is_dir()
     alpha.write_text("user edit\n")
-    tty.send(b"a")
+    tty.send(b"p")
     tty.expect("Apply changes?")
     tty.send(b"\r")
     tty.expect("Apply failed", "conflict", "Esc back")
     assert alpha.read_text() == "user edit\n" and not beta.exists()
     alpha.write_text("original\n")
     tty.send(b"\x1b")
-    tty.expect("Pending", "Files")
+    tty.expect("Private", "Files")
     for key, question, status, published in [
-        ("ф", "Apply changes?", "Applied", True),
+        ("з", "Apply changes?", "Applied", True),
         ("u", "Rollback changes?", "Rolled back", False),
-        ("a", "Reapply changes?", "Applied", True),
+        ("p", "Reapply changes?", "Applied", True),
         ("ч", "Discard run data?", "Discarded", True),
     ]:
         snapshot_files = (alpha.read_bytes(), beta.read_bytes() if beta.exists() else None)
@@ -767,7 +877,7 @@ with Session("resume", parent.name) as tty:
     tty.expect("Checkpoints", "Files", "+published")
     tty.send(down * 3)
     tty.expect("+intermediate")
-    tty.send(b"auxf1")
+    tty.send(b"puxf1")
     tty.expect("▶ [1] Tree")
     assert b"changes?" not in tty.output and b"Discard run data?" not in tty.output
     assert b"Fork from checkpoint" not in tty.output
@@ -794,11 +904,56 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.finish(130)
     assert b"dfl resume" not in tty.output
 
+# Gate approval continues execution. Only P in a stopped dashboard can publish.
+before_review = alpha.read_bytes()
+Path("gated.dfl").write_text('''(dfl 1)
+(shell "echo proposal > alpha.txt")
+(gate approval "Review the change." :reads ("alpha.txt"))
+(shell "echo accepted > alpha.txt")
+''')
+prior = set(runs.iterdir())
+with Session("run", "gated.dfl", "--config", "init.dfl", "--auto-apply") as tty:
+    tty.expect("[A] Approve step", "[4] Changes", "Auto-apply on", "after workflow success")
+    tty.send(b"q")
+    tty.finish(3)
+gated, = set(runs.iterdir()) - prior
+with Session("resume", gated.name, "--no-auto-apply") as tty:
+    tty.expect("Manual publication", "[A] Approve step")
+    tty.send(b"q")
+    tty.finish(3)
+with Session("resume", gated.name) as tty:
+    tty.expect("Manual publication", "[A] Approve step")
+    with Session("resume", gated.name, "--auto-apply", "--output", "jsonl") as other:
+        other.finish(3)
+    tty.send(b"A")
+    tty.expect("publication policy changed")
+    tty.finish(1)
+    assert alpha.read_bytes() == before_review
+with Session("resume", gated.name, "--no-auto-apply") as tty:
+    tty.expect("Manual publication", "[A] Approve step")
+    tty.send(b"4")
+    tty.expect("[4] Changes", "Read only", "+proposal", "alpha.txt")
+    assert b"Apply to workspace" not in tty.output
+    tty.send(b"pauxf4")
+    tty.expect("[A] Approve step", "Review the change.")
+    assert b"Apply changes?" not in tty.output and b"Discard run data?" not in tty.output
+    tty.send(b"A")
+    tty.expect("Completed", "[p] Apply to workspace", "Auto-apply off")
+    assert (gated / "workspace/alpha.txt").read_text() == "accepted\n"
+    assert alpha.read_bytes() == before_review
+    tty.send(b"a3")
+    tty.expect("[3] Result")
+    assert b"Apply changes?" not in tty.output
+    tty.send(b"q")
+    tty.expect("Unapplied changes")
+    tty.send(b"q")
+    tty.finish()
+
 # A stopped run must offer publication without a prior visit to Changes.
 Path("quick.dfl").write_text('(dfl 1)\n(shell "echo private > quick.txt")\n')
 quick = ("run", "quick.dfl", "--config", "init.dfl", "--isolate")
 original = Path("quick.txt")
-hint = "[a] Apply changes"
+hint = "[p] Apply to workspace"
 warning = "Unapplied changes"
 previous = set(runs.iterdir())
 with Session(*quick) as tty:
@@ -811,7 +966,7 @@ with Session(*quick) as tty:
     tty.expect("▶ [1] Tree", hint)
     tty.send(b"3")
     tty.expect("▶ [3] Result", "Workflow completed")
-    tty.send(b"a")  # The unchanged hint row is not redrawn on tab switches.
+    tty.send(b"p")  # The unchanged hint row is not redrawn on tab switches.
     tty.expect("Apply changes?", "Enter", "Esc")
     tty.send(b"\x1b")
     tty.expect("▶ [3] Result", hint)
@@ -846,7 +1001,7 @@ with Session(*quick) as tty:
     tty.expect("Completed", "▶ [1] Tree", hint)
     tty.send(b"q")
     tty.expect(warning)
-    tty.send(b"a")
+    tty.send(b"p")
     tty.expect("Apply changes?", "Enter", "Esc")
     assert not original.exists()
     tty.send(b"\r")

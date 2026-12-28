@@ -127,7 +127,7 @@ a line of text would close the block. The same template rules apply to both.
   instead.
 - To keep independent answers, name calls: `(run intro writer "Write an intro.")`
   sets only `intro`, not `writer`. Explicit names must be unique across `run`,
-  `shell`, `run-script` and `run-file` and cannot match agent names. Read sibling results only
+  `gate`, `shell`, `run-script` and `run-file` and cannot match agent names. Read sibling results only
   after `parallel` finishes. Use separate file paths for concurrent writes.
 - Outputs belong to the current file. The last success for a given name
   replaces its previous value. DFL does not capture external `:agent-command` output.
@@ -139,8 +139,8 @@ a line of text would close the block. The same template rules apply to both.
   resolve from the declaring file, may use `..` inside the source root, and
   are canonical-confinement checked; `(artifact "path")` resolves in the
   run's artifacts root.
-- Keep the bases straight: `:reads`/`:writes` strings and `:skills` resolve
-  from the agent workspace; `validate` ordinary strings, `exists?` and
+- Keep the bases straight: `run` reads/writes and agent `:skills` resolve
+  from the agent workspace; `gate` and `validate` ordinary strings, `exists?` and
   `read-file` paths resolve from the program workspace; `(artifact "name")`
   resolves inside the current run's artifacts directory. `run-file` and
   `run-script` accept workspace, resource and artifact locators; `include`
@@ -187,6 +187,53 @@ a line of text would close the block. The same template rules apply to both.
   not to recover from adapter errors. External commands cannot continue.
   `:on-fail` runs once after terminal failure. A dry run checks inputs and
   reached validations against real files. It cannot supply skipped writes.
+
+## Ask for an external decision
+
+Place a [gate](language.md#gate) before the work that requires approval:
+
+```scheme
+(gate review "Check the scope of plan.md."
+  :reads ("plan.md")
+  :on-revise (run writer "Update plan.md: {{output:review}}"
+               :reads ("plan.md")
+               :writes ("plan.md")))
+```
+
+- Use `:reads` for reviewed inputs and `:writes` for files required on
+  approval. Bind contracts as needed. Only offer revisions when a handler
+  can act on feedback. Use `{{output?:review}}` for optional comments:
+  approval without a comment clears revision feedback. Rejection runs
+  optional `:on-reject` cleanup and stops the entire run.
+- Keep gates out of `parallel`, including children, and do not `return`
+  from a handler. Use `dfl run`, not `exec`. Dry runs do not suspend and
+  test suites cannot supply mock decisions.
+- In foreground terminal text mode, `dfl gate` opens **Pending gates**.
+  Use ↑/↓ to select, `/` to search, Enter to open and `Q` or Esc to close.
+  `dfl run`, `dfl resume` and `dfl gate ID` open full-screen review after
+  the engine releases the run lock. Scroll with ↑/↓ and switch materials
+  with ←/→ or Tab. `E` edits the selected declared write and refreshes
+  afterward. `F` refreshes directly. Review the new request.
+- Check the header for direct or isolated execution and, if isolated, manual
+  or automatic publication. **[4] Changes** opens a read-only workspace diff.
+  Scroll with ↑/↓; press Esc or `4` to return. Gate review has no apply,
+  rollback or discard actions.
+- `A` approves and continues execution without directly publishing changes.
+  `C` requests changes with required feedback, `R` rejects
+  with an optional reason and `Q` suspends (exit `3`). In the inline field
+  for `C` or `R`, use ←/→ to move, Enter to submit and Esc to cancel.
+- For automation, use `--output jsonl` throughout. Explicit gate actions and
+  non-TTY commands never prompt for decisions. On `gate_pending` (exit `3`),
+  retain the workspace and run ID. Inspect
+  [`dfl gate ID --output jsonl`](runtime.md#dfl-gate), present the actual
+  materials, instructions and choices, and wait for an explicit decision.
+  Questions are not decisions. Get permission before editing. Refresh after
+  changing inputs, then show the new revision before asking again.
+- Relay the chosen action and faithful feedback with `--request RID`. Never
+  apply an earlier answer to a new request. Follow execution until another
+  request or a terminal outcome. Rejection exits `4` without undoing edits.
+  Never substitute `dfl apply ID` for approval: on a stopped isolated run
+  with publication pending it publishes partial edits and prevents resume.
 
 ## Run a shell command or script
 
@@ -449,8 +496,8 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   to both `shell` and `run-script`. A `shell` or `run-script` statement may
   override the global timeout with `:timeout "<duration>"` (same syntax;
   `:timeout` is validated by `dfl check`). Unhandled timeouts fail the run.
-  Execution exits with code 0 on success, 1 on failure or 130 on
-  interruption.
+  Execution exits with code 0 on success, 1 on failure, 3 while waiting for
+  a gate, 4 on rejection or 130 on interruption.
 - On supported macOS and Linux systems, foreground text `run`, `resume`
   and `fork` sessions are interactive when stdin
   and stdout are terminals and `TERM` is not `dumb`. The header shows
@@ -484,6 +531,8 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   fresh start). Forks default to manual publication. Resume remembers the
   policy, including explicit overrides. If automatic publication fails,
   execution is complete. Inspect the conflict before retrying `dfl apply ID`.
+- In the foreground dashboard or exit warning, `p` (з) opens **Apply to
+  workspace**. After rollback, `p` opens **Reapply to workspace**.
   Review `dfl diff ID --applied` before `dfl rollback ID`. Discard prevents
   later rollback. Only [publish, roll back or discard](runtime.md#recover-or-publish-isolated-work)
   on request.

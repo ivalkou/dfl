@@ -47,6 +47,58 @@ pub fn emit_jsonl(event: impl FnOnce() -> String) {
     backend().stdout_jsonl(&event());
 }
 
+/// Render the same pending request during execution and for `dfl gate ID`.
+pub fn print_gate_request(
+    run_id: &str,
+    request: &crate::journal::GateRequest,
+    output: OutputFormat,
+) {
+    let actions: &[&str] = if request.allow_revise {
+        &["approve", "revise", "reject", "refresh"]
+    } else {
+        &["approve", "reject", "refresh"]
+    };
+    match output {
+        OutputFormat::Exec => {}
+        OutputFormat::Jsonl => emit_jsonl(|| {
+            format!(
+                r#"{{"type":"gate_pending","run_id":{},"request_id":{},"gate":{},"round":{},"instructions":{},"reads":{},"writes":{},"actions":[{}]}}"#,
+                json_string(run_id),
+                json_string(&request.request_id),
+                json_string(&request.name),
+                request.round,
+                json_string(&request.instructions),
+                json_string_array(&request.reads),
+                json_string_array(&request.writes),
+                actions
+                    .iter()
+                    .map(|action| json_string(action))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
+        }),
+        OutputFormat::Text => {
+            let mut text = format!(
+                "gate {}  round {}  run {}\n  request {}\n  instructions:",
+                diagnostic_text(&request.name),
+                request.round,
+                diagnostic_text(run_id),
+                diagnostic_text(&request.request_id),
+            );
+            for line in request.instructions.lines() {
+                text.push_str(&format!("\n    {}", diagnostic_text(line)));
+            }
+            for (label, paths) in [("reads", &request.reads), ("writes", &request.writes)] {
+                for path in paths {
+                    text.push_str(&format!("\n  {label} {}", diagnostic_text(path)));
+                }
+            }
+            text.push_str(&format!("\n  actions: {}", actions.join(", ")));
+            stdout_wrapped_block(&text);
+        }
+    }
+}
+
 /// Emits a single console line: `text` in text mode, or the JSON object
 /// returned by `event` as one NDJSON line in `jsonl` mode.
 pub fn emit_line(format: OutputFormat, text: &str, event: impl FnOnce() -> String) {

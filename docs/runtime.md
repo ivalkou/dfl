@@ -5,7 +5,7 @@ resume a run. See the [language specification](language.md) for workflow
 syntax and semantics.
 
 - **Configure:** [init.dfl](#configuration-initdfl) · [Precedence](#config-lookup-and-precedence) · [Models](#model-profiles-and-defaults) · [Timeouts](#timeouts)
-- **Launch:** [CLI flags](#cli) · [Format](#dfl-fmt) · [Doctor](#dfl-doctor) · [Check](#dfl-check) · [Test](#dfl-test) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Isolation and checkpoints](#run-isolation-and-checkpoints) · [Session controls](#interactive-sessions) · [Resume](#dfl-resume) · [Workflow picker](#interactive-workflow-picker)
+- **Launch:** [CLI flags](#cli) · [Format](#dfl-fmt) · [Doctor](#dfl-doctor) · [Check](#dfl-check) · [Test](#dfl-test) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Isolation and checkpoints](#run-isolation-and-checkpoints) · [Session controls](#interactive-sessions) · [Resume](#dfl-resume) · [Gate](#dfl-gate) · [Workflow picker](#interactive-workflow-picker)
 - **Inspect:** [Paths](#path-and-log-resolution) · [Locators](#locators) · [Logs](#logs-and-run-directories) · [Run events](#runjsonl-schema) · [Journal](#journaljsonl-schema) · [Agent environment](#agent-environment) · [Shell and script environment](#shell-and-script-environment)
 - **Read output:** [Console](#console-and-machine-readable-output) · [Tools](#tool-calls) · [Final response](#final-response-and-diagnostics) · [Dry-run preview](#dry-run-preview) · [JSONL events](#jsonl-events)
 - **Choose an adapter:** [Option comparison](#agent-options-by-adapter) · [Pi](#built-in-pi-adapter) · [Codex](#built-in-codex-adapter) · [External command](#external-command-adapter-agent-command)
@@ -20,6 +20,8 @@ goes to stdout, including checks that report errors.
 | --- | --- |
 | `0` | Success, including closing a read-only result or cancellation of a picker. |
 | `1` | Error, including an unhandled step timeout or failed automatic publication, or `fmt --check` found a formatting difference. |
+| `3` | Execution suspended at a [gate](#dfl-gate), waiting for a decision. |
+| `4` | The run ended in rejection. |
 | `130` | SIGINT or SIGTERM during execution, or Ctrl+C while running. |
 
 ## Configuration (`init.dfl`)
@@ -210,6 +212,7 @@ Commands:
   interactive workflow picker.
 - `dfl exec <file.dfl> ...` — execute a workflow and print only its root
   `return` value on stdout.
+- [`dfl gate`](#dfl-gate) — list, inspect, refresh or answer pending requests.
 - `dfl resume [<run_id>] ...` — resume unfinished work from the journal.
   In an [interactive session](#interactive-sessions), you can also browse
   runs and view completed results.
@@ -751,10 +754,11 @@ after publication or after rollback, but not after discard.
   policy. Supply `--auto-apply` or `--no-auto-apply` to change it for this and
   subsequent resumes. You cannot enable automatic publication on a direct run.
 
-**Automatic publication requires successful execution.** A failed or
-interrupted workflow keeps its partial edits private. After execution stops,
-you may explicitly accept those edits with `dfl apply ID`. Review `dfl diff ID`
-first: applying partial work disables resume. Both modes use the same checks.
+**Automatic publication requires successful execution.** Failure, interruption,
+suspension at a gate and rejection all leave isolated edits private. Once the
+run stops with publication `pending`, you can still review `dfl diff ID` and
+explicitly publish partial edits with `dfl apply ID`. **This prevents resume
+and does not approve a pending gate.** Both publication modes use the same checks.
 The dashboard distinguishes execution status from publication status.
 If automatic publication fails, the command exits `1`. Execution is complete
 and publication remains `pending`. Inspect the conflict and retry `dfl apply ID`
@@ -803,7 +807,8 @@ output is text (the default), stdin and stdout are both TTYs, and `TERM` is
 not `dumb`. These controls do not apply to `--dry-run`, `--output jsonl` or
 `dfl exec`. Outside this mode, execution never waits for a session key.
 The [workflow picker](#interactive-workflow-picker) for `dfl run` without a
-filename has separate terminal requirements.
+filename has separate terminal requirements. For review keys when a workflow
+suspends, see [`dfl gate`](#dfl-gate).
 
 With a Russian keyboard layout, use й, к, а, о, л and д for q, r, f, j, k and l,
 respectively. In the pickers, . or ё also starts a search. Search fields and
@@ -905,9 +910,9 @@ for that status. Read-only history and the full-screen diff have no actions.
 **Selecting a file never limits an action to that file.** Review the target
 and effect, then press Enter to confirm or Esc to cancel.
 
-When an isolated run stops with publication **Pending**, the writable
-dashboard highlights **[a] Apply changes** on every tab except in the
-full-screen diff. Press `a` to open the confirmation, then Enter to apply.
+When an isolated run stops with publication **Private**, the writable
+dashboard highlights **[p] Apply to workspace** on every tab except in the
+full-screen diff. Press `p` (з) to open the confirmation, then Enter to apply.
 
 In this state, pressing `q` or Ctrl+C to exit checks the whole workspace
 against the initial snapshot, regardless of the selected checkpoint or file.
@@ -916,7 +921,7 @@ it shows a warning:
 
 - Press Esc to return to the dashboard.
 - Press `4` (**Review**) to open **Changes**.
-- Press `a` to open the usual Apply confirmation.
+- Press `p` (з) to open the **Apply to workspace** confirmation.
 - Press `q` again to exit without applying. DFL keeps the run and its edits.
 
 DFL skips this warning for an empty diff, direct runs, read-only history,
@@ -924,16 +929,128 @@ other publication states and noninteractive sessions.
 
 | Key | Action | When available |
 | --- | --- | --- |
-| `a` (ф) | Apply all workspace changes to the original directory. Applying partial edits disables resume. | Pending |
+| `p` (з) | **Apply to workspace** copies all private changes to the original directory. Applying partial edits disables resume. | Private |
 | `u` (г) | Roll back only the changes DFL published. | Applied |
-| `a` (ф) | Reapply the saved publication, not later workspace edits. | Rolled back |
-| `x` (ч) | Discard the private workspace and snapshots. Published changes stay in place. Recovery ends. | Pending, Applied or Rolled back |
+| `p` (з) | **Reapply to workspace** restores the saved publication, not later workspace edits. | Rolled back |
+| `x` (ч) | Discard the private workspace and snapshots. Published changes stay in place. Recovery ends. | Private, Applied or Rolled back |
 | `f` (а) | Fork a new run from the selected checkpoint and follow it on the dashboard. | Select a numbered checkpoint, including #0, before discard. |
 
 **Discarded** runs have no actions. The same [publication and recovery
 checks](#recover-or-publish-isolated-work) apply as on the command line.
 Before rollback or reapplication, review `dfl diff ID --applied` rather than
 relying on the live preview.
+
+### `dfl gate`
+
+```text
+dfl gate [ID [approve|revise|reject|refresh] [comment]] [--file FILE] [--request RID] [--output jsonl] [--workspace DIR]
+```
+
+At a [gate](language.md#gate), the workflow engine saves the request, marks
+the run `waiting` and releases the run lock. Only the CLI prompts for input.
+No agent or polling process needs to stay connected.
+
+**Pending gates inbox.** In a foreground terminal (TTY) with text output,
+`dfl gate` opens **Pending gates**. Use ↑/↓ to select a request, `/` to
+search and Enter to open the selected request. Press `Q` or Esc to close
+the inbox without answering.
+
+**Full-screen review.** To go straight to a run’s pending request, use
+`dfl gate ID`. In the same terminal mode, `dfl run` and `dfl resume` open
+this screen automatically when they reach a gate. Read the instructions
+and inspect the materials before deciding. The header shows whether edits
+are **direct** (in the original workspace) or **isolated** (in a private
+copy). For isolated runs it also shows whether publication is **manual**
+or **automatic** on success. Review the private files, not the originals.
+A publication override on `dfl resume` is saved before review, even if you
+leave with `Q`. If another process changes the policy while you review,
+reopen the gate before submitting a decision.
+
+| Key | Action |
+| --- | --- |
+| ↑/↓ | Scroll the selected document. |
+| ←/→ or Tab | Switch between review materials. |
+| `4` | Open **[4] Changes**, a read-only workspace diff. Use ↑/↓ to select a checkpoint or file, Enter to open it and ↑/↓ to scroll the full diff. Return to review with Esc or `4`. |
+| `D` | Toggle the full path and document contracts for the review. |
+| `E` | Edit the selected file if declared in `:writes`. DFL refreshes the request when the editor closes. |
+| `F` | Refresh the request after editing elsewhere. |
+| `C` | Request changes (`revise`). Requires `:on-revise` and a nonblank comment. |
+| `R` | Reject, optionally giving a reason. Rejection does not undo edits. |
+| `A` | Approve and continue the workflow if the checks pass. Approval does not itself publish changes. |
+| `Q` or Esc | Suspend without a decision. The request stays pending (exit `3`). |
+
+Gate review offers no apply, rollback or discard actions. To continue a
+waiting run, answer the request, not `dfl apply ID`: [publishing partial
+edits](#recover-or-publish-isolated-work) prevents resume.
+
+`C` and `R` open an inline comment field. Use ←/→ to move the cursor,
+Enter to submit the decision or Esc to cancel and return to review.
+
+`E` uses `$VISUAL`, then `$EDITOR`, then `vi`. Choose an editor that waits
+until you finish editing. DFL reacquires the run lock while the editor is
+open so another CLI cannot approve the file mid-edit. Use `F` after editing
+outside DFL. The preview is bounded; inspect the full file before approval.
+
+The CLI submits the displayed request ID under the run lock. If someone
+else refreshed or answered while you were reviewing, DFL rejects the stale
+reply. Neither editing nor refreshing approves a request.
+
+**Noninteractive use.** Without a foreground TTY or with `--output jsonl`,
+execution stops at a pending gate with exit `3`. `dfl gate` lists pending
+requests and `dfl gate ID` only shows the request. Explicit `dfl gate ID ACTION` commands never prompt,
+even if execution reaches another gate. Use JSONL for inspection without
+prompting in a terminal.
+
+`ID` is the run ID; `RID` identifies the particular request. Use the same
+base `--workspace DIR` used to launch the run.
+
+```sh
+dfl gate                         # Open the inbox or list pending requests.
+dfl gate ID                      # Review interactively in a foreground terminal.
+dfl gate ID --output jsonl       # Inspect only, including after a lost stream.
+```
+
+After review, choose **one** permitted action, substituting the IDs from
+the request:
+
+```sh
+dfl gate ID approve --request RID
+dfl gate ID revise "Add migration steps." --request RID
+dfl gate ID revise --file feedback.md --request RID
+dfl gate ID reject "Out of scope." --request RID
+dfl gate ID refresh --request RID
+```
+
+- `--request` is optional. Integrations should **always** send the reviewed
+  request ID: stale IDs are rejected. Without it, the action targets the
+  current request, which may have changed since inspection.
+- Supply a decision comment as one argument or with `--file FILE`, not both.
+  `revise` requires nonblank feedback and a declared `:on-revise` handler.
+  It runs the handler and asks again with a new request ID and round.
+- `approve` checks that inputs are unchanged and required outputs and their
+  contracts pass. If checks fail, the request stays open. After editing a
+  reviewed input, use `refresh` to replace the request in the same round.
+  Inspect the new revision and use its new ID. Refresh is not approval.
+- Approval continues execution immediately. `reject` runs optional cleanup
+  and ends the whole run (`rejected`, exit `4`). Waiting and rejection never
+  trigger automatic publication. Neither undoes changes already made.
+
+DFL records decisions under the run lock before continuing. `dfl resume ID`
+never approves a pending gate on its own. If a handler fails or is interrupted, resume
+reuses the recorded decision and skips completed work. In particular, retrying
+rejection cleanup cannot turn rejection into approval. Historical rounds do
+not require their old inputs to still exist. A fresh request in a fork needs
+its own answer.
+
+For integrations, use `--output jsonl` on launch and responses. Follow
+[`gate_pending` and `gate_resolved`](#real-run-jsonl) and the command exit
+status: a response may run several steps and reach another gate. Keep the
+run ID and workspace, not a live model session. Present the request to the
+reviewer and relay only an explicit decision. DFL does not authenticate the
+reviewer; enforce identity and revision policy outside agent control. Keep
+the workspace, sources and run data available locally. A copied run directory
+is not a portable restore bundle. There are no mock decisions for `dfl test`;
+`dfl exec` cannot suspend because it has no journal.
 
 ### `dfl resume`
 
@@ -994,6 +1111,9 @@ process is active; the OS releases the lock automatically when that process
 exits (the file itself remains, with its last PID for diagnostics). A run with
 status `interrupted`, `failed`, or `running`/no final status is resumable; a
 stale `running` status after `SIGKILL` is treated as interrupted.
+For a `waiting` run, [review the request](#dfl-gate) interactively with
+`dfl resume ID` or `dfl gate ID`. Resuming without a decision does not
+advance the workflow. `rejected` is terminal.
 
 Execution semantics:
 
@@ -1036,7 +1156,7 @@ Logs continue in the same per-run log directory:
   earlier attempt logs are preserved. The `NNN` prefix is therefore an attempt
   sequence and can differ from the logical step number after a resume.
 - Text mode prints `resume <id>` and an indented `logs  <dir>` line at start
-  and a `done` summary whose status may be `ok`, `failed`, or `interrupted`.
+  and a `done` summary with the [execution outcome](#real-run-jsonl).
   `steps`, `ok` and `failed` count agent, shell and script attempts in this
   invocation.
   `stats` covers only built-in agent attempts in this invocation. See earlier
@@ -1228,7 +1348,9 @@ a trailing incomplete line after a hard crash is ignored on load.
 | `retry` | `ts`, `stmt`, `session_dir`, `identity`, `workspace`, `remaining` (additional turns), `feedback` (correction prompt or `null` for the initial turn). |
 | `retry_session` | `ts`, `stmt`, `native_id`. Pins the native session ID independently of the session directory. |
 | `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output, normalized named-shell or named `run-script` stdout, normalized named-`run-file`/`return` output, or `null`), `error` (string or `null` for caught failures). At isolated step boundaries the same record includes `checkpoint`, `workspace_tree` and `artifacts_tree`. |
-| `status` | `ts`, `pid`, `status`: `running`, `interrupted`, `failed`, or `done`. |
+| `gate_request` | `ts`, `stmt`, `request_id`, `name`, `round`, `instructions`, `reads`, `writes`, `allow_revise`, `revision`. Refresh replaces the pending request for the same round. |
+| `gate_decision` | `ts`, `request_id`, `action`, `comment` (string or `null`). Treat review comments as sensitive. |
+| `status` | `ts`, `pid`, `status`: `running`, `interrupted`, `failed`, `waiting`, `rejected` or `done`. |
 
 Because `leaf` records include captured agent, shell, script, `run-file`, and `return` output, `journal.jsonl`
 may contain sensitive model or command text just like the step logs. Journal
@@ -1612,7 +1734,7 @@ unwrapped final text.
   control characters, including newlines. `return` is not a step and does not consume a step number.
 - Done summary:
   `done ok  run <run_id>  steps <n>  ok <n>  failed <n>  <duration>` (status
-  may be `ok`, `failed`, or `interrupted`; a decorated terminal prefixes the
+  may be `ok`, `failed`, `interrupted`, `waiting` or `rejected`; a decorated terminal prefixes the
   line with `✓`, `✗`, or `!`), followed by indented columns:
   `logs       <log_dir>`, `artifacts  <artifacts_dir>`, and, if any Pi or Codex steps
   ran, `stats      tools <n>  errors <n>  turns <n>  tokens <n> (in <n>,
@@ -1733,7 +1855,7 @@ between agents, shell statements and script statements and writes no logs.
 ### JSONL events
 
 For the separate diagnostic format, see [`dfl doctor`](#dfl-doctor).
-On `run`, `resume`, `fork`, `apply`, `rollback` and `discard`, `--output jsonl` writes NDJSON to
+On `run`, `resume`, `gate`, `fork`, `apply`, `rollback` and `discard`, `--output jsonl` writes NDJSON to
 stdout: one JSON object per line, UTF-8, LF-terminated, flushed after each
 line. Stdout contains only NDJSON event objects: no colors, no decorative
 markers, no console prefixes, and no agent stdout; stderr is used for
@@ -1768,7 +1890,9 @@ contract.
 | `run_file` | `run_id`, `name` (string or `null`), `target`, `depth` |
 | `return` | `run_id`, `text` (full returned string, or `null` for no output) |
 | `stats` | `run_id`, `tools`, `tool_errors`, `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `cost` (number or `null`), `cost_reported` (bool) |
-| `done` | `run_id`, `status` (`ok`/`failed`/`interrupted`), `steps`, `ok`, `failed`, `duration_ms`, `logs`, `artifacts`, `error` |
+| `gate_pending` | Run and request IDs, gate name, round, instructions, resolved reads and writes, and available actions. |
+| `gate_resolved` | Identifies the run, request and accepted decision. |
+| `done` | `run_id`, `status` (`ok`/`failed`/`interrupted`/`waiting`/`rejected`), `steps`, `ok`, `failed`, `duration_ms`, `logs`, `artifacts`, `error` |
 
 A fresh run starts with `run_start`; a resume starts with `run_resume`.
 `done` reports the execution outcome, including failure or interruption.
@@ -1812,7 +1936,8 @@ execution completed but publication failed. In this case `done.status` is
 
 DFL emits one `dry_run` event per agent invocation whose dry-run
 preparation succeeds, one `dry_run_shell` event per `shell` statement, one
-`dry_run_script` event per `run-script` statement, and `log`, `until`,
+`dry_run_script` event per `run-script` statement, a `gate` preview (`run_id`,
+`name`, `instructions`) without a pending request, and `log`, `until`,
 `run_file`, and `return` events when those execute; dry-run emits no
 `run_start`, `bash_start`, `bash_end`, `script_start`, `script_end`,
 `step_start`, `step_end`, `stats`, or `done`. Preparation failures, such as a

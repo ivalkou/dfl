@@ -50,6 +50,56 @@ The reviewer has up to two correction turns in the same conversation.
 dfl run examples/document-contracts.dfl --adapter pi --workspace /path/to/scratch
 ```
 
+## Try a gate without an agent
+
+[gate-demo.dfl](gate-demo.dfl) generates a CSV export proposal with Bash. No
+model, credentials or input files are needed. From the repository root:
+
+```sh
+dfl view examples/gate-demo.dfl --output tree
+dfl run examples/gate-demo.dfl --no-isolate
+```
+
+Follow the [interactive review guide](../docs/gates.md) to request a revision,
+edit the proposal and approve it or leave the decision for later.
+
+For a separate noninteractive run, use JSONL and explicit actions:
+
+```sh
+dfl run examples/gate-demo.dfl --no-isolate --output jsonl
+# Exit 3 is expected. Substitute the run_id and request_id from gate_pending.
+dfl gate ID --output jsonl
+dfl gate ID revise "Include a UTF-8 example." --request RID
+# Exit 3 again. Read the updated proposal and use the NEW request_id.
+dfl gate ID --output jsonl
+dfl gate ID approve --request NEW_RID
+```
+
+Open `.dfl/runs/ID/artifacts/proposal.md` to see the appended feedback.
+`result.txt` appears beside it only after a decision: `APPROVED` on success
+or `REJECTED` if you start a fresh run and use `dfl gate ID reject "Out of scope."`
+(exit 4). To test manual edits, change the proposal, try approval with the old
+request, then use `dfl gate ID refresh` and review again. Approval still requires
+nonempty `Why` and `Impact` sections. `dfl resume ID` alone cannot approve.
+
+## Review a proposal
+
+[gate.dfl](gate.dfl) pauses before accepting a proposal. In a scratch
+workspace, create `proposal.md` with `# Proposal`, then `## Why` and
+`## Impact` in that order, each with a paragraph. From the repository root:
+
+```sh
+dfl run examples/gate.dfl --workspace /path/to/scratch --output jsonl
+# Exit 3: replace ID and RID with the run and request IDs from gate_pending.
+dfl gate ID --workspace /path/to/scratch --output jsonl
+dfl gate ID approve --request RID --workspace /path/to/scratch
+```
+
+Only approve after reviewing the file. If you edit it, use `refresh` first
+and inspect the new request. Instead of approval, `revise "Explain downtime"`
+starts the editor agent and opens a new round, or `reject` ends the run
+(exit `4`). See the [CLI protocol](../docs/runtime.md#dfl-gate).
+
 ## Reuse a reviewer with `include`
 
 [Draft a pull request](include.dfl) takes one snapshot of tracked changes against HEAD, has a writer draft the description, then asks a reviewer to find unsupported claims. The writer returns revised Markdown, not a published PR. A clean checkout returns before any agent call. Check the diff for secrets before using a model.
@@ -120,6 +170,7 @@ The examples below use Pi or Codex. Instructions describe expected behavior; the
 | `parallel`, named calls and `concat` | [parallel.dfl](parallel.dfl) |
 | `seq`, `until`, `:max`, `:on-limit` and `{{output?:...}}` | [feature-with-review.dfl](feature-with-review.dfl), [fix.dfl](fix.dfl) |
 | `log`, `return` and child results | [workflows/review-changes.dfl](workflows/review-changes.dfl), [run-file.dfl](run-file.dfl) |
+| `gate`, `:on-revise` and `:on-reject` | [gate.dfl](gate.dfl) |
 | `spec`, `validate`, `:retries`, `file` and `artifact` contract bindings | [document-contracts.dfl](document-contracts.dfl), [validate-review.dfl](validate-review.dfl) |
 | Test suites with `mock`, `mock-shell`, `mock-script`, fixtures and expectations | [feature.test.dfl](feature.test.dfl), [tests/](tests/) |
 | Configuration keys and adapter sections | [init.dfl](init.dfl) |

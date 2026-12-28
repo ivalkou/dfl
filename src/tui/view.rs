@@ -232,6 +232,19 @@ impl Node {
     fn detail(&mut self, label: &str, value: impl AsRef<str>) {
         self.details.push(Self::field(label, value.as_ref()));
     }
+    fn materials(&mut self, p: &Program, reads: &[AgentPath], writes: &[AgentPath]) {
+        for (key, paths) in [("reads", reads), ("writes", writes)] {
+            for path in paths {
+                self.contract(p, path);
+                let spec = path
+                    .spec
+                    .as_ref()
+                    .map(|v| format!(" :spec {v}"))
+                    .unwrap_or_default();
+                self.detail(key, format!("{path}{spec}"));
+            }
+        }
+    }
     fn contract(&mut self, p: &Program, path: &AgentPath) {
         if let Some(spec) = p
             .specs
@@ -392,6 +405,36 @@ impl Preview {
             |name: &Option<String>| name.as_ref().map(|v| format!(" {v}")).unwrap_or_default();
         use StmtKind::*;
         let title = match &s.kind {
+            Gate {
+                name,
+                instructions,
+                reads,
+                writes,
+                on_revise,
+                on_reject,
+            } => {
+                n.kind = Kind::Choice;
+                n.detail("instructions", instructions);
+                n.materials(p, reads, writes);
+                n.children
+                    .push(Node::new(Kind::Branch, "approve · continue"));
+                for (label, action, end) in [
+                    ("on-revise", on_revise, "repeat gate"),
+                    ("on-reject", on_reject, "rejected"),
+                ] {
+                    if let Some(action) = action {
+                        let mut branch = Node::new(Kind::Handler, label);
+                        branch
+                            .children
+                            .push(self.step(action, p, base, format!("{id}/{label}")));
+                        branch.children.push(Node::new(Kind::Stop, end));
+                        n.children.push(branch);
+                    } else if label == "on-reject" {
+                        n.children.push(Node::new(Kind::Stop, "reject · stop"));
+                    }
+                }
+                format!("gate {name}")
+            }
             Run {
                 name,
                 agent,
@@ -423,21 +466,7 @@ impl Preview {
                         n.expanded.push(Node::field(key, value));
                     }
                 }
-                for (key, paths) in [("reads", reads), ("writes", writes)] {
-                    for path in paths {
-                        n.contract(p, path);
-                        n.detail(
-                            key,
-                            format!(
-                                "{path}{}",
-                                path.spec
-                                    .as_ref()
-                                    .map(|v| format!(" :spec {v}"))
-                                    .unwrap_or_default()
-                            ),
-                        )
-                    }
-                }
+                n.materials(p, reads, writes);
                 if *retries > 0 {
                     n.detail("retries", retries.to_string())
                 }
@@ -599,5 +628,47 @@ impl Preview {
         }
         n.step_id = id;
         n
+    }
+}
+
+#[test]
+fn gate_preview_and_json_share_static_handler_paths() {
+    use dfl::json::{parse_json_line, Json};
+    let source = r#"(dfl 1)
+        (gate review "Inspect {{prompt}}" :reads ("draft.md") :writes ((artifact "report.md"))
+          :on-revise (log "revise") :on-reject (log "cleanup"))
+        (gate final "Confirm")"#;
+    let base = env::current_dir().unwrap();
+    let file = base.join("preview.dfl");
+    let unit = dfl::load_preview_in(source, &file, &base, &base).unwrap();
+    let mut preview = Preview {
+        stack: vec![file],
+        source_roots: vec![base.clone()],
+        count: 0,
+    };
+    let tree = preview.tree(&unit.program, &base, "root");
+    let gate = &tree.children[0];
+    assert_eq!(gate.title, "gate review");
+    assert_eq!(gate.details[0], "instructions: Inspect {{prompt}}");
+    assert_eq!(gate.children.len(), 3);
+    assert_eq!(tree.children[1].children.len(), 2);
+    let mut out = vec![];
+    export::workflow(&mut out, &mut preview, &unit, &base, "root").unwrap();
+    let doc = parse_json_line(std::str::from_utf8(&out).unwrap()).unwrap();
+    let steps = doc.get("steps").unwrap().as_array().unwrap();
+    assert_eq!(steps[0].get("type").and_then(Json::as_str), Some("gate"));
+    for (index, key) in [(1, "on_revise"), (2, "on_reject")] {
+        let branch = &gate.children[index];
+        let id = &branch.children[0].step_id;
+        assert_eq!(*id, format!("root/stmt:0/{}", key.replace('_', "-")));
+        assert_eq!(
+            steps[0]
+                .get(key)
+                .unwrap()
+                .get("step_id")
+                .and_then(Json::as_str),
+            Some(id.as_str())
+        );
+        assert_eq!(steps[1].get(key), Some(&Json::Null));
     }
 }

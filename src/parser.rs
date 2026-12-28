@@ -594,6 +594,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
     let head = head_symbol(items, "statement", span)?;
     match head {
         "run" => parse_run(items, span),
+        "gate" => parse_gate(items, span),
         "validate" => parse_validate(items, span),
         "run-file" => {
             if items.len() < 2 {
@@ -769,7 +770,7 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "until" => parse_until(items, span),
         other => Err(Error::parse(
             format!(
-                "unknown form '{other}'; expected run, validate, run-file, run-script, log, fail, shell, return, seq, parallel, if, or until"
+                "unknown form '{other}'; expected run, gate, validate, run-file, run-script, log, fail, shell, return, seq, parallel, if, or until"
             ),
             Some(span),
         )),
@@ -1045,6 +1046,65 @@ fn parse_validate(items: &[Sexp], span: Span) -> Result<Stmt> {
     let on_fail = items.get(4).map(parse_stmt_node).transpose()?.map(Box::new);
     Ok(Stmt {
         kind: StmtKind::Validate { path, on_fail },
+        span,
+    })
+}
+
+fn parse_gate(items: &[Sexp], span: Span) -> Result<Stmt> {
+    const USAGE: &str = r#"gate: expected (gate name "instructions" [:reads (...)] [:writes (...)] [:on-revise statement] [:on-reject statement])"#;
+    if items.len() < 3 {
+        return Err(Error::parse(USAGE, Some(span)));
+    }
+    let name = as_symbol(&items[1], "gate: output name")?.to_owned();
+    let instructions = as_string(&items[2], "gate: instructions")?.to_owned();
+    let mut reads = None;
+    let mut writes = None;
+    let mut on_revise = None;
+    let mut on_reject = None;
+    for pair in items[3..].chunks(2) {
+        let key = &pair[0];
+        let kw = key
+            .keyword()
+            .ok_or_else(|| Error::parse(USAGE, Some(key.span)))?;
+        let value = pair
+            .get(1)
+            .ok_or_else(|| Error::parse(format!("gate: key :{kw} has no value"), Some(key.span)))?;
+        match kw {
+            "reads" if reads.is_none() => {
+                reads = Some(parse_path_list(value, "gate :reads", true)?)
+            }
+            "writes" if writes.is_none() => {
+                writes = Some(parse_path_list(value, "gate :writes", false)?)
+            }
+            "on-revise" if on_revise.is_none() => {
+                on_revise = Some(Box::new(parse_stmt_node(value)?))
+            }
+            "on-reject" if on_reject.is_none() => {
+                on_reject = Some(Box::new(parse_stmt_node(value)?))
+            }
+            "reads" | "writes" | "on-revise" | "on-reject" => {
+                return Err(Error::parse(
+                    format!("gate: duplicate :{kw}"),
+                    Some(key.span),
+                ));
+            }
+            _ => {
+                return Err(Error::parse(
+                    format!("gate: unknown key :{kw}"),
+                    Some(key.span),
+                ))
+            }
+        }
+    }
+    Ok(Stmt {
+        kind: StmtKind::Gate {
+            name,
+            instructions,
+            reads: reads.unwrap_or_default(),
+            writes: writes.unwrap_or_default(),
+            on_revise,
+            on_reject,
+        },
         span,
     })
 }
@@ -1649,6 +1709,69 @@ mod tests {
         let source = r#"(dfl 1 :type library)
             (agent worker :instructions #"old" :instructions "valid")"#;
         parse_unit(source, &mut |_, _| Ok(" ".into())).unwrap();
+    }
+
+    #[test]
+    fn parses_gate_paths_and_handlers() {
+        let p = parse_program(
+            r#"(dfl 1)
+            (gate review "Check {{prompt}}"
+              :on-reject (log "Rejected")
+              :reads ((optional (file "draft" :spec input)) (artifact "notes"))
+              :writes ((artifact "report" :spec result) "summary")
+              :on-revise (seq (run a "{{output:review}}")))
+            (gate done "Confirm")"#,
+        )
+        .unwrap();
+        let StmtKind::Gate {
+            name,
+            instructions,
+            reads,
+            writes,
+            on_revise,
+            on_reject,
+        } = &p.body[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(name, "review");
+        assert_eq!(instructions, "Check {{prompt}}");
+        assert!(reads[0].optional);
+        assert_eq!(reads[0].spec.as_deref(), Some("input"));
+        assert_eq!(reads[1], AgentPath::artifact("notes".into(), false));
+        assert_eq!(writes[0].spec.as_deref(), Some("result"));
+        assert_eq!(writes[1], AgentPath::workspace("summary".into(), false));
+        assert!(matches!(
+            on_revise.as_deref().unwrap().kind,
+            StmtKind::Seq { .. }
+        ));
+        assert!(matches!(
+            on_reject.as_deref().unwrap().kind,
+            StmtKind::Log { .. }
+        ));
+        assert!(
+            matches!(&p.body[1].kind, StmtKind::Gate { reads, writes, on_revise: None, on_reject: None, .. } if reads.is_empty() && writes.is_empty())
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_gate_syntax() {
+        for form in [
+            r#"(gate "Review")"#,
+            r#"(gate "review" "Review")"#,
+            r#"(gate review prompt)"#,
+            r#"(gate g "x" :reads)"#,
+            r#"(gate g "x" :reads () :reads ())"#,
+            r#"(gate g "x" :writes () :writes ())"#,
+            r#"(gate g "x" :writes ((optional "p")))"#,
+            r#"(gate g "x" :on-revise "redo")"#,
+            r#"(gate g "x" :on-approve (return))"#,
+            r#"(gate g "x" :on-fail (return))"#,
+            r#"(gate g "x" :on-revise (return) :on-revise (return))"#,
+            r#"(gate g "x" :on-reject (return) :on-reject (return))"#,
+        ] {
+            assert!(parse_program(&format!("(dfl 1) {form}")).is_err(), "{form}");
+        }
     }
 
     #[test]

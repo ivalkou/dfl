@@ -10,6 +10,7 @@ Commands:
   run        Run a workflow or select one interactively.
   exec       Run a workflow and print only its return value.
   resume     Continue a run or browse saved sessions.
+  gate       List, inspect or answer pending review requests.
   workspace  Print the working directory of a run.
   diff       Show workspace changes for a run or checkpoint.
   fork       Start a new run from an isolated checkpoint.
@@ -166,9 +167,9 @@ The picker asks for declared parameters that you did not supply.
 Live: [1] Tree, [2] Graph, [3] Result, [4] Changes. Tab and Shift+Tab cycle.
 A dot marks an unread result. In Changes, select a checkpoint with Up/Down,
 then Right to browse files. Enter opens the full diff; Esc goes back.
-After an isolated run, press a on any tab outside the full diff, then Enter
+After an isolated run, press p on any tab outside the full diff, then Enter
 to apply. If you quit with pending edits, press 4 to review or q to leave
-without applying. In Changes: u rollback, a reapply, x discard, f fork
+without applying. In Changes: u rollback, p reapply, x discard, f fork
 from a checkpoint. History is read-only.
 In Tree and Graph: arrows select, Enter details, Space fold, f follow.
 Result and Details follow new output. Use the arrows to scroll.
@@ -246,6 +247,20 @@ Remove the isolated workspace and snapshots. Logs remain. This does not
 undo published changes. To undo them, use rollback before discard.
 Use --workspace to locate the run from its original base directory."
         }
+        "gate" => {
+            "Usage: dfl gate [<run_id> [approve|revise|reject|refresh] [comment]]
+                [--request <id>] [--file <path>] [--workspace <dir>] [--output text|jsonl]
+
+List pending gates, inspect one run, or answer and continue execution.
+In a terminal, use 'dfl gate' to search (/) and select a request (Enter).
+On the review screen, use arrows to scroll or switch documents, D for details,
+A to approve, C to request changes, R to reject, E to edit, F to refresh,
+or Q to suspend.
+Use --output jsonl for noninteractive inspection. Explicit actions never prompt.
+Use --request to bind the action to the reviewed revision. Supply a comment
+inline or with --file. Revise requires a comment and a revision handler.
+Refresh requests a new review after manual edits. Waiting exits 3; rejection exits 4."
+        }
         "resume" => {
             "Usage: dfl resume [<run_id>] [options]
 
@@ -285,7 +300,8 @@ Resume keeps the saved publication policy unless you override it.
         "run" => println!(
             "Logs include run.jsonl, NNN-agent.jsonl, NNN-bash.* and NNN-script.*
 attempt logs.
-Use 'dfl resume' to browse saved runs.
+Use 'dfl resume' to browse saved runs. At a gate, review in the terminal or
+press Q to suspend. Use --output jsonl to run without interactive review.
 
 Example: dfl run examples/hello.dfl --dry-run"
         ),

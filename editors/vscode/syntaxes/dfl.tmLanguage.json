@@ -129,7 +129,7 @@
     },
     "form": {
       "name": "keyword.other.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|include|spec|section|file|validate|run-file|run-script|run|shell|return|until|seq|parallel|if|log|fail|set|adapter|optional|test|fixture|mock-shell|mock-script|mock|expect)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|include|spec|section|file|validate|gate|run-file|run-script|run|shell|return|until|seq|parallel|if|log|fail|set|adapter|optional|test|fixture|mock-shell|mock-script|mock|expect)(?![A-Za-z0-9_?!+*/<>=.-])"
     },
     "symbol": {
       "name": "variable.other.symbol.dfl",

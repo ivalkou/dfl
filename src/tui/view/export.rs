@@ -197,6 +197,25 @@ impl Context<'_> {
         )?;
         use StmtKind::*;
         match &s.kind {
+            Gate {
+                name,
+                instructions,
+                reads,
+                writes,
+                on_revise,
+                on_reject,
+            } => {
+                write!(
+                    self.out,
+                    r#""type":"gate","name":{},"instructions":{},"reads":{},"writes":{}"#,
+                    quote(name),
+                    quote(instructions),
+                    array(reads, path),
+                    array(writes, path)
+                )?;
+                self.optional("on_revise", on_revise.as_deref(), id, "on-revise")?;
+                self.optional("on_reject", on_reject.as_deref(), id, "on-reject")?;
+            }
             Run {
                 name,
                 agent,

@@ -3,7 +3,7 @@ name: dfl
 description: "Write, edit, validate, and review DFL (Dark Factory Language) workflow files and init.dfl configs using the dfl CLI. Use when creating, changing, debugging, or reviewing .dfl files or turning a plain-language process description into a DFL workflow."
 compatibility: "Requires the dfl CLI (an installed dfl binary or `cargo run --` in the DFL repository) for formatting and validation."
 metadata:
-  version: "0.9.1"
+  version: "0.10.0"
 ---
 
 # Author and check DFL files
@@ -72,6 +72,16 @@ Before you write a workflow, separate the role from the assignment:
 - **Run:** Give the current task, inputs, destination and any output format that
   later steps check. Keep placeholders here, not in `:instructions` or
   `:restrictions`. Declare file dependencies with `:reads` and `:writes`.
+- For human decisions, use a [gate](references/language.md#gate) in a
+  resumable workflow. In foreground terminal text mode, `dfl gate` opens the
+  **Pending gates** inbox. `dfl run`, `dfl resume` and `dfl gate ID` open
+  [full-screen review](references/runtime.md#dfl-gate). For automation, use
+  `--output jsonl`. On exit `3`, inspect `dfl gate ID --output jsonl` and
+  present the materials and available actions. Never infer approval. Relay
+  only the user's explicit decision with `--request RID` for the reviewed
+  request. Approval continues execution; it does not itself publish edits.
+  Rejection ends the run (exit `4`) without undoing edits. Never use
+  `dfl apply ID` to answer a gate: publishing partial edits prevents resume.
 - For a checked Markdown handoff, declare a [spec](references/language.md#document-contracts)
   and bind it on each relevant call, e.g. `:writes ((file "review.md" :spec review))`.
   DFL appends the rules to the task. Use `(validate review "review.md")` for a

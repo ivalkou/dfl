@@ -1,6 +1,6 @@
 //! Crash-safe run journal and run-directory discovery for `dfl resume`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use crate::ast::{is_valid_param_name, AgentVars, ModelProfile, ModelProfiles, Pa
 use crate::config::{DEFAULT_AGENT_TIMEOUT, DEFAULT_BASH_TIMEOUT};
 use crate::error::{Error, Result};
 use crate::json::{parse_json_line, Json};
-use crate::report::{json_optional_list, json_optional_string, json_string};
+use crate::report::{json_optional_list, json_optional_string, json_string, json_string_array};
 
 pub const JOURNAL_FILE: &str = "journal.jsonl";
 pub const JOURNAL_VERSION: u32 = 1;
@@ -105,7 +105,161 @@ pub(crate) struct Checkpoint {
     pub artifacts: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct GateRequest {
+    pub addr: String,
+    pub request_id: String,
+    pub name: String,
+    pub round: usize,
+    pub instructions: String,
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
+    pub allow_revise: bool,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct GateDecision {
+    pub request_id: String,
+    pub action: String,
+    pub comment: Option<String>,
+}
+
+impl GateRequest {
+    fn parse(value: &Json) -> std::result::Result<Self, String> {
+        let materials = |key| {
+            value
+                .get(key)
+                .and_then(Json::as_array)
+                .ok_or_else(|| format!("gate '{key}' must be an array"))?
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("gate '{key}' must contain strings"))
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()
+        };
+        let Some(Json::UInt(round)) = value.get("round") else {
+            return Err("invalid gate round".into());
+        };
+        Ok(Self {
+            addr: required_str(value, "stmt")?,
+            request_id: required_str(value, "request_id")?,
+            name: required_str(value, "name")?,
+            round: usize::try_from(*round).map_err(|_| "gate round out of range")?,
+            instructions: required_str(value, "instructions")?,
+            reads: materials("reads")?,
+            writes: materials("writes")?,
+            allow_revise: value
+                .get("allow_revise")
+                .and_then(Json::as_bool)
+                .ok_or("invalid gate allow_revise flag")?,
+            revision: required_str(value, "revision")?,
+        })
+    }
+}
+
+impl GateDecision {
+    fn parse(value: &Json) -> std::result::Result<Self, String> {
+        Ok(Self {
+            request_id: required_str(value, "request_id")?,
+            action: required_str(value, "action")?,
+            comment: match value.get("comment") {
+                Some(Json::Null) => None,
+                Some(Json::String(text)) => Some(text.clone()),
+                _ => return Err("gate comment must be a string or null".into()),
+            },
+        })
+    }
+}
+
+#[derive(Default)]
+struct GateHistory {
+    pending: Option<GateRequest>,
+    // A revision or rejection keeps its gate open during handler recovery.
+    unfinished: HashSet<String>,
+    resolved: HashMap<String, (GateRequest, GateDecision)>,
+    // Include superseded refresh IDs so stale replies can never become valid again.
+    ids: HashSet<String>,
+}
+
+// The last address segment identifies a particular review round.
+fn gate_address(addr: &str) -> &str {
+    addr.rsplit_once('/').map_or(addr, |(parent, _)| parent)
+}
+
+impl GateHistory {
+    fn check_request(&self, request: &GateRequest) -> std::result::Result<(), &'static str> {
+        if request.round == 0
+            || request.addr.trim().is_empty()
+            || request.request_id.trim().is_empty()
+            || request.name.trim().is_empty()
+            || request.instructions.trim().is_empty()
+            || request.revision.trim().is_empty()
+        {
+            return Err("invalid gate request");
+        }
+        if self.ids.contains(&request.request_id) {
+            return Err("duplicate gate request ID");
+        }
+        if self.resolved.contains_key(&request.addr) {
+            return Err("gate round already resolved");
+        }
+        if let Some(old) = &self.pending {
+            if old.addr != request.addr
+                || old.name != request.name
+                || old.round != request.round
+                || old.allow_revise != request.allow_revise
+            {
+                return Err("gate request conflicts with pending round");
+            }
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, request: GateRequest) {
+        self.unfinished
+            .insert(gate_address(&request.addr).to_owned());
+        self.ids.insert(request.request_id.clone());
+        self.pending = Some(request);
+    }
+
+    fn check_decision(&self, decision: &GateDecision) -> std::result::Result<(), &'static str> {
+        let request = self.pending.as_ref().ok_or("no pending gate request")?;
+        if request.request_id != decision.request_id {
+            return Err("stale gate request ID");
+        }
+        match decision.action.as_str() {
+            "approve" | "reject" => Ok(()),
+            "revise" if !request.allow_revise => Err("gate does not allow revision"),
+            "revise"
+                if decision
+                    .comment
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty() =>
+            {
+                Err("revise requires a nonblank comment")
+            }
+            "revise" => Ok(()),
+            _ => Err("invalid gate decision"),
+        }
+    }
+
+    fn resolve(&mut self, decision: GateDecision) {
+        let request = self.pending.take().expect("validated pending gate");
+        if decision.action == "approve" {
+            self.unfinished.remove(gate_address(&request.addr));
+        }
+        self.resolved
+            .insert(request.addr.clone(), (request, decision));
+    }
+}
+
 struct JournalInner {
+    gates: GateHistory,
     checkpoints: Vec<Checkpoint>,
     turns: HashMap<String, RetryTurn>,
     decisions: HashMap<String, bool>,
@@ -118,6 +272,7 @@ pub struct Journal {
     isolated: bool,
     auto_apply: bool,
     policy_override: Option<bool>,
+    gate_reply: Option<GateDecision>,
     report_checkpoints: bool,
     path: PathBuf,
     meta: JournalMeta,
@@ -173,10 +328,12 @@ impl Journal {
             isolated,
             auto_apply: false,
             policy_override: None,
+            gate_reply: None,
             report_checkpoints: false,
             path: path.to_path_buf(),
             meta,
             inner: Mutex::new(JournalInner {
+                gates: GateHistory::default(),
                 checkpoints: Vec::new(),
                 turns: HashMap::new(),
                 decisions: HashMap::new(),
@@ -230,6 +387,7 @@ impl Journal {
         let mut isolated = false;
         let mut auto_apply = false;
         let mut inner = JournalInner {
+            gates: GateHistory::default(),
             checkpoints: Vec::new(),
             turns: HashMap::new(),
             decisions: HashMap::new(),
@@ -337,6 +495,24 @@ impl Journal {
                     })?;
                     inner.decisions.insert(stmt, decision);
                 }
+                "gate_request" => {
+                    let request = GateRequest::parse(&value)
+                        .map_err(|msg| journal_error(path, index, &msg))?;
+                    inner
+                        .gates
+                        .check_request(&request)
+                        .map_err(|msg| journal_error(path, index, msg))?;
+                    inner.gates.open(request);
+                }
+                "gate_decision" => {
+                    let decision = GateDecision::parse(&value)
+                        .map_err(|msg| journal_error(path, index, &msg))?;
+                    inner
+                        .gates
+                        .check_decision(&decision)
+                        .map_err(|msg| journal_error(path, index, msg))?;
+                    inner.gates.resolve(decision);
+                }
                 "retry_session" => {
                     let stmt = required_str(&value, "stmt")
                         .map_err(|message| journal_error(path, index, &message))?;
@@ -431,7 +607,7 @@ impl Journal {
                     let status = required_str(&value, "status")
                         .map_err(|message| journal_error(path, index, &message))?;
                     match status.as_str() {
-                        "running" | "interrupted" | "failed" | "done" => {
+                        "running" | "interrupted" | "failed" | "done" | "waiting" | "rejected" => {
                             inner.status = status;
                         }
                         other => {
@@ -487,6 +663,7 @@ impl Journal {
                 isolated,
                 auto_apply,
                 policy_override: None,
+                gate_reply: None,
                 report_checkpoints: false,
                 path: path.to_path_buf(),
                 meta,
@@ -505,9 +682,50 @@ impl Journal {
         self
     }
 
+    // A reviewer can suspend without submitting a decision. Persist the policy
+    // before showing it, but never hold the run lock while waiting for input.
+    pub fn save_review_policy(&mut self, request_id: &str) -> Result<()> {
+        if self.policy_override.is_none() {
+            return Ok(());
+        }
+        let dir = self.path.parent().unwrap();
+        let _lock = RunLock::acquire(dir, &self.meta.run_id)?;
+        let mut current = self.reload_for_resume()?;
+        if current.meta.run_id != self.meta.run_id
+            || !current
+                .pending_gate()
+                .is_some_and(|r| r.request_id == request_id)
+        {
+            return Err(Error::runtime("stale gate request ID", None));
+        }
+        crate::recovery::execution_workspace(dir, &current)?;
+        current.verify_sources()?;
+        current.save_policy()?;
+        *self = current;
+        Ok(())
+    }
+
     // Reload under the exclusive run lock before persisting a CLI override.
     pub(crate) fn reload_for_resume(&self) -> Result<Self> {
-        Ok(Self::load(self.path())?.with_auto_apply_override(self.policy_override))
+        let mut journal = Self::load(self.path())?.with_auto_apply_override(self.policy_override);
+        // A competing response or refresh may have won the lock first. Reject
+        // stale CLI input before replay can execute any new steps.
+        if let Some(reply) = self.gate_reply() {
+            if !journal
+                .pending_gate()
+                .is_some_and(|request| request.request_id == reply.request_id)
+            {
+                return Err(Error::runtime("stale gate request ID", None));
+            }
+            if journal.auto_apply() != self.auto_apply() {
+                return Err(Error::runtime(
+                    "publication policy changed; reopen the gate before deciding",
+                    None,
+                ));
+            }
+            journal.set_gate_reply(reply);
+        }
+        Ok(journal)
     }
 
     pub(crate) fn save_policy(&mut self) -> Result<()> {
@@ -576,6 +794,90 @@ impl Journal {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .status
             .clone()
+    }
+
+    pub fn set_gate_reply(&mut self, decision: GateDecision) {
+        self.gate_reply = Some(decision);
+    }
+
+    pub fn gate_reply(&self) -> Option<GateDecision> {
+        self.gate_reply.clone()
+    }
+
+    pub fn gate(&self, addr: &str) -> Option<(GateRequest, Option<GateDecision>)> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((request, decision)) = inner.gates.resolved.get(addr) {
+            return Some((request.clone(), Some(decision.clone())));
+        }
+        inner
+            .gates
+            .pending
+            .as_ref()
+            .filter(|request| request.addr == addr)
+            .map(|request| (request.clone(), None))
+    }
+
+    pub(crate) fn unfinished_gate_under(&self, addr: &str) -> bool {
+        let prefix = format!("{addr}/");
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .gates
+            .unfinished
+            .iter()
+            .any(|gate| gate.starts_with(&prefix))
+    }
+
+    pub fn pending_gate(&self) -> Option<GateRequest> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .gates
+            .pending
+            .clone()
+    }
+
+    /// A refresh replaces the pending request in one durable record.
+    pub fn record_gate(&self, request: &GateRequest) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .gates
+            .check_request(request)
+            .map_err(|msg| Error::runtime(msg, None))?;
+        let line = format!(
+            r#"{{"type":"gate_request","ts":{},"stmt":{},"request_id":{},"name":{},"round":{},"instructions":{},"reads":{},"writes":{},"allow_revise":{},"revision":{}}}"#,
+            unix_millis(),
+            json_string(&request.addr),
+            json_string(&request.request_id),
+            json_string(&request.name),
+            request.round,
+            json_string(&request.instructions),
+            json_string_array(&request.reads),
+            json_string_array(&request.writes),
+            request.allow_revise,
+            json_string(&request.revision)
+        );
+        append_line(&self.path, &line)?;
+        inner.gates.open(request.clone());
+        Ok(())
+    }
+
+    pub fn resolve_gate(&self, decision: &GateDecision) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .gates
+            .check_decision(decision)
+            .map_err(|msg| Error::runtime(msg, None))?;
+        let line = format!(
+            r#"{{"type":"gate_decision","ts":{},"request_id":{},"action":{},"comment":{}}}"#,
+            unix_millis(),
+            json_string(&decision.request_id),
+            json_string(&decision.action),
+            json_optional_string(decision.comment.as_deref())
+        );
+        append_line(&self.path, &line)?;
+        inner.gates.resolve(decision.clone());
+        Ok(())
     }
 
     pub fn decision(&self, key: &str) -> Option<bool> {
@@ -942,7 +1244,7 @@ pub fn static_step_id(addr: &str) -> String {
             break;
         };
         rest = &tail[segment.len()..];
-        if segment.starts_with("iter:") {
+        if segment.starts_with("iter:") || segment.starts_with("round:") {
             continue;
         }
         id.push('/');
@@ -1642,6 +1944,139 @@ mod tests {
         );
         append_line(&path, leaf).unwrap();
         assert!(Journal::load(&path).is_err());
+    }
+
+    fn gate_request(id: &str) -> GateRequest {
+        GateRequest {
+            addr: "review/1".into(),
+            request_id: id.into(),
+            name: "review".into(),
+            round: 1,
+            instructions: "Review \"scope\".\nCheck impact.".into(),
+            reads: vec!["draft.md".into(), "notes.md".into()],
+            writes: vec!["draft.md".into()],
+            allow_revise: true,
+            revision: "first".into(),
+        }
+    }
+
+    #[test]
+    fn gate_refresh_and_decisions_survive_restart_but_cli_reply_does_not() {
+        let temp = temp_dir("gate-roundtrip");
+        let path = temp.join(JOURNAL_FILE);
+        let _lock = RunLock::acquire(&temp, "run-1").unwrap();
+        let mut journal = Journal::create(&path, meta_for(&temp)).unwrap();
+        let first = gate_request("a");
+        journal.record_gate(&first).unwrap();
+        journal.set_status("waiting").unwrap();
+        let reply = GateDecision {
+            request_id: "a".into(),
+            action: "refresh".into(),
+            comment: None,
+        };
+        journal.set_gate_reply(reply);
+        let journal = journal.reload_for_resume().unwrap();
+        assert_eq!(journal.gate_reply().unwrap().action, "refresh");
+        assert_eq!(journal.status(), "waiting");
+        let mut refreshed = gate_request("b");
+        refreshed.revision = "edited".into();
+        journal.record_gate(&refreshed).unwrap();
+        assert!(journal.reload_for_resume().is_err());
+        let (journal, _) = Journal::inspect_snapshot(&path).unwrap();
+        assert!(journal.gate_reply().is_none());
+        let request = journal.pending_gate().unwrap();
+        assert_eq!(request.request_id, "b");
+        assert_eq!(request.revision, "edited");
+        assert_eq!(request.instructions, first.instructions);
+        assert_eq!(request.reads, first.reads);
+        assert_eq!(request.writes, first.writes);
+        assert!(journal.gate(&first.addr).unwrap().1.is_none());
+        assert!(journal.record_gate(&first).is_err());
+        let mut decision = GateDecision {
+            request_id: "a".into(),
+            action: "revise".into(),
+            comment: Some("More\n\"details\".".into()),
+        };
+        assert!(journal.resolve_gate(&decision).is_err());
+        decision.request_id = "b".into();
+        journal.resolve_gate(&decision).unwrap();
+        let journal = Journal::load(&path).unwrap();
+        assert!(journal.pending_gate().is_none());
+        assert!(journal.resolve_gate(&decision).is_err());
+        assert!(journal.record_gate(&gate_request("c")).is_err());
+        let mut next = gate_request("c");
+        next.round = 2;
+        next.addr = "review/2".into();
+        journal.record_gate(&next).unwrap();
+        assert!(journal.resolve_gate(&decision).is_err());
+        journal
+            .resolve_gate(&GateDecision {
+                request_id: "c".into(),
+                action: "reject".into(),
+                comment: None,
+            })
+            .unwrap();
+        journal.set_status("rejected").unwrap();
+        let journal = Journal::load(&path).unwrap();
+        assert_eq!(journal.status(), "rejected");
+        assert_eq!(
+            journal.gate(&first.addr).unwrap().1.unwrap().comment,
+            decision.comment
+        );
+        let rejection = journal.gate(&next.addr).unwrap().1.unwrap();
+        assert_eq!(rejection.action, "reject");
+        assert!(rejection.comment.is_none());
+        assert!(journal.pending_gate().is_none());
+    }
+
+    #[test]
+    fn invalid_gate_transitions_are_rejected_on_write_and_replay() {
+        let temp = temp_dir("gate-invalid");
+        let path = temp.join(JOURNAL_FILE);
+        let journal = Journal::create(&path, meta_for(&temp)).unwrap();
+        let mut request = gate_request("a");
+        let mut decision = GateDecision {
+            request_id: "a".into(),
+            action: "revise".into(),
+            comment: Some("  \n".into()),
+        };
+        assert!(journal.resolve_gate(&decision).is_err());
+        journal.record_gate(&request).unwrap();
+        assert!(journal.resolve_gate(&decision).is_err());
+        assert!(journal.record_gate(&request).is_err());
+        request.request_id = "b".into();
+        request.addr = "other".into();
+        assert!(journal.record_gate(&request).is_err());
+        decision.action = "refresh".into();
+        assert!(journal.resolve_gate(&decision).is_err());
+        decision.action = "approve".into();
+        journal.resolve_gate(&decision).unwrap();
+        request.allow_revise = false;
+        journal.record_gate(&request).unwrap();
+        decision.request_id = "b".into();
+        decision.action = "revise".into();
+        decision.comment = Some("Change this".into());
+        assert!(journal.resolve_gate(&decision).is_err());
+        let records = fs::read_to_string(&path).unwrap();
+        let lines: Vec<_> = records.lines().collect();
+        assert_eq!(lines.len(), 4);
+        for invalid in [
+            lines[1].to_owned(),
+            lines[2].to_owned(),
+            r#"{"type":"gate_decision","request_id":"b","action":"revise","comment":"Change this"}"#.to_owned(),
+            r#"{"type":"gate_decision","request_id":"b","action":"approve","comment":false}"#.to_owned(),
+        ] {
+            fs::write(&path, format!("{records}{invalid}\n")).unwrap();
+            assert!(Journal::load(&path).is_err());
+        }
+        for invalid in [
+            lines[1].replace("\"round\":1", "\"round\":1.5"),
+            lines[1].replace("\"notes.md\"", "false"),
+            lines[2].to_owned(),
+        ] {
+            fs::write(&path, format!("{}\n{invalid}\n", lines[0])).unwrap();
+            assert!(Journal::load(&path).is_err());
+        }
     }
 
     #[test]

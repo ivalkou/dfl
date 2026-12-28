@@ -122,6 +122,8 @@ struct Loader {
     libraries: HashMap<(PathBuf, usize, PathBuf, PathBuf), Unit>,
     stack: Vec<PathBuf>,
     active_run_files: Vec<PathBuf>,
+    // Propagate parallel context through statically loaded run-file resources.
+    in_parallel: bool,
     codex: Option<bool>,
 }
 
@@ -394,6 +396,7 @@ impl Loader {
         program_workspace: &Path,
         run_depth: usize,
     ) -> Result<()> {
+        let parallel = matches!(stmt.kind, StmtKind::Parallel { .. });
         match &mut stmt.kind {
             StmtKind::RunFile {
                 target, on_fail, ..
@@ -483,8 +486,31 @@ impl Loader {
                     )?;
                 }
             }
+            StmtKind::Gate {
+                on_revise,
+                on_reject,
+                ..
+            } => {
+                if self.in_parallel && run_depth > 0 {
+                    return Err(Error::validate(
+                        "parallel: gate is not allowed inside parallel",
+                        Some(stmt.span),
+                    ));
+                }
+                for handler in on_revise.iter_mut().chain(on_reject) {
+                    self.resolve_stmt_targets(
+                        handler,
+                        file,
+                        source_root,
+                        program_workspace,
+                        run_depth,
+                    )?;
+                }
+            }
             StmtKind::Log { .. } | StmtKind::Fail { .. } | StmtKind::Return { .. } => {}
             StmtKind::Seq { body } | StmtKind::Parallel { body } => {
+                let outer_parallel = self.in_parallel;
+                self.in_parallel |= parallel;
                 for child in body {
                     self.resolve_stmt_targets(
                         child,
@@ -494,6 +520,7 @@ impl Loader {
                         run_depth,
                     )?;
                 }
+                self.in_parallel = outer_parallel;
             }
             StmtKind::If {
                 then_branch,
@@ -1058,6 +1085,32 @@ mod tests {
             .unwrap_err();
         assert!(error.message.contains("outside the source root"), "{error}");
         let _ = fs::remove_file(outside);
+    }
+
+    #[test]
+    fn gates_resolve_handlers_and_reject_parallel_resource_children() {
+        let f = Fixture::new();
+        f.write("cleanup.sh", "exit 0");
+        f.write("revise.dfl", "(dfl 1) (return)");
+        f.write(
+            "review.dfl",
+            r#"(dfl 1) (gate review "Check"
+            :on-revise (run-file #"revise.dfl") :on-reject (run-script #"cleanup.sh"))"#,
+        );
+        f.write("child.dfl", r#"(dfl 1) (run-file #"review.dfl")"#);
+        let p = f
+            .check(r#"(dfl 1) (parallel (log "ok")) (run-file #"child.dfl")"#)
+            .unwrap();
+        for path in ["revise.dfl", "cleanup.sh"] {
+            assert!(p.dependencies.iter().any(|d| d.path == f.0.join(path)));
+        }
+        let err = f
+            .check(r#"(dfl 1) (parallel (run-file #"child.dfl"))"#)
+            .unwrap_err();
+        assert!(
+            err.message.contains("gate is not allowed inside parallel"),
+            "{err}"
+        );
     }
 
     #[test]

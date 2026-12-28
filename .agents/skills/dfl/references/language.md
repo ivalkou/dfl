@@ -25,7 +25,7 @@ export of declarations, steps and expressions, see the [workflow JSON schema](ru
 | Check Markdown | [Document contracts](#document-contracts) · [validate](#validate) · [Corrections](#corrections) |
 | Share agents | [Libraries and include](#libraries-and-include) · [Static agent text](#static-agent-text) |
 | Define an agent | [Agent options](#agent-declarations) · [Models](#model-profiles) · [Tools and MCP](#tools-and-mcp) · [Skills](#skills) · [Flags](#adapter-flags) |
-| Run a step | [run](#run) · [shell](#shell) · [run-script](#run-script) · [run-file](#run-file) · [return](#return) |
+| Run a step | [run](#run) · [gate](#gate) · [shell](#shell) · [run-script](#run-script) · [run-file](#run-file) · [return](#return) |
 | Control execution | [seq](#seq) · [parallel](#parallel) · [if](#if) · [until and :on-limit](#until) |
 | Report or handle a failure | [log](#log) · [fail](#fail) · [:on-fail](#on-fail) |
 | Compute a value | [Functions and types](#expressions) · [Output availability](#output-availability) |
@@ -281,7 +281,7 @@ missing required values. A child workflow checks its own inputs.
 
 Template expansion applies only to:
 
-- `run` prompt strings, using the current scope's effective parameters and
+- `run` prompts and `gate` instructions, using the current scope's parameters and
   captured outputs;
 - `shell` command strings and `:env` values, using the current scope's
   effective parameters and captured outputs;
@@ -580,7 +580,8 @@ A containing file's static errors cannot be caught by its `:on-fail`.
 
 ### Bindings
 
-- Use `(file "review.md" :spec review)` relative to the agent workspace or
+- Use `(file "review.md" :spec review)` relative to the agent workspace
+  (program workspace for a [gate](#gate)) or
   `(artifact "draft.md" :spec docs.draft)` inside the run's artifacts.
   Without a contract, use a plain string or `(artifact "draft.md")`.
   The `file` form requires `:spec`. Expressions do not accept bindings.
@@ -692,6 +693,69 @@ Check the current file like a required contracted input. Supply a spec
 name and a plain string relative to the **program** workspace or an
 unannotated artifact. No `optional`, `file` or second `:spec` is allowed.
 This statement runs no agent and produces neither a value nor an output key.
+
+### gate
+
+```scheme
+(gate name "instructions"
+  [:reads (...)] [:writes (...)]
+  [:on-revise statement] [:on-reject statement])
+```
+
+A gate suspends the **whole run** for an external decision. The workflow
+engine saves the request and releases the run lock without reading input or
+keeping an agent alive. In foreground terminal text mode, the CLI offers
+[full-screen review](runtime.md#dfl-gate) on `dfl run`, `dfl resume` and
+`dfl gate ID`. Use `dfl gate` to browse the **Pending gates** inbox.
+In noninteractive mode, execution exits `3` with the request pending.
+The same decision rules apply whether you answer interactively or with an
+explicit `dfl gate` action.
+
+```scheme
+(gate review "Check the migration plan for {{topic}}."
+  :reads ("plan.md")
+  :writes ("plan.md")
+  :on-revise (run editor "Update plan.md: {{output:review}}"
+               :reads ("plan.md")
+               :writes ("plan.md"))
+  :on-reject (log "Migration cancelled."))
+```
+
+The name is a required [output name](#step-outputs). Instructions must be
+nonblank and support the same templates as a `run` prompt. Each decision
+sets the output to its comment **before** the handler starts. A decision
+without a comment clears any earlier feedback. Use `{{output?:review}}`
+when a comment is optional. The output is not the action name.
+
+- **Approve** checks the required writes and their contracts, then continues
+  with the next statement. There is no `:on-approve` or `:on-fail` option.
+- **Revise** requires `:on-revise` and a nonblank comment. After the handler
+  succeeds, DFL checks the inputs again and opens a new round. Approval can
+  skip this handler entirely, so its outputs are not guaranteed afterward.
+- **Reject** runs `:on-reject` if present, then ends the entire run as
+  rejected. Neither suspension nor rejection triggers a parent `run-file`
+  fallback. Use `seq` for multiple handler steps. A handler cannot use
+  `return` to leave the program; a child it calls can return normally.
+
+A gate controls execution, not publication. Approval does not itself publish
+changes, and rejection does not undo edits. [Automatic publication](runtime.md#recover-or-publish-isolated-work)
+requires the entire workflow to succeed.
+
+Use the same path forms and [bindings](#bindings) as `run`, but resolve
+ordinary paths from the current **program** workspace. Artifacts remain
+run-scoped. Before each round DFL checks reads, including input contracts,
+and records the reviewed inputs, which must be regular files if present.
+Only reads can be optional. Approval requires unchanged inputs and unchanged
+write targets; after an intentional edit, **refresh and review again**.
+Refresh keeps the round but replaces the request ID. It checks read contracts
+again except for files also declared as writes: a reviewer may have transformed
+a draft into a different output format. Bind a write spec to check that format
+on approval. Invalid writes leave the request open.
+
+Gates can occur in sequences, branches, loops and child workflows, but not
+in `parallel`, even through a child. They require resumable execution, not
+`dfl exec` or test mocks. A dry run previews the gate without opening a
+request, choosing a decision or executing handlers.
 
 ### shell
 
@@ -985,7 +1049,7 @@ execution. There is no implicit conversion between strings and booleans.
 | `(or e...)` | at least 1 bool | bool | Left-to-right disjunction with short-circuiting. |
 | `(concat s...)` | at least 1 string | string | Concatenates all arguments. |
 | `(artifact "path")` | 1 literal relative path | string | Absolute path inside this run's artifacts directory. The file need not exist. |
-| `(output "name")` | 1 literal output name | string | Required value from `run`, named `shell`, named `run-script` or named `run-file`. See [availability](#output-availability). |
+| `(output "name")` | 1 literal output name | string | Required value from `run`, `gate`, named `shell`, named `run-script` or named `run-file`. See [availability](#output-availability). |
 | `(param "name")` | 1 literal parameter name | string | Effective [parameter](#parameters-and-templates), including defaults. An empty string is valid. |
 
 Only `exists?` and `read-file` accept computed paths. For example,
@@ -997,6 +1061,7 @@ run. DFL checks confinement when the function uses the resulting path.
 | Producer | Output name | Value |
 | --- | --- | --- |
 | `(run writer "Draft a guide.")` | `writer` | Final assistant text. Pi joins text blocks with newlines. Codex uses the last-message file. An external `:agent-command` does not capture an answer. |
+| `(gate review "Check the draft.")` | `review` | Latest decision comment, if supplied. |
 | `(run draft writer "Draft a guide.")` | `draft` | Same capture rules. Does not update `writer`. |
 | `(shell version "git --version")` | `version` | UTF-8 stdout without trailing CR or LF. Invalid UTF-8 fails capture. The shell stdout log retains the raw bytes. |
 | `(run-script version #"scripts/version.sh")` | `version` | UTF-8 stdout without trailing CR or LF. Invalid UTF-8 fails capture. The script stdout log retains the raw bytes. |
@@ -1011,7 +1076,7 @@ run. DFL checks confinement when the function uses the resulting path.
 ```
 
 Names share a single namespace in each file. Agent names must be nonblank
-symbols. Every explicit `run`, `shell`, `run-script` or `run-file` name must
+symbols. Every explicit `run`, `gate`, `shell`, `run-script` or `run-file` name must
 be unique in the file, must not match any agent name (even its own), and must
 match `[A-Za-z_][A-Za-z0-9_-]*` other than `on-fail`. An output template also accepts a symbol prefix, a dot and an agent symbol.
 The agent symbol may itself contain dots. For names that conflict with template
@@ -1138,6 +1203,7 @@ Three workspace levels are distinguished:
 | Header `(dfl 1 :log-dir ...)` | Base workspace | Relative, no `..`/`~`/absolute; confined to base. Full log root precedence is in [the runtime reference](runtime.md). |
 | Agent `:workspace` | Program workspace | Relative, no `..`/`~`/absolute; confined to program workspace; must exist as a directory. |
 | `validate` ordinary strings | Program workspace | Same relative path and confinement rules as `run`, with the program as base. |
+| `gate` `:reads` / `:writes` ordinary strings and `(file ...)` | Program workspace | Relative, no `..`/`~`/absolute; confined to program workspace. |
 | `run` `:reads` / `:writes` ordinary strings and `(file ...)` | Agent workspace | Relative, no `..`/`~`/absolute; confined to agent workspace. |
 | `run` and `validate` artifact paths | Current run's `artifacts/` directory | Relative, no `..`/`~`/absolute; confined to artifacts directory. |
 | Predicate / `read-file` path | Current program workspace | Relative, no `..`; confined to program workspace. Absolute only inside current run's `artifacts/` directory. |
@@ -1493,11 +1559,15 @@ server       = symbol | string ;
 ```
 
 ```ebnf
-stmt         = run | validate | run-file | log | fail | shell | run-script | return | seq | parallel | if | until ;
+stmt         = run | gate | validate | run-file | log | fail | shell | run-script | return | seq | parallel | if | until ;
 run          = "(" "run" symbol? symbol string run-opt* ")" ;
 run-opt      = ":reads" "(" read-path* ")"
              | ":writes" "(" run-path* ")"
              | ":retries" integer | on-fail ;
+gate         = "(" "gate" symbol string gate-opt* ")" ;
+gate-opt     = ":reads" "(" read-path* ")"
+             | ":writes" "(" run-path* ")"
+             | (":on-revise" | ":on-reject") stmt ;
 validate     = "(" "validate" symbol path on-fail? ")" ;
 run-file     = "(" "run-file" symbol? locator string? (param | on-fail)* ")" ;
 return       = "(" "return" expr? ")" ;

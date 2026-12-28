@@ -112,6 +112,15 @@ explicit path for this check: bare `dfl test` searches `.dfl/tests/` and
 succeeds even if no suites exist. Use `dfl test --scope user` to run suites
 in `~/.dfl/tests/` against user workflows, or `--scope all` for both scopes.
 
+For workflows with human review, check `dfl help gate` and use `dfl check FILE`
+to verify syntax. Do not start a real run or answer an outstanding request to
+verify an installation. Keep the original workspace and sources available.
+[`dfl gate ID --output jsonl`](docs/runtime.md#dfl-gate) inspects a request
+without advancing it. A run waiting for review exits `3`; rejection exits `4`.
+Neither is an installation failure. Approval continues execution, not
+publication. Never use `dfl apply ID` to answer a gate: on a stopped isolated
+run with publication pending it publishes partial edits and prevents resume.
+
 ## Install the starter workflows
 
 Only install the [four workflows](examples/workflows/) when requested.

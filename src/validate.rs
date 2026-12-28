@@ -121,6 +121,7 @@ pub(crate) fn validate_with_origins(
         .map(|agent| (agent.name.clone(), origin(agent)))
         .collect();
     for stmt in &program.body {
+        check_control_flow(stmt, false, false)?;
         check_declarations(stmt, &mut origins, &specs)?;
     }
     let output_names = origins.into_keys().collect();
@@ -179,7 +180,7 @@ fn insert_output_name(
     {
         return Err(Error::validate(
             format!(
-                "{form}: output name '{name}' is already used by an agent, run, shell, run-script, or run-file at {first}"
+                "{form}: output name '{name}' is already used by an agent, run, gate, shell, run-script, or run-file at {first}"
             ),
             Some(span),
         ));
@@ -222,6 +223,21 @@ fn check_declarations(
     specs: &HashSet<&str>,
 ) -> Result<()> {
     match &stmt.kind {
+        StmtKind::Gate {
+            name,
+            reads,
+            writes,
+            on_revise,
+            on_reject,
+            ..
+        } => {
+            insert_output_name(name, "gate", stmt.span, output_names)?;
+            check_bindings(reads, specs, stmt.span)?;
+            check_bindings(writes, specs, stmt.span)?;
+            for handler in on_revise.iter().chain(on_reject) {
+                check_declarations(handler, output_names, specs)?;
+            }
+        }
         StmtKind::Shell { name, on_fail, .. } => {
             if let Some(name) = name {
                 insert_output_name(name, "shell", stmt.span, output_names)?;
@@ -358,6 +374,17 @@ fn check_template_placeholders(
 
 fn check_stmt_placeholders(stmt: &Stmt, declared: &HashSet<&str>) -> Result<()> {
     match &stmt.kind {
+        StmtKind::Gate {
+            instructions,
+            on_revise,
+            on_reject,
+            ..
+        } => {
+            check_template_placeholders(instructions, declared, "gate: instructions", stmt.span)?;
+            for handler in on_revise.iter().chain(on_reject) {
+                check_stmt_placeholders(handler, declared)?;
+            }
+        }
         StmtKind::Validate { on_fail, .. } => {
             if let Some(fallback) = on_fail {
                 check_stmt_placeholders(fallback, declared)?;
@@ -778,29 +805,68 @@ fn validate_step_env(env: &[(String, String)], form: &str, span: Span) -> Result
     Ok(())
 }
 
-fn stmt_return_span(stmt: &Stmt) -> Option<Span> {
+fn check_control_flow(stmt: &Stmt, in_parallel: bool, in_handler: bool) -> Result<()> {
+    let check = |child: &Stmt| check_control_flow(child, in_parallel, in_handler);
     match &stmt.kind {
-        StmtKind::Return { .. } => Some(stmt.span),
+        StmtKind::Return { .. } if in_parallel || in_handler => {
+            return Err(Error::validate(
+                if in_parallel {
+                    "parallel: return is not allowed inside parallel"
+                } else {
+                    "gate: return is not allowed inside a gate handler"
+                },
+                Some(stmt.span),
+            ));
+        }
+        StmtKind::Gate {
+            on_revise,
+            on_reject,
+            ..
+        } => {
+            if in_parallel {
+                return Err(Error::validate(
+                    "parallel: gate is not allowed inside parallel",
+                    Some(stmt.span),
+                ));
+            }
+            for handler in on_revise.iter().chain(on_reject) {
+                check_control_flow(handler, false, true)?;
+            }
+        }
         StmtKind::Validate { on_fail, .. }
         | StmtKind::Run { on_fail, .. }
         | StmtKind::RunFile { on_fail, .. }
         | StmtKind::RunScript { on_fail, .. }
-        | StmtKind::Shell { on_fail, .. } => on_fail.as_deref().and_then(stmt_return_span),
-        StmtKind::Log { .. } | StmtKind::Fail { .. } => None,
-        StmtKind::Seq { body } | StmtKind::Parallel { body } => {
-            body.iter().find_map(stmt_return_span)
+        | StmtKind::Shell { on_fail, .. } => {
+            if let Some(fallback) = on_fail {
+                check(fallback)?;
+            }
+        }
+        StmtKind::Log { .. } | StmtKind::Fail { .. } | StmtKind::Return { .. } => {}
+        StmtKind::Seq { body } => body.iter().try_for_each(check)?,
+        StmtKind::Parallel { body } => {
+            for child in body {
+                check_control_flow(child, true, in_handler)?;
+            }
         }
         StmtKind::If {
             then_branch,
             else_branch,
             ..
-        } => stmt_return_span(then_branch)
-            .or_else(|| else_branch.as_deref().and_then(stmt_return_span)),
-        StmtKind::Until { on_limit, body, .. } => on_limit
-            .as_deref()
-            .and_then(stmt_return_span)
-            .or_else(|| body.iter().find_map(stmt_return_span)),
+        } => {
+            check(then_branch)?;
+            if let Some(otherwise) = else_branch {
+                check(otherwise)?;
+            }
+        }
+        StmtKind::Until { on_limit, body, .. } => {
+            if let Some(limit) = on_limit {
+                check(limit)?;
+            }
+            body.iter().try_for_each(check)?;
+        }
     }
+    Ok(())
 }
 
 fn merge_on_fail_available(
@@ -846,6 +912,59 @@ fn validate_stmt(
     declared_params: Option<&HashSet<&str>>,
 ) -> Result<bool> {
     match &stmt.kind {
+        StmtKind::Gate {
+            name,
+            instructions,
+            reads,
+            writes,
+            on_revise,
+            on_reject,
+        } => {
+            if instructions.trim().is_empty() {
+                return Err(Error::validate(
+                    "gate: instructions must not be empty",
+                    Some(stmt.span),
+                ));
+            }
+            for (field, paths) in [("reads", reads), ("writes", writes)] {
+                for path in paths {
+                    let span = path.span.unwrap_or(stmt.span);
+                    if path.optional && field == "writes" {
+                        return Err(Error::validate(
+                            "gate: (optional ...) is only allowed in :reads",
+                            Some(span),
+                        ));
+                    }
+                    let what = format!("gate '{name}': path in :{field}");
+                    if path.path().trim().is_empty() || path.path().contains('\0') {
+                        return Err(Error::validate(
+                            format!("{what} must be nonempty and contain no NUL"),
+                            Some(span),
+                        ));
+                    }
+                    validate_artifact_path(path.path(), &what, span)?;
+                }
+            }
+            check_template_outputs(
+                instructions,
+                outputs,
+                available,
+                "gate: instructions",
+                stmt.span,
+            )?;
+            // Every decision supplies the gate output. Approval can bypass both handlers.
+            available.insert(name.clone());
+            for handler in on_revise.iter().chain(on_reject) {
+                validate_stmt(
+                    handler,
+                    agents,
+                    outputs,
+                    &mut available.clone(),
+                    declared_params,
+                )?;
+            }
+            Ok(false)
+        }
         StmtKind::Validate { path, on_fail } => {
             if path.optional || path.spec.is_none() || path.path().trim().is_empty() {
                 return Err(Error::validate(
@@ -1157,14 +1276,6 @@ fn validate_stmt(
                     "parallel: at least one nested statement is required",
                     Some(stmt.span),
                 ));
-            }
-            for child in body {
-                if let Some(span) = stmt_return_span(child) {
-                    return Err(Error::validate(
-                        "parallel: return is not allowed inside parallel",
-                        Some(span),
-                    ));
-                }
             }
             let base = available.clone();
             let mut combined = base.clone();
@@ -2262,6 +2373,48 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn gate_outputs_and_contracts_are_scoped_to_the_decision() {
+        validate_source(
+            r#"(dfl 1 :params ((topic))) (agent a)
+            (spec input :title "T" :format markdown :sections ((section "One")))
+            (spec result :title "U" :format markdown :sections ((section "Two")))
+            (run draft a "draft")
+            (gate review "Check {{topic}}: {{output:draft}}"
+              :reads ((file "p" :spec input)) :writes ((file "p" :spec result))
+              :on-revise (seq (run fix a "{{output:review}}") (validate result "p"))
+              :on-reject (run-file "cleanup.dfl" "{{output:review}}"))
+            (run a "{{output:review}} {{output?:fix}}")"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn invalid_gates_and_escaping_handlers_are_rejected() {
+        for form in [
+            r#"(gate a "x")"#,
+            r#"(gate on-fail "x")"#,
+            r#"(gate g "x") (gate g "y")"#,
+            r#"(gate g "x" :on-revise (shell g "x"))"#,
+            r#"(gate g "x" :on-reject (run g a "x"))"#,
+            r#"(gate g " ")"#,
+            r#"(gate g "{{output:g}}")"#,
+            r#"(gate g "{{unknown}}")"#,
+            r#"(gate g "x" :on-reject (run a "{{unknown}}"))"#,
+            r#"(gate g "x" :reads ((file "p" :spec unknown)))"#,
+            r#"(gate g "x" :reads ("../p"))"#,
+            r#"(gate g "x" :writes ((artifact "/p")))"#,
+            r#"(gate g "x" :on-revise (run fix a "x")) (run a "{{output:fix}}")"#,
+            r#"(gate g "x" :on-revise (return))"#,
+            r#"(gate g "x" :on-reject (seq (run-file "child.dfl" :on-fail (return))))"#,
+            r#"(parallel (gate g "x"))"#,
+            r#"(parallel (if #t (run a "x" :on-fail (gate g "x"))))"#,
+        ] {
+            let source = format!("(dfl 1 :params ()) (agent a) {form}");
+            assert!(validate_source(&source).is_err(), "{form}");
+        }
     }
 
     #[test]

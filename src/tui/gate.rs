@@ -1,0 +1,265 @@
+//! Foreground review of durable requests between interpreter invocations.
+mod inbox;
+mod review;
+pub(crate) use inbox::{pick, Item};
+
+use super::console;
+use super::terminal::{edit_line, input_line, Frame, Key, Terminal};
+use dfl::error::{Error, Result};
+use dfl::journal::{GateDecision, GateRequest, Journal};
+use dfl::report::OutputFormat;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::process::Command;
+
+// A path in the saved request may have been replaced while the run was stopped.
+fn check_path(path: &Path, workspace: &Path, artifacts: &Path) -> bool {
+    if !(path.starts_with(workspace) || path.starts_with(artifacts)) {
+        return false;
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) => meta.is_file() && path.canonicalize().is_ok_and(|p| p == path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => path
+            .parent()
+            .is_some_and(|parent| parent.canonicalize().is_ok_and(|p| p == parent)),
+        _ => false,
+    }
+}
+
+// Use the same alternate screen, incremental updates and resize events as the dashboard.
+struct Screen(Frame);
+
+impl Screen {
+    fn open() -> Self {
+        let _ = write!(io::stdout(), "\x1b[?1049h\x1b[?25l");
+        Self(Frame::default())
+    }
+
+    fn key(
+        &mut self,
+        tty: &mut Terminal,
+        render: impl FnOnce(usize, usize) -> Vec<String>,
+    ) -> Result<Key> {
+        let size = console::terminal_size_for_fd(1).unwrap_or((24, 80));
+        let lines = render(size.0, size.1.saturating_sub(1).max(1));
+        self.0
+            .draw(&mut io::stdout().lock(), &lines, size)
+            .map_err(|e| Error::runtime(format!("gate display: {e}"), None))?;
+        tty.view_key(size)
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = write!(io::stdout(), "\x1b[0m\x1b[?25h\x1b[?1049l");
+        let _ = io::stdout().flush();
+    }
+}
+
+fn preview(path: &Path) -> String {
+    const LIMIT: usize = 64 * 1024;
+    let mut bytes = Vec::new();
+    let Ok(file) = fs::File::open(path) else {
+        return "No preview available. The file may not exist yet.".into();
+    };
+    if file
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.contains(&0)
+    {
+        return "Preview unavailable. Inspect the original file before approval.".into();
+    }
+    if bytes.len() > LIMIT {
+        return format!(
+            "Preview truncated. Inspect the full file before approval.\n\n{}",
+            String::from_utf8_lossy(&bytes[..LIMIT])
+        );
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn edit(path: &str) -> Result<()> {
+    let editor = ["VISUAL", "EDITOR"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "vi".to_owned());
+    let tokens = dfl::adapters::pi::parse_command_line(&editor)
+        .map_err(|_| Error::runtime("invalid editor command in VISUAL or EDITOR", None))?;
+    let status = Command::new(&tokens[0])
+        .args(&tokens[1..])
+        .arg(path)
+        .status()
+        .map_err(|e| Error::runtime(format!("cannot open editor: {e}"), None))?;
+    if !status.success() {
+        return Err(Error::runtime(format!("editor exited with {status}"), None));
+    }
+    Ok(())
+}
+
+// Refresh replaces the durable request, not the terminal session. Keep the
+// previous frame for incremental redraw and restore the viewport after edits.
+#[derive(Default)]
+pub(crate) struct Refresh {
+    screen: Option<(Screen, console::RunTitleGuard)>,
+    index: usize,
+    top: usize,
+    details: bool,
+}
+
+pub(crate) fn review(
+    terminal: &mut Option<Terminal>,
+    refresh: &mut Refresh,
+    run: &Path,
+    journal: &Journal,
+    request: &GateRequest,
+    program: &dfl::ast::Program,
+    notice: String,
+) -> Result<Option<GateDecision>> {
+    let id = &journal.meta().run_id;
+    if journal.meta().program_workspace.join(".dfl/runs").join(id) != run
+        || journal.isolated() != dfl::isolation::isolated(run)
+        || (journal.isolated() && dfl::isolation::publication_status(run) != "pending")
+    {
+        return Err(Error::runtime("run is not available for review", None));
+    }
+    let workspace = if journal.isolated() {
+        run.join("workspace")
+    } else {
+        journal.meta().program_workspace.clone()
+    };
+    let artifacts = run.join("artifacts");
+    let workflow = journal
+        .meta()
+        .root
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let policy = match (journal.isolated(), journal.auto_apply()) {
+        (false, _) => "Direct workspace  ·  Rejection does not undo edits",
+        (true, false) => "Isolated  ·  Manual publication  ·  Edits stay private until applied",
+        (true, true) => "Isolated  ·  Auto-apply on  ·  Publishes after workflow success",
+    };
+    let mut view = review::Review::new(request, &workflow, id, policy);
+    view.select(refresh.index as isize, &workspace, &artifacts);
+    view.top = refresh.top;
+    view.details = refresh.details;
+    view.notice = notice;
+    let (mut screen, title) = refresh.screen.take().unwrap_or_else(|| {
+        (
+            Screen::open(),
+            console::begin_run_title(console::title_enabled(true), "DFL · Review"),
+        )
+    });
+    *refresh = Refresh::default();
+    let mut fresh = true;
+    let (action, comment) = loop {
+        let Some(tty) = terminal.as_mut() else {
+            return Ok(None);
+        };
+        if fresh && !tty.fresh_prompt()? {
+            return Ok(None);
+        }
+        fresh = false;
+        let key = screen.key(tty, |h, w| view.lines(h, w))?;
+        if key == Key::Exit {
+            return Ok(None);
+        }
+        if let Some(action) = view.action {
+            match key {
+                Key::Esc => {
+                    view.action = None;
+                    view.comment.clear();
+                    view.cursor = 0;
+                    view.notice.clear();
+                    fresh = true;
+                }
+                Key::Enter if action == "revise" && view.comment.trim().is_empty() => {
+                    view.notice = "A review comment is required.".into();
+                }
+                Key::Enter => {
+                    break (
+                        action,
+                        (!view.comment.trim().is_empty()).then_some(view.comment),
+                    )
+                }
+                _ => edit_line(&mut view.comment, &mut view.cursor, &key),
+            }
+            continue;
+        }
+        match key.shortcut() {
+            Key::Esc | Key::Char('q' | 'Q') => return Ok(None),
+            Key::Up => view.top = view.top.saturating_sub(1),
+            Key::Down => view.top += 1,
+            Key::Left | Key::BackTab => view.select(-1, &workspace, &artifacts),
+            Key::Right | Key::Char('\t') => view.select(1, &workspace, &artifacts),
+            Key::Char('4') => {
+                let pane = super::view::Live::new(
+                    program,
+                    &journal.meta().base_workspace,
+                    &journal.meta().root,
+                );
+                super::dashboard::review_changes(tty, &mut screen.0, run, &pane, policy)?;
+                fresh = true;
+            }
+            Key::Char('d' | 'D' | 'в' | 'В') => view.toggle_details(),
+            Key::Char('a' | 'A') => break ("approve", None),
+            Key::Char('f' | 'F') => {
+                refresh.screen = Some((screen, title));
+                break ("refresh", None);
+            }
+            Key::Char('c' | 'C' | 'с' | 'С') if request.allow_revise => {
+                view.action = Some("revise")
+            }
+            Key::Char('r' | 'R') => view.action = Some("reject"),
+            Key::Char('e' | 'E' | 'у' | 'У') => {
+                let Some(path) = view.writable() else {
+                    continue;
+                };
+                // Release the screen for the editor but prevent approval mid-edit.
+                let _lock = dfl::journal::RunLock::acquire(run, id)?;
+                let current = Journal::load(journal.path())?;
+                if !current
+                    .pending_gate()
+                    .is_some_and(|r| r.request_id == request.request_id)
+                    || (journal.isolated() && dfl::isolation::publication_status(run) != "pending")
+                {
+                    return Err(Error::runtime(
+                        "gate is no longer available for editing",
+                        None,
+                    ));
+                }
+                current.verify_sources()?;
+                if !check_path(Path::new(path), &workspace, &artifacts) {
+                    view.notice =
+                        "Cannot open this file. Check its location and refresh the request.".into();
+                    continue;
+                }
+                drop(screen);
+                drop(terminal.take());
+                let result = edit(path);
+                *terminal = Terminal::open(OutputFormat::Text)?;
+                if let Err(e) = result {
+                    view.notice = e.to_string();
+                    screen = Screen::open();
+                    fresh = true;
+                    continue;
+                }
+                break ("refresh", None);
+            }
+            _ => {}
+        }
+    };
+    if action == "refresh" {
+        refresh.index = view.index;
+        refresh.top = view.top;
+        refresh.details = view.details;
+    }
+    Ok(Some(GateDecision {
+        request_id: request.request_id.clone(),
+        action: action.to_owned(),
+        comment,
+    }))
+}

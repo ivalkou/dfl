@@ -4,6 +4,28 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-28
+
+### Added
+
+- DFL 1 workflows can pause at a `gate` for a decision from a person or
+  an external system. Use `dfl gate`
+  to list, inspect, refresh or answer requests. Decisions and revision handlers
+  survive resume. Foreground terminals offer a searchable inbox and full-screen
+  document review by default. Press Q to suspend; JSONL and explicit actions
+  never prompt.
+  Waiting exits 3 and rejection exits 4.
+
+### Changed
+
+- Use `p` (з) instead of `a` to apply or reapply changes to the original
+  workspace in the dashboard. `A` approves a workflow step. Gate review
+  shows the publication policy and offers a read-only Changes view (`4`).
+  The `dfl apply` command and publication rules are unchanged.
+- Refresh gate reviews in place (`F`) and return directly from the editor
+  (`E`) without flashing the workflow dashboard. Keep the selected document,
+  scroll position and details view.
+
 ## 0.9.1 — 2026-12-28
 
 ### Development

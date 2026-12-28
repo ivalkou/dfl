@@ -98,13 +98,63 @@ pub fn publication_label(state: &str, auto_apply: Option<bool>) -> String {
         None => "unknown",
     };
     let state = match state {
-        "pending" => "Pending",
+        "pending" => "Private",
         "applied" => "Applied",
         "rolled_back" => "Rolled back",
         "discarded" => "Discarded",
         other => other,
     };
     format!("Isolated  ·  {state}  ·  Auto-apply {policy}")
+}
+
+/// Borrow the gate screen to inspect changes. Only navigation is available:
+/// never enter the stopped-run publication or confirmation handlers here.
+pub(crate) fn review_changes(
+    tty: &mut crate::tui::terminal::Terminal,
+    frame: &mut Frame,
+    run: &Path,
+    pane: &Live,
+    policy: &str,
+) -> dfl::Result<()> {
+    let mut changes = Changes::default();
+    changes.attach_live(run.to_owned());
+    loop {
+        let size = console::terminal_size_for_fd(1).unwrap_or((24, 80));
+        let (h, w) = (size.0, size.1.saturating_sub(1).max(1));
+        changes.publication_changed();
+        changes.refresh(w, false);
+        let mut lines = vec![format!(
+            " {}  ·  {}  ·  {}",
+            console::bold_cyan("[4] Changes"),
+            console::yellow("Read only"),
+            console::dim("Workspace diff excludes artifacts")
+        )];
+        if h >= 6 {
+            lines.push(format!(" {}", console::dim(policy)));
+            lines.push(console::dim(&"─".repeat(w)));
+        }
+        let hints = shortcut_rows(&format!("4/Esc review  {}", changes.review_hints()), w, 2);
+        let body = h.saturating_sub(lines.len() + hints.len());
+        lines.extend(changes.lines(body, w, pane));
+        lines.resize(h.saturating_sub(hints.len()), String::new());
+        lines.extend(hints.iter().map(|line| console::dim(line)));
+        for line in &mut lines {
+            *line = console::truncate_visible(line, w, "…");
+        }
+        frame
+            .draw(&mut io::stdout().lock(), &lines, size)
+            .map_err(|e| dfl::Error::runtime(format!("gate display: {e}"), None))?;
+        let key = if changes.waiting() {
+            tty.tick_key()?
+        } else {
+            tty.view_key(size)?
+        };
+        match key.shortcut() {
+            Key::Exit | Key::Esc | Key::Char('4' | 'q' | 'Q') => return Ok(()),
+            Key::Enter if changes.fullscreen() => changes.key(&Key::Esc),
+            key => changes.key(&key),
+        }
+    }
 }
 
 pub fn read_only(
@@ -339,10 +389,10 @@ impl Dashboard {
                 .filter(|_| h >= 6)
                 .map(|label| {
                     if offer_apply {
-                        let review = if changes { "" } else { "   [4] Review" };
+                        let review = if changes { "" } else { "  [4] Review" };
                         format!(
-                            "{}{review}   ·   {label}",
-                            console::bold_yellow("[a] Apply changes")
+                            "{}{review}  ·  {label}",
+                            console::bold_yellow(&Operation::Apply.hint())
                         )
                     } else {
                         label
@@ -370,8 +420,8 @@ impl Dashboard {
                 if matches!(op, Operation::Apply) && publication.is_some() {
                     continue;
                 }
-                let (key, label) = op.binding();
-                actions.push_str(&format!("{key} {label}  "));
+                actions.push_str(&op.hint());
+                actions.push_str("  ");
             }
             actions.push_str(if self.read_only {
                 "q exit"
@@ -462,7 +512,7 @@ impl Dashboard {
                     self.changes.show_all();
                 }
             }
-            let operation = if leaving && key == Key::Char('a') {
+            let operation = if leaving && key == Key::Char(Operation::Apply.binding().0) {
                 Some(Operation::Apply)
             } else {
                 operations
@@ -828,6 +878,21 @@ fn test_dashboard() -> std::mem::ManuallyDrop<Dashboard> {
         partial_width: 0,
         seen: 0,
     })
+}
+
+#[test]
+fn publication_shortcuts_and_private_status_fit_standard_width() {
+    assert_eq!(Operation::Apply.hint(), "[p] Apply to workspace");
+    assert_eq!(Operation::Reapply.hint(), "[p] Reapply to workspace");
+    for (auto, policy) in [(true, "on"), (false, "off")] {
+        let label = publication_label("pending", Some(auto));
+        assert_eq!(
+            label,
+            format!("Isolated  ·  Private  ·  Auto-apply {policy}")
+        );
+        let line = format!(" {}  [4] Review  ·  {label}", Operation::Apply.hint());
+        assert!(console::visible_width(&line) <= 79);
+    }
 }
 
 #[test]

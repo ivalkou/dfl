@@ -281,7 +281,7 @@ impl Printer {
                 Some("agent" | "adapter" | "dfl" | "set" | "spec" | "section" | "validate") => {
                     i == 1
                 }
-                Some("run" | "shell" | "run-file" | "run-script") => {
+                Some("run" | "gate" | "shell" | "run-file" | "run-script") => {
                     i <= 2 && item.symbol().is_some()
                 }
                 _ => false,
@@ -418,11 +418,13 @@ mod tests {
     #[test]
     fn contracts_keep_headings_and_names_in_headers() {
         let source = r#"(spec report :format markdown :title "Report" :sections ((section "Summary" :nonempty #t :instructions "List all unresolved items in the project.")))
-(validate report (artifact "report.md") :on-fail (fail "Invalid project report"))"#;
+(validate report (artifact "report.md") :on-fail (fail "Invalid project report"))
+(gate review "Review the report" :reads ((artifact "report.md" :spec report)) :on-reject (log "Rejected"))"#;
         let printed = stable(source);
         assert!(printed.contains("(spec report\n"));
         assert!(printed.contains("(section \"Summary\"\n"));
         assert!(printed.contains("(validate report"));
+        assert!(printed.contains("(gate review\n"));
     }
 
     #[test]

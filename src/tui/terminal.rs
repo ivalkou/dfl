@@ -29,6 +29,7 @@ impl Key {
             Self::Char('к' | 'К') => Self::Char('r'),
             Self::Char('а' | 'А') => Self::Char('f'),
             Self::Char('ф' | 'Ф') => Self::Char('a'),
+            Self::Char('P' | 'з' | 'З') => Self::Char('p'),
             Self::Char('г' | 'Г') => Self::Char('u'),
             Self::Char('ч' | 'Ч') => Self::Char('x'),
             Self::Char('о' | 'О') => Self::Char('j'),
@@ -44,12 +45,88 @@ impl Key {
 
 #[test]
 fn russian_shortcuts_preserve_control_keys_and_unrelated_text() {
-    for (input, expected) in "фгчФГЧйкаолдхъЙКАОЛДХЪя\x12"
+    for (input, expected) in "фзгчФЗГЧйкаолдхъЙКАОЛДХЪя\x12"
         .chars()
-        .zip("auxauxqrfjkl[]qrfjkl[]я\x12".chars())
+        .zip("apuxapuxqrfjkl[]qrfjkl[]я\x12".chars())
     {
         assert!(Key::Char(input).shortcut() == Key::Char(expected));
     }
+}
+
+/// Edit one field, keeping the byte cursor on a UTF-8 character boundary.
+pub fn edit_line(value: &mut String, cursor: &mut usize, key: &Key) {
+    match key {
+        Key::Left | Key::Backspace if *cursor > 0 => {
+            *cursor = value[..*cursor].char_indices().next_back().unwrap().0;
+            if *key == Key::Backspace {
+                value.remove(*cursor);
+            }
+        }
+        Key::Right if *cursor < value.len() => {
+            *cursor += value[*cursor..].chars().next().unwrap().len_utf8();
+        }
+        Key::Char('\u{15}') => {
+            value.clear();
+            *cursor = 0;
+        }
+        Key::Char(ch) if !ch.is_control() => {
+            value.insert(*cursor, *ch);
+            *cursor += ch.len_utf8();
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn printable(ch: char) -> char {
+    if ch.is_control() {
+        '�'
+    } else {
+        ch
+    }
+}
+
+/// Keep the insertion point at the given byte offset visible within the row.
+pub fn input_line(value: &str, cursor: usize, width: usize) -> String {
+    use crate::tui::console::char_width;
+    if width == 0 {
+        return String::new();
+    }
+    let (left, right) = value.split_at(cursor);
+    let mut room = width - 1;
+    let mut before = Vec::new();
+    for ch in left.chars().rev().map(printable) {
+        let n = char_width(ch);
+        if n > room {
+            break;
+        }
+        room -= n;
+        before.push(ch);
+    }
+    let mut line: String = before.into_iter().rev().collect();
+    line.push('│');
+    for ch in right.chars().map(printable) {
+        let n = char_width(ch);
+        if n > room {
+            break;
+        }
+        room -= n;
+        line.push(ch);
+    }
+    line
+}
+
+#[test]
+fn input_viewport_reserves_the_cursor_and_masks_controls() {
+    let mut value = String::from("a界\n");
+    let mut cursor = value.len();
+    edit_line(&mut value, &mut cursor, &Key::Left);
+    edit_line(&mut value, &mut cursor, &Key::Char('\x1b'));
+    assert_eq!(cursor, "a界".len());
+    assert_eq!(value, "a界\n");
+    assert_eq!(input_line(&value, cursor, 0), "");
+    assert_eq!(input_line(&value, cursor, 1), "│");
+    assert_eq!(input_line(&value, cursor, 2), "│�");
+    assert_eq!(input_line(&value, cursor, 3), "界│");
 }
 
 // A viewport follows the last page until the reader scrolls up.

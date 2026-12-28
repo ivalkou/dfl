@@ -485,7 +485,7 @@ fn live_console_calls_stay_in_tui() {
         "tui/dashboard.rs",
         "tui/history.rs",
     ];
-    let allowed_dirs = ["tui/console/", "tui/dashboard/", "tui/view/"];
+    let allowed_dirs = ["tui/console/", "tui/dashboard/", "tui/gate/", "tui/view/"];
     let forbidden = [
         "console::live_",
         "console::start_activity",
@@ -551,6 +551,7 @@ fn library_console_free() {
         "tui/dashboard.rs",
         "tui/view.rs",
         "tui/history.rs",
+        "tui/gate.rs",
         "tui/terminal.rs",
         "tui/launch.rs",
         "tui/workflow_picker.rs",
@@ -560,7 +561,7 @@ fn library_console_free() {
         "fmt_cli.rs",
         "backend.rs",
     ];
-    let allowed_dirs = ["tui/console/", "tui/dashboard/", "tui/view/"];
+    let allowed_dirs = ["tui/console/", "tui/dashboard/", "tui/gate/", "tui/view/"];
     let mut dirs = vec![src.clone()];
     let mut violations = Vec::new();
     while let Some(dir) = dirs.pop() {
@@ -12217,7 +12218,7 @@ mod run_isolation {
         )
     }
 
-    fn repo(name: &str) -> TempDir {
+    pub(super) fn repo(name: &str) -> TempDir {
         let temp = TempDir::new(name);
         let root = &temp.path;
         git(root, &["init", "-q"]);
@@ -12235,7 +12236,7 @@ mod run_isolation {
         temp
     }
 
-    fn workflow(root: &Path, config: &str, steps: &str) -> Command {
+    pub(super) fn workflow(root: &Path, config: &str, steps: &str) -> Command {
         let init = root.join("init.dfl");
         let task = root.join("task.dfl");
         fs::write(&init, format!("(dfl 1)\n{config}\n")).unwrap();
@@ -12252,7 +12253,7 @@ mod run_isolation {
         cmd
     }
 
-    fn read(path: impl AsRef<Path>) -> String {
+    pub(super) fn read(path: impl AsRef<Path>) -> String {
         fs::read_to_string(path).unwrap()
     }
 
@@ -12320,7 +12321,7 @@ echo edited >>draft"#,
         assert_eq!(git(root, &["ls-files", "--stage"]), index);
     }
 
-    fn jsonl(cmd: &mut Command, code: i32) -> Vec<TestJson> {
+    pub(super) fn jsonl(cmd: &mut Command, code: i32) -> Vec<TestJson> {
         let out = cmd.args(["--output", "jsonl"]).output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{cmd:?}: {out:?}");
         parse_jsonl_stdout(std::str::from_utf8(&out.stdout).unwrap())
@@ -12791,6 +12792,333 @@ echo edited >>draft"#,
         refused(&mut action(&run, "workspace"));
         refused(&mut action(&run, "resume"));
         assert!(!root.join("partial").exists());
+    }
+}
+
+#[cfg(unix)]
+mod gates {
+    use super::run_isolation::{jsonl, read, repo, workflow};
+    use super::*;
+
+    fn gate(root: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dfl"));
+        cmd.arg("gate").args(args).arg("--workspace").arg(root);
+        cmd
+    }
+
+    fn pending(events: &[TestJson]) -> &TestJson {
+        let requests = events_of(events, "gate_pending");
+        assert_eq!(requests.len(), 1, "{events:?}");
+        assert!(!requests[0].str_field("request_id").is_empty());
+        requests[0]
+    }
+
+    fn decide(root: &Path, request: &TestJson, action: &str) -> Command {
+        gate(
+            root,
+            &[
+                request.str_field("run_id"),
+                action,
+                "--request",
+                request.str_field("request_id"),
+            ],
+        )
+    }
+
+    #[test]
+    fn revisions_require_fresh_decisions_and_clear_previous_feedback_on_approval() {
+        let temp = TempDir::new("gate-revisions");
+        let root = &temp.path;
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"
+(shell "echo draft >> history")
+(gate review "Review the draft." :reads ("history")
+  :on-revise (shell "echo \"$NOTE\" >> history" :env (("NOTE" "{{output:review}}"))))
+(shell "echo approved:$NOTE >> history" :env (("NOTE" "{{output?:review}}")))"#,
+        );
+        let started = jsonl(&mut cmd, 3);
+        let first = pending(&started);
+        let id = first.str_field("run_id");
+        assert_eq!(first.str_field("gate"), "review");
+        assert_eq!(first.u64_field("round"), 1);
+        let listed = gate(root, &[]).output().unwrap();
+        assert!(listed.status.success(), "{listed:?}");
+        assert!(String::from_utf8_lossy(&listed.stdout).contains(id));
+        let inspected = jsonl(&mut gate(root, &[id]), 0);
+        assert_eq!(
+            pending(&inspected).str_field("request_id"),
+            first.str_field("request_id")
+        );
+        jsonl(&mut cli_resume(id, root), 3);
+        assert_eq!(read(root.join("history")), "draft\n");
+
+        jsonl(decide(root, first, "revise").arg("   "), 1);
+        let revised = jsonl(decide(root, first, "revise").arg("Add tests"), 3);
+        assert_eq!(events_of(&revised, "gate_resolved").len(), 1);
+        let second = pending(&revised);
+        assert_eq!(second.u64_field("round"), 2);
+        assert_ne!(
+            first.str_field("request_id"),
+            second.str_field("request_id")
+        );
+        jsonl(&mut decide(root, first, "approve"), 1);
+        let feedback = root.join("feedback.txt");
+        fs::write(&feedback, "Add docs\nInclude examples").unwrap();
+        let revised = jsonl(
+            decide(root, second, "revise").arg("--file").arg(feedback),
+            3,
+        );
+        let third = pending(&revised);
+        assert_eq!(third.u64_field("round"), 3);
+        assert_ne!(
+            second.str_field("request_id"),
+            third.str_field("request_id")
+        );
+        let done = jsonl(&mut decide(root, third, "approve"), 0);
+        assert_eq!(events_of(&done, "gate_resolved").len(), 1);
+        assert!(events_of(&done, "gate_pending").is_empty());
+        jsonl(&mut decide(root, third, "approve"), 1);
+        let listed = gate(root, &[]).output().unwrap();
+        assert!(listed.status.success(), "{listed:?}");
+        assert!(!String::from_utf8_lossy(&listed.stdout).contains(id));
+        assert_eq!(
+            read(root.join("history")),
+            "draft\nAdd tests\nAdd docs\nInclude examples\napproved:\n"
+        );
+    }
+
+    #[test]
+    fn contracts_check_reads_before_waiting_and_writes_only_on_approval() {
+        let temp = TempDir::new("gate-contracts");
+        let root = &temp.path;
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"
+(spec draft :format markdown :title "Draft" :sections ((section "Why" :nonempty #t)))
+(spec final :format markdown :title "Final" :sections ((section "Scope" :nonempty #t)))
+(gate edit "Finalize scope."
+  :reads ((file "plan" :spec draft))
+  :writes ((file "plan" :spec final) (artifact "signature" :spec final)))
+(shell "touch implemented")"#,
+        );
+        let plan = root.join("plan");
+        fs::write(&plan, "invalid").unwrap();
+        assert!(events_of(&jsonl(&mut cmd, 1), "gate_pending").is_empty());
+        fs::write(&plan, "# Draft\n## Why\nNeeded\n").unwrap();
+        let started = jsonl(&mut cmd, 3);
+        let original = pending(&started);
+        let id = original.str_field("run_id");
+        let signature = root.join(".dfl/runs").join(id).join("artifacts/signature");
+        let valid = "# Final\n## Scope\nTests\n";
+        fs::write(&plan, valid).unwrap();
+        fs::write(&signature, valid).unwrap();
+        // Both outputs pass, but the reviewed input has changed.
+        jsonl(&mut decide(root, original, "approve"), 1);
+        let refreshed = jsonl(&mut decide(root, original, "refresh"), 3);
+        let current = pending(&refreshed);
+        assert_ne!(
+            original.str_field("request_id"),
+            current.str_field("request_id")
+        );
+        jsonl(&mut decide(root, original, "approve"), 1);
+        fs::remove_file(&signature).unwrap();
+        jsonl(&mut decide(root, current, "approve"), 1);
+        fs::write(&signature, "# Final\n## Scope\n").unwrap();
+        jsonl(&mut decide(root, current, "approve"), 1);
+        assert!(!root.join("implemented").exists());
+        fs::write(&signature, valid).unwrap();
+        jsonl(&mut decide(root, current, "approve"), 0);
+        assert!(root.join("implemented").exists());
+    }
+
+    #[test]
+    fn nested_gate_suspends_parent_and_restores_outputs_across_iterations() {
+        let temp = TempDir::new("gate-child");
+        let root = &temp.path;
+        fs::write(
+            root.join("child.dfl"),
+            r#"(dfl 1)
+(if #t (seq (gate review "Review child.") (return (output "review"))))"#,
+        )
+        .unwrap();
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"
+(gate review "Review parent.")
+(until (contains? (read-file "history") "parent:stop") :max 2
+  (run-file result "child.dfl" :on-fail (shell "touch caught"))
+  (shell "echo $PARENT:$CHILD >> history"
+    :env (("PARENT" "{{output:review}}") ("CHILD" "{{output?:result}}"))))"#,
+        );
+        let start = jsonl(&mut cmd, 3);
+        let first = jsonl(decide(root, pending(&start), "approve").arg("parent"), 3);
+        assert!(!root.join("history").exists());
+        let second = jsonl(decide(root, pending(&first), "approve").arg("again"), 3);
+        assert_eq!(read(root.join("history")), "parent:again\n");
+        jsonl(&mut decide(root, pending(&first), "reject"), 1);
+        jsonl(decide(root, pending(&second), "approve").arg("stop"), 0);
+        assert_eq!(read(root.join("history")), "parent:again\nparent:stop\n");
+        assert!(!root.join("caught").exists());
+    }
+
+    #[test]
+    fn retargeting_review_materials_or_child_source_cannot_bypass_a_gate() {
+        use std::os::unix::fs::symlink;
+        let temp = TempDir::new("gate-retarget");
+        let root = &temp.path;
+        fs::write(
+            root.join("review.dfl"),
+            r#"(dfl 1) (gate review "Check." :writes ("out"))"#,
+        )
+        .unwrap();
+        fs::write(root.join("skip.dfl"), r#"(dfl 1) (shell "touch skipped")"#).unwrap();
+        symlink("review.dfl", root.join("child.dfl")).unwrap();
+        symlink("review.dfl", root.join("out")).unwrap();
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(run-file "child.dfl" :on-fail (log "caught")) (shell "touch continued")"#,
+        );
+        let events = jsonl(&mut cmd, 3);
+        let request = pending(&events);
+        for path in ["out", "child.dfl"] {
+            fs::remove_file(root.join(path)).unwrap();
+            symlink("skip.dfl", root.join(path)).unwrap();
+            jsonl(&mut decide(root, request, "approve"), 1);
+        }
+        assert!(!root.join("skipped").exists());
+        assert!(!root.join("continued").exists());
+    }
+
+    #[test]
+    fn rejection_survives_cleanup_failure_and_never_falls_through_to_parent() {
+        let temp = TempDir::new("gate-reject");
+        let root = &temp.path;
+        fs::write(
+            root.join("child.dfl"),
+            r#"(dfl 1 :workspace "cleanup-dir")
+(gate review "Review." :writes ("missing")
+  :on-reject (seq
+    (shell "echo $NOTE >> cleanup" :env (("NOTE" "{{output:review}}")))
+    (shell "test -f ready")))
+(shell "touch continued")"#,
+        )
+        .unwrap();
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(run-file "child.dfl" :on-fail (shell "touch caught"))
+(shell "touch implemented")"#,
+        );
+        let dir = root.join("cleanup-dir");
+        fs::create_dir(&dir).unwrap();
+        let start = jsonl(&mut cmd, 3);
+        let request = pending(&start);
+        jsonl(decide(root, request, "revise").arg("No handler"), 1);
+        jsonl(decide(root, request, "reject").arg("Declined"), 1);
+        assert_eq!(read(dir.join("cleanup")), "Declined\n");
+        fs::rename(&dir, root.join("away")).unwrap();
+        jsonl(&mut cli_resume(request.str_field("run_id"), root), 1);
+        fs::rename(root.join("away"), &dir).unwrap();
+        fs::write(dir.join("ready"), "").unwrap();
+        jsonl(&mut cli_resume(request.str_field("run_id"), root), 4);
+        assert_eq!(read(dir.join("cleanup")), "Declined\n");
+        assert!(!dir.join("continued").exists());
+        for path in ["continued", "caught", "implemented"] {
+            assert!(!root.join(path).exists(), "{path}");
+        }
+    }
+
+    #[test]
+    fn interrupted_revision_resumes_handler_without_requesting_another_decision() {
+        let temp = TempDir::new("gate-interrupt");
+        let root = &temp.path;
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(gate review "Review."
+  :on-revise (seq
+    (shell "echo started >> history")
+    (shell "if ! test -f retry; then touch retry; sleep 30; fi")
+    (shell "echo $NOTE >> history" :env (("NOTE" "{{output:review}}")))))"#,
+        );
+        let started = jsonl(&mut cmd, 3);
+        let first = pending(&started);
+        let mut child = decide(root, first, "revise")
+            .arg("Feedback")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(wait_for(Duration::from_secs(5), || root
+            .join("retry")
+            .exists()));
+        assert!(Command::new("kill")
+            .arg("-INT")
+            .arg(child.id().to_string())
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(child.wait().unwrap().code(), Some(130));
+        let resumed = jsonl(&mut cli_resume(first.str_field("run_id"), root), 3);
+        let next = pending(&resumed);
+        assert_eq!(next.u64_field("round"), 2);
+        jsonl(&mut decide(root, next, "approve"), 0);
+        assert_eq!(read(root.join("history")), "started\nFeedback\n");
+    }
+
+    #[test]
+    fn gates_require_resumable_sequential_execution_and_dry_run_never_waits() {
+        let temp = TempDir::new("gate-modes");
+        let root = &temp.path;
+        let step = r#"(gate review "Review.")"#;
+        let mut cmd = workflow(root, "", step);
+        let dry = jsonl(cmd.arg("--dry-run"), 0);
+        assert!(events_of(&dry, "gate_pending").is_empty());
+        let exec = cli_exec(&root.join("task.dfl"), root, &root.join("init.dfl"))
+            .output()
+            .unwrap();
+        assert_eq!(exec.status.code(), Some(1), "{exec:?}");
+        assert!(dfl::check_source(&format!("(dfl 1) (parallel {step} (log \"other\"))")).is_err());
+        fs::write(root.join("child.dfl"), format!("(dfl 1) {step}")).unwrap();
+        let mut parallel = workflow(
+            root,
+            "",
+            r#"(parallel (run-file "child.dfl") (log "other"))"#,
+        );
+        assert!(events_of(&jsonl(&mut parallel, 1), "gate_pending").is_empty());
+    }
+
+    #[test]
+    fn auto_apply_waits_for_approval_and_never_publishes_rejection_cleanup() {
+        for (decision, code) in [("approve", 0), ("reject", 4)] {
+            let temp = repo("gate-publication");
+            let root = &temp.path;
+            let mut cmd = workflow(
+                root,
+                "(set :auto-apply #t)",
+                r#"(shell "echo private > result")
+(gate review "Review." :on-reject (shell "echo rejected >> result"))
+(shell "echo approved >> result")"#,
+            );
+            let start = jsonl(&mut cmd, 3);
+            let private = only_run_dir(root).join("workspace/result");
+            assert_eq!(read(&private), "private\n");
+            assert!(!root.join("result").exists());
+            assert!(events_of(&start, "apply_start").is_empty());
+            let end = jsonl(&mut decide(root, pending(&start), decision), code);
+            if decision == "reject" {
+                assert_eq!(read(private), "private\nrejected\n");
+                assert!(!root.join("result").exists());
+                assert!(events_of(&end, "apply_start").is_empty());
+            } else {
+                assert_eq!(read(root.join("result")), "private\napproved\n");
+            }
+        }
     }
 }
 

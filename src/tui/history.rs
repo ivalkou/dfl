@@ -130,6 +130,7 @@ impl Session {
         };
         let status = match journal.status().as_str() {
             _ if active => "active".to_owned(),
+            _ if journal.pending_gate().is_some() => "waiting".to_owned(),
             "running" => "interrupted".to_owned(),
             other => other.to_owned(),
         };
@@ -153,7 +154,7 @@ impl Session {
     }
 
     fn read_only(&self) -> bool {
-        self.status == "done"
+        matches!(self.status.as_str(), "done" | "rejected")
             || (self.status != "active"
                 && self.auto_apply.is_some()
                 && dfl::isolation::publication_status(&self.dir) != "pending")
@@ -181,6 +182,8 @@ impl Session {
         let status = match self.status.as_str() {
             "done" => console::green("✓ done"),
             "failed" => console::red("✗ failed"),
+            "waiting" => console::yellow("■ waiting"),
+            "rejected" => console::red("■ rejected"),
             "active" => console::cyan("● active"),
             _ => console::yellow("! interrupted"),
         };
@@ -244,7 +247,7 @@ fn check_cancelled() -> Result<()> {
     Ok(())
 }
 
-fn sessions(base: &Path) -> Result<Vec<Session>> {
+pub(crate) fn saved_ids(base: &Path) -> Result<Vec<String>> {
     check_cancelled()?;
     let canonical = base.canonicalize().map_err(|err| {
         Error::runtime(
@@ -289,8 +292,12 @@ fn sessions(base: &Path) -> Result<Vec<Session>> {
             }
         }
     }
+    Ok(ids.into_iter().rev().collect())
+}
+
+fn sessions(base: &Path) -> Result<Vec<Session>> {
     let mut items = Vec::new();
-    for id in ids {
+    for id in saved_ids(base)? {
         check_cancelled()?;
         if let Some(session) = inspect(base, &id) {
             items.push(session);
@@ -326,6 +333,7 @@ pub fn pick(base: &Path, terminal: &mut Terminal) -> Result<Option<String>> {
         selected = selected.min(found.len().saturating_sub(1));
         let action = match found.get(selected) {
             Some(s) if s.read_only() => "view",
+            Some(s) if s.status == "waiting" => "review",
             Some(s) if s.status == "failed" => "retry",
             Some(s) if s.status == "active" => "refresh",
             _ => "resume",
@@ -755,9 +763,12 @@ fn replay_steps(
 }
 
 pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -> Result<()> {
-    let title = console::workflow_title(&journal.meta().root);
-    let _title = console::begin_run_title(console::title_enabled(true), &title);
     let session = Session::new(dir, journal, raw, false);
+    let mut title = console::workflow_title(&journal.meta().root);
+    if matches!(session.status.as_str(), "waiting" | "rejected") {
+        title = format!("{} · {title}", session.status);
+    }
+    let _title = console::begin_run_title(console::title_enabled(true), &title);
     use console::ReportBlock::Text;
     let status = match session.status.as_str() {
         "done" => "completed",
@@ -771,6 +782,12 @@ pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -
         Text(session.details()),
         Text(session.input_line().to_owned()),
     ];
+    if status == "waiting" {
+        report.push(Text(format!(
+            "Inspect the request: dfl gate {}",
+            clean(&session.id, false)
+        )));
+    }
     let mut summary = step_summary(dir, journal).unwrap_or_default();
     let steps = replay_steps(raw, &mut summary, &mut report);
     if dfl::cancel::stopping() {
@@ -967,6 +984,15 @@ mod tests {
         drop(lock);
         assert_eq!(sessions(&base).unwrap()[0].status, "interrupted");
         assert_eq!(fs::read_to_string(dir.join(".lock")).unwrap(), "1234");
+        for status in ["waiting", "rejected"] {
+            journal.set_status(status).unwrap();
+            let session = inspect(&base, id).unwrap();
+            assert_eq!(session.read_only(), status == "rejected");
+            assert!(session.details().contains(status));
+            if session.read_only() {
+                read_only_snapshot(&base, &session).unwrap();
+            }
+        }
         journal.record_leaf_ok("stmt:0", Some("result")).unwrap();
         journal.set_status("done").unwrap();
         let raw = fs::read_to_string(&path).unwrap() + "{\"incomplete\":";

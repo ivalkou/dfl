@@ -465,6 +465,7 @@ struct RunnerState {
     run_dirs: Option<RunDirs>,
     base_workspace: Option<PathBuf>,
     resumable: bool,
+    gate_status: Option<&'static str>,
     next_step: usize,
     next_log_step: usize,
     steps_run: usize,
@@ -556,6 +557,14 @@ impl SubprocessRunner {
     pub fn with_bash_timeout(mut self, timeout: Duration) -> Self {
         self.bash_timeout = timeout;
         self
+    }
+
+    /// This invocation's gate outcome, independent of any later journal updates.
+    pub fn gate_status(&self) -> Option<&'static str> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .gate_status
     }
 
     fn configured_command(&self) -> Result<&RunnerCommand> {
@@ -1221,9 +1230,63 @@ impl AgentRunner for SubprocessRunner {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.gate_status = None;
             state.started.get_or_insert_with(Instant::now);
         }
         self.prepare_run()
+    }
+
+    fn gate_pending(&self, request: &crate::journal::GateRequest) {
+        if !progress::active() || self.output_format.is_jsonl() {
+            report::print_gate_request(&self.run_id, request, self.output_format);
+        }
+    }
+
+    fn gate_resolved(
+        &self,
+        request: &crate::journal::GateRequest,
+        decision: &crate::journal::GateDecision,
+    ) {
+        report::emit_line(
+            self.output_format,
+            &format!(
+                "gate {}  round {}  decision {}  run {}  request {}",
+                report::diagnostic_text(&request.name),
+                request.round,
+                decision.action,
+                self.run_id,
+                request.request_id
+            ),
+            || {
+                format!(
+                    r#"{{"type":"gate_resolved","run_id":{},"request_id":{},"gate":{},"round":{},"decision":{}}}"#,
+                    json_string(&self.run_id),
+                    json_string(&request.request_id),
+                    json_string(&request.name),
+                    request.round,
+                    json_string(&decision.action),
+                )
+            },
+        );
+    }
+
+    fn gate_stopped(&self, status: &str) {
+        let outcome = match status {
+            "waiting" => "waiting",
+            "rejected" => "rejected",
+            _ => unreachable!("unknown gate outcome: {status}"),
+        };
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .gate_status = Some(outcome);
+        if outcome == "waiting" && self.output_format.is_text() && progress::active() {
+            // The foreground CLI presents this request immediately after the
+            // dashboard closes. There is no final result to display yet.
+            progress::clear_status_footer();
+        } else {
+            self.finish_run(&Ok(()));
+        }
     }
 
     fn finish_run(&self, result: &Result<()>) {
@@ -1248,7 +1311,7 @@ impl AgentRunner for SubprocessRunner {
         let duration = started.map(|at| at.elapsed()).unwrap_or_default();
         let duration_ms = duration.as_millis();
         let status = if result.is_ok() {
-            "ok"
+            self.gate_status().unwrap_or("ok")
         } else if result
             .as_ref()
             .err()
@@ -1305,7 +1368,9 @@ impl AgentRunner for SubprocessRunner {
         } else if self.output_format.is_text() {
             let (symbol, status_text) = match status {
                 "ok" => (Some(report::marker_ok()), report::green(status)),
-                "interrupted" => (Some(report::marker_interrupted()), report::yellow(status)),
+                "interrupted" | "waiting" => {
+                    (Some(report::marker_interrupted()), report::yellow(status))
+                }
                 _ => (Some(report::marker_failed()), report::red(status)),
             };
             let marker = if report::decorations_enabled() {
@@ -1403,9 +1468,14 @@ impl AgentRunner for SubprocessRunner {
                 ));
             }
             let mut resume_line = None;
-            if resumable && (live || status != "ok") {
+            if resumable && status != "rejected" && (live || status != "ok") {
                 if let Some(base) = &base_workspace {
-                    let mut command = format!("dfl resume {}", self.run_id);
+                    let action = if status == "waiting" {
+                        "gate"
+                    } else {
+                        "resume"
+                    };
+                    let mut command = format!("dfl {action} {}", self.run_id);
                     let cwd_matches = env::current_dir()
                         .and_then(fs::canonicalize)
                         .map(|cwd| cwd == *base)
@@ -1420,11 +1490,7 @@ impl AgentRunner for SubprocessRunner {
                         "  {} {}",
                         report::bold(&format!(
                             "{:<10}",
-                            if status == "ok" {
-                                "read only"
-                            } else {
-                                "resume"
-                            }
+                            if status == "ok" { "read only" } else { action }
                         )),
                         command
                     ));
@@ -2590,6 +2656,20 @@ fn unix_millis() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gate_status_is_specific_to_the_invocation() {
+        let runner = SubprocessRunner::new(None, None).with_output_format(OutputFormat::Exec);
+        assert_eq!(runner.gate_status(), None);
+        runner.gate_stopped("waiting");
+        let resumed = SubprocessRunner::new(None, None)
+            .for_resume(&runner.run_id)
+            .with_output_format(OutputFormat::Exec);
+        assert_eq!(resumed.gate_status(), None);
+        resumed.gate_stopped("rejected");
+        assert_eq!(runner.gate_status(), Some("waiting"));
+        assert_eq!(resumed.gate_status(), Some("rejected"));
+    }
 
     #[cfg(unix)]
     #[test]

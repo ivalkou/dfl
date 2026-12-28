@@ -512,6 +512,14 @@ pub struct Stmt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StmtKind {
+    Gate {
+        name: String,
+        instructions: String,
+        reads: Vec<AgentPath>,
+        writes: Vec<AgentPath>,
+        on_revise: Option<Box<Stmt>>,
+        on_reject: Option<Box<Stmt>>,
+    },
     Run {
         /// Defaults to the agent name when omitted.
         name: Option<String>,
