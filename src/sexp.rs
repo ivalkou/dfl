@@ -1,8 +1,8 @@
 //! Minimal S-expression parser with source positions.
 //!
 //! Supports lists, escaped strings (including R7RS-style line continuations),
-//! raw block strings, symbols, keywords (`:keyword`), integers, boolean literals `#t` / `#f`,
-//! and `;` comments.
+//! raw block strings, resource literals `#"..."`, symbols, keywords (`:keyword`),
+//! integers, boolean literals `#t` / `#f`, and `;` comments.
 
 use crate::error::{Error, Result};
 
@@ -32,6 +32,8 @@ pub enum SexpKind {
     Symbol(String),
     Keyword(String),
     String(String),
+    /// `#"..."` path literal relative to the declaring DFL file.
+    ResourcePath(String),
     Int(i64),
     Bool(bool),
     List(Vec<Sexp>),
@@ -140,6 +142,9 @@ impl Parser {
                 Err(Error::parse("unmatched closing parenthesis", Some(start)))
             }
             Some('"') => self.parse_string(start),
+            Some('#') if self.chars.get(self.pos + 1) == Some(&'"') => {
+                self.parse_resource_string(start)
+            }
             Some('\'') => Err(Error::parse("quote ' is not supported in DFL", Some(start))),
             Some('`') => Err(Error::parse(
                 "quasiquote ` is not supported in DFL",
@@ -173,16 +178,40 @@ impl Parser {
             return self.parse_block_string(start);
         }
         self.bump(); // '"'
+        let out = self.parse_string_body(start)?;
+        Ok(Sexp {
+            kind: SexpKind::String(out),
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_resource_string(&mut self, start: Span) -> Result<Sexp> {
+        self.bump(); // '#'
+        if self.chars[self.pos..].starts_with(&['"'; 3]) {
+            return Err(Error::parse(
+                "block strings are not supported for #\"...\" resource literals",
+                Some(start),
+            ));
+        }
+        self.bump(); // '"'
+        let out = self.parse_string_body(start).map_err(|mut err| {
+            if err.message == "unclosed string: expected '\"'" {
+                err.message = "unclosed resource string: expected '\"'".to_string();
+            }
+            err
+        })?;
+        Ok(Sexp {
+            kind: SexpKind::ResourcePath(out),
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_string_body(&mut self, start: Span) -> Result<String> {
         let mut out = String::new();
         loop {
             match self.bump() {
                 None => return Err(Error::parse("unclosed string: expected '\"'", Some(start))),
-                Some('"') => {
-                    return Ok(Sexp {
-                        kind: SexpKind::String(out),
-                        span: self.span_from(start),
-                    })
-                }
+                Some('"') => return Ok(out),
                 Some('\\') => match self.peek() {
                     Some('n') => {
                         self.bump();
@@ -429,6 +458,39 @@ mod tests {
         assert_eq!(list[3].kind, SexpKind::String("hi\n\"x\"".into()));
         assert_eq!(list[4].kind, SexpKind::Keyword("reads".into()));
         assert_eq!(list[5].kind, SexpKind::List(vec![]));
+    }
+
+    #[test]
+    fn parses_resource_path_literals() {
+        let forms =
+            parse("(x #\"a/b.dfl\" #\"q\\n\\t\\r\\\\\\\"\\0\" #\"left \\\n  right\")").unwrap();
+        let SexpKind::List(items) = &forms[0].kind else {
+            panic!("expected list");
+        };
+        assert_eq!(items[1].kind, SexpKind::ResourcePath("a/b.dfl".into()));
+        assert_eq!(
+            items[2].kind,
+            SexpKind::ResourcePath("q\n\t\r\\\"\0".into())
+        );
+        assert_eq!(items[3].kind, SexpKind::ResourcePath("left right".into()));
+        assert_eq!(items[1].span, Span::new(3, 13, 1, 4));
+    }
+
+    #[test]
+    fn rejects_malformed_resource_path_literals() {
+        for (source, needle) in [
+            ("#\"unterminated", "unclosed resource string"),
+            ("#\"\"\"\nx\n  \"\"\"", "block strings are not supported"),
+            ("#\"bad\\q\"", "unknown escape sequence"),
+            ("#\"a\\ b\"", "unknown escape sequence"),
+            ("#bogus", "unknown literal"),
+        ] {
+            let err = parse(source).unwrap_err();
+            assert!(err.message.contains(needle), "{source}: {err}");
+        }
+        let forms = parse("#t #f").unwrap();
+        assert_eq!(forms[0].kind, SexpKind::Bool(true));
+        assert_eq!(forms[1].kind, SexpKind::Bool(false));
     }
 
     #[test]

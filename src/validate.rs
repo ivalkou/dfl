@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     is_valid_param_name, is_valid_skill_name, parse_template, skill_name_reference, AgentPath,
-    AgentSpec, Expr, ExprKind, ParamSpec, Program, Stmt, StmtKind, TemplatePart,
+    AgentSpec, Expr, ExprKind, Locator, LocatorKind, ParamSpec, Program, Stmt, StmtKind,
+    TemplatePart,
 };
 use crate::error::{Error, Result};
 use crate::sexp::Span;
@@ -32,7 +33,10 @@ pub(crate) fn validate_with_origins(
 ) -> Result<()> {
     if program.version != 1 {
         return Err(Error::validate(
-            format!("only DFL version 1 is supported, got {}", program.version),
+            format!(
+                "unsupported DFL version: {}; expected (dfl 1)",
+                program.version
+            ),
             Some(program.span),
         ));
     }
@@ -175,7 +179,7 @@ fn insert_output_name(
     {
         return Err(Error::validate(
             format!(
-                "{form}: output name '{name}' is already used by an agent, run, bash, or run-file at {first}"
+                "{form}: output name '{name}' is already used by an agent, run, shell, run-script, or run-file at {first}"
             ),
             Some(span),
         ));
@@ -218,9 +222,17 @@ fn check_declarations(
     specs: &HashSet<&str>,
 ) -> Result<()> {
     match &stmt.kind {
-        StmtKind::Bash { name, on_fail, .. } => {
+        StmtKind::Shell { name, on_fail, .. } => {
             if let Some(name) = name {
-                insert_output_name(name, "bash", stmt.span, output_names)?;
+                insert_output_name(name, "shell", stmt.span, output_names)?;
+            }
+            if let Some(fallback) = on_fail {
+                check_declarations(fallback, output_names, specs)?;
+            }
+        }
+        StmtKind::RunScript { name, on_fail, .. } => {
+            if let Some(name) = name {
+                insert_output_name(name, "run-script", stmt.span, output_names)?;
             }
             if let Some(fallback) = on_fail {
                 check_declarations(fallback, output_names, specs)?;
@@ -374,18 +386,41 @@ fn check_stmt_placeholders(stmt: &Stmt, declared: &HashSet<&str>) -> Result<()> 
                 check_stmt_placeholders(fallback, declared)?;
             }
         }
-        StmtKind::Bash {
+        StmtKind::RunScript {
+            args, env, on_fail, ..
+        } => {
+            for (index, value) in args.iter().enumerate() {
+                check_template_placeholders(
+                    value,
+                    declared,
+                    &format!("run-script: :args[{index}]"),
+                    stmt.span,
+                )?;
+            }
+            for (name, value) in env {
+                check_template_placeholders(
+                    value,
+                    declared,
+                    &format!("run-script: env '{name}'"),
+                    stmt.span,
+                )?;
+            }
+            if let Some(fallback) = on_fail {
+                check_stmt_placeholders(fallback, declared)?;
+            }
+        }
+        StmtKind::Shell {
             command,
             env,
             on_fail,
             ..
         } => {
-            check_template_placeholders(command, declared, "bash: command", stmt.span)?;
+            check_template_placeholders(command, declared, "shell: command", stmt.span)?;
             for (name, value) in env {
                 check_template_placeholders(
                     value,
                     declared,
-                    &format!("bash: env '{name}'"),
+                    &format!("shell: env '{name}'"),
                     stmt.span,
                 )?;
             }
@@ -619,7 +654,7 @@ pub(crate) fn has_parent_component(path: &str) -> bool {
         .any(|part| part == "..")
 }
 
-fn validate_workspace_path(path: &str, what: &str, span: Span) -> Result<()> {
+pub(crate) fn validate_workspace_path(path: &str, what: &str, span: Span) -> Result<()> {
     if path.trim().is_empty() {
         return Err(Error::validate(
             format!("{what}: path must not be empty"),
@@ -667,30 +702,78 @@ pub(crate) fn validate_artifact_path(path: &str, what: &str, span: Span) -> Resu
     Ok(())
 }
 
-fn validate_dfl_target(target: &str, form: &str, span: Span) -> Result<()> {
-    if target.trim().is_empty() {
+fn validate_locator(target: &Locator, form: &str, span: Span, require_dfl: bool) -> Result<()> {
+    let path = target.path();
+    if path.trim().is_empty() {
         return Err(Error::validate(
             format!("{form}: path must not be empty"),
             Some(span),
         ));
     }
-    if !target.ends_with(".dfl") {
+    if path.contains('\0') {
         return Err(Error::validate(
-            format!("{form}: path '{target}' must end with .dfl"),
+            format!("{form}: path must not contain NUL"),
             Some(span),
         ));
     }
-    if target.starts_with('/') || target.starts_with('\\') || target.starts_with('~') {
+    if path.contains("{{") {
         return Err(Error::validate(
-            format!("{form}: path '{target}' must be relative"),
+            format!("{form}: path '{path}' must not contain templates"),
             Some(span),
         ));
     }
-    if has_parent_component(target) {
+    if require_dfl && !path.ends_with(".dfl") {
         return Err(Error::validate(
-            format!("{form}: path '{target}' must not contain '..'"),
+            format!("{form}: path '{path}' must end with .dfl"),
             Some(span),
         ));
+    }
+    if path.starts_with('/') || path.starts_with('\\') || path.starts_with('~') {
+        return Err(Error::validate(
+            format!("{form}: path '{path}' must be relative"),
+            Some(span),
+        ));
+    }
+    if !matches!(target.kind, LocatorKind::Resource(_)) && has_parent_component(path) {
+        return Err(Error::validate(
+            format!("{form}: path '{path}' must not contain '..'"),
+            Some(span),
+        ));
+    }
+    if path.contains('~') {
+        return Err(Error::validate(
+            format!("{form}: path '{path}' must not contain '~'"),
+            Some(span),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_step_env(env: &[(String, String)], form: &str, span: Span) -> Result<()> {
+    let mut seen = HashSet::new();
+    for (name, _) in env {
+        if !is_valid_env_name(name) {
+            return Err(Error::validate(
+                format!(
+                    "{form}: invalid environment variable name '{name}' (use [A-Za-z_][A-Za-z0-9_]*)"
+                ),
+                Some(span),
+            ));
+        }
+        if name.starts_with("DFL_") {
+            return Err(Error::validate(
+                format!(
+                    "{form}: environment variable '{name}' must not use the reserved DFL_ prefix"
+                ),
+                Some(span),
+            ));
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(Error::validate(
+                format!("{form}: duplicate environment variable '{name}'"),
+                Some(span),
+            ));
+        }
     }
     Ok(())
 }
@@ -701,7 +784,8 @@ fn stmt_return_span(stmt: &Stmt) -> Option<Span> {
         StmtKind::Validate { on_fail, .. }
         | StmtKind::Run { on_fail, .. }
         | StmtKind::RunFile { on_fail, .. }
-        | StmtKind::Bash { on_fail, .. } => on_fail.as_deref().and_then(stmt_return_span),
+        | StmtKind::RunScript { on_fail, .. }
+        | StmtKind::Shell { on_fail, .. } => on_fail.as_deref().and_then(stmt_return_span),
         StmtKind::Log { .. } | StmtKind::Fail { .. } => None,
         StmtKind::Seq { body } | StmtKind::Parallel { body } => {
             body.iter().find_map(stmt_return_span)
@@ -843,7 +927,7 @@ fn validate_stmt(
             params,
             on_fail,
         } => {
-            validate_dfl_target(target, "run-file", stmt.span)?;
+            validate_locator(target, "run-file", stmt.span, true)?;
             for key in params.keys() {
                 if !is_valid_param_name(key) {
                     return Err(Error::validate(
@@ -884,7 +968,81 @@ fn validate_stmt(
             }
             Ok(false)
         }
-        StmtKind::Bash {
+        StmtKind::RunScript {
+            name,
+            target,
+            interpreter,
+            args,
+            env,
+            timeout,
+            on_fail,
+        } => {
+            validate_locator(target, "run-script", stmt.span, false)?;
+            if let Some(interpreter) = interpreter {
+                if interpreter.trim().is_empty()
+                    || interpreter.chars().any(char::is_whitespace)
+                    || interpreter.contains('\0')
+                {
+                    return Err(Error::validate(
+                        "run-script: :interpreter must be a nonempty executable path without whitespace",
+                        Some(stmt.span),
+                    ));
+                }
+                if interpreter.contains("{{") {
+                    return Err(Error::validate(
+                        "run-script: :interpreter must be a literal path without templates",
+                        Some(stmt.span),
+                    ));
+                }
+            }
+            if let Some(raw) = timeout {
+                crate::config::parse_duration(raw).map_err(|message| {
+                    Error::validate(format!("run-script: :timeout: {message}"), Some(stmt.span))
+                })?;
+            }
+            validate_step_env(env, "run-script", stmt.span)?;
+            for (index, arg) in args.iter().enumerate() {
+                check_template_outputs(
+                    arg,
+                    outputs,
+                    available,
+                    &format!("run-script: :args[{index}]"),
+                    stmt.span,
+                )?;
+            }
+            for (env_name, value) in env {
+                check_template_outputs(
+                    value,
+                    outputs,
+                    available,
+                    &format!("run-script: env '{env_name}'"),
+                    stmt.span,
+                )?;
+            }
+            let mut success_available = available.clone();
+            if let Some(name) = name {
+                success_available.insert(name.clone());
+            }
+            if let Some(fallback) = on_fail {
+                let mut fallback_available = available.clone();
+                let fallback_terminates = validate_stmt(
+                    fallback,
+                    agents,
+                    outputs,
+                    &mut fallback_available,
+                    declared_params,
+                )?;
+                *available = merge_on_fail_available(
+                    success_available,
+                    &fallback_available,
+                    fallback_terminates,
+                );
+            } else {
+                *available = success_available;
+            }
+            Ok(false)
+        }
+        StmtKind::Shell {
             name,
             command,
             timeout,
@@ -893,45 +1051,23 @@ fn validate_stmt(
         } => {
             if command.trim().is_empty() {
                 return Err(Error::validate(
-                    "bash: command must not be empty",
+                    "shell: command must not be empty",
                     Some(stmt.span),
                 ));
             }
             if let Some(raw) = timeout {
                 crate::config::parse_duration(raw).map_err(|message| {
-                    Error::validate(format!("bash: :timeout: {message}"), Some(stmt.span))
+                    Error::validate(format!("shell: :timeout: {message}"), Some(stmt.span))
                 })?;
             }
-            let mut seen_env = HashSet::new();
-            for (env_name, _) in env {
-                if !is_valid_env_name(env_name) {
-                    return Err(Error::validate(
-                        format!(
-                            "bash: invalid environment variable name '{env_name}' (use [A-Za-z_][A-Za-z0-9_]*)"
-                        ),
-                        Some(stmt.span),
-                    ));
-                }
-                if env_name.starts_with("DFL_") {
-                    return Err(Error::validate(
-                        format!("bash: environment variable '{env_name}' must not use the reserved DFL_ prefix"),
-                        Some(stmt.span),
-                    ));
-                }
-                if !seen_env.insert(env_name.as_str()) {
-                    return Err(Error::validate(
-                        format!("bash: duplicate environment variable '{env_name}'"),
-                        Some(stmt.span),
-                    ));
-                }
-            }
-            check_template_outputs(command, outputs, available, "bash: command", stmt.span)?;
+            validate_step_env(env, "shell", stmt.span)?;
+            check_template_outputs(command, outputs, available, "shell: command", stmt.span)?;
             for (env_name, value) in env {
                 check_template_outputs(
                     value,
                     outputs,
                     available,
-                    &format!("bash: env '{env_name}'"),
+                    &format!("shell: env '{env_name}'"),
                     stmt.span,
                 )?;
             }
@@ -1558,8 +1694,10 @@ mod tests {
     }
 
     #[test]
-    fn example_is_valid() {
-        validate_source(include_str!("../examples/feature-with-review.dfl")).unwrap();
+    fn minimal_v1_workflow_is_valid() {
+        validate_source("(dfl 1)\n(log \"ok\")\n").unwrap();
+        let err = validate_source("(dfl 2)\n(log \"ok\")\n").unwrap_err();
+        assert!(err.message.contains("(dfl 1)"), "{err}");
     }
 
     #[test]
@@ -1691,7 +1829,7 @@ mod tests {
         for other in [
             "(agent result)",
             r#"(run result a "again")"#,
-            r#"(bash result "echo x")"#,
+            r#"(shell result "echo x")"#,
             r#"(run-file result "child.dfl")"#,
         ] {
             let err = validate_source(&format!(r#"(dfl 1) (agent a) (run result a "x") {other}"#))
@@ -1832,16 +1970,16 @@ mod tests {
     }
 
     #[test]
-    fn bash_statements_validate_and_expose_named_outputs() {
+    fn shell_statements_validate_and_expose_named_outputs() {
         validate_source(
             r#"
                 (dfl 1 :params ((who)))
-                (bash greet "printf 'hi %s' \"$WHO\"" :env (("WHO" "{{who}}")) :timeout "5s")
-                (bash "printf '%s' \"{{output:greet}}\" > copy.txt")
+                (shell greet "printf 'hi %s' \"$WHO\"" :env (("WHO" "{{who}}")) :timeout "5s")
+                (shell "printf '%s' \"{{output:greet}}\" > copy.txt")
                 (if (equal? (output "greet") "hi")
                   (log "yes")
                   (log "no"))
-                (bash with_fallback "false" :on-fail (log "caught"))
+                (shell with_fallback "false" :on-fail (log "caught"))
                 (log "{{output?:with_fallback}}")
             "#,
         )
@@ -1851,7 +1989,7 @@ mod tests {
                 (dfl 1)
                 (agent reader)
                 (run reader "read {{output?:later}}")
-                (bash later "printf later")
+                (shell later "printf later")
                 (if (equal? (output "later") "later") (log "yes"))
             "#,
         )
@@ -1860,8 +1998,8 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (bash checks "printf x" :on-fail (log "fallback"))
-                (bash "printf '%s' \"{{output:checks}}\"")
+                (shell checks "printf x" :on-fail (log "fallback"))
+                (shell "printf '%s' \"{{output:checks}}\"")
             "#,
         )
         .unwrap_err();
@@ -1870,7 +2008,7 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (bash "printf x")
+                (shell "printf x")
                 (if (equal? (output "missing") "x") (log "y"))
             "#,
         )
@@ -1879,20 +2017,20 @@ mod tests {
     }
 
     #[test]
-    fn bash_rejects_invalid_arguments_names_and_templates() {
+    fn shell_rejects_invalid_arguments_names_and_templates() {
         let invalid_sources = [
             r#"(dfl 1)
-               (bash "   ")"#,
+               (shell "   ")"#,
             r#"(dfl 1)
-               (bash "echo" :timeout "bad")"#,
+               (shell "echo" :timeout "bad")"#,
             r#"(dfl 1)
-               (bash "echo" :env (("1BAD" "x")))"#,
+               (shell "echo" :env (("1BAD" "x")))"#,
             r#"(dfl 1)
-               (bash "echo" :env (("DFL_X" "x")))"#,
+               (shell "echo" :env (("DFL_X" "x")))"#,
             r#"(dfl 1)
-               (bash "echo" :env (("A" "1") ("A" "2")))"#,
+               (shell "echo" :env (("A" "1") ("A" "2")))"#,
             r#"(dfl 1)
-               (bash on-fail "echo")"#,
+               (shell on-fail "echo")"#,
         ];
         for source in invalid_sources {
             assert!(
@@ -1903,7 +2041,7 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1 :params ())
-                (bash "echo {{undeclared}}")
+                (shell "echo {{undeclared}}")
             "#,
         )
         .unwrap_err();
@@ -1916,7 +2054,7 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1 :params ())
-                (bash "echo" :env (("A" "{{undeclared}}")))
+                (shell "echo" :env (("A" "{{undeclared}}")))
             "#,
         )
         .unwrap_err();
@@ -1930,7 +2068,7 @@ mod tests {
             r#"
                 (dfl 1)
                 (agent a)
-                (bash a "echo")
+                (shell a "echo")
             "#,
         )
         .unwrap_err();
@@ -1939,8 +2077,8 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (bash same "echo 1")
-                (bash same "echo 2")
+                (shell same "echo 1")
+                (shell same "echo 2")
             "#,
         )
         .unwrap_err();
@@ -1949,7 +2087,7 @@ mod tests {
         let err = validate_source(
             r#"
                 (dfl 1)
-                (bash "echo {{output:missing}}")
+                (shell "echo {{output:missing}}")
             "#,
         )
         .unwrap_err();
@@ -2139,7 +2277,7 @@ mod tests {
             "#,
             r#"
                 (dfl 1)
-                (parallel (bash "echo" :on-fail (return "x")))
+                (parallel (shell "echo" :on-fail (return "x")))
             "#,
         ] {
             let err = validate_source(source).unwrap_err();
@@ -2172,7 +2310,7 @@ mod tests {
             "#,
             r#"
                 (dfl 1)
-                (bash same "echo")
+                (shell same "echo")
                 (run-file same "child.dfl")
             "#,
             r#"
@@ -2374,5 +2512,49 @@ mod tests {
             "#,
         )
         .unwrap();
+    }
+    #[test]
+    fn run_script_validates_locators_options_and_templates() {
+        validate_source(
+            r#"
+                (dfl 1 :params ((mode)))
+                (run-script result "tool.sh" :interpreter "/bin/sh"
+                    :args ("--mode" "{{mode}}" "literal")
+                    :env (("MODE" "{{mode}}") ("FIXED" "1"))
+                    :timeout "5s")
+                (run-script (artifact "scripts/run.sh") :args ())
+            "#,
+        )
+        .unwrap();
+        for source in [
+            r#"(dfl 1) (run-script "")"#,
+            r#"(dfl 1) (run-script "/absolute.sh")"#,
+            r#"(dfl 1) (run-script "../outside.sh")"#,
+            r#"(dfl 1) (run-script "{{mode}}")"#,
+            r#"(dfl 1) (run-script "x.sh" :interpreter "")"#,
+            r#"(dfl 1) (run-script "x.sh" :interpreter "sh -c")"#,
+            r#"(dfl 1) (run-script "x.sh" :interpreter "{{sh}}")"#,
+            r#"(dfl 1) (run-script "x.sh" :timeout "bad")"#,
+            r#"(dfl 1) (run-script "x.sh" :env (("1BAD" "x")))"#,
+            r#"(dfl 1) (run-script "x.sh" :env (("DFL_X" "x")))"#,
+            r#"(dfl 1) (run-script "x.sh" :env (("A" "1") ("A" "2")))"#,
+            r#"(dfl 1) (run-script on-fail "x.sh")"#,
+            r#"(dfl 1 :params ()) (run-script "x.sh" :args ("{{missing}}"))"#,
+            r#"(dfl 1 :params ()) (run-script "x.sh" :env (("A" "{{missing}}")))"#,
+            r#"(dfl 1) (run-script "x.sh" :args ("{{output:later}}")) (shell later "echo")"#,
+            r#"(dfl 1) (parallel (run-script "x.sh" :on-fail (return "x")))"#,
+            r#"(dfl 1) (run-script same "a.sh") (shell same "echo")"#,
+            r#"(dfl 1) (run-file "child.txt")"#,
+            r#"(dfl 1) (run-file "../child.dfl")"#,
+            r#"(dfl 1) (run-file (artifact "child.txt"))"#,
+            r#"(dfl 1) (run-file "/tmp/child.dfl")"#,
+            r#"(dfl 1) (run-file "{{child}}.dfl")"#,
+            r#"(dfl 1) (bash "echo old")"#,
+        ] {
+            assert!(
+                crate::check_source(source).is_err(),
+                "source accepted: {source}"
+            );
+        }
     }
 }

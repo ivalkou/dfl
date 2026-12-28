@@ -835,6 +835,11 @@ impl Journal {
         self.ensure_fingerprint(path, fingerprint_bytes(content.as_bytes()))
     }
 
+    /// Records a newly loaded binary source file or verifies an already known one.
+    pub fn ensure_source_bytes(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        self.ensure_fingerprint(path, fingerprint_bytes(bytes))
+    }
+
     fn ensure_fingerprint(&self, path: &Path, fingerprint: String) -> Result<()> {
         self.record_target(path, fingerprint, None)
     }

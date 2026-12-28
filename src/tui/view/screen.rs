@@ -234,9 +234,9 @@ pub(super) fn browse(tty: &mut Terminal, root: &Node) -> Result<()> {
 fn group_details_show_steps_and_failure_handler() {
     use super::Kind::*;
     let mut n = Node::new(Step, "seq");
-    n.children.push(Node::new(Bash, "bash build"));
+    n.children.push(Node::new(Shell, "shell build"));
     n.handler = Some(Box::new(Node::new(Handler, "on-fail")));
     let lines = details(&n, 80);
-    assert!(lines[3].contains("bash build"));
+    assert!(lines[3].contains("shell build"));
     assert!(lines[5].contains("on-fail"));
 }

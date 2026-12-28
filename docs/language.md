@@ -1,9 +1,10 @@
-# DFL v1 language reference
+# DFL language reference
 
 A UTF-8 `.dfl` source defines one workflow, library or test suite. Start a
 workflow with `(dfl 1)`. Declare agents with `agent` or import them with
-`include`. Invoke them with `run`. Statements execute in file order unless
-a control-flow form specifies otherwise. Workflow statements do not prompt for input.
+`include`. Invoke them with `run`, `shell` or `run-script`. Statements execute
+in file order unless a control-flow form specifies otherwise. Workflow
+statements do not prompt for input.
 The CLI provides [interactive session controls](runtime.md#interactive-sessions)
 outside the language.
 
@@ -20,11 +21,11 @@ export of declarations, steps and expressions, see the [workflow JSON schema](ru
 | --- | --- |
 | Write a file | [First workflow](#first-workflow) · [Header](#program-and-header) · [Strings and comments](#lexical-syntax) · [Block strings](#block-strings) |
 | Track versions | [Language versions and compatibility](#language-versions-and-compatibility) |
-| Pass data | [Parameters and templates](#parameters-and-templates) · [Step outputs](#step-outputs) · [Files and artifacts](#paths-and-workspaces) |
+| Pass data | [Parameters and templates](#parameters-and-templates) · [Step outputs](#step-outputs) · [Locators](#locators) · [Paths and workspaces](#paths-and-workspaces) |
 | Check Markdown | [Document contracts](#document-contracts) · [validate](#validate) · [Corrections](#corrections) |
 | Share agents | [Libraries and include](#libraries-and-include) · [Static agent text](#static-agent-text) |
 | Define an agent | [Agent options](#agent-declarations) · [Models](#model-profiles) · [Tools and MCP](#tools-and-mcp) · [Skills](#skills) · [Flags](#adapter-flags) |
-| Run a step | [run](#run) · [bash](#bash) · [run-file](#run-file) · [return](#return) |
+| Run a step | [run](#run) · [shell](#shell) · [run-script](#run-script) · [run-file](#run-file) · [return](#return) |
 | Control execution | [seq](#seq) · [parallel](#parallel) · [if](#if) · [until and :on-limit](#until) |
 | Report or handle a failure | [log](#log) · [fail](#fail) · [:on-fail](#on-fail) |
 | Compute a value | [Functions and types](#expressions) · [Output availability](#output-availability) |
@@ -117,19 +118,21 @@ requires the exact bare header `(dfl 1)`. A binary rejects a language version
 it does not implement; it does not interpret that file under the rules of
 another version.
 
-DFL keeps language version `1` for compatible additions. An addition is
-compatible when every previously valid `(dfl 1)` file keeps the same
-validation result and runtime behavior. Examples include a new optional header
-key, form or built-in function, and an optional key on an existing form whose
-keyword set is closed.
+All syntax in this reference belongs to language version `1`, including
+locators (`#"path"` and `(artifact "path")`), `shell`, `run-script`, and test
+`mock-shell` expectations. DFL keeps language version `1` for compatible
+additions. An addition is compatible when every previously valid `(dfl 1)`
+file keeps the same validation result and runtime behavior. Examples include a
+new optional header key, form or built-in function, and an optional key on an
+existing form whose keyword set is closed.
 
 An optional key is compatible only when omitting it preserves the previous
 behavior and the new syntax was not previously valid. A required key, a
 changed default or meaning, rejecting a previously valid file, or removing an
 accepted form or key is incompatible. Incompatible syntax or semantics uses a
-new language version, such as `(dfl 2)`, and also follows the package
-versioning policy in `CHANGELOG.md`. The journal format has its own version;
-change it only for an incompatible journal change.
+new language version and also follows the package versioning policy in
+`CHANGELOG.md`. The journal format has its own version; change it only for an
+incompatible journal change.
 
 Keyword sets are closed for most forms: an unknown key is a parse error.
 `run-file` is the exception because it accepts arbitrary parameter names for
@@ -138,12 +141,12 @@ existing parameter of that name and is therefore incompatible unless the name
 was already reserved; `:on-fail` is reserved for the fallback clause and
 cannot be used as a parameter name.
 
-The language header protects old files from newer binaries. A compatible
-addition also means that an older binary may reject a file that uses it, for
-example with `unknown key`, because that binary implements the same language
-version without the extension. There is no automatic migration between
-language versions; incompatible changes require migration notes under the
-package versioning policy.
+The language header protects files from binaries for another language
+version. A compatible addition also means that an older binary may reject a
+file that uses it, for example with `unknown key`, because that binary
+implements the same language version without the extension. There is no
+automatic migration between language versions; incompatible changes require
+migration notes under the package versioning policy.
 
 ## Libraries and include
 
@@ -152,28 +155,38 @@ Save this as `lib/review.dfl` next to a UTF-8 file named `rules.md`:
 ```scheme
 (dfl 1 :type library)
 (agent reviewer
-  :instructions (concat (resource "rules.md") "\nCite the affected lines."))
+  :instructions (concat #"rules.md" "\nCite the affected lines."))
 ```
 
 In the workflow, import the agent with the prefix `qa`:
 
 ```scheme
 (dfl 1)
-(include (qa "lib/review.dfl"))
+(include (qa #"lib/review.dfl"))
 (run qa.reviewer "Check the current diff for regressions.")
 (return (output "qa.reviewer"))
 ```
 
 `include` is a top-level declaration, not a step or expression. Supply one or
-more items. A string imports all agents and specs unchanged. A pair puts a prefix
-(one nonempty symbol without dots) **before** the path. There is no `:as` key.
-You can mix both forms:
+more items. Each item is a locator or a pair that puts a prefix (one nonempty
+symbol without dots) **before** the locator. There is no `:as` key. `include`
+accepts only workspace locators (`"path"`) and resource locators
+(`#"path"`); artifact locators are not allowed. The target must be a regular
+UTF-8 file ending in `.dfl` whose header is `(dfl 1 :type library)`. You can
+mix both locator forms:
 
 ```scheme
 (include
   "lib/common.dfl"
-  (qa "lib/review.dfl"))
+  (qa #"lib/review.dfl"))
 ```
+
+`"lib/common.dfl"` resolves from the current program workspace. `#"lib/review.dfl"`
+resolves relative to the declaring DFL file and is confined to its
+[source root](#locators). Static includes are loaded and checked with the
+declaring program; includes inside dynamically loaded `run-file` children are
+resolved at load time. Resource locators must name existing regular UTF-8
+files and are fingerprinted as dependencies. See [Locators](#locators).
 
 Each item works like a separate include. Libraries export all local and
 imported agents and specs. Apply the same naming and import rules separately
@@ -202,24 +215,26 @@ It is also the default [output key](#step-outputs): use
 ### Static agent text
 
 In local or imported agents, `:system-prompt`, `:instructions` and
-`:restrictions` accept ordinary or block strings, `(resource "path")`, or
-`(concat part ...)` with one or more such values, including nested `concat`.
-DFL joins the parts without separators. Each final option must be nonblank.
-DFL reads resources as UTF-8 at load or check time, preserving trailing
-newlines. It neither parses the content as DFL nor expands templates.
+`:restrictions` accept ordinary or block strings, a resource locator
+`#"path"`, or `(concat part ...)` with one or more such values, including
+nested `concat`. The old `(resource "path")` form is removed and is
+rejected. DFL joins the parts without separators. Each final option must be
+nonblank. DFL reads resource locators as UTF-8 at load or check time,
+preserving trailing newlines. It neither parses the content as DFL nor
+expands templates. In agent text, `#"..."` means the file's content; in
+file-target positions the same syntax means the path to a bundled source file.
 Runtime expressions such as `read-file`, `param`, `output` and `artifact`
-are invalid here. Conversely, `resource` is not a runtime expression.
+are invalid here. Conversely, resource locators are not runtime expressions.
 
-Resolve each include from the directory of the file containing it and each
-resource from the directory of the file declaring the agent, even after
-re-export. If a source is a symlink, use the directory of its canonical target.
-Both require nonempty literal
-relative paths without `..`, `~` or placeholders. DFL does not search or expand
-globs. Targets must be existing regular files inside the declaring file's
-directory after canonicalization. Includes require `.dfl`; resources can have
-any extension. Imports do not change the bases for workspaces, `run-file`,
-skills, reads or writes. **Review libraries and resources before use:** they
-can change agent settings and instructions.
+Resolve each resource locator from the directory of the file containing it,
+confined to that source's [source root](#locators), even after re-export.
+`..` is allowed while the canonical target remains inside the source root.
+Targets must be existing regular files inside the source root after
+canonicalization; source symlinks are checked canonically. DFL does not search
+or expand globs, `~`, absolute paths or templates. Libraries require `.dfl`;
+resource files can have any extension. Imports do not change the bases for
+workspaces, reads or writes. **Review libraries and resources before use:**
+they can change agent settings and instructions.
 
 ## Parameters and templates
 
@@ -268,13 +283,17 @@ Template expansion applies only to:
 
 - `run` prompt strings, using the current scope's effective parameters and
   captured outputs;
-- `bash` command strings and `:env` values, using the current scope's
-  effective parameters and captured outputs; and
+- `shell` command strings and `:env` values, using the current scope's
+  effective parameters and captured outputs;
+- `run-script` `:args` items and `:env` values, using the current scope's
+  effective parameters and captured outputs (the script file's contents are
+  never template-expanded); and
 - `run-file` parameter values, using the parent scope's effective parameters
   and captured outputs.
 
-`:system-prompt`, `:instructions`, `:restrictions`, paths, metadata, defaults,
-descriptions, `log`, `fail` and expression strings are literal. A recognized
+`:system-prompt`, `:instructions`, `:restrictions`, locators and paths,
+metadata, defaults, descriptions, `log`, `fail` and expression strings are
+literal. Resource locators (`#"..."`) never expand templates. A recognized
 placeholder inside a `return` expression is an error. Use `(param ...)` or
 `(output ...)`.
 
@@ -674,39 +693,81 @@ name and a plain string relative to the **program** workspace or an
 unannotated artifact. No `optional`, `file` or second `:spec` is allowed.
 This statement runs no agent and produces neither a value nor an output key.
 
-### bash
+### shell
 
-`(bash [name] "command" [:env (("KEY" "value") ...)] [:timeout "30s"] [:on-fail statement])`
+`(shell [name] "command" [:env (("KEY" "value") ...)] [:timeout "30s"] [:on-fail statement])`
 
 ```scheme
 (dfl 1 :params ((topic :default "Rust")))
-(bash title "printf 'Guide to %s' \"$TOPIC\""
+(shell title "printf 'Guide to %s' \"$TOPIC\""
   :env (("TOPIC" "{{topic}}"))
   :timeout "10s")
 (return (output "title"))
 ```
 
-With the default input, `dfl exec` prints `Guide to Rust`. The optional name
-captures [stdout](#step-outputs). The command must be a nonblank string.
+`shell` is the inline command statement. It has no `:args` list. With the
+default input, `dfl exec` prints `Guide to Rust`. The optional name captures
+[stdout](#step-outputs). The command must be a nonblank string.
 
 **Pass untrusted data through `:env` and quote shell variables.** DFL expands
 templates in the command and environment values before execution. It does
 not shell-escape inserted text. Commands run with the caller's privileges;
-DFL path checks do not sandbox Bash.
+DFL path checks do not sandbox shell commands.
 
 - DFL invokes `bash -c` in the program workspace with stdin from `/dev/null`.
-  It inherits the process environment, adds [DFL variables](runtime.md#bash-environment),
+  It inherits the process environment, adds [DFL variables](runtime.md#shell-and-script-environment),
   then applies `:env`. Keys must be unique, match `[A-Za-z_][A-Za-z0-9_]*`
   and not start with `DFL_`. Values may be empty.
 - `:timeout` overrides `:bash-timeout` (default five minutes). Use a positive
   integer followed by `s`, `m` or `h`. Duplicate or malformed options fail parsing.
 - Exit code zero means success. A nonzero exit, spawn error or timeout fails
-  the step. Timeout and interruption terminate the process group. Only
-  ordinary failures can trigger [`:on-fail`](#on-fail).
+  the step. Named stdout is captured as UTF-8 with trailing CR/LF removed;
+  invalid UTF-8 fails capture. Timeout and interruption terminate the process
+  group. Only ordinary failures can trigger [`:on-fail`](#on-fail).
+
+### run-script
+
+`(run-script [name] locator [:interpreter "exe"] [:args ("..." ...)] [:env (("KEY" "value") ...)] [:timeout "30s"] [:on-fail statement])`
+
+```scheme
+(dfl 1 :params ((name :default "world")))
+(run-script greeting #"scripts/greet.sh" :args ("{{name}}"))
+(return (output "greeting"))
+```
+
+Executes a script file named by any [locator](#locators): workspace `"path"`,
+resource `#"path"`, or artifact `(artifact "path")`. The optional name
+captures [stdout](#step-outputs) using the same UTF-8 and trailing-newline
+rules as `shell`. Script contents are never template-expanded.
+
+- **Locator.** The target must be an existing regular file. Resource locators
+  are resolved, checked as UTF-8 and fingerprinted at load or check time;
+  workspace and artifact locators are resolved at runtime. Scripts are executed
+  as supplied; DFL does not parse them as DFL.
+- **Execution.** Without `:interpreter`, DFL executes the script file directly
+  through the operating system (the shebang and executable bit apply as usual).
+  With `:interpreter "exe"`, DFL runs `<interpreter> <script> <args...>` by
+  direct OS execution without a shell. The interpreter must be one nonblank
+  executable name or path without whitespace; DFL does not split it or apply
+  shell expansion.
+- **Arguments.** `:args` is a list of zero or more strings. After template
+  expansion, each item becomes exactly one argv element; whitespace and quotes
+  remain part of that element rather than being shell-split.
+- **Environment and workspace.** The script runs in the program workspace with
+  the inherited environment plus [DFL variables](runtime.md#shell-and-script-environment),
+  then `:env` last. `:env` keys follow the same rules as `shell`; values are
+  template-expanded. `:env` and `:args` may be empty. The script has `DFL_STEP`,
+  `DFL_STEP_LOG`, `DFL_RUN_DIR`, `DFL_ARTIFACTS_DIR`, `DFL_TMP_DIR` and the
+  other DFL variables described in the runtime reference.
+- **Failures.** Exit code zero means success. A nonzero exit, spawn error or
+  timeout fails the step; a timeout overrides `:bash-timeout` like `shell`.
+  Timeouts and interruption terminate the process group. Only ordinary
+  failures can trigger [`:on-fail`](#on-fail). A dry run does not spawn the
+  script.
 
 ### run-file
 
-`(run-file [name] "child.dfl" ["prompt"] [:key "value" ...] [:on-fail statement])`
+`(run-file [name] locator ["prompt"] [:key "value" ...] [:on-fail statement])`
 
 Save both files in the same directory and run `dfl exec parent.dfl` from there.
 The parent receives `Hello, Ada`. No agent is needed.
@@ -726,11 +787,19 @@ The parent receives `Hello, Ada`. No agent is needed.
 (return (concat "Hello, " (param "name")))
 ```
 
-- **Path.** Resolve the relative `.dfl` path inside the current program
-  workspace, not relative to the source file. Do not use `..`. The child's
-  header workspace is relative to the parent workspace. Its `:log-dir` is ignored.
+- **Locator.** Accepts all three [locators](#locators). A workspace locator
+  (`"child.dfl"`) resolves inside the current program workspace and may not use
+  `..`. A resource locator (`#"child.dfl"`) resolves relative to the declaring
+  file and its source root, is checked, validated and fingerprinted at check
+  time, and requires `.dfl`. An artifact locator (`(artifact "child.dfl")`)
+  resolves inside the current run's artifacts directory. Workspace and
+  artifact children are loaded and validated at runtime; a resource child
+  inside a dynamically loaded child is resolved when that child loads. All
+  targets require `.dfl` and must be workflows, not libraries. The child's
+  header workspace is relative to the parent workspace. Its `:log-dir` is
+  ignored.
 - **Inputs.** The parent expands the argument strings. The child receives only
-  these arguments and its own defaults. A positional string after the path
+  these arguments and its own defaults. A positional string after the locator
   means `:prompt "value"`. Do not pass the same key twice. `:on-fail` is reserved.
 - **Result.** An optional leading symbol names the child's [return value](#return).
   Without a name, DFL discards the value. No return or a blank string means
@@ -874,19 +943,21 @@ A parent can catch a child workflow failure with `run-file :on-fail`.
 
 ```scheme
 (dfl 1)
-(bash "test -f draft.md"
+(shell "test -f draft.md"
   :on-fail (seq (log "Skipping review") (return "No draft")))
 (return "Ready for review")
 ```
 
-Available once on `run`, `validate`, `run-file` and `bash`. A failure runs the handler in
-the current context. Execution continues if the handler succeeds. A handler
-can also return or fail. A handler error propagates to the caller.
+Available once on `run`, `validate`, `run-file`, `shell` and `run-script`. A
+failure runs the handler in the current context. Execution continues if the
+handler succeeds. A handler can also return or fail. A handler error
+propagates to the caller.
 
 This covers preparation errors (model, template, workspace, skill or path),
-missing inputs or outputs, contract violations, adapter failures, shell errors, timeouts, and
-child loading, validation, parameter or execution errors. It cannot catch
-validation errors in the containing file or an interruption by SIGINT/SIGTERM.
+missing inputs or outputs, contract violations, adapter failures, shell and
+script errors, timeouts, and child loading, validation, parameter or execution
+errors. It cannot catch validation errors in the containing file or an
+interruption by SIGINT/SIGTERM.
 
 ## Expressions
 
@@ -914,7 +985,7 @@ execution. There is no implicit conversion between strings and booleans.
 | `(or e...)` | at least 1 bool | bool | Left-to-right disjunction with short-circuiting. |
 | `(concat s...)` | at least 1 string | string | Concatenates all arguments. |
 | `(artifact "path")` | 1 literal relative path | string | Absolute path inside this run's artifacts directory. The file need not exist. |
-| `(output "name")` | 1 literal output name | string | Required value from `run`, named `bash` or named `run-file`. See [availability](#output-availability). |
+| `(output "name")` | 1 literal output name | string | Required value from `run`, named `shell`, named `run-script` or named `run-file`. See [availability](#output-availability). |
 | `(param "name")` | 1 literal parameter name | string | Effective [parameter](#parameters-and-templates), including defaults. An empty string is valid. |
 
 Only `exists?` and `read-file` accept computed paths. For example,
@@ -927,21 +998,22 @@ run. DFL checks confinement when the function uses the resulting path.
 | --- | --- | --- |
 | `(run writer "Draft a guide.")` | `writer` | Final assistant text. Pi joins text blocks with newlines. Codex uses the last-message file. An external `:agent-command` does not capture an answer. |
 | `(run draft writer "Draft a guide.")` | `draft` | Same capture rules. Does not update `writer`. |
-| `(bash version "git --version")` | `version` | UTF-8 stdout without trailing CR or LF. Invalid UTF-8 fails capture. The Bash stdout log retains the raw bytes. |
+| `(shell version "git --version")` | `version` | UTF-8 stdout without trailing CR or LF. Invalid UTF-8 fails capture. The shell stdout log retains the raw bytes. |
+| `(run-script version #"scripts/version.sh")` | `version` | UTF-8 stdout without trailing CR or LF. Invalid UTF-8 fails capture. The script stdout log retains the raw bytes. |
 | `(run-file summary "child.dfl")` | `summary` | The string returned by the child. No other child outputs are visible to the parent. |
 
 ```scheme
 (dfl 1)
-(bash version "git --version")
+(shell version "git --version")
 (agent writer)
 (run writer "Explain this version string: {{output:version}}")
 (return (concat (output "version") ": " (output "writer")))
 ```
 
 Names share a single namespace in each file. Agent names must be nonblank
-symbols. Every explicit `run`, `bash` or `run-file` name must be unique in the
-file, must not match any agent name (even its own), and must match
-`[A-Za-z_][A-Za-z0-9_-]*` other than `on-fail`. An output template also accepts a symbol prefix, a dot and an agent symbol.
+symbols. Every explicit `run`, `shell`, `run-script` or `run-file` name must
+be unique in the file, must not match any agent name (even its own), and must
+match `[A-Za-z_][A-Za-z0-9_-]*` other than `on-fail`. An output template also accepts a symbol prefix, a dot and an agent symbol.
 The agent symbol may itself contain dots. For names that conflict with template
 delimiters, use an explicit step name or the `output` expression.
 
@@ -977,6 +1049,42 @@ Paths ending in `return` or `fail` do not reach later statements. The validator
 still checks those statements. Use an optional placeholder if a producer may
 not have run.
 
+## Locators
+
+A locator names a file relative to one of three bases. Locators are used for
+file targets of `include`, `run-file` and `run-script`, and for static agent
+text resources. They are distinct from the read/write path grammar described
+under [Paths and workspaces](#paths-and-workspaces).
+
+| Locator | Base | Rules |
+| --- | --- | --- |
+| `"path"` | Current program workspace | Nonempty relative path; no absolute path, `~` or `..`; confined canonically to the program workspace. |
+| `#"path"` | Declaring DFL file, confined to its source root | `#` immediately followed by an ordinary double-quoted string. Block strings, `~`, absolute paths and template syntax are not accepted. Nonempty relative path; `..` is allowed while the canonical target remains inside the source root. Target must be an existing regular UTF-8 file. In agent text, `#"..."` means the file's content; in file-target positions it means the bundled file's path. |
+| `(artifact "path")` | Current run's `artifacts/` root | Relative path; no absolute path, `~` or `..`; confined to the artifacts directory; resolved at runtime. Accepted by `run-file` and `run-script`, not by `include` or agent text. |
+
+Each loaded DFL source has a **source root** for its resource locators:
+
+- The root workflow's source root is the canonical directory containing its
+  file. Resource locators resolve from the canonical directory of the
+  declaring file.
+- A source loaded through a resource locator inherits its parent's source root.
+- A source loaded through a workspace locator uses the program workspace as its
+  source root.
+- A source loaded through an artifact locator uses the run's artifacts root as
+  its source root.
+
+Resource locators are resolved at program load: during `check` for the root
+workflow and statically loaded sources, and at runtime when a dynamically
+loaded child is opened. DFL requires an existing regular UTF-8 file and checks
+the canonical target for confinement inside the source root; a symlink that
+escapes the source root or a dangling symlink is an error. The canonical target
+and content fingerprint become load and journal dependencies, so `resume`
+rejects a changed or moved resource. Workspace and artifact locators in
+`run-file` and `run-script` resolve at runtime; workspace-located `include`
+targets load and check with the declaring program. `#"..."` is not accepted by
+`:reads`, `:writes`, `validate`, `exists?` or `read-file`; those keep the
+workspace and artifact path grammar below.
+
 ## Paths and workspaces
 
 ```scheme
@@ -998,12 +1106,14 @@ In `:skills`, an entry beginning with `skill:` is a skill name reference, not
 a path. See [Skills](#skills).
 `(artifact "name")` refers to a path inside the current run's artifacts
 directory; its inner string follows the same relative-path rules. A plain
-string path on `run` is relative to the agent working directory.
-`(optional path)` can wrap any `:reads` path once, including a [binding](#bindings).
+string path on `run` is relative to the agent working directory. Locator
+syntax (`#"..."`) is not used in `:reads`, `:writes`, `validate`, `exists?`
+or `read-file` paths. `(optional path)` can wrap any `:reads` path once,
+including a [binding](#bindings).
 
 By default, DFL works in place. With [run isolation](runtime.md#run-isolation-and-checkpoints),
 DFL resolves the program workspace first, then runs steps in a private Git
-snapshot of that directory. Agents, Bash steps and child workflows share it,
+snapshot of that directory. Agents, shell and script steps and child workflows share it,
 including parallel branches. Run data and artifacts stay under the original
 program workspace. Enable isolation with `dfl run --isolate` or
 `(set :isolate #t)` in `init.dfl`, not in the workflow. Likewise, `--auto-apply`
@@ -1031,7 +1141,10 @@ Three workspace levels are distinguished:
 | `run` `:reads` / `:writes` ordinary strings and `(file ...)` | Agent workspace | Relative, no `..`/`~`/absolute; confined to agent workspace. |
 | `run` and `validate` artifact paths | Current run's `artifacts/` directory | Relative, no `..`/`~`/absolute; confined to artifacts directory. |
 | Predicate / `read-file` path | Current program workspace | Relative, no `..`; confined to program workspace. Absolute only inside current run's `artifacts/` directory. |
-| `run-file` target | Current program workspace | Relative, no `..`/`~`/absolute, must end in `.dfl`; confined to program workspace. |
+| `run-file` target | Workspace: program workspace. Resource: declaring file/source root. Artifact: current run's `artifacts/` directory. | Must end in `.dfl` and name a workflow, not a library. Workspace path: no `..`/`~`/absolute. Resource path: `..` allowed within source root; existing regular UTF-8; checked at check time. Artifact: relative to artifacts root. |
+| `run-script` target | Workspace: program workspace. Resource: declaring file/source root. Artifact: current run's `artifacts/` directory. | Existing regular file. Resource locator: `..` allowed within source root; existing regular UTF-8; fingerprint dependency. Workspace/artifact resolved at runtime. |
+| `include` target | Workspace: program workspace. Resource: declaring file/source root. | Must end in `.dfl` and start with `(dfl 1 :type library)`. Artifact locators are rejected. Resource path: `..` allowed within source root; existing regular UTF-8; checked/fingerprinted. |
+| Agent text `#"path"` | Declaring file/source root | Existing regular UTF-8 file; `..` allowed within source root; content read at load/check; fingerprint dependency. |
 | Agent `:skills` paths | Agent workspace | Relative, no `..`/`~`/absolute; must exist; confined to agent workspace. |
 | Agent `:skills` `"skill:<name>"` | Standard Agent Skills roots | Lowercase ASCII name (`[a-z0-9-]`, up to 64 chars, no leading/trailing or consecutive `-`); resolved from `<agent_workspace>/.agents/skills/**/SKILL.md` first, then `~/.agents/skills/**/SKILL.md`. |
 | `(artifact "p")` in an expression | Current run's `artifacts/` directory | Returns an absolute path; no existence check. |
@@ -1065,7 +1178,8 @@ results needed after the run should be written to ordinary workspace paths.
 [Dry-run](runtime.md#dry-run) resolves parameters, models, workspaces and skills.
 It checks reached inputs and `validate` statements against real files.
 It creates `artifacts/` and `tmp/` but does not execute
-agents or Bash, check or create declared writes, or write logs. Both built-in
+agents, shell commands or scripts, check or create declared writes, or write
+logs. Both built-in
 adapters build a preview of the command arguments. No external command runs.
 
 Required outputs become `<output:name>`. Conditions, `param`, `return` and `fail`
@@ -1080,7 +1194,7 @@ and exit code 130.
 
 To retry from a saved state instead of keeping partial writes, use
 `dfl fork ID --from N` on an isolated run. Checkpoint 0 is the initial state.
-Each successful `run`, `bash` and `run-file` saves a checkpoint. A `parallel`
+Each successful `run`, `shell`, `run-script` and `run-file` saves a checkpoint. A `parallel`
 block saves one for the entire block. A fork does not undo external effects.
 Forks default to manual publication. You can fork even after `dfl apply ID`
 or `dfl rollback ID`, but not after `dfl discard ID`. See the
@@ -1109,7 +1223,8 @@ explicit `fail` reaches the same `fail` again. Recovery is at-least-once:
 filesystem changes are not rolled back, and an interrupted turn can run again. A pending
 correction needs its original session. Completed validations are skipped. Completed agent outputs are restored from the
 journal for replay. Resume checks the contents and canonical targets of
-loaded libraries and resources, including those from child workflows.
+loaded sources, libraries, resources and resource-located children, including
+those from child workflows.
 
 ## Example: review loop
 
@@ -1190,8 +1305,10 @@ paths without `..` or `~` for fixtures, writes and artifacts.
 
 Define one mock per call key. Use `(mock writer ...)` for calls to agent
 `writer`, including named runs such as `(run draft writer "...")`. Use
-`(mock-bash check ...)` for `(bash check "...")` and `(mock-bash ...)` for
-unnamed shell commands. Choose one response:
+`(mock-shell check ...)` for `(shell check "...")` and `(mock-shell ...)` for
+unnamed shell commands. Use `(mock-script build ...)` for
+`(run-script build ...)`, or `(mock-script ...)` for an unnamed `run-script`;
+its call keys are `run-script` and `"run-script:<name>"`. Choose one response:
 
 - `:output "text"` returns the same text on every call.
 - `:outputs ("REVISE" "APPROVED")` returns one item per call, in order.
@@ -1213,17 +1330,20 @@ list always fails the test, even with `:on-fail` or an expected failure.
 ### Expectations
 
 Each `expect` checks one condition. Use the agent identity, not the output
-alias, for counts and order. The call key for Bash is `bash` for an unnamed
-command or `"bash:check"` for a command named `check`. In expectations, prefix
-an agent named `bash` or starting with `bash:` or `agent:` with `agent:`.
-For example, `(mock bash :output "ok")` matches the agent, and
-`(expect :calls "agent:bash" 1)` checks its call count.
+alias, for counts and order. The call key for shell is `shell` for an unnamed
+command or `"shell:check"` for a command named `check`. The call key for
+`run-script` is `run-script` or `"run-script:<name>"`; use `mock-script` to
+mock it. In expectations, prefix an agent named `shell`/`run-script` or
+starting with `shell:`/`run-script:` or `agent:` with `agent:`. For example,
+`(mock shell :output "ok")` matches the agent, and
+`(expect :calls "agent:shell" 1)` checks its call count. `bash` is only a Pi
+tool name, not a DFL statement or a test call key.
 
 | Example | Check |
 | --- | --- |
 | `(expect :status success)` | Workflow succeeds (the default). Use `failure` for an unhandled failure. |
 | `(expect :calls reviewer 2)` | Exactly two calls. Use `0` to check that a branch skipped a call. |
-| `(expect :order (writer "bash:check" reviewer))` | Complete sequence of calls, including repetitions. |
+| `(expect :order (writer "shell:check" reviewer))` | Complete sequence of calls, including repetitions. |
 | `(expect :return "done")` | Exact workflow return value. |
 | `(expect :error "rejected")` | Workflow fails and its error contains this substring. Implies `:status failure`. |
 | `(expect :artifact "draft.txt" "Draft")` | Exact artifact contents, including any final newline. |
@@ -1243,7 +1363,11 @@ Lists, atoms and delimiters:
 - Ordinary strings: double-quoted strings with escapes `\n`, `\t`, `\r`, `\\`, `\"`,
   and `\0`. A literal newline inside a string is part of the string value.
   Unknown escapes and unterminated strings are parse errors.
-- Booleans: exactly `#t` and `#f`. Any other `#...` atom is a parse error.
+- Resource locators: `#"..."` is `#` immediately followed by an ordinary
+  double-quoted string. It uses ordinary string escapes and line continuation,
+  but block strings (`#"""`) and template expansion are not accepted.
+- Booleans: exactly `#t` and `#f`. Any other `#...` atom other than a resource
+  locator is a parse error.
 - Integers: optional `-` followed by one or more decimal digits, within the
   signed 64-bit `i64` range. A leading `+` is not accepted as an integer
   prefix; such tokens are symbols. Out-of-range integers are parse errors.
@@ -1265,8 +1389,8 @@ error. Spaces before the backslash are ordinary characters and are preserved:
 ### Block strings
 
 Use a block string wherever a string is allowed, including in configuration
-files. For example, this prompt has three lines. The second and third lines
-start with two spaces:
+files, except after `#` in a resource locator. For example, this prompt has
+three lines. The second and third lines start with two spaces:
 
 ```scheme
 (run reviewer """
@@ -1310,7 +1434,7 @@ suite        = "(dfl" "1" ":type" "test" ")" case+ ;
 case         = "(test" string ":workflow" string case-params? case-clause* ")" ;
 case-params  = ":params" "(" ("(" symbol string ")")* ")" ;
 case-clause  = "(fixture" string string ")" | mock | expect ;
-mock         = ("(mock" symbol | "(mock-bash" symbol?) response writes? ")" ;
+mock         = ("(mock" symbol | "(mock-shell" symbol? | "(mock-script" symbol?) response writes? ")" ;
 response     = ":output" string | ":outputs" "(" string+ ")" | ":error" string ;
 writes       = ":writes" "(" ("(" (string | "(artifact" string ")") string ")")* ")" ;
 expect       = "(expect" assertion ")" ;
@@ -1339,12 +1463,13 @@ section-opt  = (":required" | ":nonempty") ("#t" | "#f")
              | ":min-items" integer | ":enum" "(" string+ ")"
              | ":instructions" string ;
 include      = "(" "include" include-item+ ")" ;
-include-item = string | "(" symbol string ")" ;
+include-item = include-locator | "(" symbol include-locator ")" ;
+include-locator = workspace | resource ;
 ```
 
 ```ebnf
 agent        = "(" "agent" symbol agent-opt* ")" ;
-agent-text   = string | "(" "resource" string ")" | "(" "concat" agent-text+ ")" ;
+agent-text   = string | resource | "(" "concat" agent-text+ ")" ;
 agent-opt    = ":system-prompt" agent-text
              | ":instructions" agent-text
              | ":restrictions" agent-text
@@ -1356,6 +1481,9 @@ agent-opt    = ":system-prompt" agent-text
              | ":skills" "(" string* ")"
              | ":pi-flags" "(" string* ")"
              | ":codex-flags" "(" string* ")" ;
+workspace    = string ;
+resource     = "#" string ;
+locator      = workspace | resource | "(" "artifact" string ")" ;
 path         = string | "(" "artifact" string ")" ;
 run-path     = path | "(" ("file" | "artifact") string ":spec" symbol ")" ;
 read-path    = run-path | "(" "optional" run-path ")" ;
@@ -1365,20 +1493,26 @@ server       = symbol | string ;
 ```
 
 ```ebnf
-stmt         = run | validate | run-file | log | fail | bash | return | seq | parallel | if | until ;
+stmt         = run | validate | run-file | log | fail | shell | run-script | return | seq | parallel | if | until ;
 run          = "(" "run" symbol? symbol string run-opt* ")" ;
 run-opt      = ":reads" "(" read-path* ")"
              | ":writes" "(" run-path* ")"
              | ":retries" integer | on-fail ;
 validate     = "(" "validate" symbol path on-fail? ")" ;
-run-file     = "(" "run-file" symbol? string string? (param | on-fail)* ")" ;
+run-file     = "(" "run-file" symbol? locator string? (param | on-fail)* ")" ;
 return       = "(" "return" expr? ")" ;
 param        = keyword string ;
 on-fail      = ":on-fail" stmt ;
 log          = "(" "log" string ")" ;
 fail         = "(" "fail" string ")" ;
-bash         = "(" "bash" (symbol string | string) bash-opt* ")" ;
-bash-opt     = ":timeout" string
+shell        = "(" "shell" (symbol string | string) shell-opt* ")" ;
+shell-opt    = ":timeout" string
+             | ":env" "(" env-decl* ")"
+             | on-fail ;
+run-script   = "(" "run-script" symbol? locator script-opt* ")" ;
+script-opt   = ":interpreter" string
+             | ":args" "(" string* ")"
+             | ":timeout" string
              | ":env" "(" env-decl* ")"
              | on-fail ;
 env-decl     = "(" string string ")" ;
@@ -1397,4 +1531,6 @@ function     = "exists?" | "read-file" | "equal?" | "starts-with?"
              | "contains?" | "not" | "and" | "or" | "concat" ;
 ```
 
+In the grammar, `resource = "#" string` means `#` immediately followed by an
+ordinary double-quoted string; block strings and templates are not allowed.
 See [Expressions](#expressions) for the argument count and types of each function.

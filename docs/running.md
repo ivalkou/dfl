@@ -22,7 +22,7 @@ edit your working tree by default. Start on a clean branch or use
 `dfl run --isolate --no-auto-apply` to [review changes before applying them](#review-isolated-changes).
 For **Review local changes**, use `--no-isolate` to inspect the original Git index.
 
-Enter only **trusted Bash commands** at the check prompt (for example,
+Enter only **trusted shell commands** at the check prompt (for example,
 `cargo test`). DFL runs the command
 with your permissions on every attempt.
 

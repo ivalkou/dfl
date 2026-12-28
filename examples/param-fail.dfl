@@ -9,10 +9,10 @@
 ;; A nonzero Git exit stops the workflow before the success message.
 (if
   (equal? (param "scope") "staged")
-  (bash "git diff --cached --check --no-ext-diff --no-textconv")
+  (shell "git diff --cached --check --no-ext-diff --no-textconv")
   (if
     (equal? (param "scope") "unstaged")
-    (bash "git diff --check --no-ext-diff --no-textconv")
+    (shell "git diff --check --no-ext-diff --no-textconv")
     (fail "Choose --param scope=staged or --param scope=unstaged.")))
 
 (return (concat "Git whitespace check passed: " (param "scope")))

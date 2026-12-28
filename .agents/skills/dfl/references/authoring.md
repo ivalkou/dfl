@@ -32,8 +32,8 @@ and Codex capture the final answer.
   for independent branches, `if` for a choice and `until` with a positive
   `:max` for bounded retries. Use `log` for progress. There is no `generate`.
 - Write each option once. The parser rejects duplicate `:codex-flags` keys,
-  header keys, parameters, `run` and `bash` options. Most other agent
-  options and duplicate `until` options currently take the last value.
+  header keys, parameters, `run`, `shell` and `run-script` options. Most other
+  agent options and duplicate `until` options currently take the last value.
 
 ## Share agents and specs
 
@@ -41,19 +41,29 @@ and Codex capture the final answer.
   Add at least one `agent`, `spec` or `include`, no steps. Only metadata may accompany
   `:type`. Use `:hidden #t` on a workflow to omit it from the launch picker,
   not to restrict access. Libraries are never runnable.
-- Import all agents and specs unchanged with `(include "lib/team.dfl")` or add a prefix
-  with `(include (team "lib/team.dfl"))`. Put the prefix first, without dots
+- Import all agents and specs unchanged with `(include #"lib/team.dfl")` or add a prefix
+  with `(include (team #"lib/team.dfl"))`. Put the prefix first, without dots
   or `:as`. Multiple items can share one top-level `include`. Prefixes stack:
   use `(run team.qa.reviewer "Check the diff.")` and `{{output:team.qa.reviewer}}`.
-  Use `run-file` to execute another workflow; children import their own agents and specs.
-- For `:system-prompt`, `:instructions` or `:restrictions`, use strings,
-  `(resource "rules.md")` or `(concat (resource "rules.md") "Cite sources.")`.
-  UTF-8 resources keep trailing newlines. No separators or template expansion.
-  Keep runtime expressions out of these options.
-- Review trusted dependencies. Both paths are literal and relative to the
-  file containing the declaration, not the workspace. Keep targets inside
-  that directory. Do not use `..`, `~` or placeholders. Keep files and symlink
-  targets unchanged for resume.
+  `include` accepts only workspace `"path"` and resource `#"path"` locators
+  targeting `.dfl` files with `(dfl 1 :type library)`; artifact locators are
+  rejected. Use `run-file` to execute another workflow; children import their
+  own agents and specs.
+- For `:system-prompt`, `:instructions` or `:restrictions`, use strings, a
+  resource locator `#"rules.md"`, or `(concat #"rules.md" "Cite sources.")`.
+  The old `(resource "path")` form is removed. UTF-8 resources keep
+  trailing newlines. No separators or template expansion. Keep runtime
+  expressions out of these options. In agent text `#"..."` means file contents;
+  in file-target positions it means the bundled file's path.
+- Review trusted dependencies. Locators are literal and relative: `"path"`
+  resolves from the program workspace without `..`; `#"path"` resolves from
+  the declaring file and is confined to its source root (`..` allowed inside
+  the source root). The root workflow's source root is its file directory;
+  resource-loaded sources inherit their parent source root; workspace-loaded
+  sources use the program workspace; artifact-loaded sources use the run's
+  artifacts root. Targets must be existing regular UTF-8 files, canonically
+  confined, with no `~` or templates. Keep files and canonical targets
+  unchanged for resume; resource locators are fingerprinted dependencies.
 
 ## Separate the role from the assignment
 
@@ -84,8 +94,9 @@ a line of text would close the block. The same template rules apply to both.
 
 ## Declare inputs
 
-- Prefer `:params`. Declare every parameter used in prompts, `bash` commands
-  or `:env` values, child arguments and `param` expressions. Without a
+- Prefer `:params`. Declare every parameter used in prompts, `shell` and
+  `run-script` commands/arguments/`:env` values, child arguments and `param`
+  expressions. Without a
   `:default`, a declared parameter is required. Pass `--param topic=DFL` or
   use `--prompt TEXT` for `prompt`. An empty `:params ()` rejects all inputs.
   Omit `:params` for open mode; a missing value fails when used.
@@ -109,26 +120,33 @@ a line of text would close the block. The same template rules apply to both.
 - Keep `:workspace` and other reusable settings on `agent`. Put the nonblank
   prompt string (no `:prompt` keyword), `:reads`, `:writes` and `:on-fail` on
   each `run`. Only the prompt is required after the agent name.
-- After `(run writer "Draft a note.")`, use `{{output:writer}}` in later prompts, `bash`
-  commands, `:env` values or `run-file` arguments. Use `(output "writer")`
-  in expressions. Missing or empty output fails a required reference;
-  `{{output?:writer}}` expands to an empty string instead.
+- After `(run writer "Draft a note.")`, use `{{output:writer}}` in later prompts,
+  `shell` commands, `run-script` `:args`/`:env` values or `run-file`
+  arguments. Use `(output "writer")` in expressions. Missing or empty output
+  fails a required reference; `{{output?:writer}}` expands to an empty string
+  instead.
 - To keep independent answers, name calls: `(run intro writer "Write an intro.")`
   sets only `intro`, not `writer`. Explicit names must be unique across `run`,
-  `bash` and `run-file` and cannot match agent names. Read sibling results only
+  `shell`, `run-script` and `run-file` and cannot match agent names. Read sibling results only
   after `parallel` finishes. Use separate file paths for concurrent writes.
 - Outputs belong to the current file. The last success for a given name
   replaces its previous value. DFL does not capture external `:agent-command` output.
   Omitting `:writes` does not prevent file changes.
 - Paths inside `.dfl` files (`:workspace`, `:log-dir`, `:reads`, `:writes`,
-  `:skills`, `run-file` targets, artifacts, `exists?`/`read-file` paths) are
-  relative, without `..` or `~`; header and agent workspaces are confined to
-  their parent base.
+  `:skills`, artifacts, `exists?`/`read-file` paths) are relative, without
+  `..` or `~`; header and agent workspaces are confined to their parent base.
+  Workspace locators `"path"` also forbid `..`; resource locators `#"path"`
+  resolve from the declaring file, may use `..` inside the source root, and
+  are canonical-confinement checked; `(artifact "path")` resolves in the
+  run's artifacts root.
 - Keep the bases straight: `:reads`/`:writes` strings and `:skills` resolve
-  from the agent workspace; `exists?` and `read-file` paths resolve from the
-  program workspace; `(artifact "name")` resolves inside the current run's
-  artifacts directory. String operations (`equal?`, `starts-with?`, `contains?`,
-  `concat`) operate on values, including `(read-file ...)` and `(output ...)`.
+  from the agent workspace; `validate` ordinary strings, `exists?` and
+  `read-file` paths resolve from the program workspace; `(artifact "name")`
+  resolves inside the current run's artifacts directory. `run-file` and
+  `run-script` accept workspace, resource and artifact locators; `include`
+  accepts workspace and resource locators only. String operations (`equal?`,
+  `starts-with?`, `contains?`, `concat`) operate on values, including
+  `(read-file ...)` and `(output ...)`.
 - Absolute paths and `~` are allowed only in `init.dfl`, CLI flags, and
   environment variables. Explicit CLI/env/config log roots are not confined;
   a workflow-header `:log-dir` is relative to the base workspace and confined.
@@ -170,31 +188,59 @@ a line of text would close the block. The same template rules apply to both.
   `:on-fail` runs once after terminal failure. A dry run checks inputs and
   reached validations against real files. It cannot supply skipped writes.
 
-## Run a shell command
+## Run a shell command or script
 
-Use `bash` only for deterministic host commands. They are not sandboxed.
+Use `shell` only for deterministic host commands. They are not sandboxed.
 Put input in the environment, not directly in the command string:
 
 ```scheme
 (dfl 1 :params ((topic :default "DFL")))
-(bash label "printf '%s' \"$TOPIC\"" :env (("TOPIC" "{{topic}}")))
+(shell label "printf '%s' \"$TOPIC\"" :env (("TOPIC" "{{topic}}")))
 (return (output "label"))
 ```
 
-- A bash step is written inline where a statement is allowed:
-  `(bash [name] "command" [:timeout "5m"] [:env (("NAME" "value") ...)]
-  [:on-fail <stmt>])`. The optional name captures stdout as an output;
-  names share the agent output namespace, use `[A-Za-z_][A-Za-z0-9_-]*`
-  (`on-fail` reserved), and must be unique in the file. Stdout must be UTF-8;
-  trailing `\r`/`\n` is removed and empty/whitespace-only stdout means no
-  output. Non-zero exit or timeout is a step error; `:on-fail` catches it and
-  the failed step does not update its output. Command and `:env` values are
-  template-expanded. Prefer `:env` for parameters/model outputs that may
-  contain shell metacharacters, and quote shell variables (`"$NAME"`);
-  `:env` names must match `[A-Za-z_][A-Za-z0-9_]*`, be unique, and not start
-  with `DFL_`. Bash steps run with stdin `/dev/null` in the program workspace;
-  stdout/stderr go to `NNN-bash.stdout.log`/`NNN-bash.stderr.log`, and the
-  named output is saved in the journal for resume.
+- A shell step is written inline where a statement is allowed:
+  `(shell [name] "command" [:timeout "5m"] [:env (("NAME" "value") ...)]
+  [:on-fail <stmt>])`. There is no `:args` option. The optional name captures
+  stdout as an output; names share the agent output namespace, use
+  `[A-Za-z_][A-Za-z0-9_-]*` (`on-fail` reserved), and must be unique in the
+  file. Stdout must be UTF-8; trailing `\r`/`\n` is removed and
+  empty/whitespace-only stdout means no output. Non-zero exit or timeout is a
+  step error; `:on-fail` catches it and the failed step does not update its
+  output. Command and `:env` values are template-expanded. Prefer `:env` for
+  parameters/model outputs that may contain shell metacharacters, and quote
+  shell variables (`"$NAME"`); `:env` names must match
+  `[A-Za-z_][A-Za-z0-9_]*`, be unique, and not start with `DFL_`. Shell steps
+  run `bash -c` with stdin `/dev/null` in the program workspace; the runner
+  reuses the legacy Bash log naming (`NNN-bash.stdout.log`/`.stderr.log` may
+  remain), and the named output is saved in the journal for resume.
+
+Use `run-script` to execute a script file directly, without shell parsing of
+its arguments or contents:
+
+```scheme
+(dfl 1 :params ((name :default "world")))
+(run-script greeting #"scripts/greet.sh" :interpreter "bash" :args ("{{name}}"))
+(return (output "greeting"))
+```
+
+- `(run-script [name] locator [:interpreter "exe"] [:args ("..." ...)]
+  [:env (("NAME" "value") ...)] [:timeout "5m"] [:on-fail <stmt>])` accepts
+  workspace `"path"`, resource `#"path"` or artifact `(artifact "path")`
+  locators. The target must be an existing regular file; resource locators are
+  checked and fingerprinted at load/check time, while workspace and artifact
+  locators resolve at runtime. Script contents are never template-expanded.
+- With `:interpreter`, DFL runs `<interpreter> <script> <args...>` by direct
+  OS execution. The interpreter is one nonblank executable name or path without
+  whitespace; DFL does not split it or invoke a shell. Without `:interpreter`,
+  DFL executes the script file directly (OS shebang and executable bit apply).
+- Each `:args` string is template-expanded and becomes exactly one argv item;
+  spaces and quotes stay inside that item. `:env` values are template-expanded
+  and applied after DFL variables, with the same `:env` key rules as `shell`.
+  The script runs in the program workspace under the same process-group
+  timeout/cancellation supervision as `shell`; named stdout capture follows
+  the same UTF-8 and trimming rules. Failures and timeouts can use `:on-fail`.
+  Dry-run resolves and previews the step without spawning the script.
 
 ## Call a child workflow
 
@@ -204,9 +250,14 @@ Put input in the environment, not directly in the command string:
 (return (output "result"))
 ```
 
-Resolve the child from the current program workspace. Pass its parameters
-explicitly. It shares the run directories and agent defaults, not the
-parent's outputs. Recursion is forbidden; nesting is limited to 16 levels.
+Resolve a workspace child `"brief.dfl"` from the current program workspace;
+`#"child.dfl"` resolves from the declaring file and source root, and
+`(artifact "child.dfl")` resolves in the current run's artifacts directory.
+Resource children are loaded, validated and fingerprinted at check time;
+workspace and artifact children are loaded at runtime. All targets must end in
+`.dfl` and name a workflow, not a library. Pass the child's parameters
+explicitly. It shares the run directories and agent defaults, not the parent's
+outputs. Recursion is forbidden; nesting is limited to 16 levels.
 
 - A child workflow returns a value to its parent with `return`:
   `(return)` exits successfully without output, and `(return <string-expr>)`
@@ -215,7 +266,8 @@ parent's outputs. Recursion is forbidden; nesting is limited to 16 levels.
   Recognized placeholders in `return` are invalid; use expressions such as
   `(output "name")`. The parent captures the value by naming the step:
   `(run-file result "child.dfl" ...)`; the name shares the output namespace
-  with agents, named `run` and named `bash` steps and is used as `{{output:result}}` /
+  with agents, named `run`, named `shell`, named `run-script` and named
+  `run-file` steps and is used as `{{output:result}}` /
   `(output "result")`. A child without an executed `return`, or with an
   empty/whitespace value, succeeds with no output (required references fail
   at runtime, optional ones expand empty). `return` is not allowed inside
@@ -297,9 +349,10 @@ catalog or `:skills ("skill:dfl" "skills/writer")` to specify entries.
 - Save a [test suite](language.md#test-suites) beside the workflow or in the
   corresponding `.dfl/tests/` directory. Start with
   `(dfl 1 :type test)`. Give each case a unique name and a relative `:workflow`.
-- Prepare inputs with `fixture`. Mock every agent and Bash call on the expected
-  path. Use agent names, not output aliases. Use `:outputs` to drive a loop and
-  `:writes` to supply files that later steps need.
+- Prepare inputs with `fixture`. Mock every agent and shell call on the expected
+  path. Use `mock-shell` with `shell` or `"shell:<name>"` call keys; `bash` is
+  only a Pi tool name. Use agent names, not output aliases. Use `:outputs` to
+  drive a loop and `:writes` to supply files that later steps need.
 - Include at least one `expect` per case. Check zero calls for a skipped branch
   or an error substring for an expected failure. A missing mock always fails.
 - Bare `dfl test` runs project suites. Use `--scope user` or `--scope all` for
@@ -344,13 +397,16 @@ dfl view brief.dfl --output graph  # Print a flowchart without opening the viewe
   check does not verify credentials, model availability or actual writes.
 - `dfl help` lists commands. Use `dfl help test` for suite discovery options.
 - `dfl version` reports the CLI package version, not the `(dfl 1)` language version.
-- `dfl check` validates `bash` command presence, `:timeout` syntax, `:env`
-  names/duplicates, template placeholders, output-name uniqueness, `fail`
-  message presence, and `(param ...)` names/declarations; it cannot execute
-  the shell command.
+- `dfl check` validates `shell` command presence, `run-script` target
+  locator/interpreter/args, `:timeout` syntax, `:env` names/duplicates,
+  template placeholders, output-name uniqueness, `fail` message presence, and
+  `(param ...)` names/declarations; it cannot execute shell commands or
+  scripts.
 - `fmt` sorts items within each `include` without loading dependencies.
-  `check` validates all nested libraries and resources. Check children separately. `check` does not resolve skills, load
-  children, build agent arguments or validate the legacy `:pi-command` tail.
+  `check` validates all nested libraries and resources and validates
+  resource-located `run-file` children. Check workspace/artifact child files
+  separately. `check` does not resolve skills, open workspace/artifact child
+  workflows, build agent arguments or validate the legacy `:pi-command` tail.
 
 ### Preview the steps
 
@@ -362,9 +418,9 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
 - Supply required parameters and stage inputs, skills and child files in
   the isolated workspace. Dry-run creates `.dfl/runs/<run_id>/{artifacts,tmp}`.
   It resolves skills and checks required reads for reached steps. It runs no
-  agents or shell commands and skips write checks. A downstream read can
-  fail because its producer did not write the file. Output placeholders can
-  affect control flow.
+  agents, shell commands or scripts and skips write checks. A downstream read
+  can fail because its producer did not write the file. Output placeholders
+  can affect control flow.
 - Inspect `pi argv` (including `--provider` and MCP conflicts) or `codex argv`
   (including combined config and agent flags). Codex preview omits live MCP
   discovery and its dynamic overrides. With `--output jsonl`, `dry_run.argv`
@@ -374,7 +430,7 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
 ## Launch or resume when requested
 
 - For static analysis, `dfl view brief.dfl --output json` exports one document.
-  Match `step_id` with agent and Bash events in JSONL. See the [schema](runtime.md#workflow-json-schema).
+  Match `step_id` with agent, shell and script events in JSONL. See the [schema](runtime.md#workflow-json-schema).
 - For scripts, `dfl run brief.dfl --param topic=DFL --output jsonl` emits
   one event per stdout line. Interactive `dfl run` without a file lists
   workflows from `<cwd>/.dfl/workflows` and `~/.dfl/workflows` on stderr.
@@ -388,11 +444,13 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   is routed to stderr.
 - `init.dfl` may set `:agent-timeout` and `:bash-timeout` as positive integer
   durations with a lowercase `s`, `m`, or `h` suffix (for example `"30m"`);
-  defaults are 30 minutes for agents and 5 minutes for bash, with no CLI/env
-  override. A `bash` statement may override the global bash timeout with
-  `:timeout "<duration>"` (same syntax; `:timeout` is validated by `dfl
-  check`). Unhandled timeouts fail the run. Execution exits
-  with code 0 on success, 1 on failure or 130 on interruption.
+  defaults are 30 minutes for agents and 5 minutes for shells and scripts,
+  with no CLI/env override. `:bash-timeout` keeps its legacy name and applies
+  to both `shell` and `run-script`. A `shell` or `run-script` statement may
+  override the global timeout with `:timeout "<duration>"` (same syntax;
+  `:timeout` is validated by `dfl check`). Unhandled timeouts fail the run.
+  Execution exits with code 0 on success, 1 on failure or 130 on
+  interruption.
 - On supported macOS and Linux systems, foreground text `run`, `resume`
   and `fork` sessions are interactive when stdin
   and stdout are terminals and `TERM` is not `dumb`. The header shows
@@ -432,7 +490,9 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
 - `dfl resume <run_id>` resumes an interrupted/failed real run from
   `.dfl/runs/<run_id>/journal.jsonl` without taking workflow or parameter
   flags; completed statements (including branches, loop iterations, and
-  `run-file` steps) are skipped and the interrupted step runs again. Steps
-  should tolerate being re-run because workspace/artifacts files are not
-  rolled back. Dry-runs are not resumable. Full CLI/journal details are in
+  `run-file`, `shell` and `run-script` steps) are skipped and the interrupted
+  step runs again. Resume verifies fingerprints and canonical targets of
+  loaded sources and resource locators. Steps should tolerate being re-run
+  because workspace/artifacts files are not rolled back. Dry-runs are not
+  resumable. Full CLI/journal details are in
   [the runtime reference](runtime.md#dfl-resume).

@@ -4,7 +4,7 @@
   :name "Validate review"
   :description "Check an existing review against its Markdown contract.")
 
-(include (docs "lib/documents.dfl"))
+(include (docs #"lib/documents.dfl"))
 
 (validate docs.review "review.md" :on-fail (fail "Review does not conform"))
 

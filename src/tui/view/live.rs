@@ -53,8 +53,14 @@ impl Node {
 
 impl Live {
     pub fn new(program: &Program, base: &Path, file: &Path) -> Self {
+        let canonical = file.canonicalize().unwrap_or_else(|_| file.to_owned());
+        let source_root = canonical
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| base.to_path_buf());
         let mut preview = Preview {
-            stack: vec![file.canonicalize().unwrap_or_else(|_| file.to_owned())],
+            stack: vec![canonical],
+            source_roots: vec![source_root],
             count: 0,
         };
         Self::from_root(preview.tree(program, base, "root"))
@@ -436,7 +442,7 @@ mod tests {
 
     #[test]
     fn details_pin_the_step_and_scroll_activity_and_fields() {
-        let mut live = pane(r#"(dfl 1) (bash "echo compact") (log "finished")"#);
+        let mut live = pane(r#"(dfl 1) (shell "echo compact") (log "finished")"#);
         let mut steps = HashMap::from([("root/stmt:0".into(), step("running", 1))]);
         assert!(!live
             .render(20, 80, &steps)
@@ -544,7 +550,7 @@ mod tests {
     fn skips_synthetic_labels_and_clips_both_layouts() {
         let mut live = pane(
             r#"(dfl 1) (until #f :max 2 :on-limit (log "end")
-            (if #t (bash "true" :on-fail (log "error")) (log "skip")))"#,
+            (if #t (shell "true" :on-fail (log "error")) (log "skip")))"#,
         );
         let steps = HashMap::from([
             ("root/stmt:0/stmt:0/then".into(), step("failed", 1)),

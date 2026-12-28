@@ -208,9 +208,30 @@
           "type": "object",
           "required": ["type", "name", "command", "timeout", "env", "on_fail"],
           "properties": {
-            "type": {"const": "bash"},
+            "type": {"const": "shell"},
             "name": {"type": ["string", "null"]},
             "command": {"type": "string"},
+            "timeout": {"type": ["string", "null"]},
+            "env": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name", "value"],
+                "properties": {"name": {"type": "string"}, "value": {"type": "string"}}
+              }
+            },
+            "on_fail": {"anyOf": [{"$ref": "#/$defs/step"}, {"type": "null"}]}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "name", "target", "interpreter", "args", "timeout", "env", "on_fail"],
+          "properties": {
+            "type": {"const": "run-script"},
+            "name": {"type": ["string", "null"]},
+            "target": {"type": "string"},
+            "interpreter": {"type": ["string", "null"]},
+            "args": {"type": "array", "items": {"type": "string"}},
             "timeout": {"type": ["string", "null"]},
             "env": {
               "type": "array",

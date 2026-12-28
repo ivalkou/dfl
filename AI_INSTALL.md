@@ -42,10 +42,11 @@ See [workflow examples](examples/), the [language](docs/language.md), and
 2. Locate the installed binary with `command -v dfl`. Confirm the installation
    prefix if the path is ambiguous. Run `git pull --ff-only` and stop on failure.
 3. Read the updated [changelog](CHANGELOG.md) and this guide. Explain any
-   required migration before replacing the binary. Follow the [binary install
-   steps](#install-the-binary) with the existing prefix, then run the installed
-   `dfl version` and `dfl doctor` with the intended adapter as described in
-   [Verify the active config](#verify-the-active-config). Report warnings and errors.
+   required workflow syntax updates before replacing the binary. Follow the
+   [binary install steps](#install-the-binary) with the existing prefix, then
+   run the installed `dfl version` and `dfl doctor` with the intended adapter
+   as described in [Verify the active config](#verify-the-active-config).
+   Report warnings and errors.
 4. Check existing workflows as described below. Do not overwrite the user's
    configuration, copied skills or starter workflows. A skill linked to this
    checkout does not need to be copied again. If the user also requested a
@@ -54,18 +55,30 @@ See [workflow examples](examples/), the [language](docs/language.md), and
 
 ## Check existing workflows after an upgrade
 
-Older workflows with prompts on agents no longer parse. Check them with
-`dfl check <file.dfl>` and ask before editing. Keep settings such as `:workspace`
-on the agent. Move the prompt string (without `:prompt`), `:reads` and `:writes`
-to each call, for example `(run writer "Draft a note." :writes ("note.md"))`.
-An unnamed call keeps the agent's output key. See [run](docs/language.md#run)
-for independent results. Use [block strings](docs/language.md#block-strings)
-for prompts that need line breaks. After approved edits, run `dfl fmt FILE...`,
-then `dfl check FILE` for each changed workflow, child and library.
+DFL has no public release and the language header remains `(dfl 1)`. This
+pre-release syntax change does not bump the language version. Existing
+workflows written against earlier syntax must be updated to the current forms.
+Check existing workflows, libraries, test suites and `init.dfl` with
+`dfl check <file.dfl>` and ask before editing. Replace
+`(resource "rules.md")` with `#"rules.md"`, replace the inline `(bash ...)`
+statement with `(shell ...)`, review `include` and `run-file` targets that
+used source-relative paths (workspace locators are `"path"`, resource locators
+are `#"path"`, and artifact locators are `(artifact "path")`), and change test
+mocks from `mock-bash` to `mock-shell` with `shell` call keys. Every workflow,
+library, test suite and `init.dfl` uses `(dfl 1)`; configuration requires the
+bare `(dfl 1)` header. Old workflows with prompts on agents also need their
+prompt string (without `:prompt`), `:reads` and `:writes` moved to each call,
+for example `(run writer "Draft a note." :writes ("note.md"))`. An unnamed call
+keeps the agent's output key. See [run](docs/language.md#run) for independent
+results. Use [block strings](docs/language.md#block-strings) for prompts that
+need line breaks. After approved edits, run `dfl fmt FILE...`, then
+`dfl check FILE` for each changed workflow, child, library and config.
 
 When copying [workflows with imports](examples/include.dfl), review and copy
-trusted libraries and resources with their relative paths intact. `dfl check`
-loads nested imports and resources; `fmt` only formats the files you give it.
+trusted libraries and resource files with their relative paths intact. `dfl
+check` loads nested includes and static resource locators, validates
+resource-located `run-file` children, and fingerprints them; `fmt` only formats
+the files you give it.
 Use `dfl view FILE` to inspect a workflow without running it. Interactive previews
 open in Graph view. Use `--output tree` or `--output graph` to print once.
 Use `dfl view FILE --output json` for noninteractive inspection. Do not share
@@ -152,7 +165,7 @@ anything. Do not run workflows during installation.
 
 Tell the user to run `dfl run` in their project root. Suggest **Research a
 codebase** first. **Review local changes** needs Git. The other two workflows
-edit files and can leave changes even on failure. Use only a trusted Bash
+edit files and can leave changes even on failure. Use only a trusted shell
 command for `check` (required for features, optional for bugs). It runs on
 the host, once per attempt, up to three times. Review the working tree before
 committing.
@@ -275,8 +288,9 @@ timeouts and an example log override:
 ```
 
 Use a positive integer followed by `s`, `m` or `h`. The last timeout setting
-wins. Neither timeout has a CLI or environment override. Only a `bash` step
-can override its timeout with `:timeout`.
+wins. Neither timeout has a CLI or environment override. Only a `shell` or
+`run-script` statement can override its timeout with `:timeout`. The
+`:bash-timeout` key keeps its legacy name and applies to both.
 
 ## Verify the active config
 

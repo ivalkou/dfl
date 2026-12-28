@@ -57,10 +57,10 @@ dfl exec examples/include.dfl --param 'task=Explain the CLI changes'
 
 ```scheme
 ;; examples/include.dfl
-(include (team "lib/team.dfl"))
+(include (team #"lib/team.dfl"))
 
 ;; examples/lib/team.dfl
-(include (qa "quality/agents.dfl"))
+(include (qa #"quality/agents.dfl"))
 ```
 
 The first declaration imports `team.writer` and `team.qa.reviewer`. The second gives the reviewer its inner `qa` prefix. Its [instructions](lib/quality/reviewer.md) live beside [the agent](lib/quality/agents.dfl). The [hidden compatibility check](include-hidden.dfl) imports the same reviewer directly as `qa.reviewer`.

@@ -1,16 +1,18 @@
 //! Resolve static inputs before validating or executing any steps.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use crate::ast::{Dependency, Program};
+use crate::ast::{Dependency, LocatorKind, Program, Stmt, StmtKind};
 use crate::parser::parse_unit;
 use crate::sexp::Span;
 use crate::validate::{has_parent_component, validate_with_origins};
 use crate::{Error, Result};
 
 const MAX_DEPTH: usize = 16;
+const MAX_RUN_FILE_DEPTH: usize = crate::interp::MAX_RUN_FILE_DEPTH;
 
 #[derive(Clone)]
 struct Origin {
@@ -94,55 +96,142 @@ impl Unit {
 }
 
 pub fn load_preview(source: &str, file: &Path) -> Result<Unit> {
-    load_unit(source, Some(file), Some(true), None)
+    load_preview_with_base(source, file, None)
+}
+
+pub fn load_preview_with_base(source: &str, file: &Path, base: Option<&Path>) -> Result<Unit> {
+    load_root(source, Some(file), base, None, Some(true), None)
+}
+
+pub fn load_preview_in(source: &str, file: &Path, base: &Path, source_root: &Path) -> Result<Unit> {
+    load_root(
+        source,
+        Some(file),
+        Some(base),
+        Some(source_root),
+        Some(true),
+        None,
+    )
 }
 
 #[derive(Default)]
 struct Loader {
     dependencies: BTreeMap<PathBuf, Dependency>,
-    // Depth is part of the key so a short route cannot mask an overlong one.
-    libraries: HashMap<(PathBuf, usize), Unit>,
+    // Depth, source root and program workspace are part of the key so cached
+    // libraries cannot leak a different resolution context.
+    libraries: HashMap<(PathBuf, usize, PathBuf, PathBuf), Unit>,
     stack: Vec<PathBuf>,
+    active_run_files: Vec<PathBuf>,
     codex: Option<bool>,
 }
 
+fn absolute(path: &Path) -> Result<PathBuf> {
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        Ok(env::current_dir()
+            .map_err(|e| Error::validate(format!("cannot resolve path: {e}"), None))?
+            .join(path))
+    }
+}
+
+fn canonical_dir_or_self(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 pub(crate) fn load(source: &str, path: Option<&Path>, codex: Option<bool>) -> Result<Program> {
-    load_tracked(source, path, codex, None)
+    load_with_workspace(source, path, None, codex)
+}
+
+pub(crate) fn load_with_workspace(
+    source: &str,
+    path: Option<&Path>,
+    base_workspace: Option<&Path>,
+    codex: Option<bool>,
+) -> Result<Program> {
+    load_tracked(source, path, base_workspace, codex, None)
 }
 
 pub(crate) fn load_tracked(
     source: &str,
     path: Option<&Path>,
+    base_workspace: Option<&Path>,
     codex: Option<bool>,
     journal: Option<&crate::journal::Journal>,
 ) -> Result<Program> {
-    Ok(load_unit(source, path, codex, journal)?.program)
+    Ok(load_root(source, path, base_workspace, None, codex, journal)?.program)
 }
 
-fn load_unit(
+/// Loads a child source with an explicit program workspace base and source
+/// root, preserving the context rules used by runtime run-file loading.
+pub(crate) fn load_tracked_in(
     source: &str,
-    path: Option<&Path>,
+    path: &Path,
+    program_base: &Path,
+    source_root: &Path,
     codex: Option<bool>,
     journal: Option<&crate::journal::Journal>,
-) -> Result<Unit> {
+) -> Result<Program> {
     let mut loader = Loader {
         codex,
         ..Loader::default()
     };
-    let file = match path {
-        Some(file) if file.is_absolute() => file.to_path_buf(),
-        _ => env::current_dir()
-            .map_err(|e| Error::validate(format!("cannot resolve source path: {e}"), None))?
-            .join(path.unwrap_or(Path::new("<source>"))),
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let result = loader
+        .unit(source, Some(&canonical), program_base, source_root, true, 0)
+        .map_err(|error| at(path, error));
+    let dependencies: Vec<_> = loader.dependencies.into_values().collect();
+    if let Some(journal) = journal {
+        journal.ensure_dependencies(&dependencies)?;
+    }
+    let mut program = result?.program;
+    program.dependencies = dependencies;
+    Ok(program)
+}
+
+fn load_root(
+    source: &str,
+    path: Option<&Path>,
+    base_workspace: Option<&Path>,
+    source_root_override: Option<&Path>,
+    codex: Option<bool>,
+    journal: Option<&crate::journal::Journal>,
+) -> Result<Unit> {
+    let cwd = env::current_dir()
+        .map_err(|e| Error::validate(format!("cannot resolve source path: {e}"), None))?;
+    let base = match base_workspace {
+        Some(base) => absolute(base)?,
+        None => cwd.clone(),
     };
-    let canonical = file.canonicalize().unwrap_or_else(|_| file.clone());
-    let result = loader.unit(source, &canonical).map_err(|error| {
-        if path.is_some() {
-            at(&file, error)
-        } else {
-            error
+    let base = canonical_dir_or_self(&base);
+    let display_file = match path {
+        Some(file) => Some(absolute(file)?),
+        None => None,
+    };
+    let (file, source_root) = match &display_file {
+        Some(file) => {
+            let canonical = file.canonicalize().unwrap_or_else(|_| file.clone());
+            let root = match source_root_override {
+                Some(root) => canonical_dir_or_self(root),
+                None => canonical
+                    .parent()
+                    .map(canonical_dir_or_self)
+                    .unwrap_or_else(|| base.clone()),
+            };
+            (Some(canonical), root)
         }
-    });
+        None => (None, base.clone()),
+    };
+    let mut loader = Loader {
+        codex,
+        ..Loader::default()
+    };
+    let result = loader
+        .unit(source, file.as_deref(), &base, &source_root, false, 0)
+        .map_err(|error| match &display_file {
+            Some(file) => at(file, error),
+            None => error,
+        });
     // Even a failed child may already have read sources that constrain a retry.
     let dependencies: Vec<_> = loader.dependencies.into_values().collect();
     if let Some(journal) = journal {
@@ -163,29 +252,47 @@ fn at(file: &Path, mut error: Error) -> Error {
     error
 }
 
+fn insert_dependency(
+    dependencies: &mut BTreeMap<PathBuf, Dependency>,
+    path: PathBuf,
+    target: PathBuf,
+    error: impl Fn(&str) -> Error,
+) -> Result<()> {
+    if !dependencies.contains_key(&path) {
+        let text = fs::read_to_string(&target)
+            .map_err(|e| error(&format!("cannot read UTF-8 file: {e}")))?;
+        dependencies.insert(path.clone(), Dependency { path, target, text });
+    }
+    Ok(())
+}
+
 impl Loader {
     fn input(
         &mut self,
         file: &Path,
+        source_root: &Path,
         raw: &str,
-        include: bool,
+        require_dfl: bool,
+        label: &str,
         span: Span,
     ) -> Result<(PathBuf, PathBuf)> {
-        let kind = if include { "include" } else { "resource" };
         let error =
-            |message: &str| Error::validate(format!("{kind} '{raw}': {message}"), Some(span));
+            |message: &str| Error::validate(format!("{label} '{raw}': {message}"), Some(span));
         let relative = Path::new(raw);
         if raw.trim().is_empty()
             || !relative.is_relative()
-            || has_parent_component(raw)
+            || raw.starts_with('/')
+            || raw.starts_with('\\')
+            || raw.starts_with('~')
             || raw.contains('~')
             || raw.contains("{{")
+            || raw.contains('\0')
         {
             return Err(error(
-                "expected a nonempty relative path without '..', '~' or templates",
+                "expected a nonempty relative path without '~' or templates",
             ));
         }
-        if include && relative.extension() != Some(std::ffi::OsStr::new("dfl")) {
+        if require_dfl && relative.extension() != Some(OsStr::new("dfl")) {
             return Err(error("expected a .dfl file"));
         }
         let base = file
@@ -193,140 +300,469 @@ impl Loader {
             .ok_or_else(|| error("source has no parent directory"))?;
         let path = base.join(relative);
         let canonical = path.canonicalize().map_err(|e| error(&e.to_string()))?;
-        if !canonical.starts_with(base.canonicalize().map_err(|e| error(&e.to_string()))?) {
-            return Err(error("canonical path is outside the declaring directory"));
+        let root = source_root
+            .canonicalize()
+            .map_err(|e| error(&format!("cannot resolve source root: {e}")))?;
+        if !canonical.starts_with(&root) {
+            return Err(error("canonical path is outside the source root"));
         }
         if !canonical.is_file() {
             return Err(error("expected a regular file"));
         }
-        if !self.dependencies.contains_key(&path) {
-            let text = fs::read_to_string(&canonical)
-                .map_err(|e| error(&format!("cannot read UTF-8 file: {e}")))?;
-            self.dependencies.insert(
-                path.clone(),
-                Dependency {
-                    path: path.clone(),
-                    target: canonical.clone(),
-                    text,
-                },
-            );
-        }
+        insert_dependency(
+            &mut self.dependencies,
+            path.clone(),
+            canonical.clone(),
+            error,
+        )?;
         Ok((path, canonical))
     }
 
-    fn unit(&mut self, source: &str, file: &Path) -> Result<Unit> {
-        let (mut program, includes) = parse_unit(source, &mut |raw, span| {
-            let (path, _) = self.input(file, raw, false, span)?;
-            Ok(self.dependencies[&path].text.clone())
-        })?;
-        if !self.stack.is_empty() && !program.library {
+    fn resource_input(
+        &mut self,
+        file: Option<&Path>,
+        source_root: &Path,
+        raw: &str,
+        require_dfl: bool,
+        label: &str,
+        span: Span,
+    ) -> Result<(PathBuf, PathBuf)> {
+        let Some(file) = file else {
             return Err(Error::validate(
-                "include requires a :type library file, not a workflow",
-                Some(program.span),
+                format!(
+                    "resource '#\"{raw}\"': a source file is required to resolve resource locators"
+                ),
+                Some(span),
+            ));
+        };
+        self.input(file, source_root, raw, require_dfl, label, span)
+    }
+
+    fn workspace_input(
+        &mut self,
+        program_workspace: &Path,
+        raw: &str,
+        require_dfl: bool,
+        label: &str,
+        span: Span,
+    ) -> Result<(PathBuf, PathBuf, PathBuf)> {
+        let error =
+            |message: &str| Error::validate(format!("{label} '{raw}': {message}"), Some(span));
+        let relative = Path::new(raw);
+        if raw.trim().is_empty()
+            || !relative.is_relative()
+            || raw.starts_with('/')
+            || raw.starts_with('\\')
+            || raw.starts_with('~')
+            || raw.contains('~')
+            || has_parent_component(raw)
+            || raw.contains("{{")
+            || raw.contains('\0')
+        {
+            return Err(error(
+                "expected a nonempty relative path without '..', '~' or templates",
             ));
         }
-        let mut origins = Origins::default();
-        // Preserve the parse-only API for sources without imports.
-        if self.codex.is_none() && self.stack.is_empty() && includes.is_empty() {
-            return Ok(Unit { program, origins });
+        if require_dfl && relative.extension() != Some(OsStr::new("dfl")) {
+            return Err(error("expected a .dfl file"));
         }
-        for agent in &program.agents {
-            declare(&mut origins.agents, "agent", file, &agent.name, agent.span)?;
+        let base = program_workspace
+            .canonicalize()
+            .map_err(|e| error(&format!("cannot resolve program workspace: {e}")))?;
+        let path = program_workspace.join(relative);
+        let canonical = path.canonicalize().map_err(|e| error(&e.to_string()))?;
+        if !canonical.starts_with(&base) {
+            return Err(error("canonical path is outside the program workspace"));
         }
-        for spec in &program.specs {
-            declare(&mut origins.specs, "spec", file, &spec.name, spec.span)?;
+        if !canonical.is_file() {
+            return Err(error("expected a regular file"));
         }
-        self.stack.push(file.to_owned());
-        let mut prefixes = HashMap::new();
-        for item in includes {
-            let (path, target) = self.input(file, &item.path, true, item.span)?;
-            if let Some(prefix) = &item.prefix {
-                if let Some((previous, span)) =
-                    prefixes.insert(prefix.clone(), (target.clone(), item.span))
-                {
-                    if previous != target {
+        insert_dependency(
+            &mut self.dependencies,
+            path.clone(),
+            canonical.clone(),
+            error,
+        )?;
+        Ok((path, canonical, base))
+    }
+
+    fn resolve_stmt_targets(
+        &mut self,
+        stmt: &mut Stmt,
+        file: Option<&Path>,
+        source_root: &Path,
+        program_workspace: &Path,
+        run_depth: usize,
+    ) -> Result<()> {
+        match &mut stmt.kind {
+            StmtKind::RunFile {
+                target, on_fail, ..
+            } => {
+                if let LocatorKind::Resource(_) = &target.kind {
+                    let raw = target.path().to_string();
+                    let span = target.span.unwrap_or(stmt.span);
+                    let (dep_path, canonical) =
+                        self.resource_input(file, source_root, &raw, true, "run-file", span)?;
+                    target.resolved = Some(canonical.clone());
+                    if run_depth + 1 > MAX_RUN_FILE_DEPTH {
                         return Err(Error::validate(
                             format!(
-                                "include prefix '{prefix}' refers to both {} at {} and {}",
-                                previous.display(),
-                                location(file, span),
-                                path.display()
+                                "run-file: nesting depth limit exceeded ({MAX_RUN_FILE_DEPTH})"
                             ),
-                            Some(item.span),
+                            Some(span),
+                        ));
+                    }
+                    if self.active_run_files.contains(&canonical) {
+                        return Err(Error::validate(
+                            format!("run-file: recursive inclusion of '{raw}'"),
+                            Some(span),
+                        ));
+                    }
+                    let text = self.dependencies[&dep_path].text.clone();
+                    let child = self.unit(
+                        &text,
+                        Some(&canonical),
+                        program_workspace,
+                        source_root,
+                        true,
+                        run_depth + 1,
+                    );
+                    let child = child.map_err(|error| {
+                        let mut error = at(&canonical, error);
+                        error.message = format!("run-file '{raw}': {}", error.message);
+                        error.span = Some(span);
+                        error
+                    })?;
+                    if child.program.library {
+                        return Err(Error::validate(
+                            format!("run-file '{raw}': cannot execute a library"),
+                            Some(span),
                         ));
                     }
                 }
+                if let Some(fallback) = on_fail.as_deref_mut() {
+                    self.resolve_stmt_targets(
+                        fallback,
+                        file,
+                        source_root,
+                        program_workspace,
+                        run_depth,
+                    )?;
+                }
             }
-            if self.stack.contains(&target) {
+            StmtKind::RunScript {
+                target, on_fail, ..
+            } => {
+                if let LocatorKind::Resource(_) = &target.kind {
+                    let raw = target.path().to_string();
+                    let span = target.span.unwrap_or(stmt.span);
+                    let (_, canonical) =
+                        self.resource_input(file, source_root, &raw, false, "run-script", span)?;
+                    target.resolved = Some(canonical);
+                }
+                if let Some(fallback) = on_fail.as_deref_mut() {
+                    self.resolve_stmt_targets(
+                        fallback,
+                        file,
+                        source_root,
+                        program_workspace,
+                        run_depth,
+                    )?;
+                }
+            }
+            StmtKind::Run { on_fail, .. }
+            | StmtKind::Validate { on_fail, .. }
+            | StmtKind::Shell { on_fail, .. } => {
+                if let Some(fallback) = on_fail.as_deref_mut() {
+                    self.resolve_stmt_targets(
+                        fallback,
+                        file,
+                        source_root,
+                        program_workspace,
+                        run_depth,
+                    )?;
+                }
+            }
+            StmtKind::Log { .. } | StmtKind::Fail { .. } | StmtKind::Return { .. } => {}
+            StmtKind::Seq { body } | StmtKind::Parallel { body } => {
+                for child in body {
+                    self.resolve_stmt_targets(
+                        child,
+                        file,
+                        source_root,
+                        program_workspace,
+                        run_depth,
+                    )?;
+                }
+            }
+            StmtKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.resolve_stmt_targets(
+                    then_branch,
+                    file,
+                    source_root,
+                    program_workspace,
+                    run_depth,
+                )?;
+                if let Some(otherwise) = else_branch.as_deref_mut() {
+                    self.resolve_stmt_targets(
+                        otherwise,
+                        file,
+                        source_root,
+                        program_workspace,
+                        run_depth,
+                    )?;
+                }
+            }
+            StmtKind::Until { on_limit, body, .. } => {
+                if let Some(limit) = on_limit.as_deref_mut() {
+                    self.resolve_stmt_targets(
+                        limit,
+                        file,
+                        source_root,
+                        program_workspace,
+                        run_depth,
+                    )?;
+                }
+                for child in body {
+                    self.resolve_stmt_targets(
+                        child,
+                        file,
+                        source_root,
+                        program_workspace,
+                        run_depth,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn unit(
+        &mut self,
+        source: &str,
+        file: Option<&Path>,
+        program_base: &Path,
+        source_root: &Path,
+        in_child: bool,
+        run_depth: usize,
+    ) -> Result<Unit> {
+        let file_owned = file.map(Path::to_path_buf);
+        let root_owned = source_root.to_path_buf();
+        let (mut program, includes) = parse_unit(source, &mut |raw, span| {
+            let (path, _) = self.resource_input(
+                file_owned.as_deref(),
+                &root_owned,
+                raw,
+                false,
+                "resource",
+                span,
+            )?;
+            Ok(self.dependencies[&path].text.clone())
+        })?;
+        let program_workspace = match program.workspace.as_deref() {
+            Some(rel) => {
+                if let Some(span) = file.map(|_| program.span) {
+                    crate::validate::validate_workspace_path(rel, "dfl :workspace", span)?;
+                }
+                program_base.join(rel)
+            }
+            None => program_base.to_path_buf(),
+        };
+        let pushed_run_file = if !program.library {
+            if let Some(file) = file {
+                self.active_run_files.push(file.to_path_buf());
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let outcome = (|| -> Result<Unit> {
+            let mut body = std::mem::take(&mut program.body);
+            for stmt in &mut body {
+                self.resolve_stmt_targets(stmt, file, source_root, &program_workspace, run_depth)?;
+            }
+            program.body = body;
+            if !self.stack.is_empty() && !program.library {
                 return Err(Error::validate(
-                    format!("include cycle: {}", path.display()),
-                    Some(item.span),
+                    "include requires a :type library file, not a workflow",
+                    Some(program.span),
                 ));
             }
-            if self.stack.len() > MAX_DEPTH {
-                return Err(Error::validate(
-                    format!("include depth exceeds {MAX_DEPTH} at {}", path.display()),
-                    Some(item.span),
-                ));
+            let mut origins = Origins::default();
+            // Preserve the parse-only API for sources without imports.
+            if self.codex.is_none() && !in_child && includes.is_empty() {
+                return Ok(Unit { program, origins });
             }
-            let key = (target.clone(), self.stack.len());
-            if !self.libraries.contains_key(&key) {
-                let text = self.dependencies[&path].text.clone();
-                let child = self.unit(&text, &target).map_err(|error| {
-                    let mut error = at(&path, error);
-                    error.message = format!("include {}", error.message);
-                    error.span = Some(item.span);
-                    error
-                })?;
-                self.libraries.insert(key.clone(), child);
-            }
-            let child = &self.libraries[&key];
-            for agent in &child.program.agents {
-                if let Some(name) = import(
+            for agent in &program.agents {
+                declare(
                     &mut origins.agents,
                     "agent",
-                    file,
-                    &item,
+                    file.unwrap_or(Path::new("<source>")),
                     &agent.name,
-                    &child.origins.agents[&agent.name],
-                )? {
-                    let mut imported = agent.clone();
-                    imported.import_origin = Some(origins.agents[&name].location.clone());
-                    imported.name = name;
-                    program.agents.push(imported);
-                }
+                    agent.span,
+                )?;
             }
-            for spec in &child.program.specs {
-                if let Some(name) = import(
+            for spec in &program.specs {
+                declare(
                     &mut origins.specs,
                     "spec",
-                    file,
-                    &item,
+                    file.unwrap_or(Path::new("<source>")),
                     &spec.name,
-                    &child.origins.specs[&spec.name],
-                )? {
-                    let mut imported = spec.clone();
-                    imported.name = name;
-                    program.specs.push(imported);
+                    spec.span,
+                )?;
+            }
+            if let Some(file) = file {
+                self.stack.push(file.to_owned());
+            }
+            let mut prefixes = HashMap::new();
+            for item in includes {
+                let (dep_path, target, child_source_root) = match &item.target.kind {
+                    LocatorKind::Workspace(raw) => {
+                        let (path, target, root) = self.workspace_input(
+                            &program_workspace,
+                            raw,
+                            true,
+                            "include",
+                            item.span,
+                        )?;
+                        (path, target, root)
+                    }
+                    LocatorKind::Resource(raw) => {
+                        let (path, target) = self.resource_input(
+                            file,
+                            source_root,
+                            raw,
+                            true,
+                            "include",
+                            item.span,
+                        )?;
+                        (path, target, source_root.to_path_buf())
+                    }
+                    LocatorKind::Artifact(_) => {
+                        return Err(Error::validate(
+                            "include: (artifact ...) locators are not allowed",
+                            Some(item.span),
+                        ))
+                    }
+                };
+                if let Some(prefix) = &item.prefix {
+                    if let Some((previous, span)) =
+                        prefixes.insert(prefix.clone(), (target.clone(), item.span))
+                    {
+                        if previous != target {
+                            return Err(Error::validate(
+                                format!(
+                                    "include prefix '{prefix}' refers to both {} at {} and {}",
+                                    previous.display(),
+                                    location(file.unwrap_or(Path::new("<source>")), span),
+                                    dep_path.display()
+                                ),
+                                Some(item.span),
+                            ));
+                        }
+                    }
+                }
+                if self.stack.contains(&target) {
+                    return Err(Error::validate(
+                        format!("include cycle: {}", dep_path.display()),
+                        Some(item.span),
+                    ));
+                }
+                if self.stack.len() > MAX_DEPTH {
+                    return Err(Error::validate(
+                        format!(
+                            "include depth exceeds {MAX_DEPTH} at {}",
+                            dep_path.display()
+                        ),
+                        Some(item.span),
+                    ));
+                }
+                let key = (
+                    target.clone(),
+                    self.stack.len(),
+                    child_source_root.clone(),
+                    program_workspace.clone(),
+                );
+                if !self.libraries.contains_key(&key) {
+                    let text = self.dependencies[&dep_path].text.clone();
+                    let child = self
+                        .unit(
+                            &text,
+                            Some(&target),
+                            &program_workspace,
+                            &child_source_root,
+                            true,
+                            run_depth,
+                        )
+                        .map_err(|error| {
+                            let mut error = at(&dep_path, error);
+                            error.message = format!("include {}", error.message);
+                            error.span = Some(item.span);
+                            error
+                        })?;
+                    self.libraries.insert(key.clone(), child);
+                }
+                let child = &self.libraries[&key];
+                let origin_file = file.unwrap_or(Path::new("<source>"));
+                for agent in &child.program.agents {
+                    if let Some(name) = import(
+                        &mut origins.agents,
+                        "agent",
+                        origin_file,
+                        &item,
+                        &agent.name,
+                        &child.origins.agents[&agent.name],
+                    )? {
+                        let mut imported = agent.clone();
+                        imported.import_origin = Some(origins.agents[&name].location.clone());
+                        imported.name = name;
+                        program.agents.push(imported);
+                    }
+                }
+                for spec in &child.program.specs {
+                    if let Some(name) = import(
+                        &mut origins.specs,
+                        "spec",
+                        origin_file,
+                        &item,
+                        &spec.name,
+                        &child.origins.specs[&spec.name],
+                    )? {
+                        let mut imported = spec.clone();
+                        imported.name = name;
+                        program.specs.push(imported);
+                    }
                 }
             }
+            if file.is_some() {
+                self.stack.pop();
+            }
+            // A child loses its header and body when imported, so check it even
+            // for parse-only callers. Defer Pi-specific compatibility to validate.
+            if self.codex.is_some() || in_child {
+                validate_with_origins(&program, self.codex.unwrap_or(true), |agent| {
+                    origins.agents[&agent.name].location.clone()
+                })?;
+            }
+            Ok(Unit { program, origins })
+        })();
+        if pushed_run_file {
+            self.active_run_files.pop();
         }
-        self.stack.pop();
-        // A child loses its header and body when imported, so check it even
-        // for parse-only callers. Defer Pi-specific compatibility to validate.
-        if self.codex.is_some() || !self.stack.is_empty() {
-            validate_with_origins(&program, self.codex.unwrap_or(true), |agent| {
-                origins.agents[&agent.name].location.clone()
-            })?;
-        }
-        Ok(Unit { program, origins })
+        outcome
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{check_source, check_source_at};
+    use crate::check_source;
 
     struct Fixture(PathBuf);
 
@@ -346,7 +782,7 @@ mod tests {
         }
 
         fn check(&self, source: &str) -> Result<Program> {
-            check_source_at(source, &self.0.join("main.dfl"), false)
+            crate::check_source_at_workspace(source, &self.0.join("main.dfl"), &self.0, false)
         }
     }
 
@@ -409,7 +845,7 @@ mod tests {
         for value in [
             "(concat)",
             "(concat \" \" \"\")",
-            "(resource (concat \"a\"))",
+            "(concat #\"a\" \"\")",
             "(read-file \"a\")",
             "(concat \"ok\" (param \"x\"))",
             "(output \"a\")",
@@ -439,17 +875,20 @@ mod tests {
         let f = Fixture::new();
         fs::create_dir(f.0.join("lib")).unwrap();
         f.write("lib/text", "{{untouched}}\r\n");
-        f.write("lib/a.dfl", r#"(dfl 1 :type library) (agent a :instructions (concat (resource "text") (concat "(" ")")))"#);
+        f.write(
+            "lib/a.dfl",
+            r#"(dfl 1 :type library) (agent a :instructions (concat #"text" (concat "(" ")")))"#,
+        );
         f.write(
             "left.dfl",
-            r#"(dfl 1 :type library) (include "lib/a.dfl" (qa "lib/a.dfl"))"#,
+            r#"(dfl 1 :type library) (include #"lib/a.dfl" (qa #"lib/a.dfl"))"#,
         );
         f.write(
             "right.dfl",
-            r#"(dfl 1 :type library) (include "lib/a.dfl")"#,
+            r#"(dfl 1 :type library) (include #"lib/a.dfl")"#,
         );
         let p = f.check(r#"(dfl 1) (run team.qa.a "x") (run team.a "{{output:team.qa.a}} {{output?:team.qa.a}}") (return (output "team.qa.a"))
-            (include "right.dfl" "left.dfl" (team "left.dfl") (team "left.dfl"))"#).unwrap();
+            (include #"right.dfl" #"left.dfl" (team #"left.dfl") (team #"left.dfl"))"#).unwrap();
         assert_eq!(p.agents.len(), 4);
         assert!(p
             .agents
@@ -461,7 +900,7 @@ mod tests {
             .iter()
             .any(|d| d.path == f.0.join("lib/text") && d.text == "{{untouched}}\r\n"));
         let error = f
-            .check(r#"(dfl 1) (include (team "left.dfl")) (run team.a "{{output:team.qa.a}}")"#)
+            .check(r#"(dfl 1) (include (team #"left.dfl")) (run team.a "{{output:team.qa.a}}")"#)
             .unwrap_err();
         assert!(error.message.contains("team.qa.a"));
     }
@@ -487,7 +926,7 @@ mod tests {
         f.write("b.dfl", "(dfl 1 :type library)\n(include \"a.dfl\")");
         f.write(
             "a.dfl",
-            "(dfl 1 :type library)\n(agent a :restrictions (resource \"missing\"))",
+            "(dfl 1 :type library)\n(agent a :restrictions #\"missing\")",
         );
         let error = f
             .check("(dfl 1)\n(include \"b.dfl\") (return)")
@@ -534,12 +973,12 @@ mod tests {
         fs::create_dir(f.0.join("lib")).unwrap();
         f.write(
             "lib/a.dfl",
-            r#"(dfl 1 :type library) (agent a :system-prompt (resource "text"))"#,
+            r#"(dfl 1 :type library) (agent a :system-prompt #"text")"#,
         );
         f.write("lib/original", "text");
         symlink("original", f.0.join("lib/text")).unwrap();
         symlink("a.dfl", f.0.join("lib/link.dfl")).unwrap();
-        let source = r#"(dfl 1) (include "lib/link.dfl" "lib/a.dfl") (return)"#;
+        let source = r#"(dfl 1) (include #"lib/link.dfl" #"lib/a.dfl") (return)"#;
         let p = f.check(source).unwrap();
         assert_eq!(p.agents.len(), 1);
         for name in ["lib/link.dfl", "lib/a.dfl", "lib/text"] {
@@ -547,19 +986,137 @@ mod tests {
         }
         symlink("lib/a.dfl", f.0.join("alias.dfl")).unwrap();
         f.write("text", "wrong directory");
-        for imports in [r#""alias.dfl" "lib/a.dfl""#, r#""lib/a.dfl" "alias.dfl""#] {
+        for imports in [
+            r#"#"alias.dfl" #"lib/a.dfl""#,
+            r#"#"lib/a.dfl" #"alias.dfl""#,
+        ] {
             let p = f
                 .check(&format!("(dfl 1) (include {imports}) (return)"))
                 .unwrap();
             assert_eq!(p.agents[0].system_prompt.as_deref(), Some("text"));
         }
-        f.write("outside", "text");
+        let outside = f.0.with_extension("loader-outside");
+        fs::write(&outside, "text").unwrap();
         fs::remove_file(f.0.join("lib/text")).unwrap();
-        symlink("../outside", f.0.join("lib/text")).unwrap();
+        symlink(&outside, f.0.join("lib/text")).unwrap();
         assert!(f
             .check(source)
             .unwrap_err()
             .message
-            .contains("outside the declaring directory"));
+            .contains("outside the source root"));
+        let _ = fs::remove_file(outside);
+    }
+    #[test]
+    fn workspace_and_resource_includes_follow_source_roots() {
+        let f = Fixture::new();
+        fs::create_dir_all(f.0.join("work/sub")).unwrap();
+        f.write("work/data.txt", "from-work");
+        f.write(
+            "work/lib.dfl",
+            r#"(dfl 1 :type library) (agent a :instructions #"data.txt")"#,
+        );
+        let p = f
+            .check(r#"(dfl 1 :workspace "work") (include "lib.dfl") (run a "x")"#)
+            .unwrap();
+        assert_eq!(p.agents[0].instructions.as_deref(), Some("from-work"));
+        assert!(p
+            .dependencies
+            .iter()
+            .any(|d| d.path == f.0.join("work/data.txt")));
+
+        fs::create_dir_all(f.0.join("shared/sub")).unwrap();
+        fs::create_dir_all(f.0.join("common")).unwrap();
+        f.write("common/text", "shared-text");
+        f.write(
+            "shared/sub/lib.dfl",
+            r#"(dfl 1 :type library) (agent b :instructions #"../../common/text")"#,
+        );
+        let p = f
+            .check(r#"(dfl 1) (include #"shared/sub/lib.dfl") (run b "x")"#)
+            .unwrap();
+        assert_eq!(p.agents[0].instructions.as_deref(), Some("shared-text"));
+        assert!(p
+            .dependencies
+            .iter()
+            .any(|d| d.target == f.0.join("common/text")));
+
+        f.write("outside-work.txt", "x");
+        f.write(
+            "work/sub/bad.dfl",
+            r#"(dfl 1 :type library) (agent c :instructions #"../../outside-work.txt")"#,
+        );
+        let error = f
+            .check(r#"(dfl 1 :workspace "work") (include "sub/bad.dfl") (run c "x")"#)
+            .unwrap_err();
+        assert!(error.message.contains("outside the source root"), "{error}");
+
+        let outside = f.0.with_extension("loader-escape.dfl");
+        fs::write(&outside, "x").unwrap();
+        let relative = format!("../{}", outside.file_name().unwrap().to_string_lossy());
+        let error = f
+            .check(&format!("(dfl 1) (include #\"{relative}\") (return)"))
+            .unwrap_err();
+        assert!(error.message.contains("outside the source root"), "{error}");
+        let _ = fs::remove_file(outside);
+    }
+
+    #[test]
+    fn resources_require_a_source_file_and_resolve_static_targets() {
+        let error =
+            crate::check_source(r#"(dfl 1) (agent a :instructions #"x") (return)"#).unwrap_err();
+        assert!(error.message.contains("source file"), "{error}");
+        let error = crate::check_source(r#"(dfl 1) (include #"lib.dfl") (return)"#).unwrap_err();
+        assert!(error.message.contains("source file"), "{error}");
+
+        let f = Fixture::new();
+        fs::create_dir(f.0.join("scripts")).unwrap();
+        f.write("scripts/run.sh", "#!/bin/sh\nexit 0\n");
+        let p = f
+            .check(r#"(dfl 1) (run-script result #"scripts/run.sh" :args ("a"))"#)
+            .unwrap();
+        let StmtKind::RunScript { target, .. } = &p.body[0].kind else {
+            panic!("expected run-script");
+        };
+        assert_eq!(
+            target.resolved.as_deref(),
+            Some(f.0.join("scripts/run.sh").as_path())
+        );
+        assert!(p
+            .dependencies
+            .iter()
+            .any(|d| d.path == f.0.join("scripts/run.sh")));
+
+        f.write("child.dfl", "(dfl 1)\n(return \"ok\")\n");
+        let p = f
+            .check(r#"(dfl 1) (run-file result #"child.dfl") (return (output "result"))"#)
+            .unwrap();
+        let StmtKind::RunFile { target, .. } = &p.body[0].kind else {
+            panic!("expected run-file");
+        };
+        assert_eq!(
+            target.resolved.as_deref(),
+            Some(f.0.join("child.dfl").as_path())
+        );
+        assert!(p
+            .dependencies
+            .iter()
+            .any(|d| d.path == f.0.join("child.dfl")));
+
+        f.write("bad.dfl", "(dfl 1 :type library) (agent a)");
+        let error = f.check(r#"(dfl 1) (run-file #"bad.dfl")"#).unwrap_err();
+        assert!(error.message.contains("library"), "{error}");
+
+        f.write("old.dfl", "(dfl 0) (return)");
+        let error = f.check(r#"(dfl 1) (run-file #"old.dfl")"#).unwrap_err();
+        assert!(error.message.contains("(dfl 1)"), "{error}");
+
+        let outside = f.0.with_extension("loader-script-outside");
+        fs::write(&outside, "#!/bin/sh\n").unwrap();
+        let relative = format!("../{}", outside.file_name().unwrap().to_string_lossy());
+        let error = f
+            .check(&format!("(dfl 1) (run-script #\"{relative}\")"))
+            .unwrap_err();
+        assert!(error.message.contains("outside the source root"), "{error}");
+        let _ = fs::remove_file(outside);
     }
 }

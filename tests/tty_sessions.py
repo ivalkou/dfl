@@ -176,9 +176,9 @@ work.mkdir()
 source = Path("history.dfl")
 source.write_text('''(dfl 1 :workspace "sub" :params ((question) (topic)))
 (log "First result")
-(bash "echo once >> trace")
-(bash "echo attempt >> trace; if mkdir first; then sleep 30; fi")
-(bash analyst "printf '%s' '| Name | Value |
+(shell "echo once >> trace")
+(shell "echo attempt >> trace; if mkdir first; then sleep 30; fi")
+(shell analyst "printf '%s' '| Name | Value |
 |---|---|
 | **archived-result** | 42 |'")
 (return (output "analyst"))
@@ -187,7 +187,7 @@ with Session("run", source.name, "--config", "init.dfl", "--param", "question=fi
              "--param", "topic=another term") as tty:
     tty.wait((work / "first").exists, "active Bash step")
     tty.wait(lambda: titles(tty) == ["dfl - history"], "running title")
-    tty.expect("▶ [1] Tree", "[2] Graph", "[3] Result", "f follow", "echo attempt", "step 2  bash", "Space fold")
+    tty.expect("▶ [1] Tree", "[2] Graph", "[3] Result", "f follow", "echo attempt", "step 2  shell", "Space fold")
     tty.send(b"\t")
     tty.expect("Graph", "▶ [2] Graph", "←→ pan")
     tty.send(b"\r")
@@ -196,7 +196,7 @@ with Session("run", source.name, "--config", "init.dfl", "--param", "question=fi
     tty.expect("Graph", "Ctrl+C interrupt")
     assert b"Paused" not in tty.output
     tty.send(b"\t")
-    tty.expect("Result", "Partial", "First result", "▶ [3] Result", "step 2  bash", "↑↓ scroll")
+    tty.expect("Result", "Partial", "First result", "▶ [3] Result", "step 2  shell", "↑↓ scroll")
     assert b"activity" not in tty.output.lower()
     tty.send(b"\r")
     tty.expect("Details", "Esc back", "echo attempt")
@@ -236,8 +236,8 @@ assert statuses(run)[-1] == "done"
 assert (work / "trace").read_text().splitlines() == ["once", "attempt", "attempt"]
 
 Path("retry.dfl").write_text('''(dfl 1 :params ((task :default "Review API")))
-(bash "echo once >> trace")
-(bash "echo attempt >> trace; if mkdir first; then exit 7; fi")
+(shell "echo once >> trace")
+(shell "echo attempt >> trace; if mkdir first; then exit 7; fi")
 ''')
 with Session("run", "retry.dfl", "--config", "init.dfl") as tty:
     tty.expect("Failed", "Tree", "stats")
@@ -256,7 +256,7 @@ with Session("resume", failed.name) as tty:
 assert statuses(failed)[-1] == "done"
 assert Path("trace").read_text().splitlines() == ["once", "attempt", "attempt"]
 
-Path("cancel.dfl").write_text('(dfl 1)\n(bash "touch started; sleep 30")\n')
+Path("cancel.dfl").write_text('(dfl 1)\n(shell "touch started; sleep 30")\n')
 for stop in ("running", "signal"):
     previous = set(Path(".dfl/runs").iterdir())
     with Session("run", "cancel.dfl", "--config", "init.dfl") as tty:
@@ -289,7 +289,7 @@ for stop in ("running", "signal"):
     assert statuses(cancelled)[-1] == "interrupted"
 
 # The former pause key is ignored during execution.
-Path("stable.dfl").write_text('(dfl 1) (bash "touch pending; while ! test -f release; do sleep 0.05; done")')
+Path("stable.dfl").write_text('(dfl 1) (shell "touch pending; while ! test -f release; do sleep 0.05; done")')
 with Session("run", "stable.dfl", "--config", "init.dfl") as tty:
     tty.wait(Path("pending").exists, "step awaiting release")
     tty.send(b"p\t\t\r")
@@ -337,7 +337,7 @@ with Session("resume", choice_run.name) as tty:
     tty.exit()
 
 # An interrupt ends the attempt, not the dashboard. Rerun never resumes it.
-Path("stop.dfl").write_text('(dfl 1) (bash "echo before >> count") (bash "if mkdir stopping; then sleep 30; fi")')
+Path("stop.dfl").write_text('(dfl 1) (shell "echo before >> count") (shell "if mkdir stopping; then sleep 30; fi")')
 prior = set(Path(".dfl/runs").iterdir())
 with Session("run", "stop.dfl", "--config", "init.dfl") as tty:
     tty.wait(Path("stopping").exists, "interruptible step")
@@ -368,10 +368,10 @@ with Session("run", "table.dfl", "--config", "init.dfl") as tty:
     tty.close_result()
 
 # A repeat starts over in a fresh run; editing never changes the old journal.
-Path("again.dfl").write_text('(dfl 1 :params ((task)))\n(bash "echo {{task}} >> attempts")\n')
+Path("again.dfl").write_text('(dfl 1 :params ((task)))\n(shell "echo {{task}} >> attempts")\n')
 previous = set(Path(".dfl/runs").iterdir())
 with Session("run", "again.dfl", "--config", "init.dfl", "--param", "task=first") as tty:
-    tty.expect("Completed", "Tree", "r rerun", "Activity", "bash", "● Result")
+    tty.expect("Completed", "Tree", "r rerun", "Activity", "shell", "● Result")
     assert b"1 steps" not in tty.output
     tty.send(b"3")
     tty.expect("Result", "▶ [3] Result", "Workflow completed", "↑↓ scroll")
@@ -666,8 +666,8 @@ alpha, beta = Path("alpha.txt"), Path("beta.txt")
 alpha.write_text("original\n")
 Path("init.dfl").write_text("(dfl 1)\n")
 Path("edit.dfl").write_text(r'''(dfl 1)
-(bash prepare "echo intermediate > alpha.txt; until test -f \"$DFL_TMP_DIR/release\"; do (( SECONDS < 30 )) || exit 1; sleep 0.05; done")
-(bash finish "echo published > alpha.txt; echo companion > beta.txt")
+(shell prepare "echo intermediate > alpha.txt; until test -f \"$DFL_TMP_DIR/release\"; do (( SECONDS < 30 )) || exit 1; sleep 0.05; done")
+(shell finish "echo published > alpha.txt; echo companion > beta.txt")
 ''')
 git("init", "-q")
 git("add", "alpha.txt", "init.dfl", "edit.dfl")
@@ -795,7 +795,7 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     assert b"dfl resume" not in tty.output
 
 # A stopped run must offer publication without a prior visit to Changes.
-Path("quick.dfl").write_text('(dfl 1)\n(bash "echo private > quick.txt")\n')
+Path("quick.dfl").write_text('(dfl 1)\n(shell "echo private > quick.txt")\n')
 quick = ("run", "quick.dfl", "--config", "init.dfl", "--isolate")
 original = Path("quick.txt")
 hint = "[a] Apply changes"

@@ -19,7 +19,7 @@ After editing the language or runtime reference in `docs/`, run `make sync-docs`
 before verification. It overwrites the two bundled skill copies. See [AGENTS.md](../AGENTS.md#development-rules)
 for installation overrides and the equivalent Cargo commands.
 
-### Test the starter workflow with real Bash steps
+### Test the starter workflow with real shell steps
 
 The [Implement a feature starter](../examples/workflows/implement-feature.dfl)
 is different from the [review loop](../examples/feature-with-review.dfl) in the

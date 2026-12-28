@@ -66,13 +66,13 @@ If your paths differ, update `:reads`, `:writes` and `git diff` below.
     :writes ("src/main.rs" "tests/program.rs"))
 
   ;; 2. Capture the patch against HEAD, including changes from earlier attempts.
-  (bash
+  (shell
     "git diff HEAD -- src/main.rs tests/program.rs > \
      \"$DFL_ARTIFACTS_DIR/changes.diff\"")
 
   ;; 3. Keep the full log as a file. Return PASS or FAIL so a failed test
   ;;    triggers another iteration instead of aborting the workflow.
-  (bash tests
+  (shell tests
     """
     if cargo test > "$DFL_ARTIFACTS_DIR/tests.log" 2>&1; then
       echo PASS
@@ -119,7 +119,7 @@ Without a model list, DFL warns and uses the CLI's default model.
 
 Use `dfl test` to check how a workflow handles success, retries and failure.
 Each case starts in a fresh temporary workspace. DFL runs the workflow logic
-but uses mock results for agent calls and Bash steps. It does not load
+but uses mock results for agent calls and Shell steps. It does not load
 `init.dfl`, start agents or execute shell commands.
 
 Try the [review loop](../examples/feature-with-review.dfl) from the repository root:
@@ -193,7 +193,7 @@ Give each call a name before the agent to keep its answer separate:
 
 Both calls use `reviewer`. Without an explicit name, a call replaces the
 agent's previous answer on success. Explicit names must be unique across
-`run`, `bash` and `run-file` and cannot match agent names. To migrate older
+`run`, `shell`, `run-script` and `run-file` and cannot match agent names. To migrate older
 files, move the `:prompt` value (without the keyword), `:reads` and `:writes`
 from each declaration to its calls. The old syntax is no longer accepted.
 
@@ -201,7 +201,7 @@ from each declaration to its calls. The old syntax is no longer accepted.
 
 Use [include](language.md#libraries-and-include) to reuse declarations,
 not to run another workflow. In [this example](../examples/include.dfl),
-`(include (team "lib/team.dfl"))` imports `team.writer` and
+`(include (team #"lib/team.dfl"))` imports `team.writer` and
 `team.qa.reviewer`. The [team library](../examples/lib/team.dfl) imports the
 reviewer with the prefix `qa`. Its [instructions](../examples/lib/quality/reviewer.md)
 load from a file next to the declaring library, not from the workspace.

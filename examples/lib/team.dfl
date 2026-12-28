@@ -2,7 +2,7 @@
 
 ;; Check with: dfl check examples/lib/team.dfl
 ;; Re-export the reviewer as qa.reviewer. A caller can add its own prefix.
-(include (qa "quality/agents.dfl"))
+(include (qa #"quality/agents.dfl"))
 
 (agent writer
   :instructions

@@ -6,10 +6,11 @@ Add this directory to your runtime path in `init.lua`:
 vim.opt.runtimepath:prepend("/path/to/dfl/editors/nvim")
 ```
 
-Alternatively, copy `ftdetect/`, `ftplugin/` and `syntax/` into your Neovim
-configuration directory. Restart Neovim and open a `.dfl` file. Native syntax
-highlighting treats raw `"""` blocks as strings, including embedded quotes and
-semicolons. You do not need a Scheme parser or a plugin manager.
+Alternatively, copy `ftdetect/`, `ftplugin/`, `syntax/` and `queries/` into your
+Neovim configuration directory. Restart Neovim and open a `.dfl` file. Native
+syntax highlighting treats raw `"""` blocks and resource locators `#"..."` as
+strings, including embedded quotes and semicolons. You do not need a Scheme
+parser or a plugin manager.
 
 ## Format a buffer
 

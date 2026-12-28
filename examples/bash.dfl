@@ -5,7 +5,7 @@
   :params ((path :default "." :description "Path under the Git working tree")))
 
 ;; Keep user input out of the shell program and disable Git pathspec magic.
-(bash history
+(shell history
   """
   set -e
   history=$(git --literal-pathspecs log -5 --no-show-signature \

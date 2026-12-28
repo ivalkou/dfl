@@ -16,7 +16,7 @@
              :description
                "Optional trusted Bash check after each fix (Enter to skip)")))
 
-(include "lib/patch.dfl")
+(include #"lib/patch.dfl")
 
 (agent investigator
   :instructions
@@ -33,7 +33,7 @@
      invent evidence.")
 
 ;; Reject empty requests and whitespace-only commands before any edits.
-(bash
+(shell
   """
   [[ "$REQUEST" =~ [^[:space:]] ]] &&
     [[ -z "$CHECK" || "$CHECK" =~ [^[:space:]] ]]
@@ -82,7 +82,7 @@
     :writes ((artifact "changes.md")))
 
   ;; Iterations share artifacts. Require a fresh review after each fix.
-  (bash check
+  (shell check
     """
     rm -f -- "$DFL_ARTIFACTS_DIR/review.md" || exit 1
     if [ -z "$CHECK" ]; then

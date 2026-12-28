@@ -41,8 +41,8 @@ const LAUNCH: &str =
   --agent-command <cmd>   Use an external command unless an adapter is selected.
   --log-dir <dir>         Write logs to <dir>/<run_id>/ instead of the default.
 
-Use {{name}} in run prompts, bash commands and :env values, and
-run-file parameter values.
+Use {{name}} in run prompts, shell commands, run-script :args and :env
+values, and run-file parameter values.
 
 CLI options override environment variables, then config settings.
 Config: --config, $DFL_CONFIG, then $XDG_CONFIG_HOME/dfl/init.dfl
@@ -283,8 +283,8 @@ Resume keeps the saved publication policy unless you override it.
     }
     match command {
         "run" => println!(
-            "Logs include run.jsonl, NNN-agent.jsonl, NNN-bash.stdout.log and
-NNN-bash.stderr.log.
+            "Logs include run.jsonl, NNN-agent.jsonl, NNN-bash.* and NNN-script.*
+attempt logs.
 Use 'dfl resume' to browse saved runs.
 
 Example: dfl run examples/hello.dfl --dry-run"

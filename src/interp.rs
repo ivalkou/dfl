@@ -10,7 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ast::{
     is_valid_param_name, parse_template, skill_name_reference, AgentPath, AgentSpec, AgentVars,
-    Expr, ExprKind, ModelProfiles, Params, Program, Stmt, StmtKind, TemplatePart,
+    Expr, ExprKind, Locator, LocatorKind, ModelProfiles, Params, Program, Stmt, StmtKind,
+    TemplatePart,
 };
 use crate::cancel;
 use crate::contracts::Checks;
@@ -49,11 +50,25 @@ pub(crate) fn new_run_id() -> String {
     format!("{millis}-{}-{seq}", std::process::id())
 }
 
-/// A resolved bash statement passed to the runner.
+/// A resolved shell statement passed to the runner.
 pub struct BashRequest<'a> {
     pub step_id: String,
     pub name: Option<&'a str>,
     pub command: &'a str,
+    pub env: &'a [(String, String)],
+    pub workspace: &'a Path,
+    pub run_dirs: &'a RunDirs,
+    pub run_id: &'a str,
+    pub timeout: Duration,
+}
+
+/// A resolved run-script statement passed to the runner.
+pub struct ScriptRequest<'a> {
+    pub step_id: String,
+    pub name: Option<&'a str>,
+    pub interpreter: Option<&'a str>,
+    pub script: &'a Path,
+    pub args: &'a [String],
     pub env: &'a [(String, String)],
     pub workspace: &'a Path,
     pub run_dirs: &'a RunDirs,
@@ -82,17 +97,25 @@ pub trait AgentRunner: Send + Sync {
         false
     }
 
-    /// Effective global timeout for bash statements.
+    /// Effective global timeout for shell and script statements.
     fn bash_timeout(&self) -> Duration {
         crate::config::DEFAULT_BASH_TIMEOUT
     }
 
-    /// Execute a bash statement, returning raw stdout bytes when `name` is set.
+    /// Execute a shell statement, returning raw stdout bytes when `name` is set.
     fn run_bash(&self, bash: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
         if self.is_dry_run() {
             return Ok(None);
         }
         crate::runner::run_unlogged_bash(bash)
+    }
+
+    /// Execute a run-script statement, returning raw stdout bytes when `name` is set.
+    fn run_script(&self, script: &ScriptRequest<'_>) -> Result<Option<Vec<u8>>> {
+        if self.is_dry_run() {
+            return Ok(None);
+        }
+        crate::runner::run_unlogged_script(script)
     }
 
     /// Optional run id owned by the runner; the interpreter uses it to make
@@ -491,6 +514,13 @@ fn run_program_with_source(
             })
         })
         .transpose()?;
+    let source_root = canonical_source
+        .as_ref()
+        .and_then(|source| source.parent())
+        .map(|parent| fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()))
+        .unwrap_or_else(|| {
+            fs::canonicalize(&program_workspace).unwrap_or_else(|_| program_workspace.clone())
+        });
     let mut execution_workspace = program_workspace.clone();
     let fresh = matches!(checkpoint, CheckpointMode::Fresh(_));
     let (mut journal, _run_lock): (Option<Journal>, Option<RunLock>) = match checkpoint {
@@ -656,6 +686,7 @@ fn run_program_with_source(
     let flow_result = exec_program(
         program,
         &execution_workspace,
+        &source_root,
         runner,
         &effective_params,
         &run_dirs,
@@ -732,6 +763,7 @@ enum Flow {
 fn exec_program(
     program: &Program,
     program_workspace: &Path,
+    source_root: &Path,
     runner: &dyn AgentRunner,
     params: &Params,
     run_dirs: &RunDirs,
@@ -756,6 +788,7 @@ fn exec_program(
         agents: &program.agents,
         specs: &program.specs,
         workspace: program_workspace,
+        source_root,
         run_dirs,
         canonical_artifacts,
         params,
@@ -778,6 +811,7 @@ struct ExecCtx<'a> {
     agents: &'a [AgentSpec],
     specs: &'a [crate::ast::DocumentSpec],
     workspace: &'a Path,
+    source_root: &'a Path,
     run_dirs: &'a RunDirs,
     canonical_artifacts: &'a Path,
     params: &'a Params,
@@ -1028,7 +1062,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             params,
             on_fail,
         } => {
-            progress::activity(target);
+            progress::activity(target.path());
             let journal = ctx.journal;
             let record_output = |output: Option<String>, ctx: &mut ExecCtx<'_>| {
                 if let Some(name) = name {
@@ -1078,7 +1112,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                 ctx,
             )
         }
-        StmtKind::Bash {
+        StmtKind::Shell {
             name,
             command,
             timeout,
@@ -1100,7 +1134,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                     Some(LeafOutcome::Failed { error }) => {
                         Err(Error::runtime(error, Some(stmt.span)))
                     }
-                    None => match exec_bash(
+                    None => match exec_shell(
                         addr,
                         name.as_deref(),
                         command,
@@ -1123,10 +1157,84 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                     },
                 }
             } else {
-                match exec_bash(
+                match exec_shell(
                     addr,
                     name.as_deref(),
                     command,
+                    timeout.as_deref(),
+                    env,
+                    ctx,
+                    stmt.span,
+                ) {
+                    Ok(output) => {
+                        record_output(output, ctx);
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+            handle_on_fail(
+                result.map(|_| Flow::Continue),
+                on_fail.as_deref(),
+                &extend_addr(addr, "on-fail"),
+                ctx,
+            )
+        }
+        StmtKind::RunScript {
+            name,
+            target,
+            interpreter,
+            args,
+            env,
+            timeout,
+            on_fail,
+        } => {
+            let journal = ctx.journal;
+            let record_output = |output: Option<String>, ctx: &mut ExecCtx<'_>| {
+                if let Some(name) = name {
+                    insert_output(name, output, ctx);
+                }
+            };
+            let result = if let Some(journal) = journal {
+                match journal.leaf(addr) {
+                    Some(LeafOutcome::Ok { output }) => {
+                        record_output(output, ctx);
+                        Ok(())
+                    }
+                    Some(LeafOutcome::Failed { error }) => {
+                        Err(Error::runtime(error, Some(stmt.span)))
+                    }
+                    None => match exec_script(
+                        addr,
+                        name.as_deref(),
+                        target,
+                        interpreter.as_deref(),
+                        args,
+                        timeout.as_deref(),
+                        env,
+                        ctx,
+                        stmt.span,
+                    ) {
+                        Ok(output) => {
+                            journal.record_success(addr, output.as_deref(), !ctx.in_parallel)?;
+                            record_output(output, ctx);
+                            Ok(())
+                        }
+                        Err(err) => {
+                            if on_fail.is_some() && !err.is_interrupted() {
+                                journal.record_leaf_failed(addr, &err.message)?;
+                            }
+                            Err(err)
+                        }
+                    },
+                }
+            } else {
+                match exec_script(
+                    addr,
+                    name.as_deref(),
+                    target,
+                    interpreter.as_deref(),
+                    args,
                     timeout.as_deref(),
                     env,
                     ctx,
@@ -1228,6 +1336,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             let agents = ctx.agents;
             let specs = ctx.specs;
             let workspace = ctx.workspace;
+            let source_root = ctx.source_root;
             let run_dirs = ctx.run_dirs;
             let canonical_artifacts = ctx.canonical_artifacts;
             let params = ctx.params;
@@ -1249,6 +1358,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                         agents,
                         specs,
                         workspace,
+                        source_root,
                         run_dirs,
                         canonical_artifacts,
                         params,
@@ -1685,7 +1795,16 @@ fn exec_run(
     }
 }
 
-fn exec_bash(
+fn rebase_isolated_path(ctx: &ExecCtx<'_>, path: &Path) -> PathBuf {
+    if ctx.journal.is_some_and(Journal::isolated) && !path.starts_with(&ctx.run_dirs.run_dir) {
+        if let Ok(rel) = path.strip_prefix(&ctx.run_dirs.workspace) {
+            return ctx.run_dirs.run_dir.join("workspace").join(rel);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn exec_shell(
     addr: &str,
     name: Option<&str>,
     command: &str,
@@ -1697,14 +1816,14 @@ fn exec_bash(
     let dry_run = ctx.runner.is_dry_run();
     let expanded_command = expand_template(command, ctx.params, &ctx.outputs, dry_run, span)
         .map_err(|mut err| {
-            err.message = format!("bash: command: {}", err.message);
+            err.message = format!("shell: command: {}", err.message);
             err
         })?;
     let mut expanded_env = Vec::with_capacity(env.len());
     for (key, value) in env {
         let expanded = expand_template(value, ctx.params, &ctx.outputs, dry_run, span).map_err(
             |mut err| {
-                err.message = format!("bash: env '{key}': {}", err.message);
+                err.message = format!("shell: env '{key}': {}", err.message);
                 err
             },
         )?;
@@ -1712,7 +1831,7 @@ fn exec_bash(
     }
     let timeout = match timeout {
         Some(raw) => crate::config::parse_duration(raw)
-            .map_err(|message| Error::runtime(format!("bash: :timeout: {message}"), Some(span)))?,
+            .map_err(|message| Error::runtime(format!("shell: :timeout: {message}"), Some(span)))?,
         None => ctx.runner.bash_timeout(),
     };
     let request = BashRequest {
@@ -1732,14 +1851,14 @@ fn exec_bash(
     }
     let raw = raw.ok_or_else(|| {
         Error::runtime(
-            "bash runner did not return stdout for a named bash step",
+            "shell runner did not return stdout for a named shell step",
             Some(span),
         )
     })?;
     let text = String::from_utf8(raw).map_err(|_| {
         Error::runtime(
             format!(
-                "bash '{}': stdout is not valid UTF-8",
+                "shell '{}': stdout is not valid UTF-8",
                 name.unwrap_or_default()
             ),
             Some(span),
@@ -1753,43 +1872,222 @@ fn exec_bash(
     }
 }
 
+fn resolve_script_target(target: &Locator, ctx: &ExecCtx<'_>, span: Span) -> Result<PathBuf> {
+    let label = target.path();
+    let path = match &target.kind {
+        LocatorKind::Resource(_) => {
+            let resolved = target.resolved.as_ref().ok_or_else(|| {
+                Error::runtime(
+                    format!("run-script: resource '{label}' was not resolved at load time"),
+                    Some(span),
+                )
+            })?;
+            rebase_isolated_path(ctx, resolved)
+        }
+        LocatorKind::Workspace(_) => resolve_in_workspace(ctx.workspace, label, Some(span))?,
+        LocatorKind::Artifact(_) => {
+            resolve_in_workspace(&ctx.run_dirs.artifacts_dir, label, Some(span))?
+        }
+    };
+    let meta = fs::metadata(&path).map_err(|err| {
+        Error::runtime(
+            format!("run-script: script '{label}' is not accessible: {err}"),
+            Some(span),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(Error::runtime(
+            format!("run-script: script '{label}' must be a regular file"),
+            Some(span),
+        ));
+    }
+    Ok(path)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_script(
+    addr: &str,
+    name: Option<&str>,
+    target: &Locator,
+    interpreter: Option<&str>,
+    args: &[String],
+    timeout: Option<&str>,
+    env: &[(String, String)],
+    ctx: &mut ExecCtx<'_>,
+    span: Span,
+) -> Result<Option<String>> {
+    let dry_run = ctx.runner.is_dry_run();
+    let script = resolve_script_target(target, ctx, span)?;
+    let mut expanded_args = Vec::with_capacity(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        let expanded =
+            expand_template(arg, ctx.params, &ctx.outputs, dry_run, span).map_err(|mut err| {
+                err.message = format!("run-script: :args[{index}]: {}", err.message);
+                err
+            })?;
+        expanded_args.push(expanded);
+    }
+    let mut expanded_env = Vec::with_capacity(env.len());
+    for (key, value) in env {
+        let expanded = expand_template(value, ctx.params, &ctx.outputs, dry_run, span).map_err(
+            |mut err| {
+                err.message = format!("run-script: env '{key}': {}", err.message);
+                err
+            },
+        )?;
+        expanded_env.push((key.clone(), expanded));
+    }
+    let timeout = match timeout {
+        Some(raw) => crate::config::parse_duration(raw).map_err(|message| {
+            Error::runtime(format!("run-script: :timeout: {message}"), Some(span))
+        })?,
+        None => ctx.runner.bash_timeout(),
+    };
+    if !dry_run {
+        if let Some(journal) = ctx.journal {
+            let bytes = fs::read(&script).map_err(|err| {
+                Error::runtime(
+                    format!("run-script: failed to read '{}': {err}", target.path()),
+                    Some(span),
+                )
+            })?;
+            journal.ensure_source_bytes(&script, &bytes)?;
+        }
+    }
+    let request = ScriptRequest {
+        step_id: crate::journal::static_step_id(addr),
+        name,
+        interpreter,
+        script: &script,
+        args: &expanded_args,
+        env: &expanded_env,
+        workspace: ctx.workspace,
+        run_dirs: ctx.run_dirs,
+        run_id: ctx.run_id,
+        timeout,
+    };
+    progress::activity(target.path());
+    let raw = ctx.runner.run_script(&request)?;
+    if dry_run || name.is_none() {
+        return Ok(None);
+    }
+    let raw = raw.ok_or_else(|| {
+        Error::runtime(
+            "run-script runner did not return stdout for a named run-script step",
+            Some(span),
+        )
+    })?;
+    let text = String::from_utf8(raw).map_err(|_| {
+        Error::runtime(
+            format!(
+                "run-script '{}': stdout is not valid UTF-8",
+                name.unwrap_or_default()
+            ),
+            Some(span),
+        )
+    })?;
+    let text = text.trim_end_matches(['\r', '\n']).to_string();
+    if text.trim().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(text))
+    }
+}
+
+fn child_address_path(ctx: &ExecCtx<'_>, source_key: &Path) -> PathBuf {
+    if let Ok(rel) = source_key.strip_prefix(&ctx.run_dirs.artifacts_dir) {
+        return Path::new("artifacts").join(rel);
+    }
+    if let Ok(rel) = source_key.strip_prefix(ctx.canonical_artifacts) {
+        return Path::new("artifacts").join(rel);
+    }
+    let execution_workspace = ctx.run_dirs.run_dir.join("workspace");
+    if let Ok(rel) = source_key.strip_prefix(&execution_workspace) {
+        return rel.to_path_buf();
+    }
+    if let Ok(rel) = source_key.strip_prefix(ctx.workspace) {
+        return rel.to_path_buf();
+    }
+    if let Ok(rel) = source_key.strip_prefix(&ctx.run_dirs.workspace) {
+        return rel.to_path_buf();
+    }
+    source_key.to_path_buf()
+}
+
 fn exec_run_file(
     name: Option<&str>,
-    target: &str,
+    target: &Locator,
     params: &Params,
     ctx: &mut ExecCtx<'_>,
     span: Span,
     addr: &str,
 ) -> Result<Option<String>> {
-    let full = resolve_in_workspace(ctx.workspace, target, Some(span))?;
-    let source_key = ctx.workspace.join(target);
+    let label = target.path();
+    let (source_key, child_source_root) = match &target.kind {
+        LocatorKind::Workspace(_) => {
+            let full = resolve_in_workspace(ctx.workspace, label, Some(span))?;
+            let root =
+                fs::canonicalize(ctx.workspace).unwrap_or_else(|_| ctx.workspace.to_path_buf());
+            (full, root)
+        }
+        LocatorKind::Artifact(_) => {
+            let full = resolve_in_workspace(&ctx.run_dirs.artifacts_dir, label, Some(span))?;
+            (full, ctx.canonical_artifacts.to_path_buf())
+        }
+        LocatorKind::Resource(_) => {
+            let resolved = target.resolved.as_ref().ok_or_else(|| {
+                Error::runtime(
+                    format!("run-file: resource '{label}' was not resolved at load time"),
+                    Some(span),
+                )
+            })?;
+            let full = rebase_isolated_path(ctx, resolved);
+            let root = rebase_isolated_path(ctx, ctx.source_root);
+            (full, root)
+        }
+    };
+    let full = source_key;
+    let meta = fs::metadata(&full).map_err(|err| {
+        Error::runtime(
+            format!("run-file: failed to read '{label}': {err}"),
+            Some(span),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(Error::runtime(
+            format!("run-file: '{label}' must be a regular .dfl file"),
+            Some(span),
+        ));
+    }
     let source = fs::read_to_string(&full).map_err(|err| {
         Error::runtime(
-            format!("run-file: failed to read '{target}': {err}"),
+            format!("run-file: failed to read '{label}': {err}"),
             Some(span),
         )
     })?;
     if let Some(journal) = ctx.journal {
-        journal.ensure_source(&source_key, &source)?;
+        journal.ensure_source(&full, &source)?;
     }
-    let child = crate::loader::load_tracked(
+    let child = crate::loader::load_tracked_in(
         &source,
-        Some(&full),
+        &full,
+        ctx.workspace,
+        &child_source_root,
         Some(ctx.runner.uses_codex()),
         ctx.journal,
     )
     .map_err(|mut err| {
-        err.message = format!("run-file '{target}': {}", err.message);
+        err.message = format!("run-file '{label}': {}", err.message);
         err
     })?;
     if child.library {
         return Err(Error::runtime(
-            format!("run-file '{target}': cannot execute a library"),
+            format!("run-file '{label}': cannot execute a library"),
             Some(span),
         ));
     }
     let child_workspace = resolve_program_workspace(&child, ctx.workspace).map_err(|mut err| {
-        err.message = format!("run-file '{target}': {}", err.message);
+        err.message = format!("run-file '{label}': {}", err.message);
         err
     })?;
     let mut raw_child_params = Params::new();
@@ -1802,30 +2100,30 @@ fn exec_run_file(
             span,
         )
         .map_err(|mut err| {
-            err.message = format!("run-file '{target}': parameter :{key}: {}", err.message);
+            err.message = format!("run-file '{label}': parameter :{key}: {}", err.message);
             err
         })?;
         raw_child_params.insert(key.clone(), expanded);
     }
     let child_params = resolve_runtime_params(&child, &raw_child_params).map_err(|mut err| {
-        err.message = format!("run-file '{target}': {}", err.message);
+        err.message = format!("run-file '{label}': {}", err.message);
         err
     })?;
-    let canonical = full;
+    let canonical = full.canonicalize().unwrap_or_else(|_| full.clone());
     if ctx.stack.contains(&canonical) {
         return Err(Error::runtime(
-            format!("run-file: recursive inclusion of '{target}'"),
+            format!("run-file: recursive inclusion of '{label}'"),
             Some(span),
         ));
     }
     let mut child_stack = ctx.stack.clone();
-    child_stack.push(canonical.clone());
+    child_stack.push(canonical);
     let format = ctx.runner.output_format();
     let depth = ctx.depth + 1;
     let indent = "  ".repeat(ctx.indent);
     let target_label = match name {
-        Some(name) => format!("{} {}", report::bold(name), report::bold_cyan(target)),
-        None => report::bold_cyan(target),
+        Some(name) => format!("{} {}", report::bold(name), report::bold_cyan(label)),
+        None => report::bold_cyan(label),
     };
     let text = format!(
         "{indent}{} {} {target_label}  {} {depth}",
@@ -1838,23 +2136,16 @@ fn exec_run_file(
             "{{\"type\":\"run_file\",\"run_id\":{},\"name\":{},\"target\":{},\"depth\":{depth}}}",
             json_string(ctx.run_id),
             json_optional_string(name),
-            json_string(target),
+            json_string(label),
         )
     });
     // Keep length-prefixed addresses stable across independent forks.
-    let address_path = if ctx.journal.is_some_and(Journal::isolated) {
-        source_key
-            .strip_prefix(ctx.run_dirs.run_dir.join("workspace"))
-            .map_err(|_| {
-                Error::runtime("child source outside the isolated workspace", Some(span))
-            })?
-    } else {
-        &source_key
-    };
+    let address_path = child_address_path(ctx, &full);
     let child_prefix = extend_addr(addr, &format!("child:{}", address_path.display()));
     let flow = exec_program(
         &child,
         &child_workspace,
+        &child_source_root,
         ctx.runner,
         &child_params,
         ctx.run_dirs,
@@ -2237,6 +2528,10 @@ impl AgentRunner for NoopRunner {
     }
 
     fn run_bash(&self, _bash: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    fn run_script(&self, _script: &ScriptRequest<'_>) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
 }

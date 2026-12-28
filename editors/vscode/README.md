@@ -85,8 +85,9 @@ or the document changes while the command runs.
 ## Scope
 
 The extension covers comments (`;`), double-quoted strings with escapes and
-line continuations, raw `"""` blocks, `{{...}}` templates, keywords (`:name`), booleans (`#t`,
-`#f`), integers, built-in functions, forms, symbols, and parentheses. It does
-not provide an LSP, diagnostics, or a Tree-sitter grammar. In a named call
-such as `(run draft writer "Write a summary.")`, the grammar distinguishes
-the result `draft` from the agent `writer`.
+line continuations, resource locators (`#"..."`), raw `"""` blocks, `{{...}}`
+templates, keywords (`:name`), booleans (`#t`, `#f`), integers, built-in
+functions, forms (`shell`, `run-script`, `mock-shell` and others), symbols, and
+parentheses. It does not provide an LSP, diagnostics, or a Tree-sitter grammar.
+In a named call such as `(run draft writer "Write a summary.")`, the grammar
+distinguishes the result `draft` from the agent `writer`.

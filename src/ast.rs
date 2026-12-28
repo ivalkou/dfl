@@ -64,6 +64,74 @@ pub struct Section {
     pub instructions: Option<String>,
 }
 
+/// A literal locator used by includes, run-file, and run-script targets.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LocatorKind {
+    /// `"path"`: relative to the program workspace.
+    Workspace(String),
+    /// `#"path"`: relative to the declaring DFL file and confined to its source root.
+    Resource(String),
+    /// `(artifact "path")`: relative to the per-run artifacts directory.
+    Artifact(String),
+}
+
+/// A locator with the canonical target filled by the loader for static resources.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Locator {
+    pub kind: LocatorKind,
+    pub span: Option<Span>,
+    /// Canonical resolved path for resource locators loaded through a source file.
+    pub resolved: Option<std::path::PathBuf>,
+}
+
+impl Locator {
+    pub fn workspace(path: String, span: Option<Span>) -> Self {
+        Self {
+            kind: LocatorKind::Workspace(path),
+            span,
+            resolved: None,
+        }
+    }
+
+    pub fn resource(path: String, span: Option<Span>) -> Self {
+        Self {
+            kind: LocatorKind::Resource(path),
+            span,
+            resolved: None,
+        }
+    }
+
+    pub fn artifact(path: String, span: Option<Span>) -> Self {
+        Self {
+            kind: LocatorKind::Artifact(path),
+            span,
+            resolved: None,
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        match &self.kind {
+            LocatorKind::Workspace(path)
+            | LocatorKind::Resource(path)
+            | LocatorKind::Artifact(path) => path,
+        }
+    }
+
+    pub fn is_resource(&self) -> bool {
+        matches!(self.kind, LocatorKind::Resource(_))
+    }
+}
+
+impl fmt::Display for Locator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.kind {
+            LocatorKind::Workspace(path) => write!(f, "{path:?}"),
+            LocatorKind::Resource(path) => write!(f, "#\"{path}\""),
+            LocatorKind::Artifact(path) => write!(f, "(artifact {path:?})"),
+        }
+    }
+}
+
 /// The base directory of a path declared by a run statement.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AgentPathKind {
@@ -463,8 +531,19 @@ pub enum StmtKind {
     RunFile {
         /// Optional parent output name; the child's `return` value is stored under it.
         name: Option<String>,
-        target: String,
+        target: Locator,
         params: Params,
+        on_fail: Option<Box<Stmt>>,
+    },
+    /// Execute a script target directly or through an optional interpreter.
+    RunScript {
+        /// Optional output name; captured stdout is stored under it.
+        name: Option<String>,
+        target: Locator,
+        interpreter: Option<String>,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        timeout: Option<String>,
         on_fail: Option<Box<Stmt>>,
     },
     Log {
@@ -479,7 +558,7 @@ pub enum StmtKind {
         value: Option<Expr>,
     },
     /// Run a non-interactive shell command in the program workspace.
-    Bash {
+    Shell {
         /// Optional output name; captured stdout is stored under it.
         name: Option<String>,
         /// Raw command template expanded before execution.

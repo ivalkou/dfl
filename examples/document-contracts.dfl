@@ -4,7 +4,7 @@
   :name "Document contracts"
   :description "Draft and review requirements against Markdown contracts.")
 
-(include (docs "lib/documents.dfl"))
+(include (docs #"lib/documents.dfl"))
 
 (agent analyst)
 

@@ -738,8 +738,8 @@ fn cli_test_runs_isolated_cases_without_config_agents_or_shell() {
 (if (exists? "result") (fail "leaked result"))
 (if (not (exists? "seed")) (return (param "topic")))
 (run draft writer "Write {{topic}}" :reads ("seed") :writes ("result" (artifact "note")))
-(bash check "touch $MARKER")
-(bash "touch $MARKER")
+(shell check "touch $MARKER")
+(shell "touch $MARKER")
 (return (concat (param "topic") (read-file "seed") (read-file "result")
                 (output "draft") (output "check")))"#,
     )
@@ -750,10 +750,10 @@ fn cli_test_runs_isolated_cases_without_config_agents_or_shell() {
 (test "write" :workflow "flow.dfl" :params ((topic "A"))
   (fixture "seed" "B")
   (mock writer :output "D" :writes (("result" "C") ((artifact "note") "draft\n")))
-  (mock-bash check :output "E" :writes (((artifact "report") "ok")))
-  (mock-bash :output "")
+  (mock-shell check :output "E" :writes (((artifact "report") "ok")))
+  (mock-shell :output "")
   (expect :calls writer 1)
-  (expect :order (writer "bash:check" bash))
+  (expect :order (writer "shell:check" shell))
   (expect :return "ABCDE")
   (expect :artifact "note" "draft\n")
   (expect :artifact "report" "ok"))
@@ -797,7 +797,7 @@ fn cli_test_distinguishes_mock_errors_from_missing_or_exhausted_mocks() {
 (agent worker)
 (run worker "first" :on-fail (return "caught"))
 (run worker "again" :on-fail (return "caught"))
-(bash gate "exit 1" :on-fail (return "caught"))
+(shell gate "exit 1" :on-fail (return "caught"))
 (return "ok")"#,
     )
     .unwrap();
@@ -807,15 +807,15 @@ fn cli_test_distinguishes_mock_errors_from_missing_or_exhausted_mocks() {
 (test "missing agent" :workflow "flow.dfl" (expect :return "caught"))
 (test "exhausted" :workflow "flow.dfl"
   (mock worker :outputs ("once")) (expect :return "caught"))
-(test "missing bash" :workflow "flow.dfl"
+(test "missing shell" :workflow "flow.dfl"
   (mock worker :output "repeat") (expect :return "caught"))
 (test "wrong return" :workflow "flow.dfl"
   (mock worker :error "unavailable") (expect :return "ok"))
 (test "agent error" :workflow "flow.dfl"
   (mock worker :error "unavailable") (expect :return "caught") (expect :calls worker 1))
-(test "bash error" :workflow "flow.dfl"
-  (mock worker :output "repeat") (mock-bash gate :error "rejected")
-  (expect :order (worker worker "bash:gate")) (expect :return "caught"))"#,
+(test "shell error" :workflow "flow.dfl"
+  (mock worker :output "repeat") (mock-shell gate :error "rejected")
+  (expect :order (worker worker "shell:gate")) (expect :return "caught"))"#,
     )
     .unwrap();
     let output = suite_cli(&temp)
@@ -827,10 +827,10 @@ fn cli_test_distinguishes_mock_errors_from_missing_or_exhausted_mocks() {
     for line in [
         "FAIL  missing agent",
         "FAIL  exhausted",
-        "FAIL  missing bash",
+        "FAIL  missing shell",
         "FAIL  wrong return",
         "PASS  agent error",
-        "PASS  bash error",
+        "PASS  shell error",
         "2 passed, 4 failed",
     ] {
         assert!(stdout.contains(line), "{stdout}");
@@ -845,7 +845,7 @@ fn cli_test_keeps_agents_and_bash_separate_and_orders_parallel_mocks() {
         r#"(dfl 1)
 (agent bash :skills ("skill:absent"))
 (parallel (run first bash "one") (run second bash "two"))
-(bash "exit 1")
+(shell "exit 1")
 (return (concat (output "first") (output "second")))"#,
     )
     .unwrap();
@@ -855,10 +855,10 @@ fn cli_test_keeps_agents_and_bash_separate_and_orders_parallel_mocks() {
 (test "missing shell" :workflow "flow.dfl"
   (mock bash :output "a") (expect :status success))
 (test "missing agent" :workflow "flow.dfl"
-  (mock-bash :output "b") (expect :status success))
+  (mock-shell :output "b") (expect :status success))
 (test "both" :workflow "flow.dfl"
-  (mock bash :outputs ("a" "b")) (mock-bash :output "")
-  (expect :order ("agent:bash" "agent:bash" bash)) (expect :return "ab"))"#,
+  (mock bash :outputs ("a" "b")) (mock-shell :output "")
+  (expect :order (bash bash shell)) (expect :return "ab"))"#,
     )
     .unwrap();
     let output = suite_cli(&temp)
@@ -871,7 +871,61 @@ fn cli_test_keeps_agents_and_bash_separate_and_orders_parallel_mocks() {
     assert!(stdout.contains("1 passed, 2 failed"), "{stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("missing mock for 'bash'"), "{stderr}");
-    assert!(stderr.contains("missing mock for 'agent:bash'"), "{stderr}");
+    assert!(stderr.contains("missing mock for 'shell'"), "{stderr}");
+}
+
+#[test]
+fn cli_test_resolves_workspace_includes_and_script_mocks() {
+    let temp = TempDir::new("suite-workspace-include");
+    fs::write(
+        temp.path.join("flow.dfl"),
+        r#"(dfl 1 :workspace "sub")
+(include "lib.dfl")
+(run a "go")
+(run-script build "build.sh")
+(return (concat (output "a") (output "build")))"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("suite.dfl"),
+        r##"(dfl 1 :type test)
+(test "workspace include and script" :workflow "flow.dfl"
+  (fixture "sub/lib.dfl" "(dfl 1 :type library) (agent a)")
+  (fixture "sub/build.sh" "#!/bin/sh\necho build")
+  (mock a :output "agent")
+  (mock-script build :output "script")
+  (expect :calls "run-script:build" 1)
+  (expect :return "agentscript"))
+(test "mock-bash is rejected" :workflow "flow.dfl" (mock-bash :output "x"))"##,
+    )
+    .unwrap();
+    let check = suite_cli(&temp)
+        .args(["check", "suite.dfl"])
+        .output()
+        .unwrap();
+    assert!(!check.status.success(), "{check:?}");
+    fs::write(
+        temp.path.join("suite.dfl"),
+        r##"(dfl 1 :type test)
+(test "workspace include and script" :workflow "flow.dfl"
+  (fixture "sub/lib.dfl" "(dfl 1 :type library) (agent a)")
+  (fixture "sub/build.sh" "#!/bin/sh\necho build")
+  (mock a :output "agent")
+  (mock-script build :output "script")
+  (expect :calls "run-script:build" 1)
+  (expect :return "agentscript"))"##,
+    )
+    .unwrap();
+    let output = suite_cli(&temp)
+        .args(["test", "suite.dfl"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("PASS  workspace include and script"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -1095,8 +1149,8 @@ fn cli_test_rejects_bad_arguments_invalid_suites_and_unsafe_paths() {
     for form in [
         r#"(mock a :output "a" :error "b")"#,
         r#"(mock a :output "a") (mock a :output "b")"#,
-        r#"(mock-bash :outputs ())"#,
-        r#"(mock-bash on-fail :output "ok")"#,
+        r#"(mock-shell :outputs ())"#,
+        r#"(mock-shell on-fail :output "ok")"#,
         r#"(fixture "../escape" "bad")"#,
         r#"(mock a :output "ok" :writes (("../escape" "bad")))"#,
         r#"(expect :artifact "../escape" "bad")"#,
@@ -2440,7 +2494,7 @@ fn codex_interrupt_during_mcp_discovery_bypasses_on_fail_and_resumes() {
         &temp.path,
         r#"(dfl 1)
 (agent writer :model smart)
-(run writer "write" :on-fail (bash "touch recovered"))"#,
+(run writer "write" :on-fail (shell "touch recovered"))"#,
     )
     .stdout(Stdio::null())
     .stderr(Stdio::null())
@@ -5305,7 +5359,7 @@ fn prefixed_symbol_outputs_expand_required_and_optional_templates() {
     fs::write(temp.path.join("a.dfl"), "(dfl 1 :type library) (agent x)").unwrap();
     let check = |steps: &str| {
         dfl::check_source_at(
-            &format!(r#"(dfl 1) (include (q{{a "a.dfl")) (agent reader) {steps}"#),
+            &format!(r#"(dfl 1) (include (q{{a #"a.dfl")) (agent reader) {steps}"#),
             &temp.path.join("main.dfl"),
             false,
         )
@@ -5331,7 +5385,7 @@ fn include_picker_and_execution_targets() {
     fs::write(&library, "(dfl 1 :type library) (agent reviewer)").unwrap();
     fs::write(
         &hidden,
-        r#"(dfl 1 :hidden #t) (include (qa "agents.dfl")) (return "ok")"#,
+        r#"(dfl 1 :hidden #t) (include (qa #"agents.dfl")) (return "ok")"#,
     )
     .unwrap();
     fs::write(&visible, r#"(dfl 1) (run-file "internal.dfl")"#).unwrap();
@@ -5382,7 +5436,7 @@ fn failed_child_validation_still_journals_imported_sources() {
     fs::write(&program, r#"(dfl 1) (run-file "child.dfl")"#).unwrap();
     fs::write(
         root.join("child.dfl"),
-        r#"(dfl 1) (include "agents.dfl") (run missing "Test")"#,
+        r#"(dfl 1) (include #"agents.dfl") (run missing "Test")"#,
     )
     .unwrap();
     fs::write(&library, "(dfl 1 :type library) (agent other)").unwrap();
@@ -5417,13 +5471,14 @@ fn include_resources_follow_declarations_and_are_checked_on_resume() {
     fs::create_dir(&lib).unwrap();
     let program = root.join("main.dfl");
     fs::write(&program, r#"(dfl 1) (run-file "child.dfl")"#).unwrap();
-    fs::write(root.join("child.dfl"),r#"(dfl 1 :hidden #t) (include (team "lib/team.dfl")) (run review team.qa.reviewer "Check")"#).unwrap();
+    fs::write(root.join("child.dfl"),r#"(dfl 1 :hidden #t) (include (team #"lib/team.dfl")) (run review team.qa.reviewer "Check")"#).unwrap();
     fs::write(
         lib.join("team.dfl"),
-        r#"(dfl 1 :type library) (include (qa "quality.dfl"))"#,
+        r#"(dfl 1 :type library) (include (qa #"quality.dfl"))"#,
     )
     .unwrap();
-    let source = r#"(dfl 1 :type library) (agent reviewer :instructions (concat "Review: " (resource "rules.md")))"#;
+    let source =
+        r#"(dfl 1 :type library) (agent reviewer :instructions (concat "Review: " #"rules.md"))"#;
     let quality = lib.join("quality.dfl");
     let rules = lib.join("rules.md");
     fs::write(&quality, source).unwrap();
@@ -5561,7 +5616,7 @@ fn cli_fmt_check_and_write_multiple_files_without_execution() {
     let dir = TempDir::new("fmt-files");
     let names = ["job.dfl", "init.dfl"];
     let inputs = [
-        "(dfl    1)(bash \"touch ran\")",
+        "(dfl    1)(shell \"touch ran\")",
         "(dfl   1)(set :unknown  \"not evaluated\")",
     ];
     for (name, source) in names.into_iter().zip(inputs) {
@@ -8569,7 +8624,7 @@ fn cli_view_shows_all_paths_without_execution_or_configuration() {
         r#"(dfl 1 :workspace "sub")
         (agent a :model ("smart" "high") :tools () :mcp ("docs"))
         (parallel (run draft a "Write {{prompt}}" :reads ("missing") :writes ((artifact "plan")))
-                  (bash build "touch launched" :timeout "4s" :on-fail (log "fallback")))
+                  (shell build "touch launched" :timeout "4s" :on-fail (log "fallback")))
         (until (exists? "done") :max 2 :on-limit (fail "timeout") (log "body"))
         (if (equal? (output "draft") "ok") (run-file "child.dfl") (return "other"))
         (run-file "generated.dfl")"#,
@@ -8593,7 +8648,7 @@ fn cli_view_shows_all_paths_without_execution_or_configuration() {
             "{{prompt}}",
             "reads: missing",
             "artifact",
-            "bash build",
+            "shell build",
             "touch launched",
             "timeout: 4s",
             "on-fail",
@@ -8633,16 +8688,16 @@ fn cli_view_json_exports_structured_sources_and_no_runtime_values() {
     fs::write(
         t.path.join("lib.dfl"),
         r#"(dfl 1 :type library)
-(agent writer :instructions (resource "rules.md") :tools () :model ("smart" "high"))
+(agent writer :instructions #"rules.md" :tools () :model ("smart" "high"))
 (spec report :format markdown :title "Report" :sections ((section "Results" :min-items 1)))"#,
     )
     .unwrap();
     fs::write(t.path.join("main.dfl"),r#"(dfl 1 :params ((topic :default "α")))
-(include (team "lib.dfl"))
+(include (team #"lib.dfl"))
 (agent local)
 (run draft team.writer "Line one\n{{topic}}" :reads ((optional "missing")) :writes ((artifact "report" :spec team.report)) :retries 1)
 (validate team.report (artifact "report") :on-fail (fail "bad report"))
-(if (equal? (output "draft") (param "topic")) (bash "touch launched" :env (("X" "{{topic}}"))) (return "other"))
+(if (equal? (output "draft") (param "topic")) (shell "touch launched" :env (("X" "{{topic}}"))) (return "other"))
 (run-file "missing.dfl")
 (run-file "main.dfl")"#).unwrap();
     let out = suite_cli(&t)
@@ -8678,6 +8733,10 @@ fn cli_view_json_exports_structured_sources_and_no_runtime_values() {
     }
     assert_eq!(doc.u64_field("schema_version"), 1);
     assert_eq!(doc.u64_field("dfl_version"), 1);
+    let schema_text = include_str!("../schemas/view-v1.schema.json");
+    assert!(schema_text.contains("\"const\": \"shell\""));
+    assert!(schema_text.contains("\"const\": \"run-script\""));
+    assert!(!schema_text.contains("\"const\": \"bash\""));
     assert_eq!(doc.array_field("params")[0].str_field("default"), "α");
     let agents = doc.array_field("agents");
     let writer = agents
@@ -8729,7 +8788,7 @@ fn cli_view_step_ids_match_jsonl_across_iterations_and_children() {
     fs::create_dir(t.path.join("sub")).unwrap();
     fs::write(
         t.path.join("sub/child.dfl"),
-        r#"(dfl 1) (parallel (bash "true") (log "note"))"#,
+        r#"(dfl 1) (parallel (shell "true") (log "note"))"#,
     )
     .unwrap();
     fs::write(
@@ -8767,7 +8826,7 @@ fn cli_view_json_rejects_invalid_modes_and_never_prompts() {
     let t = TempDir::new("view-mode");
     fs::write(
         t.path.join("bad.dfl"),
-        "(dfl 1) (include \"\x1b[31m.dfl\") (log \"x\")",
+        "(dfl 1) (include #\"\x1b[31m.dfl\") (log \"x\")",
     )
     .unwrap();
     fs::write(t.path.join("ok.dfl"), "(dfl 1) (log \"ok\")").unwrap();
@@ -9344,15 +9403,15 @@ fn bash_captures_stdout_env_and_reuses_output_without_files() {
     let program = dfl::check_source(
         r#"
         (dfl 1 :params ((who :default "world")))
-        (bash greet "printf 'hello %s\n\n' \"$WHO\"; printf 'warn' >&2"
+        (shell greet "printf 'hello %s\n\n' \"$WHO\"; printf 'warn' >&2"
           :env (("WHO" "{{who}}")))
-        (bash "printf '%s' \"$PREV\" > got.txt"
+        (shell "printf '%s' \"$PREV\" > got.txt"
           :env (("PREV" "{{output:greet}}")))
-        (bash "printf '%s' \"{{who}}\" > param.txt")
-        (bash "printf '%s' \"$DFL_WORKSPACE\" > workspace.txt")
+        (shell "printf '%s' \"{{who}}\" > param.txt")
+        (shell "printf '%s' \"$DFL_WORKSPACE\" > workspace.txt")
         (if (equal? (output "greet") "hello world")
-          (bash "echo ok > ok.txt")
-          (bash "echo bad > bad.txt"))
+          (shell "echo ok > ok.txt")
+          (shell "echo bad > bad.txt"))
         "#,
     )
     .unwrap();
@@ -9398,10 +9457,10 @@ fn bash_failure_on_fail_empty_output_and_invalid_utf8() {
     let program = dfl::check_source(
         r#"
         (dfl 1)
-        (bash failed "printf partial; echo boom >&2; exit 7"
-          :on-fail (bash "printf recovered > recovered.txt"))
-        (bash empty "printf '  \n'")
-        (bash "printf '%s' \"{{output?:empty}}\" > optional.txt")
+        (shell failed "printf partial; echo boom >&2; exit 7"
+          :on-fail (shell "printf recovered > recovered.txt"))
+        (shell empty "printf '  \n'")
+        (shell "printf '%s' \"{{output?:empty}}\" > optional.txt")
         "#,
     )
     .unwrap();
@@ -9427,18 +9486,18 @@ fn bash_failure_on_fail_empty_output_and_invalid_utf8() {
     );
 
     let temp_err = TempDir::new("bash-nonzero");
-    let program = dfl::check_source("(dfl 1)\n(bash \"exit 9\")\n").unwrap();
+    let program = dfl::check_source("(dfl 1)\n(shell \"exit 9\")\n").unwrap();
     let mut runner = SubprocessRunner::new(None, None);
     let err = run_program(&program, &temp_err.path, &mut runner).unwrap_err();
     assert!(
-        err.message.contains("bash exited with an error"),
+        err.message.contains("shell exited with an error"),
         "{}",
         err.message
     );
 
     let temp_required = TempDir::new("bash-empty-required");
     let program = dfl::check_source(
-        "(dfl 1)\n(bash empty \"printf '  \\n'\")\n(bash \"printf '%s' \\\"{{output:empty}}\\\"\")\n",
+        "(dfl 1)\n(shell empty \"printf '  \\n'\")\n(shell \"printf '%s' \\\"{{output:empty}}\\\"\")\n",
     )
     .unwrap();
     let mut runner = SubprocessRunner::new(None, None);
@@ -9446,7 +9505,7 @@ fn bash_failure_on_fail_empty_output_and_invalid_utf8() {
     assert!(err.message.contains("no output yet"), "{}", err.message);
 
     let temp_utf8 = TempDir::new("bash-utf8");
-    let program = dfl::check_source("(dfl 1)\n(bash bad \"printf '\\\\377'\")\n").unwrap();
+    let program = dfl::check_source("(dfl 1)\n(shell bad \"printf '\\\\377'\")\n").unwrap();
     let mut runner = SubprocessRunner::new(None, None);
     let err = run_program(&program, &temp_utf8.path, &mut runner).unwrap_err();
     assert!(err.message.contains("not valid UTF-8"), "{}", err.message);
@@ -9459,7 +9518,7 @@ fn cli_bash_timeout_config_and_per_step_override() {
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n(set :bash-timeout \"1s\")\n").unwrap();
     let program = temp.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(bash slow \"sleep 30\")\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(shell slow \"sleep 30\")\n").unwrap();
     let (output, elapsed) = command_with_deadline(
         cli_run(&program, &temp.path, None, &config),
         Duration::from_secs(6),
@@ -9467,7 +9526,7 @@ fn cli_bash_timeout_config_and_per_step_override() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("bash 'slow' timed out after 1s"),
+        stderr.contains("shell 'slow' timed out after 1s"),
         "stderr: {stderr}"
     );
     assert!(elapsed < Duration::from_secs(4), "elapsed: {elapsed:?}");
@@ -9483,7 +9542,7 @@ fn cli_bash_timeout_config_and_per_step_override() {
     let program = temp_step.path.join("task.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(bash slow \"sleep 30\" :timeout \"1s\")\n",
+        "(dfl 1)\n(shell slow \"sleep 30\" :timeout \"1s\")\n",
     )
     .unwrap();
     let (output, elapsed) = command_with_deadline(
@@ -9493,7 +9552,7 @@ fn cli_bash_timeout_config_and_per_step_override() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("bash 'slow' timed out after 1s"),
+        stderr.contains("shell 'slow' timed out after 1s"),
         "stderr: {stderr}"
     );
     assert!(elapsed < Duration::from_secs(4), "elapsed: {elapsed:?}");
@@ -9504,7 +9563,7 @@ fn cli_bash_timeout_config_and_per_step_override() {
 #[test]
 fn dry_run_and_noop_runners_do_not_execute_bash_shells() {
     let temp = TempDir::new("bash-dry-runner-safety");
-    let program = dfl::check_source("(dfl 1)\n(bash \"echo bad > side.txt\")\n").unwrap();
+    let program = dfl::check_source("(dfl 1)\n(shell \"echo bad > side.txt\")\n").unwrap();
     let mut counting = dfl::interp::CountingRunner::default();
     run_program(&program, &temp.path, &mut counting).unwrap();
     assert!(!temp.path.join("side.txt").exists());
@@ -9522,8 +9581,8 @@ fn named_bash_empty_stdout_clears_previous_output() {
         (dfl 1)
         (until (starts-with? (read-file "n") "2")
           :max 3
-          (bash value "n=$(cat n 2>/dev/null || echo 0); n=$((n+1)); echo $n > n; if [ \"$n\" = 1 ]; then printf old; fi")
-          (bash "printf '%s\\n' \"{{output?:value}}\" >> seen.txt"))
+          (shell value "n=$(cat n 2>/dev/null || echo 0); n=$((n+1)); echo $n > n; if [ \"$n\" = 1 ]; then printf old; fi")
+          (shell "printf '%s\\n' \"{{output?:value}}\" >> seen.txt"))
         "#,
     )
     .unwrap();
@@ -9546,8 +9605,8 @@ fn cli_bash_jsonl_and_dry_run_events() {
         &program,
         r#"
         (dfl 1 :params ((who :default "world")))
-        (bash greet "printf 'hello {{who}}'" :env (("WHO" "{{who}}")) :timeout "7s")
-        (bash "printf '%s' \"{{output:greet}}\" > got.txt")
+        (shell greet "printf 'hello {{who}}'" :env (("WHO" "{{who}}")) :timeout "7s")
+        (shell "printf '%s' \"{{output:greet}}\" > got.txt")
         "#,
     )
     .unwrap();
@@ -9601,8 +9660,8 @@ fn cli_bash_jsonl_and_dry_run_events() {
         &program,
         r#"
         (dfl 1 :params ((who :default "world")))
-        (bash greet "printf 'hello {{who}}'" :env (("WHO" "{{who}}")) :timeout "7s")
-        (bash "printf '%s' \"{{output:greet}}\" > got.txt")
+        (shell greet "printf 'hello {{who}}'" :env (("WHO" "{{who}}")) :timeout "7s")
+        (shell "printf '%s' \"{{output:greet}}\" > got.txt")
         "#,
     )
     .unwrap();
@@ -9619,7 +9678,7 @@ fn cli_bash_jsonl_and_dry_run_events() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let events = parse_jsonl_stdout(&stdout);
-    assert_eq!(event_types(&events), vec!["dry_run_bash", "dry_run_bash"]);
+    assert_eq!(event_types(&events), vec!["dry_run_shell", "dry_run_shell"]);
     let first = &events[0];
     assert_eq!(first.u64_field("step"), 1);
     assert_eq!(first.str_field("name"), "greet");
@@ -9645,14 +9704,14 @@ fn cli_bash_jsonl_and_dry_run_events() {
     let config = temp_text.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n(set :bash-timeout \"42s\")\n").unwrap();
     let program = temp_text.path.join("task.dfl");
-    fs::write(&program, "(dfl 1)\n(bash \"echo hi\")\n").unwrap();
+    fs::write(&program, "(dfl 1)\n(shell \"echo hi\")\n").unwrap();
     let output = cli_run(&program, &temp_text.path, None, &config)
         .arg("--dry-run")
         .output()
         .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("dry-run  step 1  bash"), "{stdout}");
+    assert!(stdout.contains("dry-run  step 1  shell"), "{stdout}");
     assert!(stdout.contains("timeout: 42s"), "{stdout}");
     assert!(stdout.contains("command: echo hi"), "{stdout}");
 }
@@ -9668,10 +9727,10 @@ fn cli_resume_skips_completed_bash_and_restores_its_output() {
         &program,
         r#"
         (dfl 1)
-        (bash count "n=$(cat count 2>/dev/null || echo 0); n=$((n+1)); echo $n > count; printf 'v%s' \"$n\"")
+        (shell count "n=$(cat count 2>/dev/null || echo 0); n=$((n+1)); echo $n > count; printf 'v%s' \"$n\"")
         (agent gate)
         (run gate "gate")
-        (bash "printf '%s' \"{{output:count}}\" > final.txt")
+        (shell "printf '%s' \"{{output:count}}\" > final.txt")
         "#,
     )
     .unwrap();
@@ -9728,6 +9787,375 @@ fn cli_resume_skips_completed_bash_and_restores_its_output() {
         })
         .count();
     assert_eq!(bash_stdout_logs, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_run_script_executes_locators_options_and_failures() {
+    let temp = TempDir::new("run-script");
+    let root = &temp.path;
+    let config = root.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::create_dir(root.join("scripts")).unwrap();
+    write_executable(
+        &root.join("scripts/direct.sh"),
+        "#!/bin/sh\nprintf '%s|%s|%s' \"$PREFIX\" \"$1\" \"$2\"\n",
+    );
+    fs::write(
+        root.join("scripts/interpreted.sh"),
+        "printf '%s|%s|%s' \"$EXTRA\" \"$1\" \"$2\"\nprintf '%s' \"$DFL_WORKSPACE\" > script-workspace.txt\n",
+    )
+    .unwrap();
+    write_executable(
+        &root.join("artifact-script.sh"),
+        "#!/bin/sh\nprintf 'art|%s|%s' \"$1\" \"$2\"\n",
+    );
+    write_executable(
+        &root.join("scripts/fail.sh"),
+        "#!/bin/sh\nprintf 'boom' >&2\nprintf partial\nexit 7\n",
+    );
+    write_executable(
+        &root.join("scripts/empty.sh"),
+        "#!/bin/sh\nprintf '  \\n'\n",
+    );
+    let program = root.join("task.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1 :params ((who :default "world")))
+(run-script direct #"scripts/direct.sh" :args ("{{who}}" "a b") :env (("PREFIX" "hi")))
+(run-script interpreted "scripts/interpreted.sh" :interpreter "/bin/sh"
+  :args ("{{output:direct}}" "x y") :env (("EXTRA" "{{who}}")) :timeout "5s")
+(shell "cp artifact-script.sh \"$DFL_ARTIFACTS_DIR/run.sh\"")
+(run-script artifact (artifact "run.sh") :interpreter "/bin/sh" :args ("one" "two words"))
+(run-script failed #"scripts/fail.sh" :on-fail (shell "printf recovered > recovered.txt"))
+(run-script empty #"scripts/empty.sh")
+(shell "printf '%s' \"{{output?:empty}}\" > optional.txt")
+(return (concat (output "direct") "||" (output "interpreted") "||" (output "artifact")))
+"#,
+    )
+    .unwrap();
+    let output = cli_exec(&program, root, &config).output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "hi|world|a b||world|hi|world|a b|x y||art|one|two words\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("script-workspace.txt")).unwrap(),
+        root.display().to_string()
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("recovered.txt")).unwrap(),
+        "recovered"
+    );
+    assert_eq!(fs::read_to_string(root.join("optional.txt")).unwrap(), "");
+    let run_dir = only_run_dir(root);
+    let logs = run_dir.join("logs");
+    assert_eq!(
+        fs::read_to_string(logs.join("001-script.stdout.log")).unwrap(),
+        "hi|world|a b"
+    );
+    let run_log = fs::read_to_string(logs.join("run.jsonl")).unwrap();
+    assert!(run_log.contains("\"kind\":\"script\""), "{run_log}");
+    assert!(run_log.contains("\"name\":\"failed\""), "{run_log}");
+    assert!(
+        run_log.contains("run-script 'failed' exited with an error"),
+        "{run_log}"
+    );
+    let events = parse_jsonl_stdout(&run_log);
+    assert_eq!(
+        events_of(&events, "step_start")
+            .iter()
+            .filter(|event| event.str_field("kind") == "script")
+            .count(),
+        5
+    );
+    assert_eq!(
+        events_of(&events, "step_end")
+            .iter()
+            .filter(|event| event.str_field("kind") == "script")
+            .count(),
+        5
+    );
+    let failed_logs: Vec<String> = fs::read_dir(&logs)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with("-script.stderr.log")
+        })
+        .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+        .filter(|text| text == "boom")
+        .collect();
+    assert_eq!(failed_logs.len(), 1);
+
+    let dry = TempDir::new("run-script-dry");
+    let dry_config = dry.path.join("init.dfl");
+    fs::write(&dry_config, "(dfl 1)\n(set :bash-timeout \"42s\")\n").unwrap();
+    fs::create_dir(dry.path.join("scripts")).unwrap();
+    write_executable(
+        &dry.path.join("scripts/dry.sh"),
+        "#!/bin/sh\ntouch dry-ran\nprintf '%s' \"$1\"\n",
+    );
+    let dry_program = dry.path.join("task.dfl");
+    fs::write(
+        &dry_program,
+        r#"(dfl 1 :params ((who :default "world")))
+(run-script greet #"scripts/dry.sh" :interpreter "/bin/sh"
+  :args ("{{who}}" "a b") :env (("WHO" "{{who}}")) :timeout "7s")
+(run-script "scripts/dry.sh")
+"#,
+    )
+    .unwrap();
+    let output = cli_run(&dry_program, &dry.path, None, &dry_config)
+        .args(["--dry-run", "--output", "jsonl"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let events = parse_jsonl_stdout(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(
+        event_types(&events),
+        vec!["dry_run_script", "dry_run_script"]
+    );
+    let first = &events[0];
+    assert_eq!(first.u64_field("step"), 1);
+    assert_eq!(first.str_field("name"), "greet");
+    assert_eq!(first.str_field("interpreter"), "/bin/sh");
+    assert_eq!(first.u64_field("timeout_secs"), 7);
+    assert!(first.str_field("script").ends_with("scripts/dry.sh"));
+    let args: Vec<_> = first
+        .array_field("args")
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    assert_eq!(args, vec!["world", "a b"]);
+    let env = first.array_field("env");
+    assert_eq!(env.len(), 1);
+    let pair = env[0].as_array().unwrap();
+    assert_eq!(pair[0].as_str(), Some("WHO"));
+    assert_eq!(pair[1].as_str(), Some("world"));
+    let second = &events[1];
+    assert_eq!(second.u64_field("step"), 2);
+    assert!(second.null_field("name"));
+    assert!(second.null_field("interpreter"));
+    assert_eq!(second.u64_field("timeout_secs"), 42);
+    assert!(second.array_field("args").is_empty());
+    assert!(!dry.path.join("dry-ran").exists());
+    let run_dir = only_run_dir(&dry.path);
+    assert!(!run_dir.join("logs").exists());
+    assert!(!run_dir.join("journal.jsonl").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_locators_cover_includes_run_file_and_agent_text() {
+    let temp = TempDir::new("locators");
+    let root = &temp.path;
+    let config = root.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    for dir in ["shared", "other", "nested"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    fs::write(root.join("child-ws.dfl"), "(dfl 1)\n(return \"ws\")\n").unwrap();
+    fs::write(
+        root.join("nested/child-res.dfl"),
+        "(dfl 1 :params ((value)))\n(return (concat \"res:\" (param \"value\")))\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("artifact-child.dfl"),
+        "(dfl 1 :params ((value)))\n(return (concat \"art:\" (param \"value\")))\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("shared/worker.dfl"),
+        "(dfl 1 :type library)\n(agent worker :instructions #\"rules.md\")\n",
+    )
+    .unwrap();
+    fs::write(root.join("shared/rules.md"), "worker rules").unwrap();
+    fs::write(
+        root.join("other/helper.dfl"),
+        "(dfl 1 :type library)\n(agent helper :instructions #\"guide.md\")\n",
+    )
+    .unwrap();
+    fs::write(root.join("other/guide.md"), "helper guide").unwrap();
+    let program = root.join("main.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(include "shared/worker.dfl" #"other/helper.dfl")
+(shell "cp artifact-child.dfl \"$DFL_ARTIFACTS_DIR/child.dfl\"")
+(run-file ws "child-ws.dfl")
+(run-file res #"nested/child-res.dfl" :value "{{output:ws}}")
+(run-file art (artifact "child.dfl") :value "{{output:res}}")
+(run worker "go")
+(run helper "go")
+(return (concat (output "ws") "|" (output "res") "|" (output "art")))
+"#,
+    )
+    .unwrap();
+    let stub = root.join("agent.sh");
+    write_executable(
+        &stub,
+        r#"#!/bin/sh
+printf '%s=%s\n' "$DFL_AGENT_NAME" "$DFL_AGENT_INSTRUCTIONS" >> agents.txt
+"#,
+    );
+    let output = cli_exec(&program, root, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "ws|res:ws|art:res:ws\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("agents.txt")).unwrap(),
+        "worker=worker rules\nhelper=helper guide\n"
+    );
+    let check = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("check")
+        .arg(&program)
+        .arg("--config")
+        .arg(&config)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resource_locators_work_outside_workspace_and_reject_escapes() {
+    let temp = TempDir::new("resource-root");
+    let root = &temp.path;
+    let config = root.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    fs::create_dir_all(root.join("lib")).unwrap();
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::write(
+        root.join("lib/helper.dfl"),
+        "(dfl 1 :type library)\n(agent helper :instructions #\"rules.md\")\n",
+    )
+    .unwrap();
+    fs::write(root.join("lib/rules.md"), "src rules").unwrap();
+    write_executable(
+        &root.join("scripts/print.sh"),
+        "#!/bin/sh\nprintf 'from-src:%s' \"$1\"\n",
+    );
+    let program = root.join("main.dfl");
+    fs::write(
+        &program,
+        r#"(dfl 1 :workspace "work")
+(include #"lib/helper.dfl")
+(run helper "go")
+(run-script output #"scripts/print.sh" :args ("ok"))
+(return (output "output"))
+"#,
+    )
+    .unwrap();
+    let stub = root.join("agent.sh");
+    write_executable(
+        &stub,
+        "#!/bin/sh\nprintf '%s' \"$DFL_AGENT_INSTRUCTIONS\" > seen-instructions.txt\n",
+    );
+    let output = cli_exec(&program, root, &config)
+        .arg("--agent-command")
+        .arg(&stub)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "from-src:ok\n");
+    assert_eq!(
+        fs::read_to_string(work.join("seen-instructions.txt")).unwrap(),
+        "src rules"
+    );
+
+    let src = root.join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(root.join("outside.txt"), "outside").unwrap();
+    fs::write(
+        src.join("bad-agent.dfl"),
+        "(dfl 1)\n(agent a :instructions #\"../outside.txt\")\n(return)\n",
+    )
+    .unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("check")
+        .arg(src.join("bad-agent.dfl"))
+        .arg("--config")
+        .arg(&config)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(!check.status.success(), "{check:?}");
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(stderr.contains("outside the source root"), "{stderr}");
+
+    fs::write(
+        root.join("outside-lib.dfl"),
+        "(dfl 1 :type library)\n(agent x)\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("bad-include.dfl"),
+        "(dfl 1)\n(include #\"../outside-lib.dfl\")\n(return)\n",
+    )
+    .unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("check")
+        .arg(src.join("bad-include.dfl"))
+        .arg("--config")
+        .arg(&config)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(!check.status.success(), "{check:?}");
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(stderr.contains("outside the source root"), "{stderr}");
+
+    fs::write(root.join("outside.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(
+        src.join("bad-script.dfl"),
+        "(dfl 1)\n(run-script #\"../outside.sh\")\n",
+    )
+    .unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_dfl"))
+        .arg("check")
+        .arg(src.join("bad-script.dfl"))
+        .arg("--config")
+        .arg(&config)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(!check.status.success(), "{check:?}");
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(stderr.contains("outside the source root"), "{stderr}");
 }
 
 #[cfg(unix)]
@@ -10931,7 +11359,7 @@ fn failed_run_file_preserves_previous_output() {
         (dfl 1)
         (until (exists? "never") :max 2 :on-limit (log "limit")
           (run-file result "child.dfl" :on-fail (log "caught"))
-          (bash seen "printf '%s' '[{{output?:result}}]'"))
+          (shell seen "printf '%s' '[{{output?:result}}]'"))
         (agent b)
         (run b "{{output:seen}}")
     "#;
@@ -11075,7 +11503,7 @@ fn cli_resume_restores_named_run_file_return_output() {
             (run-file result "child.dfl")
             (agent gate)
             (run gate "gate")
-            (bash "printf '%s' \"{{output:result}}\" > final.txt")
+            (shell "printf '%s' \"{{output:result}}\" > final.txt")
         "#,
     )
     .unwrap();
@@ -11142,7 +11570,7 @@ fn return_in_on_fail_fallback_returns_to_parent() {
         temp.path.join("child.dfl"),
         r#"
             (dfl 1)
-            (bash "false" :on-fail (return "fallback"))
+            (shell "false" :on-fail (return "fallback"))
             (agent writer)
             (run writer "never")
         "#,
@@ -11537,7 +11965,7 @@ fn cli_exec_prints_only_return_value() {
     let program = temp.path.join("task.dfl");
     fs::write(
         &program,
-        "(dfl 1)\n(log \"noise\")\n(bash \"echo bash-noise\")\n(return \"script-result\")\n",
+        "(dfl 1)\n(log \"noise\")\n(shell \"echo bash-noise\")\n(return \"script-result\")\n",
     )
     .unwrap();
     let output = cli_exec(&program, &temp.path, &config).output().unwrap();
@@ -11827,7 +12255,7 @@ mod run_isolation {
             r#"
 (agent editor)
 (run editor "Edit the working version" :reads ("notes" "draft") :writes ("draft"))
-(bash "grep -q edited draft && cp draft result && rm notes")"#,
+(shell "grep -q edited draft && cp draft result && rm notes")"#,
         );
         success(cmd.arg("--agent-command").arg(
             r#"
@@ -11899,7 +12327,7 @@ echo edited >>draft"#,
         ] {
             let temp = repo(&format!("publication-{name}"));
             let root = &temp.path;
-            let mut cmd = workflow(root, config, r#"(bash "echo new > result")"#);
+            let mut cmd = workflow(root, config, r#"(shell "echo new > result")"#);
             let events = jsonl(cmd.args(flags), 0);
             let run = only_run_dir(root);
             assert_eq!(run.join("workspace/result").exists(), isolated, "{name}");
@@ -11933,7 +12361,7 @@ echo edited >>draft"#,
     fn contradictory_policies_exec_and_dry_run_never_publish() {
         let temp = repo("publication-invalid");
         let root = &temp.path;
-        let steps = r#"(bash "touch result") (return "ok")"#;
+        let steps = r#"(shell "touch result") (return "ok")"#;
         for flags in [
             ["--auto-apply", "--no-isolate"],
             ["--no-auto-apply", "--auto-apply"],
@@ -11965,7 +12393,7 @@ echo edited >>draft"#,
         let mut cmd = workflow(
             root,
             "",
-            r#"(bash """
+            r#"(shell """
               echo changed >draft
               echo new >result
               echo mine >"$DFL_RUN_DIR/../../../result"
@@ -12006,7 +12434,7 @@ echo edited >>draft"#,
             let mut cmd = workflow(
                 root,
                 "",
-                r#"(bash "echo attempt >> result; test $(wc -l < result) -eq 3")"#,
+                r#"(shell "echo attempt >> result; test $(wc -l < result) -eq 3")"#,
             );
             let failed = jsonl(cmd.arg(initial), 1);
             assert!(!event_types(&failed).contains(&"apply_start"));
@@ -12025,7 +12453,7 @@ echo edited >>draft"#,
         refused(&mut workflow(
             &temp.path,
             "",
-            r#"(bash "test -f ready || { touch ready; exit 1; }")"#,
+            r#"(shell "test -f ready || { touch ready; exit 1; }")"#,
         ));
         let run = only_run_dir(&temp.path);
         refused(action(&run, "resume").arg("--auto-apply"));
@@ -12036,7 +12464,7 @@ echo edited >>draft"#,
     fn rollback_and_reapply_use_only_the_frozen_published_files() {
         let temp = repo("publication-frozen");
         let root = &temp.path;
-        let mut cmd = workflow(root, "", r#"(bash "echo new >draft; echo same >skipped")"#);
+        let mut cmd = workflow(root, "", r#"(shell "echo new >draft; echo same >skipped")"#);
         success(cmd.arg("--isolate"));
         let run = only_run_dir(root);
         fs::write(root.join("skipped"), "same\n").unwrap();
@@ -12087,7 +12515,7 @@ echo edited >>draft"#,
             if matches!(conflict, "rewritten" | "reverted") {
                 git(root, &["commit", "--no-gpg-sign", "-qm", "staged"]);
             }
-            let mut cmd = workflow(root, "", r#"(bash "echo first >aaa; echo new >zzz")"#);
+            let mut cmd = workflow(root, "", r#"(shell "echo first >aaa; echo new >zzz")"#);
             success(cmd.arg("--auto-apply"));
             let run = only_run_dir(root);
             match conflict {
@@ -12140,7 +12568,7 @@ echo edited >>draft"#,
         ] {
             let temp = repo("publication-fork");
             let root = &temp.path;
-            let mut cmd = workflow(root, "", r#"(bash "echo written >result")"#);
+            let mut cmd = workflow(root, "", r#"(shell "echo written >result")"#);
             success(cmd.arg("--auto-apply"));
             let run = only_run_dir(root);
             if rollback {
@@ -12174,8 +12602,8 @@ echo edited >>draft"#,
                 root,
                 config,
                 r#"
-(bash "echo started >> draft")
-(bash """
+(shell "echo started >> draft")
+(shell """
   if test -f progress; then
     echo resumed >>progress
   else
@@ -12241,7 +12669,7 @@ echo edited >>draft"#,
             root,
             "",
             r#"
-(bash token """
+(shell token """
   set -e
   echo prefix >>"$DFL_RUN_DIR/../effects"
   cp notes seed
@@ -12250,8 +12678,8 @@ echo edited >>draft"#,
   printf saved
   """)
 (run-file answer "child.dfl")
-(parallel (bash "cp seed left") (bash "cp seed right"))
-(bash """
+(parallel (shell "cp seed left") (shell "cp seed right"))
+(shell """
   set -e
   cmp left right
   cmp seed "$DFL_ARTIFACTS_DIR/input"
@@ -12317,7 +12745,7 @@ echo edited >>draft"#,
             "",
             r#"
 (run-file answer "child.dfl")
-(bash "echo written > '{{output:answer}}'")"#,
+(shell "echo written > '{{output:answer}}'")"#,
         );
         success(cmd.arg("--isolate"));
         let parent = only_run_dir(root);
@@ -12337,13 +12765,13 @@ echo edited >>draft"#,
     fn unavailable_snapshot_never_falls_back_to_original_workspace() {
         let temp = TempDir::new("isolation-no-git");
         let root = &temp.path;
-        let mut cmd = workflow(root, "", r#"(bash "touch unexpected")"#);
+        let mut cmd = workflow(root, "", r#"(shell "touch unexpected")"#);
         refused(cmd.arg("--isolate"));
         assert!(!root.join("unexpected").exists());
 
         let temp = repo("isolation-missing-workspace");
         let root = &temp.path;
-        let mut cmd = workflow(root, "", r#"(bash "touch partial; exit 1")"#);
+        let mut cmd = workflow(root, "", r#"(shell "touch partial; exit 1")"#);
         refused(cmd.arg("--isolate"));
         let run = only_run_dir(root);
         assert!(run.join("workspace/partial").exists());
@@ -12428,7 +12856,7 @@ mod document_contracts {
         fs::write(root.join("docs.dfl"), &library).unwrap();
         fs::write(
             root.join("team.dfl"),
-            r#"(dfl 1 :type library) (include (docs "docs.dfl"))"#,
+            r#"(dfl 1 :type library) (include (docs #"docs.dfl"))"#,
         )
         .unwrap();
         fs::create_dir(root.join("sub")).unwrap();
@@ -12436,7 +12864,7 @@ mod document_contracts {
         let mut cmd = workflow(
             root,
             r#"(dfl 1)
-(include (team "team.dfl") (team "team.dfl"))
+(include (team #"team.dfl") (team #"team.dfl"))
 (agent review :workspace "sub" :instructions "Keep this")
 (run review "Draft {{prompt}}"
   :reads ((optional (file "decision" :spec team.docs.review)))
@@ -12486,10 +12914,10 @@ cp decision "$DFL_ARTIFACTS_DIR/copy""#,
         fs::write(root.join("other.dfl"), library).unwrap();
         fs::write(
             root.join("second.dfl"),
-            r#"(dfl 1 :type library) (include (docs "other.dfl"))"#,
+            r#"(dfl 1 :type library) (include (docs #"other.dfl"))"#,
         )
         .unwrap();
-        let collision = r#"(dfl 1) (include (team "team.dfl") (team "second.dfl")) (return)"#;
+        let collision = r#"(dfl 1) (include (team #"team.dfl") (team #"second.dfl")) (return)"#;
         assert!(!workflow(root, collision)
             .arg("--dry-run")
             .output()
@@ -12506,11 +12934,11 @@ cp decision "$DFL_ARTIFACTS_DIR/copy""#,
             r#"(dfl 1) {REVIEW} (agent review)
 (run review "original")
 (run review "rewrite" :writes ((file "bad" :spec review) (artifact "missing" :spec review))
-  :on-fail (bash "echo handled >>calls"))
-(validate review "bad" :on-fail (bash "echo invalid >>calls"))
+  :on-fail (shell "echo handled >>calls"))
+(validate review "bad" :on-fail (shell "echo invalid >>calls"))
 (run review "skip" :reads ((optional (file "dir" :spec review)) (file "binary" :spec review))
-  :on-fail (bash "echo skipped >>calls"))
-(bash "echo {{{{output:review}}}} >>calls")"#
+  :on-fail (shell "echo skipped >>calls"))
+(shell "echo {{{{output:review}}}} >>calls")"#
         );
         fs::create_dir(root.join("dir")).unwrap();
         fs::write(root.join("binary"), [255]).unwrap();
@@ -12564,7 +12992,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
             format!("(dfl 1 :type library) {REVIEW}"),
         )
         .unwrap();
-        let source = r#"(dfl 1) (include (a "lib.dfl") (b "lib.dfl")) (agent writer)
+        let source = r#"(dfl 1) (include (a #"lib.dfl") (b #"lib.dfl")) (agent writer)
 (run writer "Draft" :writes ((file "out" :spec a.review) (file "alias" :spec b.review)))"#;
         let path = root.join("task.dfl");
         assert!(dfl::check_source_at(&source.replace("alias", "out"), &path, false).is_err());
@@ -12696,7 +13124,7 @@ fi
             let steps = r#"(parallel
   (run a writer "Initial assignment" :writes ((file "left" :spec review)) :retries 2)
   (run b writer "Initial assignment" :writes ((file "right" :spec review)) :retries 2))
-(bash "echo {{output:a}}:{{output:b}} >published")"#;
+(shell "echo {{output:a}}:{{output:b}} >published")"#;
             success(&mut native(root, adapter, steps));
             assert_eq!(
                 fs::read_to_string(root.join("published")).unwrap(),
@@ -12747,7 +13175,7 @@ fi
             fs::write(root.join(marker), target.to_str().unwrap()).unwrap();
             let steps = RETRY.replace(
                 ":retries 2)",
-                r#":retries 2 :on-fail (bash "echo handled >>calls"))"#,
+                r#":retries 2 :on-fail (shell "echo handled >>calls"))"#,
             );
             success(&mut native(root, "pi", &steps));
             assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "handled\n");

@@ -335,7 +335,13 @@ fn run_cli() -> Result<()> {
         let source = fs::read_to_string(file).map_err(|err| {
             Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
         })?;
-        let program = dfl::check_source_at(&source, file, false)?;
+        let cwd = env::current_dir().map_err(|err| {
+            Error::runtime(
+                format!("failed to determine current directory: {err}"),
+                None,
+            )
+        })?;
+        let program = dfl::check_source_at_workspace(&source, file, &cwd, false)?;
         print_program_info(file, &program);
         return Ok(());
     }
@@ -427,7 +433,8 @@ fn run_cli() -> Result<()> {
                     actions.len()
                 ));
             } else {
-                let program = dfl::check_source_at(&source, file, codex)?;
+                let program =
+                    dfl::check_source_at_workspace(&source, file, &effective_workspace, codex)?;
                 for warning in &config_model_warnings {
                     emit_warning(warning);
                 }
@@ -454,11 +461,21 @@ fn run_cli() -> Result<()> {
                     let source = fs::read_to_string(&file).map_err(|err| {
                         Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
                     })?;
-                    let program = dfl::check_source_at(&source, &file, codex)?;
+                    let program = dfl::check_source_at_workspace(
+                        &source,
+                        &file,
+                        &effective_workspace,
+                        codex,
+                    )?;
                     let fingerprint = journal::fingerprint_bytes(source.as_bytes());
                     (file, program, cli_params.clone(), fingerprint)
                 }
-                None => match select_run_workflow(&launch_dir, &cli_params, codex)? {
+                None => match select_run_workflow(
+                    &launch_dir,
+                    &effective_workspace,
+                    &cli_params,
+                    codex,
+                )? {
                     Some(selected) => selected,
                     None => return Ok(()),
                 },
@@ -835,9 +852,10 @@ impl Launch {
                         if original != self.file.canonicalize().ok()
                             || journal::fingerprint_bytes(source.as_bytes())
                                 != self.setup.root_fingerprint
-                            || dfl::check_source_at(
+                            || dfl::check_source_at_workspace(
                                 &source,
                                 &self.file,
+                                &self.base,
                                 self.setup.codex_tokens.is_some(),
                             )? != self.program
                         {
@@ -907,7 +925,12 @@ fn run_resume(
                 None,
             )
         })?;
-        let program = dfl::check_source_at(&source, &meta.root, meta.codex_tokens.is_some())?;
+        let program = dfl::check_source_at_workspace(
+            &source,
+            &meta.root,
+            &meta.base_workspace,
+            meta.codex_tokens.is_some(),
+        )?;
         if meta.codex_tokens.is_none() && meta.pi_tokens.is_none() && meta.agent_command.is_none() {
             return Err(Error::runtime(
                 "run journal has no adapter configuration",
@@ -995,6 +1018,7 @@ type SelectedRunWorkflow = (PathBuf, Program, BTreeMap<String, String>, String);
 
 fn select_run_workflow(
     launch_dir: &Path,
+    workspace_base: &Path,
     initial_params: &BTreeMap<String, String>,
     codex: bool,
 ) -> Result<Option<SelectedRunWorkflow>> {
@@ -1005,7 +1029,7 @@ fn select_run_workflow(
         ));
     }
     let dirs = workflows::default_workflow_dirs(launch_dir);
-    let scan = workflows::scan_workflow_dirs_for_adapter(&dirs, codex);
+    let scan = workflows::scan_workflow_dirs_with_workspace(&dirs, workspace_base, codex);
     for warning in &scan.warnings {
         console::stderr_line(&console::stderr_warning_line(warning));
     }

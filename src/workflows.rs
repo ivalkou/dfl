@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ast::Program;
-use crate::check_source_at;
+use crate::check_source_at_workspace;
 use crate::journal::fingerprint_bytes;
 
 const NO_DESCRIPTION: &str = "(no description)";
@@ -54,6 +54,15 @@ pub fn scan_workflow_dirs(dirs: &[PathBuf]) -> ScanResult {
 }
 
 pub fn scan_workflow_dirs_for_adapter(dirs: &[PathBuf], codex: bool) -> ScanResult {
+    let base = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    scan_workflow_dirs_with_workspace(dirs, &base, codex)
+}
+
+pub fn scan_workflow_dirs_with_workspace(
+    dirs: &[PathBuf],
+    base_workspace: &Path,
+    codex: bool,
+) -> ScanResult {
     let mut result = ScanResult::default();
     let mut seen = BTreeSet::new();
 
@@ -135,7 +144,7 @@ pub fn scan_workflow_dirs_for_adapter(dirs: &[PathBuf], codex: bool) -> ScanResu
             if crate::suite::is_suite(&source) {
                 continue;
             }
-            match check_source_at(&source, &path, codex) {
+            match check_source_at_workspace(&source, &path, base_workspace, codex) {
                 Ok(program) if program.library || program.hidden => continue,
                 Ok(program) => {
                     let name = program.name.clone().unwrap_or_else(|| fallback_name(&path));

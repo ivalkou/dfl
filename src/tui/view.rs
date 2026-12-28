@@ -66,6 +66,10 @@ fn run_view(args: &[String]) -> Result<()> {
         return Err(Error::parse("view --output requires a workflow file", None));
     }
     let cwd = env::current_dir().map_err(io_error)?;
+    let base = base
+        .unwrap_or_else(|| cwd.clone())
+        .canonicalize()
+        .map_err(io_error)?;
     let file = match file {
         Some(f) => f,
         None => {
@@ -78,7 +82,7 @@ fn run_view(args: &[String]) -> Result<()> {
             };
             let dirs = workflows::default_workflow_dirs(&cwd);
             // Preview accepts both adapters; skip Pi-only option conflicts.
-            let scan = workflows::scan_workflow_dirs_for_adapter(&dirs, true);
+            let scan = workflows::scan_workflow_dirs_with_workspace(&dirs, &base, true);
             for warning in scan.warnings {
                 console::stderr_line(&clean(&warning));
             }
@@ -99,21 +103,21 @@ fn run_view(args: &[String]) -> Result<()> {
             scan.candidates[i].path.clone()
         }
     };
-    let base = base.unwrap_or(cwd).canonicalize().map_err(io_error)?;
     let mut preview = Preview {
         stack: vec![],
+        source_roots: vec![],
         count: 0,
     };
     if output == Some("json") {
         let mut out = io::BufWriter::new(io::stdout().lock());
         preview
-            .load(&file, |preview, unit| {
+            .load_at(&file, &base, None, |preview, unit| {
                 export::workflow(&mut out, preview, unit, &base, "root")
             })?
             .map_err(io_error)?;
         return writeln!(out).and_then(|_| out.flush()).map_err(io_error);
     }
-    let mut root = preview.load(&file, |preview, unit| {
+    let mut root = preview.load_at(&file, &base, None, |preview, unit| {
         preview.tree(&unit.program, &base, "root")
     })?;
     root.title = format!("{}  {}", clean(&file.display().to_string()), root.title);
@@ -167,7 +171,8 @@ fn expr(e: &Expr) -> String {
 enum Kind {
     Workflow,
     Step,
-    Bash,
+    Shell,
+    Script,
     Parallel,
     Choice,
     Loop,
@@ -183,7 +188,7 @@ impl Kind {
         let color: fn(&str) -> String = match self {
             Step | Call | Return if title => console::bold_green,
             Step | Call | Return => console::green,
-            Bash => console::magenta,
+            Shell | Script => console::magenta,
             Stop => console::red,
             Handler => console::yellow,
             _ if title => console::bold_cyan,
@@ -255,12 +260,15 @@ impl Node {
 }
 struct Preview {
     stack: Vec<PathBuf>,
+    source_roots: Vec<PathBuf>,
     count: usize,
 }
 impl Preview {
-    fn load<T>(
+    fn load_at<T>(
         &mut self,
         file: &Path,
+        program_base: &Path,
+        source_root: Option<&Path>,
         render: impl FnOnce(&mut Self, &dfl::PreviewUnit) -> T,
     ) -> Result<T> {
         let path = file
@@ -276,7 +284,13 @@ impl Preview {
             return Err(Error::runtime("expected a regular workflow file", None));
         }
         let source = fs::read_to_string(file).map_err(io_error)?;
-        let unit = dfl::load_preview(&source, file)?;
+        let root = source_root
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .or_else(|| path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| program_base.to_path_buf());
+        let root = root.canonicalize().unwrap_or(root);
+        let unit = dfl::load_preview_in(&source, file, program_base, &root)?;
         let p = &unit.program;
         if p.library {
             return Err(Error::validate(
@@ -285,7 +299,9 @@ impl Preview {
             ));
         }
         self.stack.push(path);
+        self.source_roots.push(root);
         let result = render(self, &unit);
+        self.source_roots.pop();
         self.stack.pop();
         Ok(result)
     }
@@ -293,16 +309,40 @@ impl Preview {
         &mut self,
         p: &Program,
         base: &Path,
-        target: &str,
+        target: &Locator,
         s: &Stmt,
         render: impl FnOnce(&mut Self, &dfl::PreviewUnit, &Path) -> T,
     ) -> Result<T> {
         let ws = interp::resolve_program_workspace(p, base)?;
-        let file = interp::resolve_in_workspace(&ws, target, Some(s.span))?;
         if self.count >= 2000 {
             return Err(Error::runtime("preview expansion limit reached", None));
         }
-        self.load(&file, |this, unit| render(this, unit, &ws))
+        let (file, source_root) = match &target.kind {
+            LocatorKind::Workspace(_) => (
+                interp::resolve_in_workspace(&ws, target.path(), Some(s.span))?,
+                fs::canonicalize(&ws).unwrap_or_else(|_| ws.clone()),
+            ),
+            LocatorKind::Resource(_) => {
+                let resolved = target.resolved.as_ref().ok_or_else(|| {
+                    Error::runtime("resource target was not resolved at load time", None)
+                })?;
+                let root = self
+                    .source_roots
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| fs::canonicalize(&ws).unwrap_or_else(|_| ws.clone()));
+                (resolved.clone(), root)
+            }
+            LocatorKind::Artifact(_) => {
+                return Err(Error::runtime(
+                    "artifact run-file target is only resolved at runtime",
+                    None,
+                ))
+            }
+        };
+        self.load_at(&file, &ws, Some(&source_root), |this, unit| {
+            render(this, unit, &ws)
+        })
     }
     fn tree(&mut self, p: &Program, base: &Path, prefix: &str) -> Node {
         let mut root = Node::new(Kind::Workflow, p.name.as_deref().unwrap_or("workflow"));
@@ -414,7 +454,7 @@ impl Preview {
                     None => format!("run {agent}"),
                 }
             }
-            Bash {
+            Shell {
                 name,
                 command,
                 timeout,
@@ -422,7 +462,7 @@ impl Preview {
                 on_fail,
             } => {
                 handler = on_fail.as_deref();
-                n.kind = Kind::Bash;
+                n.kind = Kind::Shell;
                 n.detail("command", command);
                 if let Some(t) = timeout {
                     n.detail("timeout", t)
@@ -430,7 +470,33 @@ impl Preview {
                 for (key, _) in env {
                     n.detail("env", key)
                 }
-                format!("bash{}", named(name))
+                format!("shell{}", named(name))
+            }
+            RunScript {
+                name,
+                target,
+                interpreter,
+                args,
+                env,
+                timeout,
+                on_fail,
+            } => {
+                handler = on_fail.as_deref();
+                n.kind = Kind::Script;
+                n.detail("script", target.to_string());
+                if let Some(interpreter) = interpreter {
+                    n.detail("interpreter", interpreter);
+                }
+                for (index, arg) in args.iter().enumerate() {
+                    n.detail(&format!("arg {index}"), arg);
+                }
+                if let Some(t) = timeout {
+                    n.detail("timeout", t);
+                }
+                for (key, _) in env {
+                    n.detail("env", key);
+                }
+                format!("run-script{} {}", named(name), target)
             }
             Validate { path, on_fail } => {
                 n.contract(p, path);
@@ -459,7 +525,7 @@ impl Preview {
                     Ok(child) => n.children.push(child),
                     Err(e) => n.detail("not expanded", e.to_string()),
                 }
-                format!("run-file{} {target:?}", named(name))
+                format!("run-file{} {target}", named(name))
             }
             Log { message } => format!("log {message:?}"),
             Fail { message } => {

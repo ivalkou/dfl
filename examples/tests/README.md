@@ -24,7 +24,7 @@ review cases. Use `dfl test --scope user` for `~/.dfl/tests/` or
 | [Compare two reviews](.dfl/workflows/parallel.dfl) | [parallel.test.dfl](.dfl/tests/parallel.test.dfl) | Call one agent twice and combine the two named results. |
 
 Each test starts in an empty temporary workspace. DFL runs the workflow logic,
-but mocks replace agents and Bash commands. Parallel branches run in source
+but mocks replace agents and Shell commands. Parallel branches run in source
 order during tests. A missing mock fails the test if the workflow reaches it.
 
 **Try a failing assertion:** In a copy of the project, change the first

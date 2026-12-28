@@ -95,9 +95,9 @@ results and verdicts always leads to the same retry decisions.
 | Spend fewer tokens on orchestration | DFL handles branching and retries locally. In long workflows, this can significantly reduce token usage compared with calling an orchestrator agent at each step. |
 | Keep agent contexts focused | Pass selected outputs and files between agents instead of forwarding the entire conversation. |
 | Match model cost to the task | Use [model profiles](#share-workflows-across-machines) to assign a cheaper model to routine work and a stronger one to complex problems. |
-| Verify results directly | Run tests, linters and builds as [Bash steps](examples/bash.dfl). Check the outcome instead of relying on an agent's report. |
+| Verify results directly | Run tests, linters and builds as [shell steps](examples/bash.dfl). Check the outcome instead of relying on an agent's report. |
 | Limit retries | Set a maximum number of attempts and define what happens when the workflow reaches it. |
-| Test the retry rule without spending tokens | [Mock agent replies and Bash results](docs/writing.md#test-workflows-without-agents) with `dfl test`. |
+| Test the retry rule without spending tokens | [Mock agent replies and shell results](docs/writing.md#test-workflows-without-agents) with `dfl test`. |
 | Get an independent review | Give a separate reviewer the diff and test log without the developer’s conversation history. Run multiple reviews in [parallel](examples/parallel.dfl). |
 | Check a handoff before the next agent starts | [Specify required sections](docs/writing.md#check-a-markdown-handoff) and allow corrections. |
 | See what happened | Inspect the [execution graph, tool calls and results](docs/running.md#interrupt-resume-or-inspect-a-run). |
@@ -200,7 +200,7 @@ answer the prompts.
 | [Implement a feature](examples/workflows/implement-feature.dfl) | Research, plan, implement, test and review in up to three rounds. |
 
 Start with **Research a codebase**. For the bug and feature workflows, use a
-clean branch and supply only trusted Bash commands. [See inputs and retry rules](docs/running.md).
+clean branch and supply only trusted shell commands. [See inputs and retry rules](docs/running.md).
 
 ## Share workflows across machines
 

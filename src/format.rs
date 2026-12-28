@@ -47,13 +47,14 @@ fn same_values(a: &[Sexp], b: &[Sexp]) -> bool {
 
 fn include_key(item: &Sexp) -> Option<(&str, Option<&str>)> {
     match &item.kind {
-        SexpKind::String(path) => Some((path, None)),
+        SexpKind::String(path) | SexpKind::ResourcePath(path) => Some((path, None)),
         SexpKind::List(pair) => {
             let [prefix, path] = pair.as_slice() else {
                 return None;
             };
-            let SexpKind::String(path) = &path.kind else {
-                return None;
+            let path = match &path.kind {
+                SexpKind::String(path) | SexpKind::ResourcePath(path) => path,
+                _ => return None,
             };
             Some((path, Some(prefix.symbol()?)))
         }
@@ -86,19 +87,7 @@ fn block(value: &str) -> bool {
             .any(|line| line.trim_start_matches([' ', '\t']).starts_with("\"\"\""))
 }
 
-fn string(value: &str, col: usize, target: usize) -> String {
-    if block(value) {
-        let pad = " ".repeat(col);
-        let mut text = String::from("\"\"\"\n");
-        for line in value.split('\n') {
-            if !line.is_empty() {
-                text.push_str(&pad);
-                text.push_str(line);
-            }
-            text.push('\n');
-        }
-        return format!("{text}{pad}\"\"\"");
-    }
+fn ordinary_string(value: &str, col: usize, target: usize) -> String {
     // Break only after spaces. A continuation discards following indentation,
     // so keep the entire run of spaces before the backslash.
     let escaped = quoted(value);
@@ -115,6 +104,22 @@ fn string(value: &str, col: usize, target: usize) -> String {
         width += len;
     }
     out
+}
+
+fn string(value: &str, col: usize, target: usize) -> String {
+    if block(value) {
+        let pad = " ".repeat(col);
+        let mut text = String::from("\"\"\"\n");
+        for line in value.split('\n') {
+            if !line.is_empty() {
+                text.push_str(&pad);
+                text.push_str(line);
+            }
+            text.push('\n');
+        }
+        return format!("{text}{pad}\"\"\"");
+    }
+    ordinary_string(value, col, target)
 }
 
 struct Printer {
@@ -243,6 +248,7 @@ impl Printer {
             }
             SexpKind::String(s) if block(s) => return None,
             SexpKind::String(s) => quoted(s),
+            SexpKind::ResourcePath(s) => format!("#{}", quoted(s)),
             _ => self.source[form.span.start..form.span.end].iter().collect(),
         };
         (text.chars().count() <= room).then_some(text)
@@ -254,6 +260,9 @@ impl Printer {
         }
         match &form.kind {
             SexpKind::String(value) => string(value, col, self.width),
+            SexpKind::ResourcePath(value) => {
+                format!("#{}", ordinary_string(value, col + 1, self.width))
+            }
             SexpKind::List(items) => self.list(form, items, col),
             _ => self.source[form.span.start..form.span.end].iter().collect(),
         }
@@ -272,7 +281,9 @@ impl Printer {
                 Some("agent" | "adapter" | "dfl" | "set" | "spec" | "section" | "validate") => {
                     i == 1
                 }
-                Some("run" | "bash" | "run-file") => i <= 2 && item.symbol().is_some(),
+                Some("run" | "shell" | "run-file" | "run-script") => {
+                    i <= 2 && item.symbol().is_some()
+                }
                 _ => false,
             };
             let indent = col
@@ -382,7 +393,7 @@ mod tests {
         let source = r#"(dfl 1 :type workflow :hidden #t)
 (include "A.dfl" ; A
  "\t.dfl")
-(agent a :instructions (concat (resource "absent.txt") "!"))"#;
+(agent a :instructions (concat #"absent.txt" "!"))"#;
         assert_eq!(
             stable(source),
             r#"(dfl 1 :type workflow :hidden #t)
@@ -392,7 +403,7 @@ mod tests {
   "A.dfl" ; A
 )
 
-(agent a :instructions (concat (resource "absent.txt") "!"))
+(agent a :instructions (concat #"absent.txt" "!"))
 "#
         );
         let single = format_with_width(r#"(include "missing.dfl")"#, 16).unwrap();
@@ -463,6 +474,34 @@ mod tests {
             quoted(&format!("{line} more text\nend"))
         ));
         assert!(block.contains(&format!("  {line} more text\n  end")));
+    }
+
+    #[test]
+    fn resource_locators_round_trip_and_sort_with_includes() {
+        let source = r#"(dfl 1)
+(include #"z.dfl" (qa #"a.dfl") "b.dfl" (b "a.dfl"))
+(agent a :instructions (concat #"part\n.txt" "!"))
+(shell result "echo #\\\"x\\\"")"#;
+        assert_eq!(
+            stable(source),
+            r#"(dfl 1)
+
+(include
+  (b "a.dfl")
+  (qa #"a.dfl")
+  "b.dfl"
+  #"z.dfl")
+
+(agent a :instructions (concat #"part\n.txt" "!"))
+
+(shell result "echo #\\\"x\\\"")
+"#
+        );
+        let long = format!("(log #\"{}\")", "a".repeat(100));
+        assert_eq!(
+            stable(&long),
+            format!("(log\n  #\"{}\")\n", "a".repeat(100))
+        );
     }
 
     #[test]

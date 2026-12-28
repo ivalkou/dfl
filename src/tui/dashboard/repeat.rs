@@ -37,13 +37,20 @@ fn uses_prompt(stmt: &Stmt) -> bool {
         StmtKind::RunFile {
             params, on_fail, ..
         } => params.values().any(|s| template(s)) || on_fail.as_deref().is_some_and(uses_prompt),
-        StmtKind::Bash {
+        StmtKind::Shell {
             command,
             env,
             on_fail,
             ..
         } => {
             template(command)
+                || env.iter().any(|(_, s)| template(s))
+                || on_fail.as_deref().is_some_and(uses_prompt)
+        }
+        StmtKind::RunScript {
+            args, env, on_fail, ..
+        } => {
+            args.iter().any(|s| template(s))
                 || env.iter().any(|(_, s)| template(s))
                 || on_fail.as_deref().is_some_and(uses_prompt)
         }

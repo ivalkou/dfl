@@ -11,7 +11,7 @@
            (check
              :description "Trusted Bash check, e.g. cargo test or npm test")))
 
-(include "lib/patch.dfl")
+(include #"lib/patch.dfl")
 
 (agent researcher
   :instructions
@@ -33,7 +33,7 @@
   :restrictions "Do not edit project files.")
 
 ;; Reject empty requests and whitespace-only commands before any edits.
-(bash
+(shell
   """
   [[ "$REQUEST" =~ [^[:space:]] ]] &&
     [[ "$CHECK" =~ [^[:space:]] ]]
@@ -94,7 +94,7 @@
     :writes ((artifact "changes.md")))
 
   ;; Iterations share artifacts. Require a fresh review after each attempt.
-  (bash check
+  (shell check
     """
     rm -f -- "$DFL_ARTIFACTS_DIR/review.md" || exit 1
     if bash -o pipefail -c "$CHECK" > "$DFL_ARTIFACTS_DIR/check.log" 2>&1; then

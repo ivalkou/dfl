@@ -4,6 +4,61 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-28
+
+### Breaking changes
+
+- Pre-release syntax changes keep the `(dfl 1)` language header because DFL
+  has no public release yet. No language version bump is part of this change.
+  Existing files using the old forms need the syntax updates below.
+- Replace the old `(resource "path")` agent-text form with the resource
+  locator `#"path"`. In `:system-prompt`, `:instructions` and `:restrictions`
+  it means the file's contents; in file-target positions it means the file
+  path. Agent text accepts strings, `#"path"` and nested `(concat ...)`.
+- Use locators instead of declaration-relative paths. `"path"` is a workspace
+  locator resolved from the program workspace, `#"path"` is a resource
+  locator resolved relative to the declaring file and confined to its source
+  root (`..` is allowed inside the source root), and `(artifact "path")`
+  resolves in the current run's artifacts directory. `include` accepts only
+  workspace and resource locators; `run-file` accepts all three. The root
+  workflow's source root is its file directory, resource-loaded sources
+  inherit their parent source root, workspace-loaded sources use the program
+  workspace and artifact-loaded sources use the run's artifacts root.
+  Resource locators must name existing regular UTF-8 files, are checked
+  canonically and are fingerprinted as journal dependencies. `dfl check`
+  validates resource-located `run-file` children; workspace and artifact
+  children load at runtime.
+- The inline `(bash ...)` statement is renamed to `(shell ...)`. It still
+  runs `bash -c`, expands templates in the command and `:env`, captures named
+  UTF-8 stdout, and keeps the same timeout and `:on-fail` behavior. It has no
+  `:args` option. `bash` remains a Pi tool name only, not a DFL statement.
+- Test suites replace `mock-bash` with `mock-shell` and use `shell` or
+  `"shell:<name>"` call keys. Agents named `shell` or starting with `shell:`
+  use the `agent:` prefix in expectations.
+
+### Added
+
+- `(run-script [name] locator [:interpreter "exe"] [:args ("..." ...)]
+  [:env ...] [:timeout "..."] [:on-fail statement])` executes a script file via
+  direct OS execution or an optional interpreter. Each `:args` item becomes
+  one template-expanded argv element, script contents are not templated,
+  `:env` is applied after DFL variables, and named stdout capture, timeouts,
+  process-group cancellation and `:on-fail` match `shell` steps. Dry runs do
+  not spawn the script.
+- Resource locators `#"path"` and source-root confinement for bundled files,
+  libraries, agent text and child workflows. Resource sources, resource
+  children and resource-located scripts are load/check dependencies with
+  canonical targets and fingerprints; `dfl resume` rejects changed or moved
+  resources.
+
+### Changed
+
+- `shell` and `run-script` share the existing process runner, DFL environment
+  variables, timeout supervision and attempt-log mechanism. Shell attempts may
+  keep the legacy `NNN-bash.*` log names; `:bash-timeout` keeps its key name and
+  applies to both statement kinds. Runtime dry-run previews and JSONL events
+  cover shell and script steps.
+
 ## 0.8.0 — 2026-12-27
 
 ### Internal architecture
@@ -251,5 +306,7 @@ before users upgrade. If existing runs cannot resume, say so explicitly.
 
 The package version printed by `dfl version` is separate from the language
 header and journal format. Keep `(dfl 1)` for compatible language additions.
-Use a new language version for incompatible syntax or semantics. Change
+Use a new language version for incompatible syntax or semantics. Because DFL
+has no public release yet, pre-release incompatible syntax changes keep the
+`(dfl 1)` header and do not bump the language version. Change
 `JOURNAL_VERSION` only for an incompatible journal format change.

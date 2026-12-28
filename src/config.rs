@@ -29,7 +29,7 @@ use crate::sexp::{self, Sexp, SexpKind, Span};
 
 /// Default wall-clock limit for one agent invocation: 30 minutes.
 pub const DEFAULT_AGENT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// Default wall-clock limit for one bash statement: 5 minutes.
+/// Default wall-clock limit for one shell or script statement: 5 minutes.
 pub const DEFAULT_BASH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

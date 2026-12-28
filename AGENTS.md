@@ -72,19 +72,24 @@ Each file starts with `(dfl 1)`. The header can include options:
   Use `dfl test FILE` for isolated cases without config, adapters or shell
   processes. Missing or exhausted mocks must fail the case unconditionally.
 - [include](docs/language.md#libraries-and-include) imports agents and specs at top level
-  before execution: `(include "lib/common.dfl" (qa "lib/review.dfl"))`.
+  before execution: `(include #"lib/common.dfl" (qa #"lib/review.dfl"))`.
   Libraries re-export imports. Prefixes stack outermost first and form part
   of the agent identity and default output key. Deduplicate only the same
   origin under the same name. Reject collisions, cycles and depth over 16.
-- Resolve `include` and `resource` from the declaring file, never the workspace.
-  Require existing regular files confined to that directory, literal relative
-  paths without `..`, `~` or placeholders, and `.dfl` for libraries.
+- Resolve resource locators `#"path"` and includes from the declaring file,
+  never the workspace. Source root confinement allows `..` only inside the
+  source root; require existing regular UTF-8 files, literal relative paths
+  without `~` or placeholders, and `.dfl` for libraries. Plain `"path"` is a
+  workspace locator; `(artifact "path")` is the current run's artifacts.
+  `include` accepts only workspace/resource locators and libraries; `run-file`
+  accepts all three locators. Agent text uses strings, `#"file"` contents or
+  nested `(concat ...)`; templates do not expand in resources.
 - `agent` declares reusable settings. All options are optional. Keep
   `:workspace` here. Reject `:prompt`, `:reads` and `:writes` on `agent`.
   - `:system-prompt` replaces the Pi system prompt (`--system-prompt`) and
     does not expand `{{prompt}}`. Use `:instructions` for what to do and
     `:restrictions` for what to avoid. All three options accept strings,
-    `(resource "file")` or nested `(concat part ...)`. Preserve UTF-8 resource
+    `#"file"` or nested `(concat part ...)`. Preserve UTF-8 resource
     contents, insert no separators and require nonblank final values.
     Each can appear alone. The last value of each option wins. None of these
     options expand templates or enforce permissions.
@@ -145,7 +150,7 @@ Each file starts with `(dfl 1)`. The header can include options:
   Using the placeholder without supplying a prompt is a runtime error.
 - Use `(run [name] agent "prompt" [:reads (...)] [:writes (...)] [:retries N] [:on-fail statement])`.
   Each call requires a nonblank prompt. Its output key defaults to the agent
-  name. Explicit names must be unique across `run`, `bash` and `run-file` in
+  name. Explicit names must be unique across `run`, `shell`, `run-script` and `run-file` in
   the file and cannot match any agent name. They never change the agent's
   identity. Use distinct names for independent calls, including in parallel.
 - Refer to the result by its key: `{{output:draft}}` for required text,

@@ -30,7 +30,7 @@
 
 ;; Separate diffs catch staged edits undone in the working tree. With no
 ;; initial commit, git diff --cached shows all staged files.
-(bash scope
+(shell scope
   """
   set -e
   dir="$DFL_ARTIFACTS_DIR"

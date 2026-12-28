@@ -7,6 +7,9 @@
       "include": "#comment"
     },
     {
+      "include": "#resource"
+    },
+    {
       "include": "#block"
     },
     {
@@ -44,6 +47,25 @@
     "comment": {
       "name": "comment.line.semicolon.dfl",
       "match": ";.*$"
+    },
+    "resource": {
+      "name": "string.quoted.resource.dfl",
+      "begin": "#\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.line-continuation.dfl",
+          "match": "\\\\[ \\t]*\\r?\\n[ \\t]*"
+        },
+        {
+          "name": "constant.character.escape.dfl",
+          "match": "\\\\[ntr0\\\\\"]"
+        },
+        {
+          "name": "invalid.illegal.escape.dfl",
+          "match": "\\\\."
+        }
+      ]
     },
     "block": {
       "name": "string.quoted.triple.dfl",
@@ -95,7 +117,7 @@
     },
     "builtin": {
       "name": "support.function.builtin.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|not|and|or|concat|resource|artifact|output|param)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|not|and|or|concat|artifact|output|param)(?![A-Za-z0-9_?!+*/<>=.-])"
     },
     "named-run": {
       "match": "(?<=\\()(run)[ \t]+([A-Za-z_][A-Za-z0-9_-]*)[ \t]+([A-Za-z_][A-Za-z0-9_?!+*/<>=.-]*)",
@@ -107,7 +129,7 @@
     },
     "form": {
       "name": "keyword.other.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|include|spec|section|file|validate|run-file|run|bash|return|until|seq|parallel|if|log|fail|set|adapter|optional|test|fixture|mock-bash|mock|expect)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|include|spec|section|file|validate|run-file|run-script|run|shell|return|until|seq|parallel|if|log|fail|set|adapter|optional|test|fixture|mock-shell|mock-script|mock|expect)(?![A-Za-z0-9_?!+*/<>=.-])"
     },
     "symbol": {
       "name": "variable.other.symbol.dfl",

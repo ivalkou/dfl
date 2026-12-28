@@ -7,7 +7,7 @@
 (agent reviewer :tools ())
 
 ;; Give an empty diff an explicit value. An empty reply cannot be read with output.
-(bash changes
+(shell changes
   """
   stat=$(git diff --no-ext-diff --stat) || exit 1
   printf '%s\n' "${stat:-CLEAN}"

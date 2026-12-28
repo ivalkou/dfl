@@ -16,11 +16,11 @@
 (require 'lisp-mode)
 
 (defconst dfl-keywords
-  '("dfl" "agent" "include" "spec" "section" "file" "validate" "run" "run-file" "bash" "return" "until" "seq" "parallel" "if"
+  '("dfl" "agent" "include" "spec" "section" "file" "validate" "run" "run-file" "shell" "run-script" "return" "until" "seq" "parallel" "if"
     "log" "fail" "set" "adapter" "optional"
-    "test" "fixture" "mock" "mock-bash" "expect"
+    "test" "fixture" "mock" "mock-shell" "mock-script" "expect"
     "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
-    "and" "or" "concat" "resource" "artifact" "output" "param"))
+    "and" "or" "concat" "artifact" "output" "param"))
 
 (defconst dfl-keyword-args
   ;; A run takes a positional prompt. :prompt is a generic run-file argument.
@@ -28,8 +28,8 @@
     ":format" ":title" ":sections" ":required" ":nonempty" ":min-items" ":enum"
     ":system-prompt" ":instructions" ":restrictions" ":model"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
-    ":on-limit" ":workspace" ":log-dir" ":isolate" ":auto-apply" ":format-width" ":models" ":agent-vars"
-    ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout"
+    ":on-limit" ":timeout" ":env" ":args" ":interpreter" ":workspace" ":log-dir" ":isolate" ":auto-apply" ":format-width" ":models" ":agent-vars"
+    ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
     ":type" ":hidden" ":name" ":description" ":author" ":params" ":default"
     ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"))
 
@@ -39,6 +39,7 @@
 
 (defvar dfl-font-lock-keywords
   `((,(regexp-opt dfl-keywords 'symbols) . font-lock-keyword-face)
+    ("#\"\\(?:\\\\.\\|[^\"\\\\\n]\\)*\"" . font-lock-string-face)
     (dfl--match-keyword-args . font-lock-builtin-face)
     (":[A-Za-z_][A-Za-z0-9_-]*\\_>" . font-lock-builtin-face)))
 

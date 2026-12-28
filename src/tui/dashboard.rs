@@ -814,7 +814,7 @@ fn shortcuts_wrap_without_splitting_bindings() {
 
 #[cfg(test)]
 fn test_dashboard() -> std::mem::ManuallyDrop<Dashboard> {
-    let program = dfl::check_source("(dfl 1)(bash test \"echo test\")").unwrap();
+    let program = dfl::check_source("(dfl 1)(shell test \"echo test\")").unwrap();
     std::mem::ManuallyDrop::new(Dashboard {
         pane: Live::new(&program, Path::new("."), Path::new("test.dfl")),
         title: "dfl - test".into(),
@@ -835,9 +835,9 @@ fn graph_reserves_the_selected_card_before_activity_on_resize() {
     let mut screen = test_dashboard();
     let program = dfl::check_source(
         r#"(dfl 1)
-        (bash "first")
-        (bash "one\ntwo\nthree\nfour\nfive\nsix\nseven")
-        (bash "last")"#,
+        (shell "first")
+        (shell "one\ntwo\nthree\nfour\nfive\nsix\nseven")
+        (shell "last")"#,
     )
     .unwrap();
     screen.pane = Live::new(&program, Path::new("."), Path::new("test.dfl"));

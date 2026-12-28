@@ -14,12 +14,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::adapters::codex::{dry_argv, CodexAdapter};
 use crate::adapters::pi::{agent_flags, format_pi_argv, PiAdapter, PiStats};
-use crate::adapters::step_command;
+use crate::adapters::{step_command, step_command_path};
 use crate::ast::{AgentPath, AgentSpec};
 use crate::cancel;
 use crate::config;
 use crate::error::{Error, Result};
-use crate::interp::{new_run_id, resolve_agent_path, AgentRunner, BashRequest, RunDirs};
+use crate::interp::{
+    new_run_id, resolve_agent_path, AgentRunner, BashRequest, RunDirs, ScriptRequest,
+};
 use crate::json::{parse_json_line, Json};
 use crate::progress;
 use crate::report::{
@@ -322,8 +324,8 @@ impl AgentRunner for DryRunRunner {
         let indent = report::line_indent();
         let mut lines = Vec::new();
         let label = match bash.name {
-            Some(name) => format!("bash {name}"),
-            None => "bash".to_string(),
+            Some(name) => format!("shell {name}"),
+            None => "shell".to_string(),
         };
         lines.push(format!(
             "{indent}{} {}  step {step}  {}  {} {}",
@@ -356,13 +358,86 @@ impl AgentRunner for DryRunRunner {
                 .map(|(name, value)| format!("[{},{}]", json_string(name), json_string(value)))
                 .collect();
             format!(
-                "{{\"type\":\"dry_run_bash\",\"step\":{step},\"step_id\":{},\"name\":{},\"workspace\":{},\"timeout_secs\":{},\"env\":[{}],\"command\":{}}}",
+                "{{\"type\":\"dry_run_shell\",\"step\":{step},\"step_id\":{},\"name\":{},\"workspace\":{},\"timeout_secs\":{},\"env\":[{}],\"command\":{}}}",
                 json_string(&bash.step_id),
                 json_optional_string(bash.name),
                 json_string(&bash.workspace.display().to_string()),
                 bash.timeout.as_secs(),
                 env_items.join(","),
                 json_string(bash.command),
+            )
+        });
+        Ok(None)
+    }
+
+    fn run_script(&self, script: &ScriptRequest<'_>) -> Result<Option<Vec<u8>>> {
+        let step = self.next_step.fetch_add(1, Ordering::SeqCst) + 1;
+        let indent = report::line_indent();
+        let mut lines = Vec::new();
+        let label = match script.name {
+            Some(name) => format!("script {name}"),
+            None => "script".to_string(),
+        };
+        lines.push(format!(
+            "{indent}{} {}  step {step}  {}  {} {}",
+            report::cyan(report::marker_step_start()),
+            report::bold("dry-run"),
+            report::bold_cyan(&label),
+            report::dim("workspace"),
+            report::dim(&script.workspace.display().to_string())
+        ));
+        lines.push(format!(
+            "{indent}  {} {}",
+            report::dim("timeout:"),
+            config::format_timeout(script.timeout)
+        ));
+        if let Some(interpreter) = script.interpreter {
+            push_dry_run_text(
+                &mut lines,
+                &indent,
+                "interpreter: ",
+                interpreter,
+                self.verbose,
+            );
+        }
+        if !script.args.is_empty() {
+            let args_text = script.args.join(", ");
+            push_dry_run_text(&mut lines, &indent, "args: ", &args_text, self.verbose);
+        }
+        if !script.env.is_empty() {
+            let env_text = script
+                .env
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            push_dry_run_text(&mut lines, &indent, "env: ", &env_text, self.verbose);
+        }
+        push_dry_run_text(
+            &mut lines,
+            &indent,
+            "script: ",
+            &script.script.display().to_string(),
+            self.verbose,
+        );
+        let text = lines.join("\n");
+        report::emit_block(self.output_format, &text, || {
+            let env_items: Vec<String> = script
+                .env
+                .iter()
+                .map(|(name, value)| format!("[{},{}]", json_string(name), json_string(value)))
+                .collect();
+            let args: Vec<String> = script.args.iter().map(|arg| json_string(arg)).collect();
+            format!(
+                "{{\"type\":\"dry_run_script\",\"step\":{step},\"step_id\":{},\"name\":{},\"workspace\":{},\"timeout_secs\":{},\"interpreter\":{},\"script\":{},\"args\":[{}],\"env\":[{}]}}",
+                json_string(&script.step_id),
+                json_optional_string(script.name),
+                json_string(&script.workspace.display().to_string()),
+                script.timeout.as_secs(),
+                json_optional_string(script.interpreter),
+                json_string(&script.script.display().to_string()),
+                args.join(","),
+                env_items.join(","),
             )
         });
         Ok(None)
@@ -477,7 +552,7 @@ impl SubprocessRunner {
         self
     }
 
-    /// Sets the wall-clock timeout for each bash statement.
+    /// Sets the wall-clock timeout for each shell or script statement.
     pub fn with_bash_timeout(mut self, timeout: Duration) -> Self {
         self.bash_timeout = timeout;
         self
@@ -767,6 +842,28 @@ impl SubprocessRunner {
         Ok((step, run_log, stdout_log, stderr_log))
     }
 
+    fn prepare_script_step(&self) -> Result<(usize, PathBuf, PathBuf, PathBuf)> {
+        self.prepare_run()?;
+        let dir = self.run_dir()?;
+        let (step, log_step, run_log) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.next_step += 1;
+            state.next_log_step += 1;
+            let step = state.next_step;
+            let log_step = state.next_log_step;
+            let run_log = state.run_log.clone().expect("run_log is initialized above");
+            (step, log_step, run_log)
+        };
+        let stdout_log = dir.join(format!("{log_step:03}-script.stdout.log"));
+        let stderr_log = dir.join(format!("{log_step:03}-script.stderr.log"));
+        Self::create_log_file(&stdout_log)?;
+        Self::create_log_file(&stderr_log)?;
+        Ok((step, run_log, stdout_log, stderr_log))
+    }
+
     fn create_log_file(path: &Path) -> Result<()> {
         OpenOptions::new()
             .create_new(true)
@@ -1008,6 +1105,38 @@ impl SubprocessRunner {
             .unwrap_or_else(|| "null".to_string());
         let line = format!(
             "{{\"type\":\"step_end\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"bash\",\"ok\":{},\"duration_ms\":{},\"step_log\":{},\"exit_code\":{},\"error\":{}}}",
+            unix_millis(),
+            json_string(run_id),
+            step,
+            result.is_ok(),
+            duration_ms,
+            json_string(&step_log.display().to_string()),
+            exit_code,
+            error
+        );
+        self.append_line(run_log, &line)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn log_script_step_end(
+        &self,
+        run_log: &Path,
+        run_id: &str,
+        step: usize,
+        step_log: &Path,
+        duration_ms: u128,
+        exit_code: Option<i32>,
+        result: &Result<Option<Vec<u8>>>,
+    ) -> Result<()> {
+        let error = match result {
+            Ok(_) => "null".to_string(),
+            Err(err) => json_string(&err.message),
+        };
+        let exit_code = exit_code
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "null".to_string());
+        let line = format!(
+            "{{\"type\":\"step_end\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":\"script\",\"ok\":{},\"duration_ms\":{},\"step_log\":{},\"exit_code\":{},\"error\":{}}}",
             unix_millis(),
             json_string(run_id),
             step,
@@ -1313,8 +1442,8 @@ impl AgentRunner for SubprocessRunner {
 
     fn run_bash(&self, bash: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
         let what = match bash.name {
-            Some(name) => format!("bash '{name}'"),
-            None => "bash".to_string(),
+            Some(name) => format!("shell '{name}'"),
+            None => "shell".to_string(),
         };
         if cancel::is_cancelled() {
             return Err(Error::interrupted(format!("{what} interrupted")));
@@ -1367,8 +1496,8 @@ impl AgentRunner for SubprocessRunner {
         self.append_line(&run_log, &start_line)?;
         let indent = report::line_indent();
         let label = match bash.name {
-            Some(name) => format!("bash {name}"),
-            None => "bash".to_string(),
+            Some(name) => format!("shell {name}"),
+            None => "shell".to_string(),
         };
         let step_start_line = format!(
             "{indent}{} {}  {}  {} {}  {} {}",
@@ -1498,6 +1627,229 @@ impl AgentRunner for SubprocessRunner {
                 json_string(&self.run_id),
                 json_string(&bash.step_id),
                 json_optional_string(bash.name),
+                result.is_ok(),
+            )
+        });
+        if result.is_err() {
+            report::echo_step_stderr(
+                &stderr_log,
+                &format!("stderr  step {step}  {label}  "),
+                self.verbose,
+                self.output_format.is_text(),
+            );
+            self.failure_log(step, &stderr_log);
+        }
+        log_result?;
+        result
+    }
+
+    fn run_script(&self, script: &ScriptRequest<'_>) -> Result<Option<Vec<u8>>> {
+        let what = match script.name {
+            Some(name) => format!("run-script '{name}'"),
+            None => "run-script".to_string(),
+        };
+        if cancel::is_cancelled() {
+            return Err(Error::interrupted(format!("{what} interrupted")));
+        }
+        let run_dirs = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.run_dirs.clone()
+        }
+        .ok_or_else(|| {
+            Error::runtime(
+                "run directories are not configured for the agent runner",
+                None,
+            )
+        })?;
+        let log_dir = self.run_dir()?;
+        let (step, run_log, stdout_log, stderr_log) = self.prepare_script_step()?;
+        let mut envs = self.log_environment(&log_dir, &run_log, step, &stdout_log);
+        envs.extend([
+            (
+                "DFL_WORKSPACE".into(),
+                script.workspace.display().to_string(),
+            ),
+            ("DFL_RUN_DIR".into(), run_dirs.run_dir.display().to_string()),
+            (
+                "DFL_ARTIFACTS_DIR".into(),
+                run_dirs.artifacts_dir.display().to_string(),
+            ),
+            ("DFL_TMP_DIR".into(), run_dirs.tmp_dir.display().to_string()),
+        ]);
+        envs.extend(script.env.iter().cloned());
+        let env_json = envs
+            .iter()
+            .map(|(name, value)| format!("{}:{}", json_string(name), json_string(value)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let args_json = script
+            .args
+            .iter()
+            .map(|arg| json_string(arg))
+            .collect::<Vec<_>>()
+            .join(",");
+        let step_log_text = stdout_log.display().to_string();
+        let script_text = script.script.display().to_string();
+        let start_line = format!(
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"step_id\":{},\"kind\":\"script\",\"name\":{},\"script\":{},\"interpreter\":{},\"args\":[{}],\"workspace\":{},\"timeout_secs\":{},\"env\":{{{}}},\"step_log\":{}}}",
+            unix_millis(),
+            json_string(&self.run_id),
+            step,
+            json_string(&script.step_id),
+            json_optional_string(script.name),
+            json_string(&script_text),
+            json_optional_string(script.interpreter),
+            args_json,
+            json_string(&script.workspace.display().to_string()),
+            script.timeout.as_secs(),
+            env_json,
+            json_string(&step_log_text),
+        );
+        self.append_line(&run_log, &start_line)?;
+        let indent = report::line_indent();
+        let label = match script.name {
+            Some(name) => format!("script {name}"),
+            None => "script".to_string(),
+        };
+        let step_start_line = format!(
+            "{indent}{} {}  {}  {} {}  {} {}",
+            report::cyan(report::marker_step_start()),
+            report::bold(&format!("step {step}")),
+            report::bold_cyan(&label),
+            report::dim("timeout"),
+            config::format_timeout(script.timeout),
+            report::dim("workspace"),
+            report::dim(&script.workspace.display().to_string())
+        );
+        let start_event = format!(
+            "{{\"type\":\"script_start\",\"run_id\":{},\"step\":{step},\"step_id\":{},\"name\":{},\"script\":{},\"interpreter\":{},\"args\":[{}],\"workspace\":{},\"timeout_secs\":{}}}",
+            json_string(&self.run_id),
+            json_string(&script.step_id),
+            json_optional_string(script.name),
+            json_string(&script_text),
+            json_optional_string(script.interpreter),
+            args_json,
+            json_string(&script.workspace.display().to_string()),
+            script.timeout.as_secs(),
+        );
+        report::emit_line(self.output_format, &step_start_line, || start_event);
+
+        let started = Instant::now();
+        let mut exit_code = None;
+        let result: Result<Option<Vec<u8>>> = (|| {
+            let _activity =
+                progress::active().then(|| progress::register_activity(step, &label, None));
+            let stdout_file = OpenOptions::new()
+                .append(true)
+                .open(&stdout_log)
+                .map_err(|err| {
+                    Error::runtime(
+                        format!("failed to open log '{}': {err}", stdout_log.display()),
+                        None,
+                    )
+                })?;
+            let stderr_file = OpenOptions::new()
+                .append(true)
+                .open(&stderr_log)
+                .map_err(|err| {
+                    Error::runtime(
+                        format!("failed to open log '{}': {err}", stderr_log.display()),
+                        None,
+                    )
+                })?;
+            let mut cmd = match script.interpreter {
+                Some(interpreter) => {
+                    let mut cmd = step_command(interpreter, script.workspace, script.run_dirs);
+                    cmd.arg(script.script);
+                    cmd
+                }
+                None => step_command_path(script.script, script.workspace, script.run_dirs),
+            };
+            cmd.args(script.args)
+                .current_dir(script.workspace)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(stdout_file))
+                .stderr(Stdio::from(stderr_file));
+            for (key, value) in &envs {
+                cmd.env(key, value);
+            }
+            #[cfg(unix)]
+            cmd.process_group(0);
+            let status = Self::supervise_spawn(cmd, &what, script.timeout, "")?;
+            exit_code = status.code();
+            if !status.success() {
+                return Err(Error::runtime(
+                    format!("{what} exited with an error: {status}"),
+                    None,
+                ));
+            }
+            if script.name.is_some() {
+                let bytes = fs::read(&stdout_log).map_err(|err| {
+                    Error::runtime(
+                        format!(
+                            "{what}: failed to read stdout log '{}': {err}",
+                            stdout_log.display()
+                        ),
+                        None,
+                    )
+                })?;
+                std::str::from_utf8(&bytes).map_err(|_| {
+                    Error::runtime(format!("{what}: stdout is not valid UTF-8"), None)
+                })?;
+                Ok(Some(bytes))
+            } else {
+                Ok(None)
+            }
+        })();
+        let duration = started.elapsed();
+        let duration_ms = duration.as_millis();
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.steps_run += 1;
+            if result.is_ok() {
+                state.steps_ok += 1;
+            }
+        }
+        let log_result = self.log_script_step_end(
+            &run_log,
+            &self.run_id,
+            step,
+            &stdout_log,
+            duration_ms,
+            exit_code,
+            &result,
+        );
+        let styled_marker = if result.is_ok() {
+            report::green(report::marker_ok())
+        } else {
+            report::red(report::marker_failed())
+        };
+        let step_end_text = format!(
+            "{indent}{} {}  {}  {}",
+            styled_marker,
+            report::bold(&format!("step {step}")),
+            report::bold_cyan(&label),
+            report::dim(&report::format_duration(duration))
+        );
+        report::emit_line(self.output_format, &step_end_text, || {
+            let error = match &result {
+                Ok(_) => "null".to_string(),
+                Err(err) => json_string(&err.message),
+            };
+            let exit_code = exit_code
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "null".to_string());
+            format!(
+                "{{\"type\":\"script_end\",\"run_id\":{},\"step\":{step},\"step_id\":{},\"name\":{},\"ok\":{},\"duration_ms\":{duration_ms},\"exit_code\":{exit_code},\"error\":{error}}}",
+                json_string(&self.run_id),
+                json_string(&script.step_id),
+                json_optional_string(script.name),
                 result.is_ok(),
             )
         });
@@ -2033,8 +2385,8 @@ static UNLOGGED_BASH_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn run_unlogged_bash(bash: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
     let what = match bash.name {
-        Some(name) => format!("bash '{name}'"),
-        None => "bash".to_string(),
+        Some(name) => format!("shell '{name}'"),
+        None => "shell".to_string(),
     };
     let mut envs = vec![
         ("DFL_RUN_ID".to_string(), bash.run_id.to_string()),
@@ -2097,6 +2449,109 @@ pub(crate) fn run_unlogged_bash(bash: &BashRequest<'_>) -> Result<Option<Vec<u8>
         #[cfg(unix)]
         cmd.process_group(0);
         let status = SubprocessRunner::supervise_spawn(cmd, &what, bash.timeout, "")?;
+        if !status.success() {
+            return Err(Error::runtime(
+                format!("{what} exited with an error: {status}"),
+                None,
+            ));
+        }
+        match &capture_path {
+            Some(path) => {
+                let bytes = fs::read(path).map_err(|err| {
+                    Error::runtime(
+                        format!("{what}: failed to read captured stdout: {err}"),
+                        None,
+                    )
+                })?;
+                std::str::from_utf8(&bytes).map_err(|_| {
+                    Error::runtime(format!("{what}: stdout is not valid UTF-8"), None)
+                })?;
+                Ok(Some(bytes))
+            }
+            None => Ok(None),
+        }
+    })();
+    if let Some(path) = capture_path {
+        let _ = fs::remove_file(path);
+    }
+    outcome
+}
+
+static UNLOGGED_SCRIPT_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn run_unlogged_script(script: &ScriptRequest<'_>) -> Result<Option<Vec<u8>>> {
+    let what = match script.name {
+        Some(name) => format!("run-script '{name}'"),
+        None => "run-script".to_string(),
+    };
+    let mut envs = vec![
+        ("DFL_RUN_ID".to_string(), script.run_id.to_string()),
+        (
+            "DFL_WORKSPACE".to_string(),
+            script.workspace.display().to_string(),
+        ),
+        (
+            "DFL_RUN_DIR".to_string(),
+            script.run_dirs.run_dir.display().to_string(),
+        ),
+        (
+            "DFL_ARTIFACTS_DIR".to_string(),
+            script.run_dirs.artifacts_dir.display().to_string(),
+        ),
+        (
+            "DFL_TMP_DIR".to_string(),
+            script.run_dirs.tmp_dir.display().to_string(),
+        ),
+    ];
+    envs.extend(script.env.iter().cloned());
+    let capture_path = if script.name.is_some() {
+        let seq = UNLOGGED_SCRIPT_SEQ.fetch_add(1, Ordering::Relaxed);
+        Some(
+            script
+                .run_dirs
+                .tmp_dir
+                .join(format!(".dfl-script-{}-{seq}.stdout", std::process::id())),
+        )
+    } else {
+        None
+    };
+    let outcome = (|| {
+        let mut cmd = match script.interpreter {
+            Some(interpreter) => {
+                let mut cmd = step_command(interpreter, script.workspace, script.run_dirs);
+                cmd.arg(script.script);
+                cmd
+            }
+            None => step_command_path(script.script, script.workspace, script.run_dirs),
+        };
+        cmd.args(script.args)
+            .current_dir(script.workspace)
+            .stdin(Stdio::null());
+        if let Some(path) = &capture_path {
+            let file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(path)
+                .map_err(|err| {
+                    Error::runtime(
+                        format!(
+                            "failed to create temporary stdout file '{}': {err}",
+                            path.display()
+                        ),
+                        None,
+                    )
+                })?;
+            cmd.stdout(Stdio::from(file));
+        } else {
+            cmd.stdout(Stdio::null());
+        }
+        cmd.stderr(Stdio::null());
+        for (key, value) in &envs {
+            cmd.env(key, value);
+        }
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let status = SubprocessRunner::supervise_spawn(cmd, &what, script.timeout, "")?;
         if !status.success() {
             return Err(Error::runtime(
                 format!("{what} exited with an error: {status}"),

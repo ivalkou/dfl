@@ -224,7 +224,7 @@ impl Context<'_> {
                 write!(self.out, r#""type":"validate","path":{}"#, path(target))?;
                 self.optional("on_fail", on_fail.as_deref(), id, "on-fail")?;
             }
-            Bash {
+            Shell {
                 name,
                 command,
                 env,
@@ -236,9 +236,32 @@ impl Context<'_> {
                 });
                 write!(
                     self.out,
-                    r#""type":"bash","name":{},"command":{},"timeout":{},"env":{env}"#,
+                    r#""type":"shell","name":{},"command":{},"timeout":{},"env":{env}"#,
                     opt(name.as_deref()),
                     quote(command),
+                    opt(timeout.as_deref())
+                )?;
+                self.optional("on_fail", on_fail.as_deref(), id, "on-fail")?;
+            }
+            RunScript {
+                name,
+                target,
+                interpreter,
+                args,
+                env,
+                timeout,
+                on_fail,
+            } => {
+                let env_json = array(env, |(k, v)| {
+                    object([("name", quote(k)), ("value", quote(v))])
+                });
+                write!(
+                    self.out,
+                    r#""type":"run-script","name":{},"target":{},"interpreter":{},"args":{},"timeout":{},"env":{env_json}"#,
+                    opt(name.as_deref()),
+                    quote(target.path()),
+                    opt(interpreter.as_deref()),
+                    strings(args),
                     opt(timeout.as_deref())
                 )?;
                 self.optional("on_fail", on_fail.as_deref(), id, "on-fail")?;
@@ -258,7 +281,7 @@ impl Context<'_> {
                     self.out,
                     r#""type":"run-file","name":{},"target":{},"params":{{{args}}},"workflow":"#,
                     opt(name.as_deref()),
-                    quote(target)
+                    quote(target.path())
                 )?;
                 match self
                     .preview

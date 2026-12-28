@@ -6,7 +6,7 @@
 (agent reviewer
   :instructions
     (concat
-      (resource "reviewer.md")
+      #"reviewer.md"
       """
 
       Prioritize the highest impact finding first.

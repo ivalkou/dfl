@@ -10,9 +10,9 @@
 
 ;; Paths here start beside this file. team.dfl also imports qa, so we get
 ;; team.writer and team.qa.reviewer without inheriting any executable steps.
-(include (team "lib/team.dfl"))
+(include (team #"lib/team.dfl"))
 
-(bash scope
+(shell scope
   """
   set -e
   git diff --no-ext-diff --no-textconv HEAD -- . ':!.dfl/runs' > "$DFL_ARTIFACTS_DIR/patch.diff"

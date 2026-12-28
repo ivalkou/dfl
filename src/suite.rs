@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::ast::{is_valid_param_name, AgentSpec, Params, Program};
-use crate::interp::{self, resolve_in_workspace, AgentRunner, BashRequest, RunDirs};
+use crate::interp::{self, resolve_in_workspace, AgentRunner, BashRequest, RunDirs, ScriptRequest};
 use crate::report::{self, OutputFormat};
 use crate::sexp::{self, Sexp, SexpKind};
 use crate::{Error, Result};
@@ -13,7 +13,7 @@ use crate::{Error, Result};
 struct Case {
     name: String,
     workflow: PathBuf,
-    program: Program,
+    source: String,
     params: Params,
     fixtures: Vec<File>,
     mocks: BTreeMap<String, Mock>,
@@ -88,31 +88,35 @@ fn write_spec(form: &Sexp) -> Result<File> {
         contents: string(contents)?,
     })
 }
-// Reserve the Bash namespace without restricting workflow agent names.
+// Reserve the shell namespaces without restricting workflow agent names.
 fn agent_key(name: &str) -> String {
-    if name == "bash" || name.starts_with("bash:") || name.starts_with("agent:") {
+    if name == "shell"
+        || name.starts_with("shell:")
+        || name == "run-script"
+        || name.starts_with("run-script:")
+        || name.starts_with("agent:")
+    {
         format!("agent:{name}")
     } else {
         name.to_owned()
     }
 }
-fn mock(form: &Sexp, bash: bool, args: &[Sexp]) -> Result<(String, Mock)> {
+fn mock(form: &Sexp, namespace: Option<&str>, args: &[Sexp]) -> Result<(String, Mock)> {
     let (name, args) = match args {
         [first, rest @ ..] if first.symbol().is_some() => {
             let id = first.symbol().unwrap();
-            if bash && !is_valid_param_name(id) {
-                return Err(invalid(first, "invalid Bash output name"));
-            }
-            (
-                if bash {
-                    format!("bash:{id}")
-                } else {
-                    agent_key(id)
-                },
-                rest,
-            )
+            let name = match namespace {
+                Some(namespace) => {
+                    if !is_valid_param_name(id) {
+                        return Err(invalid(first, format!("invalid {namespace} output name")));
+                    }
+                    format!("{namespace}:{id}")
+                }
+                None => agent_key(id),
+            };
+            (name, rest)
         }
-        _ if bash => ("bash".into(), args),
+        _ if namespace.is_some() => (namespace.unwrap().to_string(), args),
         _ => return Err(invalid(form, "mock requires an agent name")),
     };
     let [kind, value, rest @ ..] = args else {
@@ -234,13 +238,6 @@ fn parse_case(form: &Sexp, base: &Path) -> Result<Case> {
         ));
     }
     let source = read(&workflow)?;
-    let program = crate::check_source_at(&source, &workflow, false).map_err(|mut err| {
-        err.message = format!("{}: {}", workflow.display(), err.message);
-        err
-    })?;
-    if program.library {
-        return Err(invalid(target, "a test cannot run a library"));
-    }
     let mut params = Params::new();
     let mut body = mut_body;
     if let [k, v, rest @ ..] = body {
@@ -274,8 +271,13 @@ fn parse_case(form: &Sexp, base: &Path) -> Result<Case> {
                 path: path(p)?,
                 contents: string(v)?,
             }),
-            (Some("mock" | "mock-bash"), _) => {
-                let (name, value) = mock(item, kind.symbol() == Some("mock-bash"), args)?;
+            (Some("mock" | "mock-shell" | "mock-script"), _) => {
+                let namespace = match kind.symbol() {
+                    Some("mock-shell") => Some("shell"),
+                    Some("mock-script") => Some("run-script"),
+                    _ => None,
+                };
+                let (name, value) = mock(item, namespace, args)?;
                 if mocks.insert(name.clone(), value).is_some() {
                     return Err(invalid(item, format!("duplicate mock '{name}'")));
                 }
@@ -291,7 +293,12 @@ fn parse_case(form: &Sexp, base: &Path) -> Result<Case> {
                 });
             }
             (Some("expect"), _) => checks.push(expectation(item, args)?),
-            _ => return Err(invalid(item, "expected fixture, mock, mock-bash or expect")),
+            _ => {
+                return Err(invalid(
+                    item,
+                    "expected fixture, mock, mock-shell, mock-script or expect",
+                ))
+            }
         }
     }
     if checks.is_empty() && status.is_none() {
@@ -305,10 +312,23 @@ fn parse_case(form: &Sexp, base: &Path) -> Result<Case> {
             "conflicting status, error or return expectations",
         ));
     }
+    let workspace = temp_base()?;
+    let validated = (|| -> Result<()> {
+        for file in &fixtures {
+            file.write(&workspace)?;
+        }
+        let program = load_case_program(&source, &workflow, &workspace)?;
+        if program.library {
+            return Err(invalid(target, "a test cannot run a library"));
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&workspace);
+    validated?;
     Ok(Case {
         name,
         workflow,
-        program,
+        source,
         params,
         fixtures,
         mocks,
@@ -431,7 +451,14 @@ impl AgentRunner for Runner<'_> {
     fn run_bash(&self, request: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
         let key = request
             .name
-            .map_or_else(|| "bash".into(), |name| format!("bash:{name}"));
+            .map_or_else(|| "shell".into(), |name| format!("shell:{name}"));
+        let text = self.call(&key, request.workspace)?;
+        Ok(request.name.map(|_| text.into_bytes()))
+    }
+    fn run_script(&self, request: &ScriptRequest<'_>) -> Result<Option<Vec<u8>>> {
+        let key = request
+            .name
+            .map_or_else(|| "run-script".into(), |name| format!("run-script:{name}"));
         let text = self.call(&key, request.workspace)?;
         Ok(request.name.map(|_| text.into_bytes()))
     }
@@ -452,13 +479,14 @@ impl Case {
         for file in &self.fixtures {
             file.write(base)?;
         }
+        let program = load_case_program(&self.source, &self.workflow, base)?;
         let mut runner = Runner {
             mocks: &self.mocks,
             dirs: OnceLock::new(),
             trace: Mutex::default(),
         };
         let result = interp::run_program_from_file_with_config_and_params_captured(
-            &self.program,
+            &program,
             base,
             &mut runner,
             &self.params,
@@ -514,18 +542,30 @@ impl Case {
         Ok(())
     }
     fn run(&self) -> Result<()> {
-        let base = std::env::temp_dir().join(format!("dfl-test-{}", interp::new_run_id()));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&base).map_err(|e| io(&base, e))?;
+        let base = temp_base()?;
         let result = self.execute(&base);
         fs::remove_dir_all(&base).map_err(|e| io(&base, e))?;
         result
     }
+}
+
+fn temp_base() -> Result<PathBuf> {
+    let base = std::env::temp_dir().join(format!("dfl-test-{}", interp::new_run_id()));
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&base).map_err(|e| io(&base, e))?;
+    Ok(base)
+}
+
+fn load_case_program(source: &str, workflow: &Path, workspace: &Path) -> Result<Program> {
+    crate::check_source_at_workspace(source, workflow, workspace, false).map_err(|mut err| {
+        err.message = format!("{}: {}", workflow.display(), err.message);
+        err
+    })
 }
 
 // Neither .dfl nor the selected tests/workflows root may redirect lookup.

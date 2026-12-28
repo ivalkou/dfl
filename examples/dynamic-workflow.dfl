@@ -22,7 +22,7 @@
 
 (run generator
   """
-  Draft a self-contained DFL v1 workflow to {{topic}}.
+  Draft a self-contained DFL workflow to {{topic}}.
   Declare a required prompt parameter for the input text. Pass it to a single
   agent with no tools. Return the agent's answer. Give the workflow a name
   and description. No shell steps, imports, file access or child workflows.
@@ -31,7 +31,7 @@
 
 ;; Pass generated text as data, never as shell source. Validation is not a
 ;; safety review. Keep the draft in this run rather than the project tree.
-(bash
+(shell
   """
   set -eC -o pipefail
   draft="$DFL_ARTIFACTS_DIR/draft.dfl"

@@ -20,6 +20,14 @@ use pi::PiStats;
 /// at the caller's repository (e.g. when DFL runs from a Git hook). Apply
 /// explicit step environment overrides after this inherited-environment filter.
 pub(crate) fn step_command(exe: &str, workspace: &Path, dirs: &RunDirs) -> Command {
+    step_command_os(std::ffi::OsStr::new(exe), workspace, dirs)
+}
+
+pub(crate) fn step_command_path(exe: &Path, workspace: &Path, dirs: &RunDirs) -> Command {
+    step_command_os(exe.as_os_str(), workspace, dirs)
+}
+
+fn step_command_os(exe: &std::ffi::OsStr, workspace: &Path, dirs: &RunDirs) -> Command {
     let mut cmd = Command::new(exe);
     if workspace.starts_with(dirs.run_dir.join("workspace")) {
         // Git's rev-parse --local-env-vars plus discovery, hook and config overrides.

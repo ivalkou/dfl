@@ -1,7 +1,7 @@
 //! Converts S-expressions into a typed DFL AST.
 
 use crate::ast::{
-    is_valid_param_name, AgentPath, AgentSpec, AgentVars, DocumentSpec, Expr, ExprKind,
+    is_valid_param_name, AgentPath, AgentSpec, AgentVars, DocumentSpec, Expr, ExprKind, Locator,
     ModelProfile, ModelProfiles, ModelRef, ParamSpec, Params, Program, Section, Stmt, StmtKind,
 };
 use crate::error::{Error, Result};
@@ -11,9 +11,10 @@ pub fn parse_program(source: &str) -> Result<Program> {
     crate::loader::load(source, None, None)
 }
 
+#[derive(Debug)]
 pub(crate) struct Include {
     pub prefix: Option<String>,
-    pub path: String,
+    pub target: Locator,
     pub span: Span,
 }
 
@@ -128,8 +129,10 @@ pub(crate) fn parse_unit(
                 ));
             }
             for item in &items[1..] {
-                let (prefix, path) = match &item.kind {
-                    SexpKind::List(pair) if pair.len() == 2 => {
+                let (prefix, target) = match &item.kind {
+                    SexpKind::List(pair)
+                        if pair.len() == 2 && pair[0].symbol() != Some("artifact") =>
+                    {
                         let name = as_symbol(&pair[0], "include prefix")?;
                         if name.is_empty() || name.contains('.') {
                             return Err(Error::parse(
@@ -137,14 +140,16 @@ pub(crate) fn parse_unit(
                                 Some(pair[0].span),
                             ));
                         }
-                        (Some(name.to_string()), &pair[1])
+                        (
+                            Some(name.to_string()),
+                            parse_locator(&pair[1], "include", false)?,
+                        )
                     }
-                    _ => (None, item),
+                    _ => (None, parse_locator(item, "include", false)?),
                 };
                 includes.push(Include {
                     prefix,
-                    path: as_string(path, "include: expected a literal path or (prefix path)")?
-                        .to_string(),
+                    target,
                     span: item.span,
                 });
             }
@@ -437,13 +442,8 @@ fn parse_params(value: &Sexp) -> Result<Vec<ParamSpec>> {
 fn agent_text(value: &Sexp, resource: &mut ResourceReader<'_>) -> Result<String> {
     match &value.kind {
         SexpKind::String(text) => return Ok(text.clone()),
+        SexpKind::ResourcePath(path) => return resource(path, value.span),
         SexpKind::List(items) => match items.first().and_then(Sexp::symbol) {
-            Some("resource") if items.len() == 2 => {
-                return resource(
-                    as_string(&items[1], "resource: literal path")?,
-                    items[1].span,
-                );
-            }
             Some("concat") if items.len() > 1 => {
                 return items[1..]
                     .iter()
@@ -455,7 +455,7 @@ fn agent_text(value: &Sexp, resource: &mut ResourceReader<'_>) -> Result<String>
         _ => {}
     }
     Err(Error::parse(
-        "expected a string, (resource path), or (concat text ...)",
+        "expected a string, #\"resource path\", or (concat text ...)",
         Some(value.span),
     ))
 }
@@ -598,25 +598,26 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "run-file" => {
             if items.len() < 2 {
                 return Err(Error::parse(
-                    "run-file: expected (run-file [name] \"path.dfl\" [\"prompt\" | :param \"value\"]... [:on-fail <statement>])",
+                    "run-file: expected (run-file [name] locator [\"prompt\" | :param \"value\"]... [:on-fail <statement>])",
                     Some(span),
                 ));
             }
             let (name, target, mut i) = match &items[1].kind {
-                SexpKind::String(target) => (None, target.clone(), 2),
                 SexpKind::Symbol(name) => {
                     let target_sexp = items.get(2).ok_or_else(|| {
-                        Error::parse("run-file: path string is missing", Some(span))
+                        Error::parse("run-file: locator is missing", Some(span))
                     })?;
-                    let target = as_string(target_sexp, "run-file: path")?.to_string();
-                    (Some(name.clone()), target, 3)
+                    (
+                        Some(name.clone()),
+                        parse_locator(target_sexp, "run-file", true)?,
+                        3,
+                    )
                 }
-                _ => {
-                    return Err(Error::parse(
-                        "run-file: expected a path string or an output name followed by a path string",
-                        Some(items[1].span),
-                    ))
-                }
+                _ => (
+                    None,
+                    parse_locator(&items[1], "run-file", true)?,
+                    2,
+                ),
             };
             let mut params = Params::new();
             let mut on_fail = None;
@@ -728,7 +729,8 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
                 span,
             })
         }
-        "bash" => parse_bash(items, span),
+        "run-script" => parse_run_script(items, span),
+        "shell" => parse_shell(items, span),
         "seq" | "parallel" => {
             let mut body = Vec::new();
             for item in &items[1..] {
@@ -767,15 +769,148 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
         "until" => parse_until(items, span),
         other => Err(Error::parse(
             format!(
-                "unknown form '{other}'; expected run, validate, run-file, log, fail, bash, return, seq, parallel, if, or until"
+                "unknown form '{other}'; expected run, validate, run-file, run-script, log, fail, shell, return, seq, parallel, if, or until"
             ),
             Some(span),
         )),
     }
 }
 
-fn parse_bash(items: &[Sexp], span: Span) -> Result<Stmt> {
-    const USAGE: &str = "bash: expected (bash [name] \"command\" [:timeout \"duration\"] [:env ((\"NAME\" \"value\") ...)] [:on-fail <statement>])";
+fn parse_locator(sexp: &Sexp, form: &str, allow_artifact: bool) -> Result<Locator> {
+    match &sexp.kind {
+        SexpKind::String(path) => Ok(Locator::workspace(path.clone(), Some(sexp.span))),
+        SexpKind::ResourcePath(path) => Ok(Locator::resource(path.clone(), Some(sexp.span))),
+        SexpKind::List(parts) if parts.len() == 2 && parts[0].symbol() == Some("artifact") => {
+            if !allow_artifact {
+                return Err(Error::parse(
+                    "include: (artifact ...) locators are not allowed",
+                    Some(sexp.span),
+                ));
+            }
+            Ok(Locator::artifact(
+                as_string(&parts[1], &format!("{form}: artifact path"))?.to_string(),
+                Some(sexp.span),
+            ))
+        }
+        _ => {
+            let expected = if allow_artifact {
+                "expected a locator string, #\"resource path\", or (artifact \"path\")"
+            } else {
+                "expected a locator string or #\"resource path\""
+            };
+            Err(Error::parse(format!("{form}: {expected}"), Some(sexp.span)))
+        }
+    }
+}
+
+fn parse_run_script(items: &[Sexp], span: Span) -> Result<Stmt> {
+    const USAGE: &str = "run-script: expected (run-script [name] locator [:interpreter \"exe\"] [:args (\"arg\" ...)] [:env ((\"NAME\" \"value\") ...)] [:timeout \"duration\"] [:on-fail <statement>])";
+    if items.len() < 2 {
+        return Err(Error::parse(USAGE, Some(span)));
+    }
+    let (name, target, mut i) = match &items[1].kind {
+        SexpKind::Symbol(name) => {
+            let target_sexp = items
+                .get(2)
+                .ok_or_else(|| Error::parse("run-script: locator is missing", Some(span)))?;
+            (
+                Some(name.clone()),
+                parse_locator(target_sexp, "run-script", true)?,
+                3,
+            )
+        }
+        _ => (None, parse_locator(&items[1], "run-script", true)?, 2),
+    };
+    let mut interpreter = None;
+    let mut args = None;
+    let mut env = None;
+    let mut timeout = None;
+    let mut on_fail = None;
+    while i < items.len() {
+        let kw_sexp = &items[i];
+        let kw = kw_sexp.keyword().ok_or_else(|| {
+            Error::parse(
+                "run-script: expected keyword :interpreter, :args, :env, :timeout, or :on-fail",
+                Some(kw_sexp.span),
+            )
+        })?;
+        let value = items.get(i + 1).ok_or_else(|| {
+            Error::parse(
+                format!("run-script: key :{kw} has no value"),
+                Some(kw_sexp.span),
+            )
+        })?;
+        match kw {
+            "interpreter" => {
+                if interpreter.is_some() {
+                    return Err(Error::parse(
+                        "run-script: duplicate :interpreter",
+                        Some(kw_sexp.span),
+                    ));
+                }
+                interpreter = Some(as_string(value, "run-script :interpreter")?.to_string());
+            }
+            "args" => {
+                if args.is_some() {
+                    return Err(Error::parse(
+                        "run-script: duplicate :args",
+                        Some(kw_sexp.span),
+                    ));
+                }
+                args = Some(parse_string_list(value, "run-script :args")?);
+            }
+            "env" => {
+                if env.is_some() {
+                    return Err(Error::parse(
+                        "run-script: duplicate :env",
+                        Some(kw_sexp.span),
+                    ));
+                }
+                env = Some(parse_step_env(value, "run-script")?);
+            }
+            "timeout" => {
+                if timeout.is_some() {
+                    return Err(Error::parse(
+                        "run-script: duplicate :timeout",
+                        Some(kw_sexp.span),
+                    ));
+                }
+                timeout = Some(as_string(value, "run-script :timeout")?.to_string());
+            }
+            "on-fail" => {
+                if on_fail.is_some() {
+                    return Err(Error::parse(
+                        "run-script: duplicate :on-fail",
+                        Some(kw_sexp.span),
+                    ));
+                }
+                on_fail = Some(Box::new(parse_stmt_node(value)?));
+            }
+            other => {
+                return Err(Error::parse(
+                    format!("run-script: unknown key :{other}"),
+                    Some(kw_sexp.span),
+                ))
+            }
+        }
+        i += 2;
+    }
+    Ok(Stmt {
+        kind: StmtKind::RunScript {
+            name,
+            target,
+            interpreter,
+            args: args.unwrap_or_default(),
+            env: env.unwrap_or_default(),
+            timeout,
+            on_fail,
+        },
+        span,
+    })
+}
+
+fn parse_shell(items: &[Sexp], span: Span) -> Result<Stmt> {
+    const USAGE: &str = "shell: expected (shell [name] \"command\" [:timeout \"duration\"] [:env ((\"NAME\" \"value\") ...)] [:on-fail <statement>])";
     if items.len() < 2 {
         return Err(Error::parse(USAGE, Some(span)));
     }
@@ -785,12 +920,12 @@ fn parse_bash(items: &[Sexp], span: Span) -> Result<Stmt> {
             SexpKind::Symbol(name) => {
                 let command_sexp = items
                     .get(2)
-                    .ok_or_else(|| Error::parse("bash: command string is missing", Some(span)))?;
-                let command = as_string(command_sexp, "bash: command")?.to_string();
+                    .ok_or_else(|| Error::parse("shell: command string is missing", Some(span)))?;
+                let command = as_string(command_sexp, "shell: command")?.to_string();
                 (Some(name.clone()), command, 3)
             }
             _ => return Err(Error::parse(
-                "bash: expected a command string or an output name followed by a command string",
+                "shell: expected a command string or an output name followed by a command string",
                 Some(items[1].span),
             )),
         };
@@ -801,35 +936,41 @@ fn parse_bash(items: &[Sexp], span: Span) -> Result<Stmt> {
         let kw_sexp = &items[i];
         let kw = kw_sexp.keyword().ok_or_else(|| {
             Error::parse(
-                "bash: expected keyword :timeout, :env, or :on-fail",
+                "shell: expected keyword :timeout, :env, or :on-fail",
                 Some(kw_sexp.span),
             )
         })?;
         let value = items.get(i + 1).ok_or_else(|| {
-            Error::parse(format!("bash: key :{kw} has no value"), Some(kw_sexp.span))
+            Error::parse(format!("shell: key :{kw} has no value"), Some(kw_sexp.span))
         })?;
         match kw {
             "timeout" => {
                 if timeout.is_some() {
-                    return Err(Error::parse("bash: duplicate :timeout", Some(kw_sexp.span)));
+                    return Err(Error::parse(
+                        "shell: duplicate :timeout",
+                        Some(kw_sexp.span),
+                    ));
                 }
-                timeout = Some(as_string(value, "bash :timeout")?.to_string());
+                timeout = Some(as_string(value, "shell :timeout")?.to_string());
             }
             "env" => {
                 if env.is_some() {
-                    return Err(Error::parse("bash: duplicate :env", Some(kw_sexp.span)));
+                    return Err(Error::parse("shell: duplicate :env", Some(kw_sexp.span)));
                 }
-                env = Some(parse_bash_env(value)?);
+                env = Some(parse_step_env(value, "shell")?);
             }
             "on-fail" => {
                 if on_fail.is_some() {
-                    return Err(Error::parse("bash: duplicate :on-fail", Some(kw_sexp.span)));
+                    return Err(Error::parse(
+                        "shell: duplicate :on-fail",
+                        Some(kw_sexp.span),
+                    ));
                 }
                 on_fail = Some(Box::new(parse_stmt_node(value)?));
             }
             other => {
                 return Err(Error::parse(
-                    format!("bash: unknown key :{other}"),
+                    format!("shell: unknown key :{other}"),
                     Some(kw_sexp.span),
                 ))
             }
@@ -837,7 +978,7 @@ fn parse_bash(items: &[Sexp], span: Span) -> Result<Stmt> {
         i += 2;
     }
     Ok(Stmt {
-        kind: StmtKind::Bash {
+        kind: StmtKind::Shell {
             name,
             command,
             timeout,
@@ -848,26 +989,29 @@ fn parse_bash(items: &[Sexp], span: Span) -> Result<Stmt> {
     })
 }
 
-fn parse_bash_env(sexp: &Sexp) -> Result<Vec<(String, String)>> {
-    let entries = as_list(sexp, "bash :env").map_err(|_| {
+fn parse_step_env(sexp: &Sexp, form: &str) -> Result<Vec<(String, String)>> {
+    let entries = as_list(sexp, &format!("{form} :env")).map_err(|_| {
         Error::parse(
-            "bash :env: expected a list of (\"NAME\" \"value\") pairs",
+            format!("{form} :env: expected a list of (\"NAME\" \"value\") pairs"),
             Some(sexp.span),
         )
     })?;
     let mut env = Vec::with_capacity(entries.len());
     for entry in entries {
-        let parts = as_list(entry, "bash :env entry").map_err(|_| {
-            Error::parse("bash :env: expected (\"NAME\" \"value\")", Some(entry.span))
+        let parts = as_list(entry, &format!("{form} :env entry")).map_err(|_| {
+            Error::parse(
+                format!("{form} :env: expected (\"NAME\" \"value\")"),
+                Some(entry.span),
+            )
         })?;
         if parts.len() != 2 {
             return Err(Error::parse(
-                "bash :env: expected (\"NAME\" \"value\")",
+                format!("{form} :env: expected (\"NAME\" \"value\")"),
                 Some(entry.span),
             ));
         }
-        let name = as_string(&parts[0], "bash :env variable name")?.to_string();
-        let value = as_string(&parts[1], "bash :env value")?.to_string();
+        let name = as_string(&parts[0], &format!("{form} :env variable name"))?.to_string();
+        let value = as_string(&parts[1], &format!("{form} :env value"))?.to_string();
         env.push((name, value));
     }
     Ok(env)
@@ -1463,7 +1607,7 @@ mod tests {
             r#":enum ("~~~rust")"#,
             r#":instructions "\t""#,
             r#":instructions "a\0b""#,
-            r#":instructions (resource "file")"#,
+            ":instructions #\"file\"",
         ] {
             let source = format!(
                 r#"(dfl 1 :type library) (spec s :format markdown :title "T" :sections ((section "H" {options})))"#
@@ -1494,18 +1638,16 @@ mod tests {
     #[test]
     fn blank_agent_text_reports_only_the_final_values_resources() {
         let source = r#"(dfl 1 :type library)
-            (agent worker :instructions (resource "old")
-                :instructions (concat (resource "one") (concat " " (resource "two"))))"#;
-        let error = parse_unit(source, &mut |_, _| Ok(" \n".into()))
-            .err()
-            .expect("blank resources must fail validation");
+            (agent worker :instructions #"old"
+                :instructions (concat #"one" (concat " " #"two")))"#;
+        let error = parse_unit(source, &mut |_, _| Ok(" \n".into())).unwrap_err();
         assert!(error
             .message
             .contains("agent 'worker': :instructions must not be empty"));
         assert!(error.message.contains(r#""one", "two""#));
         assert!(!error.message.contains("old"));
         let source = r#"(dfl 1 :type library)
-            (agent worker :instructions (resource "old") :instructions "valid")"#;
+            (agent worker :instructions #"old" :instructions "valid")"#;
         parse_unit(source, &mut |_, _| Ok(" ".into())).unwrap();
     }
 
@@ -1550,6 +1692,7 @@ mod tests {
     fn rejects_old_or_malformed_invocations() {
         for form in [
             r#"(agent a :prompt "x")"#,
+            r#"(agent a :instructions (resource "x"))"#,
             "(agent a :reads ())",
             "(agent a :writes ())",
             "(run a)",
@@ -1566,18 +1709,22 @@ mod tests {
     }
 
     #[test]
-    fn parses_example_file() {
-        let source = include_str!("../examples/feature-with-review.dfl");
+    fn parses_a_minimal_v1_workflow() {
+        let source = r#"(dfl 1)
+            (agent writer)
+            (agent reviewer)
+            (run writer "Draft.")
+            (run reviewer "Review.")"#;
         let program = parse_program(source).unwrap();
         assert_eq!(program.version, 1);
-        assert_eq!(program.agents.len(), 3);
+        assert_eq!(program.agents.len(), 2);
         assert_eq!(program.body.len(), 2);
     }
 
     #[test]
     fn rejects_wrong_version() {
         let err = parse_program("(dfl 2)").unwrap_err();
-        assert!(err.message.contains("version"));
+        assert!(err.message.contains("version") && err.message.contains("(dfl 1)"));
     }
 
     #[test]
@@ -1603,7 +1750,8 @@ mod tests {
                 on_fail,
             } => {
                 assert_eq!(name.as_deref(), Some("result"));
-                assert_eq!(target, "child.dfl");
+                assert_eq!(target.path(), "child.dfl");
+                assert!(matches!(target.kind, crate::ast::LocatorKind::Workspace(_)));
                 assert_eq!(
                     params.get("prompt").map(String::as_str),
                     Some("prompt text")
@@ -1642,14 +1790,14 @@ mod tests {
     }
 
     #[test]
-    fn parses_bash_statement() {
+    fn parses_shell_statement() {
         let source = r#"
             (dfl 1)
-            (bash checks "echo {{name}}" :timeout "5s" :env (("WHO" "{{name}}") ("MODE" "fast")) :on-fail (log "fallback"))
+            (shell checks "echo {{name}}" :timeout "5s" :env (("WHO" "{{name}}") ("MODE" "fast")) :on-fail (log "fallback"))
         "#;
         let program = parse_program(source).unwrap();
         match &program.body[0].kind {
-            StmtKind::Bash {
+            StmtKind::Shell {
                 name,
                 command,
                 timeout,
@@ -1670,26 +1818,149 @@ mod tests {
             }
             other => panic!("unexpected stmt: {other:?}"),
         }
-        let unnamed = parse_program("(dfl 1)\n(bash \"echo hi\")").unwrap();
+        let unnamed = parse_program("(dfl 1)\n(shell \"echo hi\")").unwrap();
         assert!(matches!(
             unnamed.body[0].kind,
-            StmtKind::Bash { name: None, .. }
+            StmtKind::Shell { name: None, .. }
         ));
     }
 
     #[test]
-    fn rejects_malformed_bash() {
+    fn rejects_malformed_shell() {
         let invalid = [
             "(dfl 1)\n(bash)",
-            "(dfl 1)\n(bash checks)",
-            "(dfl 1)\n(bash 42)",
-            "(dfl 1)\n(bash \"x\" :bogus \"y\")",
-            "(dfl 1)\n(bash \"x\" :timeout \"1s\" :timeout \"1s\")",
-            "(dfl 1)\n(bash \"x\" :env #t)",
-            "(dfl 1)\n(bash \"x\" :env ((\"A\" \"1\" \"extra\")))",
-            "(dfl 1)\n(bash \"x\" :env ((\"A\" 1)))",
-            "(dfl 1)\n(bash \"x\" :on-fail (log \"a\") :on-fail (log \"b\"))",
-            "(dfl 1)\n(bash \"x\" :timeout)",
+            "(dfl 1)\n(shell checks)",
+            "(dfl 1)\n(shell 42)",
+            "(dfl 1)\n(shell \"x\" :bogus \"y\")",
+            "(dfl 1)\n(shell \"x\" :timeout \"1s\" :timeout \"1s\")",
+            "(dfl 1)\n(shell \"x\" :env #t)",
+            "(dfl 1)\n(shell \"x\" :env ((\"A\" \"1\" \"extra\")))",
+            "(dfl 1)\n(shell \"x\" :env ((\"A\" 1)))",
+            "(dfl 1)\n(shell \"x\" :on-fail (log \"a\") :on-fail (log \"b\"))",
+            "(dfl 1)\n(shell \"x\" :timeout)",
+        ];
+        for source in invalid {
+            assert!(parse_program(source).is_err(), "source accepted: {source}");
+        }
+    }
+
+    #[test]
+    fn parses_include_agent_and_target_locators() {
+        let source = r#"(dfl 1 :type library)
+            (include "work.dfl" #"local.dfl" (qa "w.dfl") (ql #"r.dfl"))
+            (agent writer :system-prompt #"sys.txt"
+                :instructions (concat "literal:" #"ins.txt"))"#;
+        let (program, includes) =
+            parse_unit(source, &mut |path, _| Ok(format!("<{path}>"))).unwrap();
+        assert_eq!(includes.len(), 4);
+        assert_eq!(includes[0].prefix, None);
+        assert!(matches!(
+            includes[0].target.kind,
+            crate::ast::LocatorKind::Workspace(_)
+        ));
+        assert!(matches!(
+            includes[1].target.kind,
+            crate::ast::LocatorKind::Resource(_)
+        ));
+        assert_eq!(includes[2].prefix.as_deref(), Some("qa"));
+        assert!(matches!(
+            includes[2].target.kind,
+            crate::ast::LocatorKind::Workspace(_)
+        ));
+        assert_eq!(includes[3].prefix.as_deref(), Some("ql"));
+        assert!(matches!(
+            includes[3].target.kind,
+            crate::ast::LocatorKind::Resource(_)
+        ));
+        let agent = &program.agents[0];
+        assert_eq!(agent.system_prompt.as_deref(), Some("<sys.txt>"));
+        assert_eq!(agent.instructions.as_deref(), Some("literal:<ins.txt>"));
+
+        let error = parse_unit(r#"(dfl 1) (include (artifact "x.dfl"))"#, &mut |_, _| {
+            Ok(String::new())
+        })
+        .unwrap_err();
+        assert!(error.message.contains("artifact"), "{error}");
+        let error = parse_unit(r#"(dfl 1) (agent a :instructions #"x")"#, &mut |_, _| {
+            Err(Error::validate("missing resource", None))
+        });
+        assert!(error.is_err());
+
+        let error = parse_program(r#"(dfl 1) (agent a :instructions #"x")"#).unwrap_err();
+        assert!(error.message.contains("source file"), "{error}");
+    }
+
+    #[test]
+    fn parses_run_file_and_run_script_locator_forms() {
+        let source = r#"(dfl 1)
+            (run-file "workspace.dfl")
+            (run-file result #"resource.dfl")
+            (run-file art (artifact "artifact.dfl"))
+            (run-script "tool.sh")
+            (run-script result #"scripts/run.sh" :interpreter "/bin/sh"
+                :args ("a" "{{name}}") :env (("WHO" "{{name}}") ("MODE" "fast"))
+                :timeout "5s" :on-fail (log "fallback"))
+            (run-script art (artifact "scripts/run.sh") :args ())"#;
+        let (program, _) = parse_unit(source, &mut |_, _| Ok(String::new())).unwrap();
+        assert!(matches!(
+            &program.body[0].kind,
+            StmtKind::RunFile { name: None, target, .. }
+                if matches!(target.kind, crate::ast::LocatorKind::Workspace(_))
+        ));
+        assert!(matches!(
+            &program.body[1].kind,
+            StmtKind::RunFile { name: Some(name), target, .. }
+                if name == "result" && matches!(target.kind, crate::ast::LocatorKind::Resource(_))
+        ));
+        assert!(matches!(
+            &program.body[2].kind,
+            StmtKind::RunFile { name: Some(name), target, .. }
+                if name == "art" && matches!(target.kind, crate::ast::LocatorKind::Artifact(_))
+        ));
+        match &program.body[4].kind {
+            StmtKind::RunScript {
+                name,
+                target,
+                interpreter,
+                args,
+                env,
+                timeout,
+                on_fail,
+            } => {
+                assert_eq!(name.as_deref(), Some("result"));
+                assert_eq!(target.path(), "scripts/run.sh");
+                assert!(target.is_resource());
+                assert_eq!(interpreter.as_deref(), Some("/bin/sh"));
+                assert_eq!(args, &vec!["a".to_string(), "{{name}}".to_string()]);
+                assert_eq!(env.len(), 2);
+                assert_eq!(timeout.as_deref(), Some("5s"));
+                assert!(on_fail.is_some());
+            }
+            other => panic!("unexpected stmt: {other:?}"),
+        }
+        assert!(matches!(
+            &program.body[5].kind,
+            StmtKind::RunScript { name: Some(name), target, args, .. }
+                if name == "art"
+                    && matches!(target.kind, crate::ast::LocatorKind::Artifact(_))
+                    && args.is_empty()
+        ));
+    }
+
+    #[test]
+    fn rejects_malformed_run_script_and_old_bash() {
+        let invalid = [
+            "(dfl 1)\n(run-script)",
+            "(dfl 1)\n(run-script result)",
+            "(dfl 1)\n(run-script 42)",
+            "(dfl 1)\n(run-script \"x\" :args \"y\")",
+            "(dfl 1)\n(run-script \"x\" :interpreter \"a\" :interpreter \"b\")",
+            "(dfl 1)\n(run-script \"x\" :args (\"a\") :args (\"b\"))",
+            "(dfl 1)\n(run-script \"x\" :timeout \"1s\" :timeout \"1s\")",
+            "(dfl 1)\n(run-script \"x\" :bogus \"y\")",
+            "(dfl 1)\n(bash \"echo old\")",
+            "(dfl 1)\n(run-file)",
+            "(dfl 1)\n(run-file result)",
         ];
         for source in invalid {
             assert!(parse_program(source).is_err(), "source accepted: {source}");

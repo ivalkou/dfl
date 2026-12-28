@@ -25,7 +25,7 @@ pub mod validate;
 pub mod workflows;
 
 pub use error::{Error, Phase, Result};
-pub use loader::{load_preview, Unit as PreviewUnit};
+pub use loader::{load_preview, load_preview_in, load_preview_with_base, Unit as PreviewUnit};
 pub use markdown::describe as describe_contract;
 pub use parser::parse_program;
 pub use validate::validate;
@@ -43,6 +43,18 @@ pub fn check_source_for_adapter(source: &str, codex: bool) -> Result<Program> {
 }
 
 /// Resolve includes and resources relative to the source file, then validate it.
+/// Workspace locators use the current working directory as the base workspace.
 pub fn check_source_at(source: &str, path: &std::path::Path, codex: bool) -> Result<Program> {
-    loader::load(source, Some(path), Some(codex))
+    check_source_at_workspace(source, path, std::path::Path::new("."), codex)
+}
+
+/// Resolve includes and resources relative to the source file and the explicit
+/// base workspace, then validate the program.
+pub fn check_source_at_workspace(
+    source: &str,
+    path: &std::path::Path,
+    workspace: &std::path::Path,
+    codex: bool,
+) -> Result<Program> {
+    loader::load_tracked(source, Some(path), Some(workspace), Some(codex), None)
 }

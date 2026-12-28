@@ -3,7 +3,7 @@ name: dfl
 description: "Write, edit, validate, and review DFL (Dark Factory Language) workflow files and init.dfl configs using the dfl CLI. Use when creating, changing, debugging, or reviewing .dfl files or turning a plain-language process description into a DFL workflow."
 compatibility: "Requires the dfl CLI (an installed dfl binary or `cargo run --` in the DFL repository) for formatting and validation."
 metadata:
-  version: "0.8.0"
+  version: "0.9.0"
 ---
 
 # Author and check DFL files
@@ -23,15 +23,20 @@ logs, adapter behavior and recovery. No repository checkout is required.
   `generate` form or runtime authoring agent. Start with one workflow per
   file, declare inputs, and add only the steps the task needs. Share agents and specs
   with [libraries](references/language.md#libraries-and-include), not `run-file`.
-  Use `(include (qa "lib/agents.dfl"))` for names like `qa.reviewer`.
-  Use `(resource "rules.md")` for static agent text. Resolve both paths
-  from the declaring file. Use `:hidden #t` only to omit a workflow from
-  the launch picker.
+  Use `(include (qa #"lib/agents.dfl"))` for names like `qa.reviewer`.
+  Use `#"rules.md"` for static agent text and bundled resources. Locators
+  differ: `"path"` resolves from the program workspace, `#"path"` resolves
+  relative to the declaring file and is confined to its source root, and
+  `(artifact "path")` resolves in the current run's artifacts. Use `shell` for
+  inline `bash -c` commands, `run-script` to execute a script file (with
+  optional `:interpreter` and `:args`), and `:hidden #t` only to omit a
+  workflow from the launch picker.
 - **Test a workflow:** Write a separate [test suite](references/language.md#test-suites).
   Use `dfl test` for project suites, `--scope user` for user suites or
   `--scope all` for both. No suites is not an error.
   After `fmt` and `check`, run `dfl test FILE` to exercise the workflow with
-  mock agents and shell commands. No adapter or startup config is required.
+  mock agents and `mock-shell` shell commands. No adapter or startup config
+  is required.
 - **Configure DFL:** Read the existing `init.dfl` first. Preserve unrelated
   settings and comments. Use `(set :adapter "pi")` or `(set :adapter "codex")`
   to select a built-in adapter. Put commands, flags and model profiles in
@@ -92,9 +97,11 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    All modes use the startup config (`:format-width`, default 80). To skip
    settings even with `--config`, specify a positive integer with `--width`.
 2. **Then run `dfl check` for each file.** Formatting does not validate it.
-   `check` follows includes and resources, not `run-file` children.
-   Check the intended adapter and config. For a portable workflow, check
-   both selections. Replace the example paths with actual files.
+   `check` follows includes and static resource locators and validates
+   resource-located `run-file` children, but does not open workspace- or
+   artifact-located children. Check the intended adapter and config. For a
+   portable workflow, check both selections. Replace the example paths with
+   actual files.
 
    ```sh
    dfl check init.dfl --config init.dfl
@@ -107,7 +114,8 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
 
 3. For edits, fix errors and repeat `fmt` then `check` until `check` reports `ok`
    or `✓`. If validation is blocked, report why. A successful check does
-   not verify skill files, child workflows or effective agent arguments.
+   not verify skill files, workspace/artifact child workflows or effective
+   agent arguments.
 4. When needed, preview the workflow in a temporary directory with the
    necessary inputs. For example:
 
@@ -118,7 +126,7 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
 
    Substitute `--adapter pi` for Pi. Inspect `codex argv` or `pi argv`,
    resolved skills, model and thinking. Dry-run creates directories but
-   does not run agents or shell commands. Do not launch a real workflow
+   does not run agents, shell commands or scripts. Do not launch a real workflow
    just to validate it. For requested unattended runs, supply the file and
    `--output jsonl` to avoid terminal prompts. Noninteractive `resume` needs
    an unfinished run ID. See [interactive sessions](references/runtime.md#interactive-sessions)
