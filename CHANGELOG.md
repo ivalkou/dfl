@@ -4,6 +4,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+## 0.9.1 — 2026-12-28
+
 ### Development
 
 - Add `make check-versions` and `make check-workflows`, the scripts behind
