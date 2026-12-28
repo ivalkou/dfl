@@ -1,0 +1,20 @@
+;; dfl test .dfl/tests/script.test.dfl
+(dfl 1 :type test)
+
+;; mock-script replaces a run-script step. Named steps use run-script:<name>.
+(test
+  "Return the captured script output"
+  :workflow "script.dfl"
+  :params ((name "Ada"))
+  (mock-script greeting :output "Hello, Ada!")
+  (expect :order ("run-script:greeting"))
+  (expect :calls "run-script:greeting" 1)
+  (expect :return "Hello, Ada!"))
+
+;; :error on a mock triggers the workflow's :on-fail fallback.
+(test
+  "Return the fallback when the script fails"
+  :workflow "script.dfl"
+  (mock-script greeting :error "exit status 2")
+  (expect :calls "run-script:greeting" 1)
+  (expect :return "Fallback: script failed."))

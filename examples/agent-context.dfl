@@ -1,5 +1,6 @@
 ;; From the DFL repository root: dfl exec examples/agent-context.dfl
-;; Pi gets only the read tool. Codex ignores :tools and :pi-flags.
+;; Pi gets only the read tool. Codex ignores :tools and :pi-flags but applies
+;; :codex-flags.
 (dfl 1
   :name "Installation checklist"
   :description
@@ -14,7 +15,8 @@
   :tools ("read")
   :mcp ()
   :skills ()
-  :pi-flags ("--no-context-files"))
+  :pi-flags ("--no-context-files")
+  :codex-flags ("--no-subagents"))
 
 (run guide
   """

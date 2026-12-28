@@ -1,0 +1,50 @@
+;; No agent required. Run from the repository root:
+;; dfl exec examples/run-script.dfl --param path=README.md
+;; The script path is a separate argv item; spaces in the path stay intact.
+(dfl 1
+  :name "Run helper scripts"
+  :description
+    "Run a script through resource, workspace and artifact locators and return \
+     the captured stdout."
+  :params ((path
+             :default "README.md"
+             :description "Existing workspace file to inspect")))
+
+;; A resource locator starts beside this file and executes the script directly
+;; through its shebang and executable bit. :on-fail handles a failed script.
+(run-script resource-count
+  #"scripts/count-lines.sh"
+  :args ("{{path}}")
+  :env (("LABEL" "resource"))
+  :timeout "10s"
+  :on-fail (fail "Cannot count lines with the resource script."))
+
+;; A workspace locator starts in the launch workspace. This path assumes the
+;; repository root as the workspace, like the other examples in this directory.
+(run-script workspace-count
+  "examples/scripts/count-lines.sh"
+  :args ("{{path}}")
+  :env (("LABEL" "workspace"))
+  :timeout "10s")
+
+;; Create a script in this run's artifacts, then run it by artifact locator
+;; with an explicit interpreter. The shell never parses the user path.
+(shell seed
+  """
+  set -e
+  printf '%s\n' 'printf "artifact: %s\n" "$1"' > "$DFL_ARTIFACTS_DIR/echo.sh"
+  """
+  :on-fail (fail "Cannot prepare the artifact script."))
+
+(run-script artifact-echo
+  (artifact "echo.sh")
+  :interpreter "bash"
+  :args ("{{path}}"))
+
+(return
+  (concat
+    (output "resource-count")
+    "\n"
+    (output "workspace-count")
+    "\n"
+    (output "artifact-echo")))

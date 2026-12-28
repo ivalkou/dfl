@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Count nonblank lines in one file. The path arrives as a separate argv item.
+set -euo pipefail
+if [[ ! -f "$1" ]]; then
+  printf 'Not a file: %s\n' "$1" >&2
+  exit 1
+fi
+count=$(grep -c '[^[:space:]]' -- "$1" || true)
+printf '%s: %s nonblank lines\n' "${LABEL:-file}" "$count"

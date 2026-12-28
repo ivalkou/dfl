@@ -280,7 +280,7 @@ supply `--config`. Editor rulers are independent.
 | Get a project introduction from README.md | [First agent call](../examples/hello.dfl) |
 | Check a pull request draft with a shared reviewer | [Nested imports](../examples/include.dfl) |
 | Pass inputs and reuse answers | [Parameters](../examples/params.dfl) · [Agent outputs](../examples/agent-output.dfl) |
-| Run a command and use its output | [Shell steps](../examples/bash.dfl) |
+| Run a command and use its output | [Shell steps](../examples/shell.dfl) · [Script files](../examples/run-script.dfl) |
 | Run independent tasks together | [Parallel branches](../examples/parallel.dfl) |
 | Repeat work until a reviewer approves it | [Feature with review](../examples/feature-with-review.dfl) |
 | Call another workflow | [Parent and child workflows](../examples/run-file.dfl) |

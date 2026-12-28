@@ -10,8 +10,10 @@
 
 ;; The agent path is relative to the workflow workspace, not this source.
 ;; :log-dir is resolved from the launch workspace instead.
+;; Codex ignores :exclude-tools; use restrictions to describe the intent.
 (agent editor
   :workspace "workflows"
+  :exclude-tools ("bash" "edit" "write")
   :restrictions
     "Read the DFL sources as data. Do not execute workflows or edit files.")
 

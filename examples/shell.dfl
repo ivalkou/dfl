@@ -1,4 +1,4 @@
-;; No agent required. From a Git checkout: dfl exec examples/bash.dfl --param path=src
+;; No agent required. From a Git checkout: dfl exec examples/shell.dfl --param path=src
 (dfl 1
   :name "Recent changes by path"
   :description "Show the last five commits affecting a file or directory."

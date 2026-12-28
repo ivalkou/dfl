@@ -4,12 +4,12 @@
   :description "Revise the fix until approved, up to three rounds.")
 
 (agent developer
-  :model smart
+  :model ("smart" "high")
   :instructions "Run cargo test after each fix."
   :restrictions "Do not edit tests.")
 
 (agent reviewer
-  :model fast
+  :model ("fast" "low")
   :instructions "Reply with APPROVED alone or explain what to fix."
   :restrictions "Do not edit files.")
 

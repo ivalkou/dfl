@@ -5,17 +5,21 @@ Start in the DFL checkout. Each file has a command and comments explaining the i
 ## Test workflows with mocks
 
 Run `(cd examples/tests && dfl test)`. The [test examples](tests/)
-pair each workflow with a commented suite. No agents or shell commands run.
+pair each workflow with a commented suite. No agents, shell commands or
+scripts are executed. The 16 cases cover agents, shell and script steps,
+mocks, failure handling, parameters and artifacts.
 
 ## Try without a model
 
 ```sh
-dfl exec examples/bash.dfl --param path=src
+dfl exec examples/shell.dfl --param path=src
+dfl exec examples/run-script.dfl --param path=README.md
 dfl exec examples/param-fail.dfl --param scope=staged
 dfl exec examples/control-flow.dfl --workspace /path/to/js-project
 ```
 
-- [Git history](bash.dfl) returns the last five commits for a literal path, including paths with spaces. It does not interpret the path as shell code.
+- [Git history](shell.dfl) returns the last five commits for a literal path, including paths with spaces. It does not interpret the path as shell code.
+- [Helper scripts](run-script.dfl) runs one script through a resource locator, a workspace locator and an artifact locator. It passes arguments through `:args`, environment values through `:env`, sets a timeout and demonstrates direct execution, `:interpreter` and `:on-fail`. No model or project code runs.
 - [Patch checks](param-fail.dfl) runs `git diff --check` on `staged` or `unstaged` lines. Try `scope=both` to see a validation failure.
 - [Lockfile selection](control-flow.dfl) recommends an install command for npm, pnpm or Yarn. It never runs the command. Multiple recognized lockfiles stop the workflow.
 
@@ -63,15 +67,21 @@ dfl exec examples/include.dfl --param 'task=Explain the CLI changes'
 (include (qa #"quality/agents.dfl"))
 ```
 
-The first declaration imports `team.writer` and `team.qa.reviewer`. The second gives the reviewer its inner `qa` prefix. Its [instructions](lib/quality/reviewer.md) live beside [the agent](lib/quality/agents.dfl). The [hidden compatibility check](include-hidden.dfl) imports the same reviewer directly as `qa.reviewer`.
+The first declaration imports `team.writer` and `team.qa.reviewer`. The second gives the reviewer its inner `qa` prefix. Its [instructions](lib/quality/reviewer.md) use `#"reviewer.md"` beside [the agent](lib/quality/agents.dfl). The [hidden compatibility check](include-hidden.dfl) imports the same reviewer directly as `qa.reviewer`.
 
-`include` paths start beside the **source file**. `run-file` paths start in the **workspace**. To see the difference, run the [parent workflow](run-file.dfl) from this repository root:
+`include` paths start beside the **source file**. `run-file` workspace paths
+start in the **workspace**, while resource locators start beside the
+**declaring file**. To see the difference, run the [parent workflow](run-file.dfl)
+from this repository root:
 
 ```sh
 dfl exec examples/run-file.dfl --prompt 'Support JSON output for dfl info'
 ```
 
-The parent passes a change plan from one child to another and returns both the plan and the compatibility review. The hidden child can also run by path.
+The first child uses the workspace path `examples/external-prompt.dfl`; the
+second uses `#"include-hidden.dfl"` beside the parent. The parent passes a
+change plan from one child to another and returns both the plan and the
+compatibility review. The hidden child can also run by path.
 
 ## Choose a focused example
 
@@ -80,10 +90,10 @@ The examples below use Pi or Codex. Instructions describe expected behavior; the
 | File | Input and result |
 | --- | --- |
 | [hello.dfl](hello.dfl) | Read the project's `README.md` and suggest a first command. |
-| [agent-context.dfl](agent-context.dfl) | Extract a manual installation checklist from DFL's README with explicit tool and discovery settings. |
+| [agent-context.dfl](agent-context.dfl) | Extract a manual installation checklist from DFL's README with explicit tool, discovery, Pi flag and Codex flag settings. |
 | [agent-output.dfl](agent-output.dfl) | Turn `--param 'report=…'` or a sample incident into a reproducible issue. No handoff files. |
 | [external-prompt.dfl](external-prompt.dfl) | Use `--prompt '…'` to request a change plan grounded in DFL sources and tests. |
-| [file-options.dfl](file-options.dfl) | Audit the starter descriptions. The workflow enters `examples/` and the agent enters `workflows/`. |
+| [file-options.dfl](file-options.dfl) | Audit the starter descriptions. The workflow enters `examples/`, the agent enters `workflows/` with excluded tools, and logs go to `.dfl/file-logs`. |
 | [params.dfl](params.dfl) | Provide `--param service=api` and optionally `--param env=prod` for a deployment handoff based on repository evidence, not live service data. |
 | [parallel.dfl](parallel.dfl) | Get separate recovery and privacy checklists from `docs/runtime.md`. |
 | [fix.dfl](fix.dfl) | Run in a Rust Git repository with failing tests. The developer gets the reviewer’s feedback on each retry. On `APPROVED`, the workflow returns the developer’s latest summary. It fails after three rounds without approval. |
@@ -91,8 +101,32 @@ The examples below use Pi or Codex. Instructions describe expected behavior; the
 | [dynamic-workflow.dfl](dynamic-workflow.dfl) | Generate and validate a draft with `skill:dfl` and `dfl` on PATH. The result is a path. Review the file before any execution. |
 | [init.dfl](init.dfl) | Sample configuration, not a workflow. Try `dfl check examples/hello.dfl --config examples/init.dfl`. |
 
+## Language coverage
+
+| Capability | Example |
+| --- | --- |
+| Header metadata, parameters and a validation failure | [params.dfl](params.dfl) |
+| Hidden workflow and resource agent text | [include-hidden.dfl](include-hidden.dfl), [lib/quality/agents.dfl](lib/quality/agents.dfl) |
+| Header `:workspace` and `:log-dir`, agent `:workspace`, `:exclude-tools` | [file-options.dfl](file-options.dfl) |
+| `:system-prompt`, empty `:skills` and `:mcp`, `:pi-flags`, `:codex-flags` | [agent-context.dfl](agent-context.dfl) |
+| Model profiles with thinking levels | [fix.dfl](fix.dfl), [init.dfl](init.dfl) |
+| Nested `include` and re-exported agents | [include.dfl](include.dfl), [lib/team.dfl](lib/team.dfl) |
+| Workspace and resource locators in `run-file` | [run-file.dfl](run-file.dfl) |
+| Resource, workspace and artifact locators in `run-script` | [run-script.dfl](run-script.dfl) |
+| Parameters, templates, block strings and nested outputs | [agent-output.dfl](agent-output.dfl) |
+| `shell`, `:env`, `:timeout`, `:on-fail` | [shell.dfl](shell.dfl) |
+| `if`, `not`, `and`, `or`, `exists?`, `contains?`, `read-file` | [control-flow.dfl](control-flow.dfl) |
+| `fail` and parameter validation | [param-fail.dfl](param-fail.dfl), [params.dfl](params.dfl) |
+| `parallel`, named calls and `concat` | [parallel.dfl](parallel.dfl) |
+| `seq`, `until`, `:max`, `:on-limit` and `{{output?:...}}` | [feature-with-review.dfl](feature-with-review.dfl), [fix.dfl](fix.dfl) |
+| `log`, `return` and child results | [workflows/review-changes.dfl](workflows/review-changes.dfl), [run-file.dfl](run-file.dfl) |
+| `spec`, `validate`, `:retries`, `file` and `artifact` contract bindings | [document-contracts.dfl](document-contracts.dfl), [validate-review.dfl](validate-review.dfl) |
+| Test suites with `mock`, `mock-shell`, `mock-script`, fixtures and expectations | [feature.test.dfl](feature.test.dfl), [tests/](tests/) |
+| Configuration keys and adapter sections | [init.dfl](init.dfl) |
+| Starter workflows with artifacts, optional reads and contracts | [workflows/](workflows/) |
+
 Use `dfl check FILE` for static validation. `--dry-run` follows control flow without producing artifacts or real verdicts. It works for `dfl run examples/hello.dfl --dry-run` but can stop at a missing artifact or a review limit in multi-step workflows.
 
 ## Use the four starters in your project
 
-[Install the directory](../AI_INSTALL.md#install-the-starter-workflows) including [lib/patch.dfl](workflows/lib/patch.dfl). Run `dfl run` in the project root. [Research](workflows/research.dfl) and [review](workflows/review-changes.dfl) request no project edits. [Feature implementation](workflows/implement-feature.dfl) and [bug fixing](workflows/fix-bug.dfl) share developer and reviewer definitions and can edit files. Start with a clean branch. Only pass trusted Bash commands to `check`. Inspect the resulting diff even if a run fails.
+[Install the directory](../AI_INSTALL.md#install-the-starter-workflows) including [lib/patch.dfl](workflows/lib/patch.dfl). Run `dfl run` in the project root. [Research](workflows/research.dfl) and [review](workflows/review-changes.dfl) request no project edits. [Feature implementation](workflows/implement-feature.dfl) and [bug fixing](workflows/fix-bug.dfl) share developer and reviewer definitions and can edit files. Start with a clean branch. Only pass trusted shell commands to `check`. Inspect the resulting diff even if a run fails.

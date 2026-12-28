@@ -56,8 +56,9 @@
 ;; Use a positive integer followed by s, m or h.
 ;; (set :agent-timeout "30m")
 
-;; Timeout per bash step (default: 5 minutes).
-;; Use the same format. Override it on a step with :timeout.
+;; Timeout per shell or run-script step (default: 5 minutes).
+;; The key keeps its legacy name. Use the same format. Override it on a
+;; step with :timeout.
 ;; (set :bash-timeout "5m")
 
 ;; Legacy Pi keys in set: :pi-command, :pi-flags and :models.

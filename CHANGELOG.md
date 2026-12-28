@@ -4,6 +4,13 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+### Examples
+
+- Add a `run-script` example and test suite, rename `bash.dfl` to `shell.dfl`,
+  and expand the bundled examples with workspace and resource locators,
+  `:exclude-tools`, `:codex-flags`, model thinking levels and shell timeout
+  wording.
+
 ## 0.9.0 — 2026-12-28
 
 ### Breaking changes

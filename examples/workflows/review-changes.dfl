@@ -47,7 +47,8 @@
   fi
   """
   :on-fail
-    (fail "Cannot collect changes. Check the Git workspace and Bash step logs."))
+    (fail
+      "Cannot collect changes. Check the Git workspace and shell step logs."))
 
 (if
   (equal? (output "scope") "EMPTY")
