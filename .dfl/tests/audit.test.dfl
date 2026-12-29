@@ -1,5 +1,5 @@
 ;; dfl test .dfl/tests/audit.test.dfl
-;; Mock both report files and the known-findings input, not the host filesystem.
+;; Add --integration to run the Python helper with Git in a temporary workspace.
 (dfl 1 :type test)
 
 (test
@@ -23,7 +23,9 @@
     baseline
     :output "digest"
     :writes (((artifact "known-audit.md") "history")))
-  (mock reviewer :output "INCOMPLETE")
+  (mock reviewer :output "NONE")
+  (mock-run runtime :output "INCOMPLETE")
+  (expect :calls "run:verified" 0)
   (expect :error "Review incomplete")
   (expect :calls reviewer 4)
   (expect :calls reporter 0)
@@ -47,17 +49,167 @@
   (mock reporter :outputs ("invalid" "[]"))
   (mock-script
     status
-    :outputs ("Invalid JSON" "OK")
+    :responses ((:output "Invalid JSON")
+                (:output "OK"
+                 :writes (((artifact "audit.md")
+                           """
+                           # Аудит проекта DFL
+                           ## Сводка
+                           - Дата
+                           - Версия
+                           - Всего: 0
+                           - P0: 0
+                           - P1: 0
+                           - P2: 0
+                           - P3: 0
+                           - P4: 0
+                           ## P0 — Критические
+                           Нет.
+                           ## P1 — Высокие
+                           Нет.
+                           ## P2 — Средние
+                           Нет.
+                           ## P3 — Низкие
+                           Нет.
+                           ## P4 — Незначительные
+                           Нет.
+                           """)
+                          ((artifact "audit-history.md")
+                           """
+                           # Аудит проекта DFL
+                           ## Сводка
+                           - Дата
+                           - Версия
+                           - Всего: 1
+                           - P0: 0
+                           - P1: 1
+                           - P2: 0
+                           - P3: 0
+                           - P4: 0
+                           ## P0 — Критические
+                           Нет.
+                           ## P1 — Высокие
+                           DFL-001 — Известная проблема.
+                           ## P2 — Средние
+                           Нет.
+                           ## P3 — Низкие
+                           Нет.
+                           ## P4 — Незначительные
+                           Нет.
+                           """)))))
+  (mock-script :output "published")
+  (expect :prompt-contains reporter "Verified findings: NONE")
+  (expect
+    :prompt-contains reporter
+    "Previous format error, if any: Invalid JSON")
+  (expect :env "run-script:status" "FINDINGS" "invalid")
+  (expect :env "run-script:status" "FINDINGS" "[]")
+  (expect :calls reviewer 5)
+  (expect :calls reporter 2)
+  (expect :calls "run-script:status" 2)
+  (expect :calls "run-script" 1))
+
+(test
+  "Incomplete verification stops before translation and rendering"
+  :workflow "audit.dfl"
+  (fixture "src/main.rs" "source")
+  (fixture "tests/program.rs" "tests")
+  (fixture "docs/language.md" "language")
+  (fixture "docs/runtime.md" "runtime")
+  (fixture "editors/example" "editor")
+  (fixture "examples/example" "example")
+  (fixture "AGENTS.md" "rules")
+  (mock-script
+    baseline
+    :output "digest"
+    :writes (((artifact "known-audit.md") "history")))
+  (mock reviewer :output "NONE")
+  (mock-run verified :output "INCOMPLETE")
+  (expect :error "Audit incomplete")
+  (expect :calls "run:verified" 1)
+  (expect :calls reporter 0)
+  (expect :calls "run-script:status" 0)
+  (expect :calls "run-script" 0))
+
+(test
+  "Three invalid responses exhaust the format retries"
+  :workflow "audit.dfl"
+  (fixture "src/main.rs" "source")
+  (fixture "tests/program.rs" "tests")
+  (fixture "docs/language.md" "language")
+  (fixture "docs/runtime.md" "runtime")
+  (fixture "editors/example" "editor")
+  (fixture "examples/example" "example")
+  (fixture "AGENTS.md" "rules")
+  (mock-script
+    baseline
+    :output "digest"
+    :writes (((artifact "known-audit.md") "history")))
+  (mock reviewer :output "NONE")
+  (mock reporter :output "invalid")
+  (mock-script status :output "Invalid JSON")
+  (expect :error "Invalid audit data")
+  (expect :calls reviewer 5)
+  (expect :calls reporter 3)
+  (expect :calls "run-script:status" 3)
+  (expect :calls "run-script" 0))
+
+(test
+  "A malformed report blocks publication even when rendering returns OK"
+  :workflow "audit.dfl"
+  (fixture "src/main.rs" "source")
+  (fixture "tests/program.rs" "tests")
+  (fixture "docs/language.md" "language")
+  (fixture "docs/runtime.md" "runtime")
+  (fixture "editors/example" "editor")
+  (fixture "examples/example" "example")
+  (fixture "AGENTS.md" "rules")
+  (mock-script
+    baseline
+    :output "digest"
+    :writes (((artifact "known-audit.md") "history")))
+  (mock reviewer :output "NONE")
+  (mock reporter :output "[]")
+  (mock-script
+    status
+    :output "OK"
+    :writes (((artifact "audit.md") "# Invalid")))
+  (expect :error "audit.md")
+  (expect :calls "run-script" 0))
+
+(test
+  "Verified findings reach the renderer and publication errors propagate"
+  :workflow "audit.dfl"
+  (fixture "src/main.rs" "source")
+  (fixture "tests/program.rs" "tests")
+  (fixture "docs/language.md" "language")
+  (fixture "docs/runtime.md" "runtime")
+  (fixture "editors/example" "editor")
+  (fixture "examples/example" "example")
+  (fixture "AGENTS.md" "rules")
+  (mock-script
+    baseline
+    :output "digest"
+    :writes (((artifact "known-audit.md") "history")))
+  (mock-run correctness :output "parser defect")
+  (mock-run security :output "log defect")
+  (mock-run runtime :output "resume defect")
+  (mock-run quality :output "docs defect")
+  (mock-run verified :output "P2 resume defect")
+  (mock reporter :output "[{\"title\":\"Ошибка возобновления\"}]")
+  (mock-script
+    status
+    :output "OK"
     :writes (((artifact "audit.md")
               """
               # Аудит проекта DFL
               ## Сводка
               - Дата
               - Версия
-              - Всего: 0
+              - Всего: 1
               - P0: 0
               - P1: 0
-              - P2: 0
+              - P2: 1
               - P3: 0
               - P4: 0
               ## P0 — Критические
@@ -65,7 +217,7 @@
               ## P1 — Высокие
               Нет.
               ## P2 — Средние
-              Нет.
+              Ошибка возобновления.
               ## P3 — Низкие
               Нет.
               ## P4 — Незначительные
@@ -79,23 +231,81 @@
               - Версия
               - Всего: 1
               - P0: 0
-              - P1: 1
-              - P2: 0
+              - P1: 0
+              - P2: 1
               - P3: 0
               - P4: 0
               ## P0 — Критические
               Нет.
               ## P1 — Высокие
-              DFL-001 — Известная проблема.
-              ## P2 — Средние
               Нет.
+              ## P2 — Средние
+              Ошибка возобновления.
               ## P3 — Низкие
               Нет.
               ## P4 — Незначительные
               Нет.
               """)))
-  (mock-script :output "published")
-  (expect :calls reviewer 5)
-  (expect :calls reporter 2)
-  (expect :calls "run-script:status" 2)
+  (mock-script :error "Stale audit")
+  (expect :prompt-contains "run:verified" "Correctness: parser defect")
+  (expect :prompt-contains "run:verified" "Security: log defect")
+  (expect :prompt-contains "run:verified" "Runtime: resume defect")
+  (expect :prompt-contains "run:verified" "Quality: docs defect")
+  (expect :prompt-contains reporter "Verified findings: P2 resume defect")
+  (expect :args "run-script:baseline" ("snapshot"))
+  (expect :args "run-script:status" ("render"))
+  (expect :env "run-script:status" "BASELINE" "digest")
+  (expect :env "run-script:status" "VERIFIED" "P2 resume defect")
+  (expect
+    :env "run-script:status"
+    "FINDINGS"
+    "[{\"title\":\"Ошибка возобновления\"}]")
+  (expect :args "run-script" ("publish"))
+  (expect :error "Stale audit")
   (expect :calls "run-script" 1))
+
+(test
+  "The audit publishes a validated finding through the Python helper"
+  :workflow "audit.dfl"
+  :integration #t
+  ;; git rev-parse HEAD needs a detached HEAD and the two Git directories.
+  (fixture ".git/HEAD" "1234567890123456789012345678901234567890\n")
+  (fixture ".git/objects/info/.keep" "")
+  (fixture ".git/refs/heads/.keep" "")
+  (fixture "src/main.rs" "source")
+  (fixture "tests/program.rs" "tests")
+  (fixture "docs/language.md" "language")
+  (fixture "docs/runtime.md" "runtime")
+  (fixture "editors/example" "editor")
+  (fixture "examples/example" "example")
+  (fixture "AGENTS.md" "rules")
+  (real-script baseline)
+  (mock reviewer :output "NONE")
+  (mock-run runtime :output "resume defect")
+  (mock-run verified :output "P2 resume defect")
+  (mock
+    reporter
+    :output
+      """
+      [{"severity":"P2","location":"src/main.rs:1",
+        "title":"Ошибка возобновления","category":"Выполнение",
+        "description":"Шаг выполняется повторно.","expected":"Пропуск шага.",
+        "actual":"Повторный запуск.","evidence":"Журнал не читается.",
+        "impact":"Дублирование работы."}]
+      """)
+  (real-script status)
+  (real-script)
+  (expect :prompt-contains "run:verified" "Runtime: resume defect")
+  (expect :prompt-contains reporter "Verified findings: P2 resume defect")
+  (expect :env "run-script:status" "VERIFIED" "P2 resume defect")
+  (expect :artifact "known-audit.md" "No known findings.\n")
+  (expect :calls "run-script:status" 1)
+  (expect
+    :file-contains ".dfl/reports/audit.md"
+    "### DFL-001 — Ошибка возобновления")
+  (expect
+    :file-contains ".dfl/reports/audit-history.md"
+    "### DFL-001 — Ошибка возобновления")
+  (expect :absent (artifact "audit-stage"))
+  (expect :absent (artifact "audit.md"))
+  (expect :absent (artifact "audit-history.md")))

@@ -48,7 +48,8 @@
     Records with a skipped reason are unresolved, not fixes. Verify no partial
     edits remain from skipped tasks; do not require solving them. Check interactions,
     regressions and scope against actual sources and tests. Do not implement
-    anything. Start with PASS: only if all tasks pass, otherwise REVISE: .
+    anything. Start with PASS: only if all completed repairs pass and skipped
+    tasks left no partial edits. Otherwise start with REVISE: .
     Give a concise Russian summary of evidence and remaining limitations.
     Previous format error: {{output?:result-status}}
     """

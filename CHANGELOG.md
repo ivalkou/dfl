@@ -4,6 +4,16 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
+### Added
+
+- Workflow tests can mock gate decisions, named runs and child workflows,
+  vary results and file writes per call, and check rejection, arguments,
+  environment entries, prompts and files. Existing agent counts and call
+  order still work.
+- `dfl test --integration` includes cases marked `:integration #t` alongside
+  ordinary tests. Only commands explicitly selected with `real-shell` or
+  `real-script` can run. The temporary workspace is not a sandbox.
+
 ## 0.10.0 — 2026-12-28
 
 ### Added

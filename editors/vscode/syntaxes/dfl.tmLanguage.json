@@ -19,6 +19,9 @@
       "include": "#template"
     },
     {
+      "include": "#test-value"
+    },
+    {
       "include": "#keyword"
     },
     {
@@ -103,6 +106,15 @@
       "name": "variable.parameter.template.dfl",
       "match": "\\{\\{(?:output\\??:(?:[A-Za-z_][A-Za-z0-9_-]*\\.)*)?[A-Za-z_][A-Za-z0-9_-]*\\}\\}"
     },
+    "test-value": {
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:(:decision)[ \\t]+(approve|reject|revise)|(:status)[ \\t]+(rejected))(?![A-Za-z0-9_?!+*/<>=.-])",
+      "captures": {
+        "1": { "name": "keyword.other.option.dfl" },
+        "2": { "name": "constant.language.dfl" },
+        "3": { "name": "keyword.other.option.dfl" },
+        "4": { "name": "constant.language.dfl" }
+      }
+    },
     "keyword": {
       "name": "keyword.other.option.dfl",
       "match": "(?<![A-Za-z0-9_?!+*/<>=.-]):[A-Za-z_][A-Za-z0-9_-]*"
@@ -129,7 +141,7 @@
     },
     "form": {
       "name": "keyword.other.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|include|spec|section|file|validate|gate|run-file|run-script|run|shell|return|until|seq|parallel|if|log|fail|set|adapter|optional|test|fixture|mock-shell|mock-script|mock|expect)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|include|spec|section|file|validate|gate|run-file|run-script|run|shell|return|until|seq|parallel|if|log|fail|set|adapter|optional|test|fixture|mock-shell|mock-script|mock-gate|mock-run|mock-file|mock|real-script|real-shell|expect)(?![A-Za-z0-9_?!+*/<>=.-])"
     },
     "symbol": {
       "name": "variable.other.symbol.dfl",

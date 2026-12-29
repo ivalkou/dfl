@@ -75,8 +75,14 @@ Each file starts with `(dfl 1)`. The header can include options:
   `user` selects `~/.dfl/tests/` and `all` selects both. No suites is success.
   Resolve targets beside the suite, then in project and user workflow roots.
   User suites skip project workflows.
-  Use `dfl test FILE` for isolated cases without config, adapters or shell
-  processes. Missing or exhausted mocks must fail the case unconditionally.
+  `dfl test FILE` skips `:integration #t` cases. No test loads config or starts
+  adapters. Mock gates with `mock-gate` (`:status rejected` for rejection).
+  Prefer `mock-run` over the agent mock for a matching alias; run children
+  transparently unless intercepted by `mock-file`. Keep existing counts and
+  order. Missing or exhausted required mocks always fail the case.
+  `--integration` includes both kinds of cases. Only explicit `real-shell`
+  and `real-script` clauses in integration cases permit real commands. Review
+  trusted code before opting in: temporary workspaces are not sandboxes.
 - [include](docs/language.md#libraries-and-include) imports agents and specs at top level
   before execution: `(include #"lib/common.dfl" (qa #"lib/review.dfl"))`.
   Libraries re-export imports. Prefixes stack outermost first and form part

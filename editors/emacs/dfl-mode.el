@@ -18,7 +18,8 @@
 (defconst dfl-keywords
   '("dfl" "agent" "include" "spec" "section" "file" "validate" "gate" "run" "run-file" "shell" "run-script" "return" "until" "seq" "parallel" "if"
     "log" "fail" "set" "adapter" "optional"
-    "test" "fixture" "mock" "mock-shell" "mock-script" "expect"
+    "test" "fixture" "mock" "mock-shell" "mock-script" "mock-gate" "mock-run" "mock-file"
+    "real-script" "real-shell" "expect"
     "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
     "and" "or" "concat" "artifact" "output" "param"))
 
@@ -31,7 +32,9 @@
     ":on-limit" ":timeout" ":env" ":args" ":interpreter" ":workspace" ":log-dir" ":isolate" ":auto-apply" ":format-width" ":models" ":agent-vars"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
     ":type" ":hidden" ":name" ":description" ":author" ":params" ":default"
-    ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"))
+    ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"
+    ":decision" ":comment" ":responses" ":integration" ":prompt-contains"
+    ":file" ":file-contains" ":artifact-contains" ":exists" ":absent"))
 
 (defun dfl--match-keyword-args (limit)
   (re-search-forward
@@ -40,6 +43,8 @@
 (defvar dfl-font-lock-keywords
   `((,(regexp-opt dfl-keywords 'symbols) . font-lock-keyword-face)
     ("#\"\\(?:\\\\.\\|[^\"\\\\\n]\\)*\"" . font-lock-string-face)
+    (":decision[[:space:]]+\\(approve\\|reject\\|revise\\)\\_>" 1 font-lock-constant-face)
+    (":status[[:space:]]+\\(rejected\\)\\_>" 1 font-lock-constant-face)
     (dfl--match-keyword-args . font-lock-builtin-face)
     (":[A-Za-z_][A-Za-z0-9_-]*\\_>" . font-lock-builtin-face)))
 

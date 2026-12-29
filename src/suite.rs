@@ -2,13 +2,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::ast::{is_valid_param_name, AgentSpec, Params, Program};
 use crate::interp::{self, resolve_in_workspace, AgentRunner, BashRequest, RunDirs, ScriptRequest};
 use crate::report::{self, OutputFormat};
 use crate::sexp::{self, Sexp, SexpKind};
-use crate::{Error, Result};
+use crate::{cancel, Error, Result};
 
 struct Case {
     name: String,
@@ -17,29 +17,50 @@ struct Case {
     params: Params,
     fixtures: Vec<File>,
     mocks: BTreeMap<String, Mock>,
-    failure: bool,
+    integration: bool,
+    real: BTreeSet<String>,
+    status: Status,
     checks: Vec<Check>,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Status {
+    Success,
+    Failure,
+    Rejected,
 }
 struct File {
     artifact: bool,
     path: String,
     contents: String,
 }
-struct Mock {
-    response: Response,
-    writes: Vec<File>,
+enum Mock {
+    Repeat(Response),
+    Sequence(Vec<Response>),
 }
-enum Response {
-    Repeat(String),
-    Sequence(Vec<String>),
+struct Response {
+    answer: Answer,
+    writes: Arc<[File]>,
+}
+#[derive(Clone)]
+enum Answer {
+    Output(String),
     Error(String),
+    Decision(String, Option<String>),
 }
 enum Check {
     Calls(String, usize),
     Order(Vec<String>),
     Return(String),
     Error(String),
-    Artifact(String, String),
+    Args(String, Vec<String>),
+    Env(String, String, String),
+    Prompt(String, String),
+    Contents(File, bool),
+    Exists {
+        artifact: bool,
+        path: String,
+        expected: bool,
+    },
 }
 
 fn invalid(form: &Sexp, message: impl Into<String>) -> Error {
@@ -63,11 +84,19 @@ fn key(form: &Sexp) -> Result<String> {
         _ => Err(invalid(form, "expected a call key")),
     }
 }
-fn path(form: &Sexp) -> Result<String> {
+fn literal_path(form: &Sexp) -> Result<String> {
     let value = string(form)?;
-    if value.trim().is_empty() || value.contains('\0') || value.contains("{{") {
+    if value.trim().is_empty()
+        || value.contains('\0')
+        || value.contains("{{")
+        || value.starts_with(['/', '\\', '~'])
+    {
         return Err(invalid(form, "expected a nonempty literal relative path"));
     }
+    Ok(value)
+}
+fn path(form: &Sexp) -> Result<String> {
+    let value = literal_path(form)?;
     crate::validate::validate_artifact_path(&value, "test path", form.span)?;
     Ok(value)
 }
@@ -75,6 +104,14 @@ fn write_spec(form: &Sexp) -> Result<File> {
     let [target, contents] = list(form)? else {
         return Err(invalid(form, "expected (path \"contents\")"));
     };
+    let (artifact, path) = test_path(target)?;
+    Ok(File {
+        artifact,
+        path,
+        contents: string(contents)?,
+    })
+}
+fn test_path(target: &Sexp) -> Result<(bool, String)> {
     let (artifact, target) = match &target.kind {
         SexpKind::List(items) => match items.as_slice() {
             [head, p] if head.symbol() == Some("artifact") => (true, p),
@@ -82,72 +119,124 @@ fn write_spec(form: &Sexp) -> Result<File> {
         },
         _ => (false, target),
     };
-    Ok(File {
-        artifact,
-        path: path(target)?,
-        contents: string(contents)?,
-    })
+    Ok((artifact, path(target)?))
 }
-// Reserve the shell namespaces without restricting workflow agent names.
+// Reserve the call namespaces without restricting workflow agent names.
 fn agent_key(name: &str) -> String {
     if name == "shell"
         || name.starts_with("shell:")
         || name == "run-script"
         || name.starts_with("run-script:")
         || name.starts_with("agent:")
+        || name.starts_with("gate:")
+        || name.starts_with("run:")
+        || name.starts_with("run-file:")
     {
         format!("agent:{name}")
     } else {
         name.to_owned()
     }
 }
-fn mock(form: &Sexp, namespace: Option<&str>, args: &[Sexp]) -> Result<(String, Mock)> {
-    let (name, args) = match args {
+fn call_key<'a>(form: &Sexp, namespace: &str, args: &'a [Sexp]) -> Result<(String, &'a [Sexp])> {
+    match args {
+        [first, rest @ ..] if namespace == "run-file" => {
+            // Match the locator spelling, including resource `..`, without resolving it.
+            Ok((format!("run-file:{}", literal_path(first)?), rest))
+        }
         [first, rest @ ..] if first.symbol().is_some() => {
             let id = first.symbol().unwrap();
-            let name = match namespace {
-                Some(namespace) => {
-                    if !is_valid_param_name(id) {
-                        return Err(invalid(first, format!("invalid {namespace} output name")));
-                    }
-                    format!("{namespace}:{id}")
-                }
-                None => agent_key(id),
-            };
-            (name, rest)
+            if namespace == "agent" {
+                return Ok((agent_key(id), rest));
+            }
+            if !is_valid_param_name(id) {
+                return Err(invalid(first, format!("invalid {namespace} output name")));
+            }
+            Ok((format!("{namespace}:{id}"), rest))
         }
-        _ if namespace.is_some() => (namespace.unwrap().to_string(), args),
-        _ => return Err(invalid(form, "mock requires an agent name")),
-    };
-    let [kind, value, rest @ ..] = args else {
+        _ if matches!(namespace, "shell" | "run-script") => Ok((namespace.into(), args)),
+        _ => Err(invalid(form, format!("missing {namespace} name"))),
+    }
+}
+fn writes(form: &Sexp, args: &[Sexp]) -> Result<Arc<[File]>> {
+    match args {
+        [] => Ok(Arc::default()),
+        [k, v] if k.keyword() == Some("writes") => list(v)?.iter().map(write_spec).collect(),
+        _ => Err(invalid(
+            form,
+            "only :writes can follow a successful mock response",
+        )),
+    }
+}
+fn response(form: &Sexp, args: &[Sexp], gate: bool) -> Result<Response> {
+    let [kind, value, tail @ ..] = args else {
         return Err(invalid(form, "missing mock response"));
     };
-    let response = match kind.keyword() {
-        Some("output") => Response::Repeat(string(value)?),
-        Some("outputs") if !list(value)?.is_empty() => {
-            Response::Sequence(list(value)?.iter().map(string).collect::<Result<_>>()?)
+    let mut rest = tail;
+    let answer = match kind.keyword() {
+        Some("output") if !gate => Answer::Output(string(value)?),
+        Some("error") if rest.is_empty() => Answer::Error(string(value)?),
+        Some("decision") if gate => {
+            let action = value
+                .symbol()
+                .filter(|s| matches!(*s, "approve" | "reject" | "revise"))
+                .ok_or_else(|| invalid(value, "expected approve, reject or revise"))?;
+            let mut comment = None;
+            if let [k, v, tail @ ..] = rest {
+                if k.keyword() == Some("comment") {
+                    comment = Some(string(v)?);
+                    rest = tail;
+                }
+            }
+            if action == "revise" && comment.as_deref().unwrap_or_default().trim().is_empty() {
+                return Err(invalid(form, "revise requires a nonblank :comment"));
+            }
+            Answer::Decision(action.into(), comment)
         }
-        Some("error") => Response::Error(string(value)?),
-        _ => {
-            return Err(invalid(
-                kind,
-                "expected :output, nonempty :outputs or :error",
+        _ if gate => return Err(invalid(kind, "expected :decision or :error")),
+        _ => return Err(invalid(kind, "expected :output or :error")),
+    };
+    Ok(Response {
+        answer,
+        writes: writes(form, rest)?,
+    })
+}
+fn mock(form: &Sexp, args: &[Sexp], gate: bool) -> Result<Mock> {
+    match args {
+        [k, v, ..]
+            if matches!(k.keyword(), Some("responses" | "outputs")) && list(v)?.is_empty() =>
+        {
+            Err(invalid(v, "expected a nonempty mock response list"))
+        }
+        [k, v] if k.keyword() == Some("responses") => Ok(Mock::Sequence(
+            list(v)?
+                .iter()
+                .map(|item| response(item, list(item)?, gate))
+                .collect::<Result<_>>()?,
+        )),
+        [k, v, tail @ ..] if !gate && k.keyword() == Some("outputs") => {
+            let writes = writes(form, tail)?;
+            Ok(Mock::Sequence(
+                list(v)?
+                    .iter()
+                    .map(|item| {
+                        Ok(Response {
+                            answer: Answer::Output(string(item)?),
+                            writes: writes.clone(),
+                        })
+                    })
+                    .collect::<Result<_>>()?,
             ))
         }
-    };
-    let writes = match rest {
-        [] => Vec::new(),
-        [k, v] if k.keyword() == Some("writes") && !matches!(response, Response::Error(_)) => {
-            list(v)?.iter().map(write_spec).collect::<Result<_>>()?
-        }
         _ => {
-            return Err(invalid(
-                form,
-                "only :writes can follow a successful mock response",
-            ))
+            let response = response(form, args, gate)?;
+            // A repeating revision would never leave the gate.
+            if matches!(&response.answer, Answer::Decision(action, _) if action == "revise") {
+                Ok(Mock::Sequence(vec![response]))
+            } else {
+                Ok(Mock::Repeat(response))
+            }
         }
-    };
-    Ok((name, Mock { response, writes }))
+    }
 }
 fn expectation(form: &Sexp, args: &[Sexp]) -> Result<Check> {
     match args {
@@ -166,11 +255,41 @@ fn expectation(form: &Sexp, args: &[Sexp]) -> Result<Check> {
         [k, v] if k.keyword() == Some("error") && !string(v)?.is_empty() => {
             Ok(Check::Error(string(v)?))
         }
-        [k, p, v] if k.keyword() == Some("artifact") => Ok(Check::Artifact(path(p)?, string(v)?)),
-        _ => Err(invalid(
-            form,
-            "invalid expectation: use :status, :calls, :order, :return, :error or :artifact",
+        [k, id, v] if k.keyword() == Some("args") => Ok(Check::Args(
+            key(id)?,
+            list(v)?.iter().map(string).collect::<Result<_>>()?,
         )),
+        [k, id, name, v] if k.keyword() == Some("env") => {
+            Ok(Check::Env(key(id)?, string(name)?, string(v)?))
+        }
+        [k, id, v] if k.keyword() == Some("prompt-contains") => {
+            Ok(Check::Prompt(key(id)?, string(v)?))
+        }
+        [k, p, v]
+            if matches!(
+                k.keyword(),
+                Some("artifact" | "artifact-contains" | "file" | "file-contains")
+            ) =>
+        {
+            let kind = k.keyword().unwrap();
+            Ok(Check::Contents(
+                File {
+                    artifact: kind.starts_with("artifact"),
+                    path: path(p)?,
+                    contents: string(v)?,
+                },
+                kind.ends_with("-contains"),
+            ))
+        }
+        [k, p] if matches!(k.keyword(), Some("exists" | "absent")) => {
+            let (artifact, path) = test_path(p)?;
+            Ok(Check::Exists {
+                artifact,
+                path,
+                expected: k.keyword() == Some("exists"),
+            })
+        }
+        _ => Err(invalid(form, "invalid test expectation or arguments")),
     }
 }
 fn user_tests() -> Option<PathBuf> {
@@ -240,8 +359,21 @@ fn parse_case(form: &Sexp, base: &Path) -> Result<Case> {
     let source = read(&workflow)?;
     let mut params = Params::new();
     let mut body = mut_body;
-    if let [k, v, rest @ ..] = body {
-        if k.keyword() == Some("params") {
+    let mut integration = None;
+    let mut seen_params = false;
+    while let [k, v, rest @ ..] = body {
+        if k.keyword() == Some("integration") {
+            let SexpKind::Bool(enabled) = v.kind else {
+                return Err(invalid(v, "expected a boolean for :integration"));
+            };
+            if integration.replace(enabled).is_some() {
+                return Err(invalid(k, "duplicate :integration"));
+            }
+        } else if k.keyword() == Some("params") {
+            if seen_params {
+                return Err(invalid(k, "duplicate :params"));
+            }
+            seen_params = true;
             for item in list(v)? {
                 let [id, value] = list(item)? else {
                     return Err(invalid(item, "expected (name \"value\")"));
@@ -254,9 +386,13 @@ fn parse_case(form: &Sexp, base: &Path) -> Result<Case> {
                     return Err(invalid(item, "duplicate parameter"));
                 }
             }
-            body = rest;
+        } else {
+            break;
         }
+        body = rest;
     }
+    let integration = integration.unwrap_or(false);
+    let mut real = BTreeSet::new();
     let mut mocks = BTreeMap::new();
     let mut fixtures = Vec::new();
     let mut checks = Vec::new();
@@ -271,15 +407,41 @@ fn parse_case(form: &Sexp, base: &Path) -> Result<Case> {
                 path: path(p)?,
                 contents: string(v)?,
             }),
-            (Some("mock" | "mock-shell" | "mock-script"), _) => {
-                let namespace = match kind.symbol() {
-                    Some("mock-shell") => Some("shell"),
-                    Some("mock-script") => Some("run-script"),
-                    _ => None,
+            (
+                Some(
+                    clause @ ("mock" | "mock-shell" | "mock-script" | "mock-run" | "mock-file"
+                    | "mock-gate" | "real-shell" | "real-script"),
+                ),
+                _,
+            ) => {
+                let namespace = match clause {
+                    "mock-shell" | "real-shell" => "shell",
+                    "mock-script" | "real-script" => "run-script",
+                    "mock-run" => "run",
+                    "mock-file" => "run-file",
+                    "mock-gate" => "gate",
+                    _ => "agent",
                 };
-                let (name, value) = mock(item, namespace, args)?;
-                if mocks.insert(name.clone(), value).is_some() {
-                    return Err(invalid(item, format!("duplicate mock '{name}'")));
+                let (name, rest) = call_key(item, namespace, args)?;
+                if mocks.contains_key(&name) || real.contains(&name) {
+                    return Err(invalid(
+                        item,
+                        format!("duplicate mock or real command '{name}'"),
+                    ));
+                }
+                if clause.starts_with("real-") {
+                    if !integration {
+                        return Err(invalid(item, format!("{clause} requires :integration #t")));
+                    }
+                    if !rest.is_empty() {
+                        return Err(invalid(
+                            item,
+                            format!("{clause} takes only an optional name"),
+                        ));
+                    }
+                    real.insert(name);
+                } else {
+                    mocks.insert(name, mock(item, rest, namespace == "gate")?);
                 }
             }
             (Some("expect"), [k, v]) if k.keyword() == Some("status") => {
@@ -287,16 +449,17 @@ fn parse_case(form: &Sexp, base: &Path) -> Result<Case> {
                     return Err(invalid(item, "duplicate :status"));
                 }
                 status = Some(match v.symbol() {
-                    Some("success") => false,
-                    Some("failure") => true,
-                    _ => return Err(invalid(v, "expected success or failure")),
+                    Some("success") => Status::Success,
+                    Some("failure") => Status::Failure,
+                    Some("rejected") => Status::Rejected,
+                    _ => return Err(invalid(v, "expected success, failure or rejected")),
                 });
             }
             (Some("expect"), _) => checks.push(expectation(item, args)?),
             _ => {
                 return Err(invalid(
                     item,
-                    "expected fixture, mock, mock-shell, mock-script or expect",
+                    "expected a fixture, mock, real command or expectation",
                 ))
             }
         }
@@ -305,8 +468,14 @@ fn parse_case(form: &Sexp, base: &Path) -> Result<Case> {
         return Err(invalid(form, "test requires at least one expectation"));
     }
     let error = checks.iter().any(|c| matches!(c, Check::Error(_)));
-    let failure = status.unwrap_or(error);
-    if (error && !failure) || (failure && checks.iter().any(|c| matches!(c, Check::Return(_)))) {
+    let status = status.unwrap_or(if error {
+        Status::Failure
+    } else {
+        Status::Success
+    });
+    if (error && status != Status::Failure)
+        || (status != Status::Success && checks.iter().any(|c| matches!(c, Check::Return(_))))
+    {
         return Err(invalid(
             form,
             "conflicting status, error or return expectations",
@@ -332,7 +501,9 @@ fn parse_case(form: &Sexp, base: &Path) -> Result<Case> {
         params,
         fixtures,
         mocks,
-        failure,
+        status,
+        real,
+        integration,
         checks,
     })
 }
@@ -384,55 +555,86 @@ impl File {
 }
 
 #[derive(Default)]
+struct Call {
+    key: String,
+    alias: Option<String>,
+    args: Option<Vec<String>>,
+    env: Vec<(String, String)>,
+    prompt: Option<String>,
+    transparent: bool,
+}
+impl Call {
+    fn matches(&self, key: &str) -> bool {
+        self.key == key || self.alias.as_deref() == Some(key)
+    }
+}
+#[derive(Default)]
 struct Trace {
-    calls: Vec<String>,
-    counts: BTreeMap<String, usize>,
+    calls: Vec<Call>,
+    consumed: BTreeMap<String, usize>,
+    rejected: bool,
     // Harness errors cannot be swallowed by a workflow's :on-fail handler.
     fault: Option<Error>,
 }
 struct Runner<'a> {
     mocks: &'a BTreeMap<String, Mock>,
+    real: &'a BTreeSet<String>,
     dirs: OnceLock<RunDirs>,
     trace: Mutex<Trace>,
 }
 impl Runner<'_> {
-    fn call(&self, key: &str, workspace: &Path) -> Result<String> {
+    fn call(&self, call: Call, workspace: &Path) -> Result<Option<Answer>> {
         let mut trace = self.trace.lock().unwrap();
         if let Some(err) = &trace.fault {
             return Err(err.clone());
         }
-        trace.calls.push(key.into());
-        let count = trace.counts.entry(key.into()).or_default();
+        let key = call
+            .alias
+            .as_ref()
+            .filter(|alias| self.mocks.contains_key(*alias))
+            .unwrap_or(&call.key)
+            .clone();
+        let delegate = call.transparent || self.real.contains(&key);
+        trace.calls.push(call);
+        if delegate {
+            return Ok(None);
+        }
+        let count = trace.consumed.entry(key.clone()).or_default();
         *count += 1;
-        let index = *count - 1;
         let answer = (|| {
             let mock = self
                 .mocks
-                .get(key)
+                .get(&key)
                 .ok_or_else(|| Error::runtime(format!("missing mock for '{key}'"), None))?;
-            let output = match &mock.response {
-                Response::Repeat(text) => text,
-                Response::Sequence(values) => values.get(index).ok_or_else(|| {
-                    Error::runtime(
-                        format!("mock '{key}' exhausted on call {}", index + 1),
-                        None,
-                    )
+            let response = match mock {
+                Mock::Repeat(response) => response,
+                Mock::Sequence(values) => values.get(*count - 1).ok_or_else(|| {
+                    Error::runtime(format!("mock '{key}' exhausted on call {count}"), None)
                 })?,
-                Response::Error(message) => return Ok(Err(Error::runtime(message, None))),
             };
-            for write in &mock.writes {
+            for write in response.writes.iter() {
                 write.write(if write.artifact {
                     &self.dirs.get().unwrap().artifacts_dir
                 } else {
                     workspace
                 })?;
             }
-            Ok(Ok(output.clone()))
-        })();
-        answer.map_err(|err: Error| {
+            Ok(response.answer.clone())
+        })()
+        .map_err(|err: Error| {
             trace.fault = Some(err.clone());
             err
-        })?
+        })?;
+        match answer {
+            Answer::Error(message) => Err(Error::runtime(message, None)),
+            other => Ok(Some(other)),
+        }
+    }
+    fn output(&self, call: Call, workspace: &Path) -> Result<Option<String>> {
+        Ok(self.call(call, workspace)?.map(|answer| match answer {
+            Answer::Output(text) => text,
+            _ => unreachable!(),
+        }))
     }
 }
 impl AgentRunner for Runner<'_> {
@@ -446,21 +648,93 @@ impl AgentRunner for Runner<'_> {
         OutputFormat::Exec
     }
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
-        self.call(&agent_key(&agent.name), workspace).map(Some)
+        self.run_with_name(agent, workspace, &agent.name)
+    }
+    fn run_with_name(
+        &self,
+        agent: &AgentSpec,
+        workspace: &Path,
+        name: &str,
+    ) -> Result<Option<String>> {
+        self.output(
+            Call {
+                key: agent_key(&agent.name),
+                alias: (name != agent.name).then(|| format!("run:{name}")),
+                prompt: Some(agent.prompt.clone()),
+                ..Default::default()
+            },
+            workspace,
+        )
+    }
+    fn mock_file(&self, path: &str, workspace: &Path) -> Result<Option<String>> {
+        let key = format!("run-file:{path}");
+        self.output(
+            Call {
+                transparent: !self.mocks.contains_key(&key),
+                key,
+                ..Default::default()
+            },
+            workspace,
+        )
+    }
+    fn mock_gate(
+        &self,
+        request: &crate::journal::GateRequest,
+        workspace: &Path,
+    ) -> Result<crate::journal::GateDecision> {
+        let call = Call {
+            key: format!("gate:{}", request.name),
+            prompt: Some(request.instructions.clone()),
+            ..Default::default()
+        };
+        let Some(Answer::Decision(action, comment)) = self.call(call, workspace)? else {
+            unreachable!()
+        };
+        if action == "revise" && !request.allow_revise {
+            let err = Error::runtime(
+                format!("gate '{}' does not allow revision", request.name),
+                None,
+            );
+            self.trace.lock().unwrap().fault = Some(err.clone());
+            return Err(err);
+        }
+        Ok(crate::journal::GateDecision {
+            request_id: request.request_id.clone(),
+            action,
+            comment,
+        })
+    }
+    fn gate_stopped(&self, status: &str) {
+        self.trace.lock().unwrap().rejected = status == "rejected";
     }
     fn run_bash(&self, request: &BashRequest<'_>) -> Result<Option<Vec<u8>>> {
         let key = request
             .name
             .map_or_else(|| "shell".into(), |name| format!("shell:{name}"));
-        let text = self.call(&key, request.workspace)?;
-        Ok(request.name.map(|_| text.into_bytes()))
+        let call = Call {
+            key,
+            env: request.env.to_vec(),
+            ..Default::default()
+        };
+        match self.output(call, request.workspace)? {
+            Some(text) => Ok(request.name.map(|_| text.into_bytes())),
+            None => crate::runner::run_unlogged_bash(request),
+        }
     }
     fn run_script(&self, request: &ScriptRequest<'_>) -> Result<Option<Vec<u8>>> {
         let key = request
             .name
             .map_or_else(|| "run-script".into(), |name| format!("run-script:{name}"));
-        let text = self.call(&key, request.workspace)?;
-        Ok(request.name.map(|_| text.into_bytes()))
+        let call = Call {
+            key,
+            args: Some(request.args.to_vec()),
+            env: request.env.to_vec(),
+            ..Default::default()
+        };
+        match self.output(call, request.workspace)? {
+            Some(text) => Ok(request.name.map(|_| text.into_bytes())),
+            None => crate::runner::run_unlogged_script(request),
+        }
     }
 }
 
@@ -482,6 +756,7 @@ impl Case {
         let program = load_case_program(&self.source, &self.workflow, base)?;
         let mut runner = Runner {
             mocks: &self.mocks,
+            real: &self.real,
             dirs: OnceLock::new(),
             trace: Mutex::default(),
         };
@@ -498,24 +773,81 @@ impl Case {
         if let Some(err) = trace.fault {
             return Err(err);
         }
-        match (&result, self.failure) {
-            (Err(err), false) => return Err(err.clone()),
-            (Ok(_), true) => {
-                return Err(Error::runtime(
-                    "expected workflow failure, got success",
+        let actual = match &result {
+            Err(err) if err.is_interrupted() || self.status != Status::Failure => {
+                return Err(err.clone())
+            }
+            Err(_) => Status::Failure,
+            Ok(_) if trace.rejected => Status::Rejected,
+            Ok(_) => Status::Success,
+        };
+        compare("workflow status", self.status, actual)?;
+        let resolve = |artifact: bool, path: &str| {
+            let root = if artifact {
+                &runner
+                    .dirs
+                    .get()
+                    .ok_or_else(|| {
+                        Error::runtime("workflow did not create an artifact directory", None)
+                    })?
+                    .artifacts_dir
+            } else {
+                base
+            };
+            resolve_in_workspace(root, path, None)
+        };
+        let any_call = |key: &str, description: String, predicate: &dyn Fn(&Call) -> bool| {
+            if trace
+                .calls
+                .iter()
+                .any(|call| call.matches(key) && predicate(call))
+            {
+                Ok(())
+            } else {
+                Err(Error::runtime(
+                    format!("no call to '{key}' with {description}"),
                     None,
                 ))
             }
-            _ => {}
-        }
+        };
         for check in &self.checks {
             match check {
                 Check::Calls(key, n) => compare(
                     &format!("calls to '{key}'"),
                     *n,
-                    trace.counts.get(key).copied().unwrap_or_default(),
+                    trace.calls.iter().filter(|call| call.matches(key)).count(),
                 )?,
-                Check::Order(keys) => compare("call order", keys, &trace.calls)?,
+                Check::Order(keys) => {
+                    // Legacy orders only include the calls made inside unmocked children.
+                    let include_files = keys.iter().any(|key| key.starts_with("run-file:"));
+                    let calls: Vec<_> = trace
+                        .calls
+                        .iter()
+                        .filter(|call| !call.transparent || include_files)
+                        .collect();
+                    if keys.len() != calls.len()
+                        || !keys.iter().zip(&calls).all(|(key, call)| call.matches(key))
+                    {
+                        let actual: Vec<_> = calls.iter().map(|call| &call.key).collect();
+                        return Err(Error::runtime(
+                            format!("call order: expected {keys:?}, got {actual:?}"),
+                            None,
+                        ));
+                    }
+                }
+                Check::Args(key, args) => any_call(key, format!("args {args:?}"), &|call| {
+                    call.args.as_ref() == Some(args)
+                })?,
+                Check::Env(key, name, value) => {
+                    any_call(key, format!("env {name}={value:?}"), &|call| {
+                        call.env.iter().any(|(k, v)| k == name && v == value)
+                    })?
+                }
+                Check::Prompt(key, text) => {
+                    any_call(key, format!("prompt containing {text:?}"), &|call| {
+                        call.prompt.as_ref().is_some_and(|p| p.contains(text))
+                    })?
+                }
                 Check::Return(expected) => compare(
                     "return",
                     Some(expected),
@@ -530,12 +862,30 @@ impl Case {
                         ));
                     }
                 }
-                Check::Artifact(name, expected) => {
-                    let dirs = runner.dirs.get().ok_or_else(|| {
-                        Error::runtime("workflow did not create an artifact directory", None)
-                    })?;
-                    let actual = read(&resolve_in_workspace(&dirs.artifacts_dir, name, None)?)?;
-                    compare(&format!("artifact '{name}'"), expected, &actual)?;
+                Check::Contents(file, contains) => {
+                    let actual = read(&resolve(file.artifact, &file.path)?)?;
+                    if *contains {
+                        if !actual.contains(&file.contents) {
+                            return Err(Error::runtime(
+                                format!("'{}' did not contain {:?}", file.path, file.contents),
+                                None,
+                            ));
+                        }
+                    } else {
+                        compare(&file.path, &file.contents, &actual)?;
+                    }
+                }
+                Check::Exists {
+                    artifact,
+                    path,
+                    expected,
+                } => {
+                    let file = resolve(*artifact, path)?;
+                    compare(
+                        &format!("existence of '{path}'"),
+                        *expected,
+                        file.try_exists().map_err(|e| io(&file, e))?,
+                    )?;
                 }
             }
         }
@@ -608,10 +958,21 @@ fn suite_files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn run_cases(cases: &[Case]) -> usize {
+fn check_cancelled() -> Result<()> {
+    if cancel::stopping() {
+        return Err(Error::interrupted("workflow tests interrupted"));
+    }
+    Ok(())
+}
+
+fn run_cases(cases: &[Case]) -> Result<usize> {
     let mut failed = 0;
     for case in cases {
-        match case.run() {
+        check_cancelled()?;
+        let result = case.run();
+        check_cancelled()?;
+        match result {
+            Err(err) if err.is_interrupted() => return Err(err),
             Ok(()) => {
                 report::stdout_line(&format!("{}  {}", report::bold_green("PASS"), case.name))
             }
@@ -622,10 +983,14 @@ fn run_cases(cases: &[Case]) -> usize {
             }
         }
     }
-    failed
+    Ok(failed)
 }
 
 pub fn run(args: &[String]) -> Result<()> {
+    run_with_integration(args, false)
+}
+
+pub fn run_with_integration(args: &[String], integration: bool) -> Result<()> {
     let (file, scope) = match args {
         [] => (None, "project"),
         [file] if !file.starts_with('-') => (Some(Path::new(file)), ""),
@@ -636,7 +1001,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         _ => {
             return Err(Error::parse(
-                "usage: dfl test [<file.dfl> | --scope project|user|all]",
+                "usage: dfl test [<file.dfl> | --scope project|user|all] [--integration]",
                 None,
             ))
         }
@@ -664,7 +1029,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut total = 0;
     let mut failed = 0;
     let mut invalid = 0;
+    let mut skipped = 0;
     for path in files {
+        check_cancelled()?;
         let forms = read(&path).and_then(|source| sexp::parse(&source));
         // A .test.dfl file must be a suite. Other .dfl files may be workflows.
         if file.is_none()
@@ -679,9 +1046,21 @@ pub fn run(args: &[String]) -> Result<()> {
             report::stdout_line(&report::bold_cyan(&path.display().to_string()));
         }
         match forms.and_then(|items| parse(&items, &path)) {
-            Ok(cases) => {
+            Ok(mut cases) => {
+                if !integration {
+                    cases.retain(|case| {
+                        if case.integration {
+                            skipped += 1;
+                            report::stdout_line(&format!(
+                                "SKIP  {} (requires --integration)",
+                                case.name
+                            ));
+                        }
+                        !case.integration
+                    });
+                }
                 total += cases.len();
-                failed += run_cases(&cases);
+                failed += run_cases(&cases)?;
             }
             Err(err) if file.is_some() => return Err(err),
             Err(err) => {
@@ -690,7 +1069,8 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
     }
-    if total == 0 && invalid == 0 {
+    check_cancelled()?;
+    if total == 0 && invalid == 0 && skipped == 0 {
         let location = match scope {
             "user" => "~/.dfl/tests/",
             "all" => ".dfl/tests/ or ~/.dfl/tests/",
@@ -701,6 +1081,9 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let passed = format!("{} passed", total - failed);
     let mut failures = format!("{failed} failed");
+    if skipped > 0 {
+        failures.push_str(&format!(", {skipped} skipped"));
+    }
     if invalid > 0 {
         failures.push_str(&format!(", {invalid} invalid"));
     }

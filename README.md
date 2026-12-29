@@ -169,6 +169,13 @@ dfl view examples/fix.dfl       # Press Esc to close the preview
 dfl test examples/feature.test.dfl
 ```
 
+The [step tests](examples/steps.test.dfl) also show how to mock a gate,
+override one named run and replace a child workflow. Run them with
+`dfl test examples/steps.test.dfl`. By default, DFL skips integration cases.
+[`--integration`](docs/runtime.md#dfl-test) includes them alongside ordinary
+cases and runs explicitly allowed commands. Review the code first: the
+temporary workspace is not a sandbox.
+
 ### Run your first agent
 
 Sign in to Pi or Codex. Choose one command to ask

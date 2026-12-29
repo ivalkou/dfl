@@ -9,6 +9,13 @@ pair each workflow with a commented suite. No agents, shell commands or
 scripts are executed. The 16 cases cover agents, shell and script steps,
 mocks, failure handling, parameters and artifacts.
 
+Run `dfl test examples/steps.test.dfl` for [named runs, child calls and
+gate decisions](steps.test.dfl). The last two cases are skipped by default.
+Review [the script workflow](run-script.dfl), [line counter](scripts/count-lines.sh)
+and [gate demo](gate-demo.dfl) before adding `--integration`. This runs all
+cases, including a real script and real shell commands. The temporary
+workspace is not a sandbox.
+
 ## Try without a model
 
 ```sh
@@ -172,7 +179,7 @@ The examples below use Pi or Codex. Instructions describe expected behavior; the
 | `log`, `return` and child results | [workflows/review-changes.dfl](workflows/review-changes.dfl), [run-file.dfl](run-file.dfl) |
 | `gate`, `:on-revise` and `:on-reject` | [gate.dfl](gate.dfl) |
 | `spec`, `validate`, `:retries`, `file` and `artifact` contract bindings | [document-contracts.dfl](document-contracts.dfl), [validate-review.dfl](validate-review.dfl) |
-| Test suites with `mock`, `mock-shell`, `mock-script`, fixtures and expectations | [feature.test.dfl](feature.test.dfl), [tests/](tests/) |
+| Test suites with mocks, fixtures, expectations and opt-in real commands | [feature.test.dfl](feature.test.dfl), [steps.test.dfl](steps.test.dfl), [tests/](tests/) |
 | Configuration keys and adapter sections | [init.dfl](init.dfl) |
 | Starter workflows with artifacts, optional reads and contracts | [workflows/](workflows/) |
 

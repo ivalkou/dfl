@@ -206,8 +206,8 @@ Place a [gate](language.md#gate) before the work that requires approval:
   approval without a comment clears revision feedback. Rejection runs
   optional `:on-reject` cleanup and stops the entire run.
 - Keep gates out of `parallel`, including children, and do not `return`
-  from a handler. Use `dfl run`, not `exec`. Dry runs do not suspend and
-  test suites cannot supply mock decisions.
+  from a handler. Use `dfl run`, not `exec`. Dry runs do not suspend.
+  In tests use `mock-gate`, never a real decision.
 - In foreground terminal text mode, `dfl gate` opens **Pending gates**.
   Use ↑/↓ to select, `/` to search, Enter to open and `Q` or Esc to close.
   `dfl run`, `dfl resume` and `dfl gate ID` open full-screen review after
@@ -396,18 +396,32 @@ catalog or `:skills ("skill:dfl" "skills/writer")` to specify entries.
 - Save a [test suite](language.md#test-suites) beside the workflow or in the
   corresponding `.dfl/tests/` directory. Start with
   `(dfl 1 :type test)`. Give each case a unique name and a relative `:workflow`.
-- Prepare inputs with `fixture`. Mock every agent and shell call on the expected
-  path. Use `mock-shell` with `shell` or `"shell:<name>"` call keys; `bash` is
-  only a Pi tool name. Use agent names, not output aliases. Use `:outputs` to
-  drive a loop and `:writes` to supply files that later steps need.
+- Prepare inputs with `fixture`. Use `mock` for an agent, `mock-shell` for
+  shell steps and `mock-script` for scripts. `mock-run` takes precedence for a
+  named run without changing agent counts or order. Use `"run:draft"` to check
+  just the alias. Children run with the case's mocks unless you replace one
+  with `(mock-file "plan.dfl" :output "...")`; count `"run-file:plan.dfl"`.
+- Drive loops with `:outputs` or use `:responses` for per-call `:output` and
+  `:writes` or `:error`. Missing or exhausted required mocks always fail.
+  For gates use `(mock-gate review :decision reject :comment "Wait")` with
+  `(expect :status rejected)`, or a sequence of `revise` with a comment then
+  `approve`. Count `"gate:review"` to check rounds.
 - Include at least one `expect` per case. Check zero calls for a skipped branch
-  or an error substring for an expected failure. A missing mock always fails.
+  or an error substring for an expected failure. Use `:args`, `:env` and
+  `:prompt-contains` to match any call. Check final files with `:file`,
+  `:file-contains`, `:artifact` or `:artifact-contains`. Use `:exists` or
+  `:absent` with a case-base path or an artifact locator.
 - Bare `dfl test` runs project suites. Use `--scope user` or `--scope all` for
   user suites or both. DFL looks beside the suite, then in project and user
   workflow directories. User suites skip the project directory. Check counts:
   no suites also gives exit status zero.
 - Format and check the suite, then run `dfl test FILE`. Report case failures
   separately from syntax errors. Mocks do not verify adapter behavior.
+- Ordinary runs skip `:integration #t` cases. Only those cases may use
+  `(real-script build)` or `(real-shell check)`; omit a name to allow unnamed
+  steps of that kind. `--integration` includes ordinary cases too. Get approval
+  and review trusted workflows and scripts first. The temporary workspace is
+  not a sandbox. Never enable real commands to work around missing mocks.
 
 ## Validate changes
 

@@ -112,6 +112,12 @@ explicit path for this check: bare `dfl test` searches `.dfl/tests/` and
 succeeds even if no suites exist. Use `dfl test --scope user` to run suites
 in `~/.dfl/tests/` against user workflows, or `--scope all` for both scopes.
 
+Use `dfl test examples/steps.test.dfl` to check simulated gate decisions,
+named runs and child calls. These checks skip `:integration #t` cases. Do not
+add `--integration` for an installation check: it includes those cases and
+can execute real commands selected by `real-shell` and `real-script`.
+The temporary workspace is not a sandbox.
+
 For workflows with human review, check `dfl help gate` and use `dfl check FILE`
 to verify syntax. Do not start a real run or answer an outstanding request to
 verify an installation. Keep the original workspace and sources available.

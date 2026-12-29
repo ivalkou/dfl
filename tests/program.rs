@@ -739,6 +739,24 @@ fn suite_cli(temp: &TempDir) -> Command {
 }
 
 #[test]
+fn cli_test_bundled_steps_example_in_both_modes() {
+    let temp = TempDir::new("suite-steps");
+    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/steps.test.dfl");
+    for (integration, passed) in [(false, 3), (true, 5)] {
+        let mut cmd = suite_cli(&temp);
+        cmd.arg("test").arg(&suite);
+        if integration {
+            cmd.arg("--integration");
+        }
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(&format!("{passed} passed, 0 failed"))
+        );
+    }
+}
+
+#[test]
 fn cli_test_runs_isolated_cases_without_config_agents_or_shell() {
     let temp = TempDir::new("suite-isolation");
     let dir = temp.path.join("cases");
@@ -747,7 +765,7 @@ fn cli_test_runs_isolated_cases_without_config_agents_or_shell() {
     fs::write(
         dir.join("flow.dfl"),
         r#"(dfl 1 :params ((topic :default "default")))
-(agent writer)
+(agent writer :model smart)
 (if (exists? "result") (fail "leaked result"))
 (if (not (exists? "seed")) (return (param "topic")))
 (run draft writer "Write {{topic}}" :reads ("seed") :writes ("result" (artifact "note")))
@@ -785,6 +803,7 @@ fn cli_test_runs_isolated_cases_without_config_agents_or_shell() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("unknown model profile"));
     let stdout = String::from_utf8(output.stdout).unwrap();
     for line in ["PASS  write", "PASS  clean", "2 passed, 0 failed"] {
         assert!(stdout.lines().any(|s| s == line), "{stdout}");
@@ -942,6 +961,212 @@ fn cli_test_resolves_workspace_includes_and_script_mocks() {
 }
 
 #[test]
+fn cli_test_named_mocks_preserve_agent_history_and_check_expanded_calls_and_files() {
+    let temp = TempDir::new("suite-call-details");
+    fs::write(
+        temp.path.join("flow.dfl"),
+        r#"(dfl 1 :workspace "sub" :params ((topic :default "two words")))
+(agent writer)
+(run draft writer "Draft {{topic}}")
+(run final writer "Edit {{output:draft}}")
+(run writer "Last")
+(run-script "helper.sh" :args ("{{topic}}" "one") :env (("MODE" "{{output:final}}")))
+(run-script "helper.sh" :args ("two") :env (("MODE" "later")) :on-fail (return "caught"))
+(fail "expected the second script to fail")"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("suite.dfl"),
+        r#"(dfl 1 :type test)
+(test "details" :workflow "flow.dfl"
+  (fixture "sub/helper.sh" "exit 1")
+  (mock writer :responses ((:output "first") (:output "last")))
+  (mock-run final :responses ((:output "edited" :writes (("out" "done\n")))))
+  (mock-script :responses ((:output "ok" :writes (((artifact "note") "ready!")))
+                           (:error "busy")))
+  (expect :return "caught")
+  (expect :order (writer writer writer run-script run-script))
+  (expect :calls writer 3)
+  (expect :calls "run:draft" 1)
+  (expect :calls "run:final" 1)
+  (expect :prompt-contains writer "Draft two words")
+  (expect :prompt-contains "run:final" "Edit first")
+  (expect :args run-script ("two words" "one"))
+  (expect :env run-script "MODE" "edited")
+  (expect :args run-script ("two"))
+  (expect :env run-script "MODE" "later")
+  (expect :file "sub/out" "done\n")
+  (expect :file-contains "sub/out" "on")
+  (expect :exists "sub/out")
+  (expect :absent "out")
+  (expect :exists (artifact "note"))
+  (expect :artifact-contains "note" "ead")
+  (expect :absent (artifact "out")))"#,
+    )
+    .unwrap();
+    let output = suite_cli(&temp)
+        .args(["test", "suite.dfl"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn cli_test_counts_transparent_children_and_stubs_by_path_not_output_name() {
+    let temp = TempDir::new("suite-child");
+    fs::write(
+        temp.path.join("flow.dfl"),
+        r#"(dfl 1)
+(run-file first "child.dfl")
+(run-file second "child.dfl" :on-fail (return (output "first")))
+(return (concat (output "first") (output "second")))"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("suite.dfl"),
+        r#"(dfl 1 :type test)
+(test "transparent" :workflow "flow.dfl"
+  (fixture "child.dfl" "(dfl 1) (agent a) (run a \"go\") (return (output \"a\"))")
+  (mock a :outputs ("A" "B"))
+  (expect :calls "run-file:child.dfl" 2)
+  (expect :order (a a)) (expect :return "AB"))
+(test "stub" :workflow "flow.dfl"
+  (mock-file "child.dfl" :responses ((:output "stub" :writes (("receipt" "ok")))
+                                     (:error "unavailable")))
+  (expect :calls "run-file:child.dfl" 2)
+  (expect :file "receipt" "ok") (expect :return "stub"))
+(test "exhausted" :workflow "flow.dfl"
+  (mock-file "child.dfl" :responses ((:output "stub")))
+  (expect :return "stub"))"#,
+    )
+    .unwrap();
+    let output = suite_cli(&temp)
+        .args(["test", "suite.dfl"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for line in ["PASS  transparent", "PASS  stub", "FAIL  exhausted"] {
+        assert!(stdout.contains(line), "{stdout}");
+    }
+}
+
+#[test]
+fn cli_test_gate_rounds_forward_comments_and_distinguish_rejection_from_failure() {
+    let temp = TempDir::new("suite-gates");
+    fs::write(
+        temp.path.join("flow.dfl"),
+        r#"(dfl 1)
+(gate review "Check it"
+  :on-revise (shell "exit 1" :env (("NOTE" "{{output:review}}")))
+  :on-reject (shell declined "exit 1" :env (("NOTE" "{{output:review}}"))))
+(shell "exit 1" :env (("NOTE" "{{output?:review}}")))
+(return "approved")"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("suite.dfl"),
+        r#"(dfl 1 :type test)
+(test "revise" :workflow "flow.dfl"
+  (mock-gate review :responses ((:decision revise :comment "fix it") (:decision approve)))
+  (mock-shell :responses ((:output "" :writes (("draft" "v2"))) (:output "")))
+  (expect :calls "gate:review" 2)
+  (expect :order ("gate:review" shell "gate:review" shell))
+  (expect :env shell "NOTE" "fix it") (expect :env shell "NOTE" "")
+  (expect :file "draft" "v2") (expect :return "approved"))
+(test "reject" :workflow "flow.dfl"
+  (mock-gate review :decision reject :comment "stop")
+  (mock-shell declined :output "")
+  (expect :status rejected) (expect :calls shell 0)
+  (expect :env "shell:declined" "NOTE" "stop"))
+(test "not failure" :workflow "flow.dfl"
+  (mock-gate review :decision reject :comment "stop")
+  (mock-shell declined :output "") (expect :status failure))
+(test "missing" :workflow "flow.dfl" (expect :status failure))
+(test "exhausted" :workflow "flow.dfl"
+  (mock-gate review :responses ((:decision revise :comment "again")))
+  (mock-shell :output "") (expect :status failure))"#,
+    )
+    .unwrap();
+    let output = suite_cli(&temp)
+        .args(["test", "suite.dfl"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for line in [
+        "PASS  revise",
+        "PASS  reject",
+        "FAIL  not failure",
+        "FAIL  missing",
+        "FAIL  exhausted",
+    ] {
+        assert!(stdout.contains(line), "{stdout}");
+    }
+}
+
+#[test]
+fn cli_test_integration_requires_explicit_permission_for_each_real_command() {
+    let temp = TempDir::new("suite-real");
+    fs::write(temp.path.join("broken.dfl"), "(").unwrap();
+    fs::write(
+        temp.path.join("denied.dfl"),
+        r#"(dfl 1) (shell build "exit 1")"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("flow.dfl"),
+        r#"(dfl 1)
+(agent a)
+(run a "go")
+(shell build "printf built > result")
+(run-script "helper.sh" :interpreter "bash" :args ("two words") :env (("MODE" "ok")))
+(shell "printf unwanted > leak")
+(run-script other "other.sh" :interpreter "bash")
+(return (output "a"))"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("suite.dfl"),
+        r#"(dfl 1 :type test)
+(test "ordinary" :workflow "flow.dfl"
+  (mock a :error "offline") (expect :error "offline"))
+(test "allowed" :workflow "flow.dfl" :integration #t
+  (fixture "helper.sh" "printf ':%s:%s' \"$MODE\" \"$1\" >> result")
+  (fixture "other.sh" "printf unwanted > leak")
+  (mock a :output "mocked") (real-shell build) (real-script)
+  (mock-shell :output "") (mock-script other :output "")
+  (expect :file "result" "built:ok:two words") (expect :absent "leak")
+  (expect :return "mocked"))
+(test "not allowed" :workflow "denied.dfl" :integration #t
+  (real-shell) (expect :status failure))"#,
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        suite_cli(&temp)
+            .args(["test", "suite.dfl"])
+            .args(extra)
+            .env("DFL_CONFIG", temp.path.join("broken.dfl"))
+            .env("DFL_AGENT_CMD", "exit 1")
+            .output()
+            .unwrap()
+    };
+    let ordinary = run(&[]);
+    assert!(ordinary.status.success(), "{ordinary:?}");
+    let stdout = String::from_utf8(ordinary.stdout).unwrap();
+    assert!(stdout.contains("PASS  ordinary"), "{stdout}");
+    assert!(!stdout.contains("PASS  allowed"), "{stdout}");
+    let both = run(&["--integration"]);
+    assert_eq!(both.status.code(), Some(1), "{both:?}");
+    let stdout = String::from_utf8(both.stdout).unwrap();
+    for line in ["PASS  ordinary", "PASS  allowed", "FAIL  not allowed"] {
+        assert!(stdout.contains(line), "{stdout}");
+    }
+    assert!(!temp.path.join("result").exists());
+    assert!(!temp.path.join("leak").exists());
+}
+
+#[test]
 fn cli_test_checks_each_expectation_and_continues_after_failures() {
     let temp = TempDir::new("suite-expect");
     fs::write(
@@ -961,10 +1186,39 @@ fn cli_test_checks_each_expectation_and_continues_after_failures() {
             "(expect :status failure) (expect :artifact \"x\" \"wrong\")",
         ),
         ("expected", "(expect :error \"bad inp\")"),
+        (
+            "prompt",
+            r#"(expect :status failure) (expect :prompt-contains a "wrong")"#,
+        ),
+        (
+            "args",
+            r#"(expect :status failure) (expect :args run-script ())"#,
+        ),
+        (
+            "env",
+            r#"(expect :status failure) (expect :env shell "K" "")"#,
+        ),
+        (
+            "file",
+            r#"(expect :status failure) (expect :file "f" "tex")"#,
+        ),
+        (
+            "substring",
+            r#"(expect :status failure) (expect :file-contains "f" "wrong")"#,
+        ),
+        (
+            "artifact substring",
+            r#"(expect :status failure) (expect :artifact-contains "x" "wrong")"#,
+        ),
+        ("exists", r#"(expect :status failure) (expect :exists "x")"#),
+        (
+            "absent",
+            r#"(expect :status failure) (expect :absent (artifact "x"))"#,
+        ),
     ] {
         suite.push_str(&format!(
             r#"(test "{name}" :workflow "flow.dfl"
-  (mock a :output "ok" :writes (((artifact "x") "text")))
+  (mock a :output "ok" :writes (((artifact "x") "text") ("f" "text")))
   {expectations})
 "#
         ));
@@ -982,7 +1236,7 @@ fn cli_test_checks_each_expectation_and_continues_after_failures() {
     assert!(!output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("PASS  expected"), "{stdout}");
-    assert!(stdout.contains("1 passed, 6 failed"), "{stdout}");
+    assert!(stdout.contains("1 passed, 14 failed"), "{stdout}");
 }
 
 #[test]
@@ -1163,6 +1417,28 @@ fn cli_test_rejects_bad_arguments_invalid_suites_and_unsafe_paths() {
         r#"(mock a :output "a" :error "b")"#,
         r#"(mock a :output "a") (mock a :output "b")"#,
         r#"(mock-shell :outputs ())"#,
+        r#"(mock-shell :responses ())"#,
+        r#"(mock-script :responses ((:output "a" :error "b")))"#,
+        r#"(mock-run draft :responses ((:output "a")) :output "b")"#,
+        r#"(mock-file "child.dfl" :responses ((:output "" :writes (("../x" "bad")))))"#,
+        r#"(mock-gate review :decision maybe)"#,
+        r#"(mock-gate review :responses ((:decision revise :comment " ") (:decision approve)))"#,
+        r#"(mock-gate review :responses ((:output "approve")))"#,
+        r#"(mock-gate review :decision approve :responses ((:decision reject)))"#,
+        "(real-shell)",
+        "(real-script build)",
+        ":integration false (real-shell)",
+        ":integration #f (real-script)",
+        r#":integration #t (real-shell check) (mock-shell check :output "ok")"#,
+        r#":integration #t (mock-script :output "ok") (real-script)"#,
+        r#"(expect :args run-script ("ok" 1))"#,
+        r#"(expect :env shell "NAME")"#,
+        r#"(expect :prompt-contains a #t)"#,
+        r#"(expect :file "../escape" "bad")"#,
+        r#"(expect :file-contains "/absolute" "bad")"#,
+        r#"(expect :artifact-contains "../escape" "bad")"#,
+        r#"(expect :exists (artifact "../escape"))"#,
+        r#"(expect :absent "../escape")"#,
         r#"(mock-shell on-fail :output "ok")"#,
         r#"(fixture "../escape" "bad")"#,
         r#"(mock a :output "ok" :writes (("../escape" "bad")))"#,

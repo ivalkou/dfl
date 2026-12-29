@@ -1,0 +1,105 @@
+;; From the repository root: dfl test examples/steps.test.dfl
+;; Before adding --integration, inspect gate-demo.dfl, run-script.dfl and
+;; scripts/count-lines.sh. The last two cases execute real commands.
+(dfl 1 :type test)
+
+;; The named mock overrides the agent mock only for the last call.
+(test
+  "pass review feedback to the final draft"
+  :workflow "include.dfl"
+  (mock-shell scope :output "READY" :writes (((artifact "patch.diff") "+ok")))
+  (mock team.writer :output "First draft")
+  (mock team.qa.reviewer :output "Mention tests")
+  (mock-run final :output "Updated draft")
+  (expect :calls team.writer 2)
+  (expect :calls "run:final" 1)
+  (expect :prompt-contains "run:final" "Review: Mention tests")
+  (expect :return "Updated draft"))
+
+;; Stub the workspace child. The resource child runs with a mock reviewer.
+(test
+  "forward the plan to the compatibility check"
+  :workflow "run-file.dfl"
+  :params ((prompt "Support JSON"))
+  (mock-file "examples/external-prompt.dfl" :output "Keep text by default")
+  (mock qa.reviewer :output "Test both modes")
+  (expect :calls "run-file:examples/external-prompt.dfl" 1)
+  (expect :prompt-contains qa.reviewer "Plan: Keep text by default"))
+
+;; Both shell steps are unnamed. Each response supplies a different file.
+(test
+  "record rejection without asking a reviewer"
+  :workflow "gate-demo.dfl"
+  (mock-shell
+    :responses ((:output ""
+                 :writes (((artifact "proposal.md")
+                           """
+                           # Proposal
+                           ## Why
+                           Export data
+                           ## Impact
+                           New button
+
+                           """)))
+                (:output ""
+                 :writes (((artifact "result.txt")
+                           """
+                           REJECTED
+                           Wait
+
+                           """)))))
+  (mock-gate review :decision reject :comment "Wait")
+  (expect :status rejected)
+  (expect :calls "gate:review" 1)
+  (expect :env shell "NOTE" "Wait")
+  (expect :artifact-contains "result.txt" "REJECTED"))
+
+;; Run only the bundled line counter. Mock the other script and shell steps.
+(test
+  "pass one path containing spaces to the bundled counter"
+  :workflow "run-script.dfl"
+  :integration #t
+  :params ((path "my notes.txt"))
+  (fixture
+    "my notes.txt"
+    """
+    one
+
+    two
+
+    """)
+  (real-script resource-count)
+  (fixture "examples/scripts/count-lines.sh" "exit 1")
+  (mock-script workspace-count :output "stub")
+  (mock-shell seed :output "" :writes (((artifact "echo.sh") "exit 0")))
+  (mock-script artifact-echo :output "echo")
+  (expect :args "run-script:resource-count" ("my notes.txt"))
+  (expect :env "run-script:resource-count" "LABEL" "resource")
+  (expect
+    :file "my notes.txt"
+    """
+    one
+
+    two
+
+    """)
+  (expect
+    :return
+      """
+      resource: 2 nonblank lines
+      stub
+      echo
+      """))
+
+;; Run the unnamed shell steps, including the revision handler.
+(test
+  "append the revision note and clear it on approval"
+  :workflow "gate-demo.dfl"
+  :integration #t
+  (real-shell)
+  (mock-gate
+    review
+    :responses ((:decision revise :comment "Check quoting") (:decision approve)))
+  (expect :calls "gate:review" 2)
+  (expect :artifact-contains "proposal.md" "Reviewer note: Check quoting")
+  (expect :artifact "result.txt" "APPROVED\n\n"))

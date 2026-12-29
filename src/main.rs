@@ -57,12 +57,10 @@ fn run_cli() -> Result<()> {
             _ => Err(Error::parse("usage: dfl help [<command>]", None)),
         };
     }
-    if matches!(command, "version" | "test")
-        && matches!(args.get(1).map(String::as_str), Some("-h" | "--help"))
-    {
-        return help::show(command);
-    }
     if command == "version" {
+        if matches!(args.get(1).map(String::as_str), Some("-h" | "--help")) {
+            return help::show(command);
+        }
         if args.len() != 1 {
             return Err(Error::parse("dfl version takes no arguments", None));
         }
@@ -70,7 +68,18 @@ fn run_cli() -> Result<()> {
         return Ok(());
     }
     if command == "test" {
-        return dfl::suite::run(&args[1..]);
+        let (test_args, integration) = match &args[1..] {
+            [flag, rest @ ..] | [rest @ .., flag] if flag == "--integration" => (rest, true),
+            rest => (rest, false),
+        };
+        if integration && test_args.iter().any(|arg| arg == "--integration") {
+            return Err(Error::parse("duplicate --integration", None));
+        }
+        if matches!(test_args, [flag] if matches!(flag.as_str(), "-h" | "--help")) {
+            return help::show(command);
+        }
+        cancel::install();
+        return dfl::suite::run_with_integration(test_args, integration);
     }
     if command == "gate" {
         return gate_cli::run(&args[1..]);

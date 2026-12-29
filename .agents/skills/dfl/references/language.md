@@ -753,9 +753,9 @@ a draft into a different output format. Bind a write spec to check that format
 on approval. Invalid writes leave the request open.
 
 Gates can occur in sequences, branches, loops and child workflows, but not
-in `parallel`, even through a child. They require resumable execution, not
-`dfl exec` or test mocks. A dry run previews the gate without opening a
-request, choosing a decision or executing handlers.
+in `parallel`, even through a child. Real decisions require resumable execution,
+not `dfl exec`. A dry run previews the gate without opening a request, choosing
+a decision or executing handlers. [Tests](#mock-calls) use `mock-gate`.
 
 ### shell
 
@@ -1369,17 +1369,36 @@ paths without `..` or `~` for fixtures, writes and artifacts.
 
 ### Mock calls
 
-Define one mock per call key. Use `(mock writer ...)` for calls to agent
-`writer`, including named runs such as `(run draft writer "...")`. Use
-`(mock-shell check ...)` for `(shell check "...")` and `(mock-shell ...)` for
-unnamed shell commands. Use `(mock-script build ...)` for
-`(run-script build ...)`, or `(mock-script ...)` for an unnamed `run-script`;
-its call keys are `run-script` and `"run-script:<name>"`. Choose one response:
+Define at most one mock per key. A named run uses `mock-run` in preference
+to the agent's `mock`. For example, `(mock-run draft :output "First")`
+handles `(run draft writer "...")` without consuming a reply from `mock writer`.
+Other calls to `writer` still use the agent mock.
+
+| Mock | Matches | Expectation key |
+| --- | --- | --- |
+| `(mock writer ...)` | Agent `writer`, including named runs | `writer` |
+| `(mock-run draft ...)` | Run named `draft` | `"run:draft"` |
+| `(mock-shell check ...)` | Shell step named `check` | `"shell:check"` |
+| `(mock-script build ...)` | Script step named `build` | `"run-script:build"` |
+| `(mock-file "plan.dfl" ...)` | `run-file` by path, not output name | `"run-file:plan.dfl"` |
+| `(mock-gate review ...)` | Gate named `review` | `"gate:review"` |
+
+Omit the name in `mock-shell` or `mock-script` to match unnamed steps only;
+the corresponding keys are `shell` and `run-script`. Without `mock-file`,
+DFL executes the child workflow normally under the case's test rules. Its
+internal calls remain visible. With `mock-file`, DFL uses the mock result
+instead of running the child. Matching uses the literal path, so workspace,
+resource and artifact locators with the same spelling share a key.
+
+For agents, named runs, shell commands, scripts and child files, choose one:
 
 - `:output "text"` returns the same text on every call.
 - `:outputs ("REVISE" "APPROVED")` returns one item per call, in order.
 - `:error "message"` simulates a failed call. The workflow can handle it
-  with `:on-fail`.
+  with `:on-fail` where supported.
+- `:responses ((:output "first" :writes (("out.txt" "v1"))) (:error "busy"))`
+  consumes one response per call. Here only the first call writes a file.
+  Use this form when files or success and failure vary between attempts.
 
 A successful mock can also write files on each call:
 
@@ -1393,17 +1412,48 @@ Use `artifact` for a path in the run's artifact directory and a string for a
 path in the call's working directory. A missing mock or an exhausted response
 list always fails the test, even with `:on-fail` or an expected failure.
 
+A gate takes a decision rather than output text. Use `(mock-gate review
+:decision reject :comment "Out of scope")` with `(expect :status rejected)`
+to check rejection, including `:on-reject`. Rejection is not an ordinary
+failure. To exercise a revision handler, supply feedback and a decision for
+the next round:
+
+```scheme
+(mock-gate review
+  :responses ((:decision revise :comment "Explain the risk")
+              (:decision approve)))
+(expect :calls "gate:review" 2)
+```
+
+A single `approve` or `reject` repeats. A single `revise` is consumed once:
+supply a sequence for the next round. Each round consumes one entry. Use
+`revise` only with `:on-revise` and a nonblank comment. The handler sees the
+comment as the gate output; approval without a comment clears it. A decision
+can include `:writes`, but approval still requires unchanged reviewed inputs
+and write targets. Mock gates do not support refresh. Use `:error` instead of a decision to simulate a gate
+error. Tests never ask a person to decide or answer a pending real request.
+
 ### Expectations
 
-Each `expect` checks one condition. Use the agent identity, not the output
-alias, for counts and order. The call key for shell is `shell` for an unnamed
-command or `"shell:check"` for a command named `check`. The call key for
-`run-script` is `run-script` or `"run-script:<name>"`; use `mock-script` to
-mock it. In expectations, prefix an agent named `shell`/`run-script` or
-starting with `shell:`/`run-script:` or `agent:` with `agent:`. For example,
+Each `expect` checks one condition. Existing agent counts and `:order` use
+the agent identity even when a run is named. A named run does not add a
+second event. Use `"run:draft"` to check a particular call site and
+`"run-file:plan.dfl"` to count child invocations without adding a wrapper
+step to an ordinary child workflow's internal call sequence. Mocked children
+always appear in `:order`. Include any `run-file:` key in `:order` to also
+include all unmocked child calls before their internal steps. Prefix an agent
+name that collides with a special key with `agent:`. For example,
 `(mock shell :output "ok")` matches the agent, and
 `(expect :calls "agent:shell" 1)` checks its call count. `bash` is only a Pi
 tool name, not a DFL statement or a test call key.
+
+`:args`, `:env` and `:prompt-contains` each need **at least one** matching
+call, not necessarily the last one. Separate expectations may match different
+calls. Inspect expanded argument strings, declared `:env` entries and prompt
+text, not the source templates or inherited process environment. File checks inspect the final state. A string path
+in `:file`, `:file-contains`, `:exists` or `:absent` starts at the **case
+base**, so include any workspace prefix. `:artifact` and `:artifact-contains`
+take a path relative to the artifact directory.
 
 | Example | Check |
 | --- | --- |
@@ -1412,7 +1462,30 @@ tool name, not a DFL statement or a test call key.
 | `(expect :order (writer "shell:check" reviewer))` | Complete sequence of calls, including repetitions. |
 | `(expect :return "done")` | Exact workflow return value. |
 | `(expect :error "rejected")` | Workflow fails and its error contains this substring. Implies `:status failure`. |
+| `(expect :status rejected)` | A gate rejected the workflow. |
+| `(expect :args "run-script:build" ("a b" "c"))` | Exact script argument list, in order. |
+| `(expect :env "shell:check" "MODE" "strict")` | Exact value for one environment entry. |
+| `(expect :prompt-contains "run:draft" "SQLite")` | Prompt contains the substring. |
+| `(expect :file "out.txt" "Done\n")` | Exact file contents, including any final newline. |
+| `(expect :file-contains "out.txt" "Done")` | File contains the substring. |
 | `(expect :artifact "draft.txt" "Draft")` | Exact artifact contents, including any final newline. |
+| `(expect :artifact-contains "draft.txt" "raf")` | Artifact contains the substring. |
+| `(expect :exists (artifact "draft.txt"))` | Artifact exists. Also accepts a string for a case path. |
+| `(expect :absent "pending.txt")` | Case path is absent. Also accepts an artifact locator. |
+
+### Integration cases
+
+Set `:integration #t` on a `test` to skip execution in ordinary runs.
+DFL still resolves and validates the workflow before skipping it. Inside
+that case, `(real-script build)` allows the named script step `build` to run;
+`(real-shell check)` does the same for a named shell command. Omit the name
+to allow **unnamed steps of that kind**, not every step. These clauses require
+an integration case. Do not both mock and allow the same command key. Other
+commands still need mocks, as do agents and gates.
+
+[`dfl test --integration`](runtime.md#dfl-test) includes both ordinary and
+integration cases. Review the suite, workflows and scripts first: a temporary
+workspace is **not a sandbox**.
 
 ## Lexical syntax
 
@@ -1497,16 +1570,26 @@ prompt and an `until` loop needs a positive limit.
 
 ```ebnf
 suite        = "(dfl" "1" ":type" "test" ")" case+ ;
-case         = "(test" string ":workflow" string case-params? case-clause* ")" ;
-case-params  = ":params" "(" ("(" symbol string ")")* ")" ;
-case-clause  = "(fixture" string string ")" | mock | expect ;
-mock         = ("(mock" symbol | "(mock-shell" symbol? | "(mock-script" symbol?) response writes? ")" ;
-response     = ":output" string | ":outputs" "(" string+ ")" | ":error" string ;
+case         = "(test" string ":workflow" string case-opt* case-clause* ")" ;
+case-opt     = ":params" "(" ("(" symbol string ")")* ")" | ":integration" ("#t" | "#f") ;
+case-clause  = "(fixture" string string ")" | mock | expect
+             | ("(real-script" | "(real-shell") symbol? ")" ;
+mock         = ("(mock" symbol | "(mock-run" symbol | "(mock-file" string
+             | "(mock-shell" symbol? | "(mock-script" symbol?) replies ")"
+             | "(mock-gate" symbol (gate-reply | ":responses" "(" ("(" gate-reply ")")+ ")") ")" ;
+gate-reply   = ":decision" ("approve" | "reject" | "revise") (":comment" string)? writes?
+             | ":error" string ;
+replies      = response | ":outputs" "(" string+ ")" writes?
+             | ":responses" "(" ("(" response ")")+ ")" ;
+response     = ":output" string writes? | ":error" string ;
 writes       = ":writes" "(" ("(" (string | "(artifact" string ")") string ")")* ")" ;
 expect       = "(expect" assertion ")" ;
-assertion    = ":status" ("success" | "failure") | ":calls" call-key integer
+assertion    = ":status" ("success" | "failure" | "rejected") | ":calls" call-key integer
              | ":order" "(" call-key* ")" | ":return" string | ":error" string
-             | ":artifact" string string ;
+             | ":args" call-key "(" string* ")" | ":env" call-key string string
+             | ":prompt-contains" call-key string
+             | (":file" | ":file-contains" | ":artifact" | ":artifact-contains") string string
+             | (":exists" | ":absent") (string | "(artifact" string ")") ;
 call-key     = symbol | string ;
 
 program      = "(dfl" "1" header-opt* ")" top* ;

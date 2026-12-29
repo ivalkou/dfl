@@ -159,6 +159,20 @@ pub trait AgentRunner: Send + Sync {
 
     fn gate_stopped(&self, _status: &str) {}
 
+    /// Supply a synchronous decision in an isolated test instead of suspending.
+    fn mock_gate(
+        &self,
+        _request: &crate::journal::GateRequest,
+        _workspace: &Path,
+    ) -> Result<crate::journal::GateDecision> {
+        Err(Error::runtime("gate requires a resumable run", None))
+    }
+
+    /// None delegates the child workflow to the interpreter as usual.
+    fn mock_file(&self, _path: &str, _workspace: &Path) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>>;
 
     /// Run with the effective output name, keeping the agent's identity intact.
@@ -1710,7 +1724,7 @@ fn exec_run(
         span,
         explicit_model.is_some(),
     )?;
-    if let Some(warning) = warning {
+    if let Some(warning) = warning.filter(|_| !ctx.runner.is_mock()) {
         report::stderr_line(&report::stderr_warning_line(&warning));
     }
     spec.vars = vars;
@@ -2084,6 +2098,25 @@ fn exec_run_file(
     addr: &str,
 ) -> Result<Flow> {
     let label = target.path();
+    // Arguments belong to the parent, even when a mock replaces the child.
+    let mut raw_child_params = Params::new();
+    for (key, value) in params {
+        let expanded = expand_template(
+            value,
+            ctx.params,
+            &ctx.outputs,
+            ctx.runner.is_dry_run(),
+            span,
+        )
+        .map_err(|mut err| {
+            err.message = format!("run-file '{label}': parameter :{key}: {}", err.message);
+            err
+        })?;
+        raw_child_params.insert(key.clone(), expanded);
+    }
+    if let Some(output) = ctx.runner.mock_file(label, ctx.workspace)? {
+        return Ok(Flow::Return(Some(output)));
+    }
     let (source_key, child_source_root) = match &target.kind {
         LocatorKind::Workspace(_) => {
             let full = resolve_in_workspace(ctx.workspace, label, Some(span))?;
@@ -2158,21 +2191,6 @@ fn exec_run_file(
         err.message = format!("run-file '{label}': {}", err.message);
         err
     })?;
-    let mut raw_child_params = Params::new();
-    for (key, value) in params {
-        let expanded = expand_template(
-            value,
-            ctx.params,
-            &ctx.outputs,
-            ctx.runner.is_dry_run(),
-            span,
-        )
-        .map_err(|mut err| {
-            err.message = format!("run-file '{label}': parameter :{key}: {}", err.message);
-            err
-        })?;
-        raw_child_params.insert(key.clone(), expanded);
-    }
     let child_params = resolve_runtime_params(&child, &raw_child_params).map_err(|mut err| {
         err.message = format!("run-file '{label}': {}", err.message);
         err
@@ -2691,6 +2709,64 @@ mod tests {
                 bash_timeout: DEFAULT_BASH_TIMEOUT,
             },
         )
+    }
+
+    #[test]
+    fn mock_child_approval_rechecks_inputs_and_bypasses_parent_on_fail() {
+        struct Review;
+        impl AgentRunner for Review {
+            fn is_mock(&self) -> bool {
+                true
+            }
+            fn run(&self, _: &AgentSpec, _: &Path) -> Result<Option<String>> {
+                unreachable!()
+            }
+            fn mock_gate(
+                &self,
+                request: &crate::journal::GateRequest,
+                workspace: &Path,
+            ) -> Result<crate::journal::GateDecision> {
+                fs::write(workspace.join("input"), "changed").unwrap();
+                Ok(crate::journal::GateDecision {
+                    request_id: request.request_id.clone(),
+                    action: "approve".into(),
+                    comment: None,
+                })
+            }
+        }
+        let workspace = env::temp_dir().join(format!("dfl-mock-gate-{}", new_run_id()));
+        fs::create_dir(&workspace).unwrap();
+        fs::write(workspace.join("input"), "draft").unwrap();
+        fs::write(
+            workspace.join("child.dfl"),
+            r#"(dfl 1) (gate review "Check input" :reads ("input"))"#,
+        )
+        .unwrap();
+        let parent = parse_program(r#"(dfl 1) (run-file "child.dfl" :on-fail (return))"#).unwrap();
+        let result = run_program(&parent, &workspace, &mut Review);
+        fs::remove_dir_all(&workspace).unwrap();
+        assert!(result.unwrap_err().message.contains("materials changed"));
+    }
+
+    #[test]
+    fn mock_file_does_not_intercept_invalid_parent_arguments() {
+        struct Stub;
+        impl AgentRunner for Stub {
+            fn run(&self, _: &AgentSpec, _: &Path) -> Result<Option<String>> {
+                unreachable!()
+            }
+            fn mock_file(&self, _: &str, _: &Path) -> Result<Option<String>> {
+                panic!("invalid arguments must not consume a mock response")
+            }
+        }
+        let parent =
+            parse_program(r#"(dfl 1) (agent a) (run-file "child.dfl" :value "{{output:a}}")"#)
+                .unwrap();
+        let workspace = env::temp_dir().join(format!("dfl-mock-file-{}", new_run_id()));
+        fs::create_dir(&workspace).unwrap();
+        let result = run_program(&parent, &workspace, &mut Stub);
+        fs::remove_dir_all(&workspace).unwrap();
+        assert!(result.unwrap_err().message.contains("parameter :value"));
     }
 
     #[test]

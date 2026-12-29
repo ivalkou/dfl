@@ -64,9 +64,23 @@ pub(super) fn execute(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<
         ));
     }
     let dry = ctx.runner.is_dry_run();
-    if !dry && ctx.journal.is_none() {
+    if !dry && ctx.journal.is_none() && !ctx.runner.is_mock() {
         return Err(Error::runtime("gate requires a resumable run", Some(span)));
     }
+    let validate_approval = |request: &GateRequest, ctx: &ExecCtx<'_>| -> Result<()> {
+        let current = materials(reads, ctx, span)?;
+        if current != request.reads
+            || materials(writes, ctx, span)? != request.writes
+            || revision(&current, span)? != request.revision
+        {
+            return Err(Error::runtime(
+                format!("gate '{name}' materials changed; refresh the request before approval"),
+                Some(span),
+            ));
+        }
+        checks(ctx, ctx.workspace, span, name).after(writes, 0)?;
+        Ok(())
+    };
     for round in 1.. {
         check_cancel()?;
         let key = extend_addr(addr, &format!("round:{round}"));
@@ -107,19 +121,7 @@ pub(super) fn execute(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<
                         ctx.runner.gate_pending(&request);
                         return Ok(Flow::Waiting);
                     }
-                    "approve" => {
-                        let current = materials(reads, ctx, span)?;
-                        if current != request.reads
-                            || materials(writes, ctx, span)? != request.writes
-                            || revision(&current, span)? != request.revision
-                        {
-                            let message = format!(
-                                "gate '{name}' materials changed; refresh the request before approval"
-                            );
-                            return Err(Error::runtime(message, Some(span)));
-                        }
-                        checks(ctx, ctx.workspace, span, name).after(writes, 0)?;
-                    }
+                    "approve" => validate_approval(&request, ctx)?,
                     _ => {}
                 }
                 journal.resolve_gate(&reply)?;
@@ -136,7 +138,7 @@ pub(super) fn execute(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<
                 }
                 text.push_str(&checks(ctx, ctx.workspace, span, name).before(reads, writes)?);
                 let reads = materials(reads, ctx, span)?;
-                let writes = materials(writes, ctx, span)?;
+                let write_paths = materials(writes, ctx, span)?;
                 if dry {
                     report::emit_line(
                         ctx.runner.output_format(),
@@ -151,19 +153,26 @@ pub(super) fn execute(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<
                     return Ok(Flow::Continue);
                 }
                 let request = GateRequest {
-                    addr: key,
+                    addr: key.clone(),
                     request_id: new_run_id(),
                     name: name.clone(),
                     round,
                     instructions: text,
                     revision: revision(&reads, span)?,
                     reads,
-                    writes,
+                    writes: write_paths,
                     allow_revise: on_revise.is_some(),
                 };
-                ctx.journal.unwrap().record_gate(&request)?;
-                ctx.runner.gate_pending(&request);
-                return Ok(Flow::Waiting);
+                if let Some(journal) = ctx.journal {
+                    journal.record_gate(&request)?;
+                    ctx.runner.gate_pending(&request);
+                    return Ok(Flow::Waiting);
+                }
+                let decision = ctx.runner.mock_gate(&request, ctx.workspace)?;
+                if decision.action == "approve" {
+                    validate_approval(&request, ctx)?;
+                }
+                decision
             }
         };
         insert_output(name, decision.comment, ctx);

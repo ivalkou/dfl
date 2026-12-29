@@ -18,7 +18,7 @@ Commands:
   rollback   Undo the changes published by a run.
   discard    Remove isolated work and keep the logs.
   check      Validate a workflow, library, test suite, or config.
-  test       Run workflow tests with mock results.
+  test       Run workflow tests, optionally including integration cases.
   fmt        Format workflows, libraries, test suites, or configs.
   view       Preview a workflow or export a tree, flowchart, or JSON.
   info       Show workflow or library metadata.
@@ -92,11 +92,15 @@ with a specific adapter. To execute test cases, use 'dfl test'.
 Example: dfl check examples/feature-with-review.dfl"
         }
         "test" => {
-            "Usage: dfl test [<file.dfl> | --scope project|user|all]
+            "Usage: dfl test [<file.dfl> | --scope project|user|all] [--integration]
 
 Run one suite or discover suites by scope. Do not combine a file with --scope.
-Each case uses a fresh workspace and mock results. DFL does not load init.dfl,
-start agents, or run shell commands.
+By default, DFL skips integration cases. Mock cases use fresh workspaces
+without loading init.dfl, starting agents, or running shell commands.
+
+  --integration   Run both mock and integration cases.
+
+Scopes:
 
   project   Search .dfl/tests/ in the current directory (default).
   user      Search ~/.dfl/tests/.
@@ -106,7 +110,7 @@ Discovery succeeds if no suites exist. A missing explicit file is an error.
 
 Examples:
   dfl test --scope all
-  dfl test examples/feature.test.dfl"
+  dfl test examples/steps.test.dfl --integration"
         }
         "fmt" => {
             "Usage: dfl fmt [options] [--check] <file.dfl>...

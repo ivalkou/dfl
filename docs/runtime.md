@@ -205,7 +205,7 @@ Commands:
   This command takes no arguments and does not load configuration.
 - [`dfl doctor`](#dfl-doctor) — check the local setup without a workflow.
 - `dfl check <file.dfl> ...` — validate a workflow, library, test suite or config.
-- [`dfl test [<file.dfl> | --scope project|user|all]`](#dfl-test) — run a workflow test suite with mocks.
+- [`dfl test [<file.dfl> | --scope project|user|all] [--integration]`](#dfl-test) — run workflow tests.
 - [dfl view](#dfl-view) — inspect a workflow as a tree, flowchart or [JSON document](#workflow-json-schema).
 - `dfl info <file.dfl>` — show source type, metadata and workflow visibility and parameters.
 - `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the
@@ -408,6 +408,8 @@ dfl test --scope project
 dfl test --scope user
 dfl test --scope all
 dfl test brief.test.dfl
+dfl test brief.test.dfl --integration
+dfl test --scope project --integration
 ```
 
 Without a file, DFL searches recursively in sorted path order. Choose one scope:
@@ -433,17 +435,29 @@ configuration, adapter or workspace flags. It does not load `init.dfl`.
 The suite supplies the workflow path, parameters, inputs and mock responses
 for each case.
 
-Unlike a dry run, `test` executes workflow logic against the mock results.
-It evaluates conditions, follows loops and failure handlers, and checks
-return values and files. Each case gets a fresh temporary base workspace,
-not a copy of the current directory. DFL starts no agents, shell commands or
-scripts. Shell steps are mocked with `mock-shell` and `shell`/`"shell:<name>"`
-call keys; `run-script` steps use `mock-script` and
-`run-script`/`"run-script:<name>"` call keys. `bash` is only a Pi tool name.
-Tests check how the workflow responds to the supplied results, not whether
-an adapter or command would produce them. Tests skip adapter skill resolution.
-They execute parallel branches in source order with separate output maps so
-that call order and mock sequences are repeatable. They do not test concurrency.
+Unlike a dry run, `test` evaluates conditions, loops and handlers against
+supplied results. Each case gets a fresh temporary base workspace, not a copy
+of the current directory. Tests never launch agents, load adapters, resolve
+adapter skills or ask for gate decisions. Use [mocks](language.md#mock-calls)
+for agents, gate decisions, shell commands and scripts. Child workflows run
+under the same test rules unless replaced by `mock-file`. Parallel branches
+run in source order with separate output maps so call order and mock sequences
+are repeatable. Tests do not check concurrency.
+
+By default, DFL skips `:integration #t` cases, even with an explicit suite
+path. **`--integration` includes both ordinary and integration cases.** It does
+not enable real commands globally. Only steps explicitly allowed by
+`real-shell` or `real-script` in an integration case execute. For example,
+`(real-script build)` allows only the script step named `build`, while
+`(real-shell)` allows unnamed shell steps. A missing or exhausted mock never
+falls back to running a command. Use [expectations](language.md#expectations)
+to inspect calls, file contents and results in either mode.
+
+**Run integration cases only from trusted sources.** Review the selected
+suites, workflows, child workflows and scripts first. The temporary directory
+is not a sandbox. Commands run with your permissions and can access files
+outside it, use available credentials and contact the network. Prefer an
+explicit suite path when you only intend to authorize one suite.
 
 DFL prints each case result and a summary to stdout. For example:
 
@@ -1049,8 +1063,8 @@ run ID and workspace, not a live model session. Present the request to the
 reviewer and relay only an explicit decision. DFL does not authenticate the
 reviewer; enforce identity and revision policy outside agent control. Keep
 the workspace, sources and run data available locally. A copied run directory
-is not a portable restore bundle. There are no mock decisions for `dfl test`;
-`dfl exec` cannot suspend because it has no journal.
+is not a portable restore bundle. `dfl test` uses `mock-gate` decisions without
+opening real requests. `dfl exec` cannot suspend because it has no journal.
 
 ### `dfl resume`
 

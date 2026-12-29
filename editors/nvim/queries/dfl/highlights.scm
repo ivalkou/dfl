@@ -5,7 +5,16 @@
   (#any-of? @keyword
     "dfl" "agent" "include" "spec" "section" "file" "validate" "gate" "run" "run-file" "shell" "run-script" "return" "until" "seq"
     "parallel" "if" "log" "fail" "set" "adapter" "optional"
-    "test" "fixture" "mock" "mock-shell" "mock-script" "expect"))
+    "test" "fixture" "mock" "mock-shell" "mock-script" "mock-gate" "mock-run" "mock-file"
+    "real-script" "real-shell" "expect"))
+
+((list (symbol) @_option . (symbol) @constant)
+  (#eq? @_option ":decision")
+  (#any-of? @constant "approve" "reject" "revise"))
+
+((list (symbol) @_option . (symbol) @constant)
+  (#eq? @_option ":status")
+  (#eq? @constant "rejected"))
 
 ; Built-in pure predicates and functions.
 ((symbol) @function.builtin
@@ -23,7 +32,9 @@
     ":on-limit" ":timeout" ":env" ":args" ":interpreter" ":workspace" ":log-dir" ":isolate" ":auto-apply" ":format-width" ":models" ":agent-vars"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
     ":type" ":hidden" ":name" ":description" ":author" ":params" ":default"
-    ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"))
+    ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"
+    ":decision" ":comment" ":responses" ":integration" ":prompt-contains"
+    ":file" ":file-contains" ":artifact-contains" ":exists" ":absent"))
 
 ; Named run-file parameters and other keyword-like options.
 ((symbol) @property

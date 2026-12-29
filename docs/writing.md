@@ -119,8 +119,8 @@ Without a model list, DFL warns and uses the CLI's default model.
 
 Use `dfl test` to check how a workflow handles success, retries and failure.
 Each case starts in a fresh temporary workspace. DFL runs the workflow logic
-but uses mock results for agent calls and Shell steps. It does not load
-`init.dfl`, start agents or execute shell commands.
+but uses mock results for agents and gates. It does not load `init.dfl` or
+start agents. By default, shell commands and scripts are mocked too.
 
 Try the [review loop](../examples/feature-with-review.dfl) from the repository root:
 
@@ -154,6 +154,17 @@ revises the code after a rejection and the workflow returns the revised code:
 The second case checks that the workflow stops after three rejections.
 Use `:outputs` for a sequence and `:output` for a reply that repeats. A missing
 mock or an exhausted sequence fails the case.
+
+For more control, see the [step tests](../examples/steps.test.dfl). They
+use `mock-run` to replace only the final draft, `mock-file` to skip one
+child workflow, and `mock-gate` to reject a proposal. `:responses` lets two
+calls to the same shell mock write different files. An `:env` expectation
+checks that the rejection comment reached the cleanup command.
+
+Run `dfl test examples/steps.test.dfl` to try the mocked cases. The last two
+cases use `:integration #t`. Adding `--integration` runs them as well, including
+the explicitly allowed script and shell commands. Inspect the sources first:
+the temporary workspace is not a sandbox.
 
 For your own project, put suites in `.dfl/tests/` and workflows in `.dfl/workflows/`.
 Run `dfl test` from the project root to discover suites recursively. Use

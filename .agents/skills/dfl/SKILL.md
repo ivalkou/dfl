@@ -34,9 +34,11 @@ logs, adapter behavior and recovery. No repository checkout is required.
 - **Test a workflow:** Write a separate [test suite](references/language.md#test-suites).
   Use `dfl test` for project suites, `--scope user` for user suites or
   `--scope all` for both. No suites is not an error.
-  After `fmt` and `check`, run `dfl test FILE` to exercise the workflow with
-  mock agents and `mock-shell` shell commands. No adapter or startup config
-  is required.
+  After `fmt` and `check`, run `dfl test FILE` with mocked agents, gates,
+  shell commands and scripts. Target a named call with `mock-run` or replace a
+  child with `mock-file`. Tests use no adapters or startup config. Ordinary runs
+  skip `:integration #t` cases. Use `--integration` only when authorized to run
+  trusted commands: `real-shell` and `real-script` execute outside a sandbox.
 - **Configure DFL:** Read the existing `init.dfl` first. Preserve unrelated
   settings and comments. Use `(set :adapter "pi")` or `(set :adapter "codex")`
   to select a built-in adapter. Put commands, flags and model profiles in
