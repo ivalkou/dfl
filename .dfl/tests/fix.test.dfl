@@ -59,10 +59,10 @@
   :params ((changes "first attempt"))
   (mock-shell checks :output "Verification failed: missing test")
   (expect :order ("shell:checks"))
-  (expect :return "Verification failed: missing test"))
+  (expect :return "BUILD: Verification failed: missing test"))
 
 (test
-  "A task has one initial implementation and at most three corrections"
+  "A repeated build failure triggers analysis then verified restoration"
   :workflow "lib/repair.dfl"
   (fixture "AGENTS.md" "rules")
   (mock-script
@@ -73,12 +73,21 @@
               ## Требования
               Исправить ошибку.
               """)))
+  (mock-script backup :output "saved")
   (mock engineer :output "changes")
   (mock-shell checks :output "Verification failed")
-  (expect :error "three corrections")
-  (expect :calls engineer 5)
-  (expect :calls "shell:checks" 4)
-  (expect :calls analyst 0)
+  (mock-script
+    budget
+    :outputs ("RETRY:" "RETRY:" "RETHINK:" "RETRY:" "RETRY:" "STOP:build"))
+  (mock analyst :output "different approach")
+  (mock-script restore :output "restored")
+  (mock-shell restored :output "verified")
+  (mock-script skipped :output "skipped")
+  (expect :return "SKIPPED")
+  (expect :calls engineer 7)
+  (expect :calls "shell:checks" 6)
+  (expect :calls analyst 1)
+  (expect :calls "run-script:skipped" 1)
   (expect :calls "run-script:recorded" 0))
 
 (test
@@ -116,6 +125,8 @@
               ## P4 — Незначительные
               Нет.
               """)))
+  (mock-script backup :output "saved")
+  (mock-script budget :output "RETRY:")
   (mock engineer :outputs ("tests" "implementation" "correction"))
   (mock-shell checks :output "PASS")
   (mock
@@ -129,3 +140,23 @@
   (expect :calls analyst 4)
   (expect :calls "shell:checks" 2)
   (expect :calls "run-script:recorded" 1))
+
+(test
+  "An unsafe restoration stops the workflow instead of skipping"
+  :workflow "lib/repair.dfl"
+  (fixture "AGENTS.md" "rules")
+  (mock-script
+    :output "guarded"
+    :writes (((artifact "current-task.md")
+              """
+              # Задача DFL
+              ## Требования
+              Проверка.
+              """)))
+  (mock-script backup :output "saved")
+  (mock engineer :output "changes")
+  (mock-shell checks :output "failed")
+  (mock-script budget :output "STOP:build")
+  (mock-script restore :error "Snapshot mismatch")
+  (expect :error "Snapshot mismatch")
+  (expect :calls "run-script:skipped" 0))

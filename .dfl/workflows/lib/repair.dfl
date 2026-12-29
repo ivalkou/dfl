@@ -1,4 +1,4 @@
-;; One fresh correction budget per task. The parent owns the queue.
+;; Each task gets five build corrections and five review corrections.
 (dfl 1
   :hidden #t
   :name "Repair one planned task"
@@ -11,6 +11,8 @@
 
 (run-script #"fix.py" :interpreter "python3" :args ("guard"))
 
+(run-script backup #"task-snapshot.py" :interpreter "python3" :args ("save"))
+
 (run regression engineer
   """
   Recheck applicability. Write focused regression tests for the current task
@@ -21,9 +23,8 @@
 
 (until
   (equal? (output "verdict") "PASS")
-  :max 4
-  :on-limit
-    (fail "Task failed after the initial attempt and three corrections.")
+  :max 11
+  :on-limit (fail "Unexpected repair budget state.")
 
   (run implementation engineer
     """
@@ -32,7 +33,51 @@
     documented behavior. Include required documentation and changelog entries.
     Regression test notes: {{output:regression}}
     Prior checks and review: {{output?:verdict}}
+    Use the revised strategy if supplied: {{output?:strategy}}
     """
     :reads ((artifact "current-task.md" :spec task) "AGENTS.md"))
 
-  (run-file verdict #"verify-task.dfl" :changes "{{output:implementation}}"))
+  (run-file verdict #"verify-task.dfl" :changes "{{output:implementation}}")
+
+  (if
+    (not (equal? (output "verdict") "PASS"))
+    (seq
+      (run-script budget
+        #"fix.py"
+        :interpreter "python3"
+        :args ("retry")
+        :env (("PREVIOUS" "{{output?:budget}}")
+              ("FAILURE" "{{output:verdict}}")))
+
+      (if
+        (starts-with? (output "budget") "STOP:")
+        (seq
+          (run-script restore
+            #"task-snapshot.py"
+            :interpreter "python3"
+            :args ("restore"))
+
+          (shell restored
+            "RUST_TEST_THREADS=1 CARGO_TARGET_DIR=\"$DFL_TMP_DIR/target\" make \
+             verify"
+            :timeout "20m")
+
+          (run-script skipped
+            #"fix.py"
+            :interpreter "python3"
+            :args ("skip")
+            :env (("REASON" "{{output:budget}}")))
+
+          (return "SKIPPED")))
+
+      (if
+        (starts-with? (output "budget") "RETHINK:")
+        (run strategy analyst
+          """
+          The same failure has recurred three times. Reassess the root cause
+          from the current source, tests and diagnostics. Explain why the prior
+          approach failed and propose a different minimal strategy. Do not edit.
+          Last attempt: {{output:implementation}}
+          Failure: {{output:verdict}}
+          """
+          :reads ((artifact "current-task.md" :spec task) "AGENTS.md"))))))

@@ -31,7 +31,9 @@
 
   (if (equal? (output "queue") "TASK") (run-file #"lib/repair.dfl")))
 
-(shell "make verify" :timeout "20m")
+(shell
+  "RUST_TEST_THREADS=1 CARGO_TARGET_DIR=\"$DFL_TMP_DIR/target\" make verify"
+  :timeout "20m")
 
 (run-script #"lib/fix.py" :interpreter "python3" :args ("guard"))
 
@@ -42,13 +44,16 @@
 
   (run final-review analyst
     """
-    Review the combined result against all planned tasks. Check interactions,
+    Review the combined result against completed repairs in progress.json.
+    Records with a skipped reason are unresolved, not fixes. Verify no partial
+    edits remain from skipped tasks; do not require solving them. Check interactions,
     regressions and scope against actual sources and tests. Do not implement
     anything. Start with PASS: only if all tasks pass, otherwise REVISE: .
     Give a concise Russian summary of evidence and remaining limitations.
     Previous format error: {{output?:result-status}}
     """
     :reads ((artifact "fix-plan.md" :spec fix-plan)
+            (artifact "progress.json")
             (artifact "audit.md" :spec audit-report)
             "AGENTS.md"))
 

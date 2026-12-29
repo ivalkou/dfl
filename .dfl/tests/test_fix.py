@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import sys
 import unittest
 
 import test_audit as audit
@@ -21,8 +22,11 @@ if os.environ['DFL_AGENT_NAME'] == 'reporter':
 elif 'Review the combined result' in prompt and 'Previous format error: Expected' not in prompt:
     answer = 'PASS:'
 elif '"tasks":[' in prompt:
-    tasks = [dict(ids=[key], title='Задача', cause='Причина', solution='Решение',
+    tasks = [dict(ids=[key], depends=[], title='Задача', cause='Причина', solution='Решение',
                   acceptance='Условие') for key in ['DFL-001', 'DFL-002']]
+    if Path('case-skip').exists():
+        tasks[1]['depends'] = ['DFL-001']
+        tasks.append(dict(tasks[0], ids=['DFL-003']))
     if 'Previous validation error: Missing IDs' not in prompt:
         tasks.pop()
     answer = json.dumps(dict(tasks=tasks, excluded=[]))
@@ -31,7 +35,11 @@ elif 'Implement only' in prompt:
         print('edit', file=out)
 elif 'Review the current implementation' in prompt:
     answer = 'PASS: Цикл завершался после первой строки. | Чтение продолжается до конца файла.'
-    if Path('changes.txt').read_text().count('edit') == 1:
+    if Path('case-skip').exists():
+        task = Path(os.environ['DFL_ARTIFACTS_DIR'], 'current-task.md').read_text()
+        if 'DFL-001' in task:
+            answer = 'REVISE: Исправьте ошибку.'
+    elif Path('changes.txt').read_text().count('edit') == 1:
         answer = 'REVISE: Исправьте ошибку.'
 if '--output-last-message' in sys.argv:
     sys.stdin.read()
@@ -116,6 +124,34 @@ class FixTest(unittest.TestCase):
 
     def test_pi(self):
         self.exercise('pi')
+
+    def test_independent_budgets_and_repeated_diagnostics(self):
+        previous = ''
+        for attempt in range(1, 6):
+            for failure in (f'BUILD: test parser ... FAILED\n{attempt}s', 'Review: REVISE: Ошибка.'):
+                previous = self.command(sys.executable, audit.LIB / 'fix.py', 'retry',
+                                        PREVIOUS=previous, FAILURE=failure).stdout.strip()
+                self.assertTrue(previous.startswith('RETHINK:' if attempt == 3 else 'RETRY:'))
+        for error, kind in [('BUILD: failed', 'build'), ('REVISE: failed', 'review')]:
+            self.assertEqual(self.command(sys.executable, audit.LIB / 'fix.py', 'retry',
+                                          PREVIOUS=previous, FAILURE=error).stdout.strip(), 'STOP:' + kind)
+
+    def test_exhaustion_restores_then_skips_dependents(self):
+        self.prepare('pi')
+        (self.root / 'case-skip').touch()
+        (self.root / 'Makefile').write_text('verify:\n\t@test -f src/main.rs\n')
+        (self.root / 'fixture.json').write_text(json.dumps([dict(audit.FINDING, title='Третья ошибка')]))
+        self.cli(*self.audit, code=0)
+        self.cli(*self.start, '--isolate')
+        self.assertEqual((self.run_dir / 'workspace/changes.txt').read_text(), 'edit\n')
+        artifacts = self.run_dir / 'artifacts'
+        report = (artifacts / 'fix-result.md').read_text()
+        self.assertIn('Выполнено задач: 1. Не решено: 2.', report)
+        self.assertIn('Исчерпаны попытки пройти ревью', report)
+        self.assertIn('Не выполнены зависимости: DFL-001', report)
+        self.gate('approve', code=0)
+        entries = json.loads((artifacts / 'repairs.json').read_text())
+        self.assertEqual([list(entry['issues']) for entry in entries], [['DFL-003']])
 
     def test_codex(self):
         self.exercise('codex')

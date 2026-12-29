@@ -95,6 +95,31 @@ def unique_fields(pairs):
     return obj
 
 
+def retry(previous, failure):
+    # The journal supplies the previous result. A replay cannot charge twice.
+    state = json.loads(previous.split(':', 1)[1]) if previous else {
+        'build': 0, 'review': 0, 'errors': {}}
+    kind = 'build' if failure.startswith('BUILD:') else 'review'
+    if state[kind] >= 5:
+        return 'STOP:' + kind
+    state[kind] += 1
+    # Prefer the failing test or compiler diagnostic over timings and totals.
+    text = failure
+    if kind == 'build':
+        match = re.search(r"(?m)^test \S+ \.\.\. FAILED$|^thread '[^']+'|^error(?:\[\w+\])?: .+", failure)
+        if match:
+            text = match[0]
+    else:
+        rejected = [line for line in failure.splitlines() if 'REVISE:' in line]
+        if rejected:
+            text = '\n'.join(rejected)
+    normalized = re.sub(r'\b\d+(?:\.\d+)?s?\b', '#', ' '.join(text.lower().split()))
+    key = audit.digest(kind, normalized)
+    count = state['errors'].get(key, 0) + 1
+    state['errors'][key] = count
+    return ('RETHINK:' if count == 3 else 'RETRY:') + json.dumps(state)
+
+
 def validate(plan, ids):
     require(isinstance(plan, dict) and plan.keys() == {'tasks', 'excluded'}
             and isinstance(plan['tasks'], list) and isinstance(plan['excluded'], list),
@@ -108,8 +133,11 @@ def validate(plan, ids):
 
     for i, task in enumerate(plan['tasks'], 1):
         fields = ('title', 'cause', 'solution', 'acceptance')
-        require(isinstance(task, dict) and task.keys() == {'ids', *fields}
+        require(isinstance(task, dict) and task.keys() == {'ids', 'depends', *fields}
                 and isinstance(task['ids'], list) and task['ids'], f'Invalid task {i} fields or IDs')
+        require(isinstance(task['depends'], list) and all(
+            isinstance(key, str) and key in ids and key not in remaining for key in task['depends']),
+            f'Task {i}: dependencies must be IDs from earlier tasks')
         for key in task['ids']:
             claim(key)
         for field in fields:
@@ -126,7 +154,8 @@ def validate(plan, ids):
 
 def task_text(index, task):
     return (f"### {index + 1}. {task['title']}\n\n"
-            f"- Проблемы: {', '.join(task['ids'])}\n- Причина: {task['cause']}\n"
+            f"- Проблемы: {', '.join(task['ids'])}\n- Зависимости: {', '.join(task['depends']) or 'нет'}\n"
+            f"- Причина: {task['cause']}\n"
             f"- Решение: {task['solution']}\n- Критерии приёмки: {task['acceptance']}")
 
 
@@ -152,10 +181,16 @@ def verdict(text):
 
 
 def result_text(plan, completed):
+    skipped = sum('skipped' in record for record in completed)
     lines = ['# Результаты исправления DFL', '',
-             f"Выполнено задач: {len(completed)}. Вне плана: {len(plan['excluded'])}. Проверки пройдены.",
+             f"Выполнено задач: {len(completed) - skipped}. Не решено: {skipped}. "
+             f"Вне плана: {len(plan['excluded'])}. Проверки пройдены.",
              '', '## Что изменилось', '']
     for task, record in zip(plan['tasks'], completed):
+        if 'skipped' in record:
+            lines.extend([f"### {', '.join(record['ids'])} — {task['title']}", '',
+                          f"- Не решено: {record['skipped']}", ''])
+            continue
         cause, solution = record['review'][5:].strip().split(' | ')
         lines.extend([f"### {', '.join(record['ids'])} — {task['title']}", '',
                       f'- Причина: {cause}', f'- Решение: {solution}', ''])
@@ -165,6 +200,9 @@ def result_text(plan, completed):
 
 
 def main(action):
+    if action == 'retry':
+        print(retry(os.environ['PREVIOUS'], os.environ['FAILURE']))
+        return
     original, artifacts = paths()
     snapshot = artifacts / 'audit.md'
     report = read(original)
@@ -211,8 +249,13 @@ def main(action):
     tasks = plan['tasks']
     n = len(completed)
     require(isinstance(completed, list) and n <= len(tasks), 'Invalid completion count')
+    unresolved = set()
     for i, record in enumerate(completed):
         require(record['ids'] == tasks[i]['ids'], 'Completed task IDs do not match plan')
+        if 'skipped' in record:
+            require(not record['changed'], 'Skipped task cannot publish changes')
+            unresolved.update(record['ids'])
+            continue
         verdict(record['review'])
         verdict(record['acceptance'])
 
@@ -221,19 +264,34 @@ def main(action):
             print('DONE')
         else:
             write(active, current(n, tasks[n]))
-            write(artifacts / 'before.json', json.dumps(workspace()))
-            print('TASK')
+            blocked = unresolved.intersection(tasks[n]['depends'])
+            if blocked:
+                reason = 'Не выполнены зависимости: ' + ', '.join(sorted(blocked))
+                completed.append({'ids': tasks[n]['ids'], 'changed': [], 'skipped': reason})
+                save(state)
+                print('BLOCKED')
+            else:
+                write(artifacts / 'before.json', json.dumps(workspace()))
+                print('TASK')
         return
 
     # A replay after the atomic progress write still sees the previous task.
     previous = False
-    if active.exists() or active.is_symlink() or n or action == 'complete':
+    if active.exists() or active.is_symlink() or n or action in ('complete', 'skip'):
         text = read(active)
         previous = n > 0 and text == current(n - 1, tasks[n - 1])
-        require((previous and (action == 'complete' or n == len(tasks)))
+        require((previous and (action in ('complete', 'skip') or n == len(tasks)))
                 or (n < len(tasks) and text == current(n, tasks[n])),
                 'Current task does not match progress')
-    if action == 'complete':
+    if action == 'skip':
+        if not previous:
+            require(workspace() == json.loads(read(artifacts / 'before.json')),
+                    'Verification changed the restored workspace')
+            reason = {'STOP:build': 'Исчерпаны попытки исправить сборку или тесты.',
+                      'STOP:review': 'Исчерпаны попытки пройти ревью.'}[os.environ['REASON']]
+            completed.append({'ids': tasks[n]['ids'], 'changed': [], 'skipped': reason})
+            save(state)
+    elif action == 'complete':
         if not previous:
             try:
                 review = verdict(os.environ['REVIEW'])
@@ -269,7 +327,7 @@ def main(action):
         require(expected == receipts(completed, findings), 'Files changed during review')
         write(artifacts / 'repairs.json', expected)
     elif action != 'guard':
-        raise ValueError('Expected init, plan, next, complete, result, approved or guard')
+        raise ValueError('Expected init, plan, next, retry, skip, complete, result, approved or guard')
 
 
 if __name__ == '__main__':

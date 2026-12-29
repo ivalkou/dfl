@@ -11,6 +11,7 @@
 
 (shell checks
   """
+  export RUST_TEST_THREADS=1 CARGO_TARGET_DIR="$DFL_TMP_DIR/target"
   log="$DFL_TMP_DIR/task-check.log"
   if (cargo fmt && make verify) >"$log" 2>&1; then
     echo PASS
@@ -21,7 +22,9 @@
   """
   :timeout "20m")
 
-(if (not (equal? (output "checks") "PASS")) (return (output "checks")))
+(if
+  (not (equal? (output "checks") "PASS"))
+  (return (concat "BUILD: " (output "checks"))))
 
 (parallel
   (run review analyst

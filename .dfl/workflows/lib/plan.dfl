@@ -25,9 +25,11 @@
     criteria. Defer architectural decisions, unsupported work and changes to
     audit/repair tooling. Account for each audit ID exactly once, either in
     tasks or excluded. For duplicates name the retained issue in the reason.
+    In depends list prerequisite finding IDs from earlier tasks (empty if
+    independent). Defer tasks with unavailable prerequisites.
     Return only JSON, no fences. Use at most 100 tasks and single-line Russian
     strings for prose. Exact schema (choose one status per exclusion):
-    {"tasks":[{"ids":["DFL-001"],"title":"...","cause":"...","solution":"...","acceptance":"..."}],"excluded":[{"id":"DFL-002","status":"RESOLVED|DUPLICATE|INVALID|DEFERRED","reason":"..."}]}
+    {"tasks":[{"ids":["DFL-001"],"depends":[],"title":"...","cause":"...","solution":"...","acceptance":"..."}],"excluded":[{"id":"DFL-002","status":"RESOLVED|DUPLICATE|INVALID|DEFERRED","reason":"..."}]}
     Empty arrays are allowed. Previous validation error: {{output?:status}}
     """
     :reads ((artifact "audit.md" :spec audit-report) "AGENTS.md"))
