@@ -172,8 +172,12 @@ must be terminals and `TERM` must not be `dumb`.
 - **Ctrl+C** interrupts the run and keeps the current view open. Press **r**
   to resume from the journal. DFL skips completed steps and restarts the
   interrupted step. Check for partial changes before you retry.
-- To start over, press **Ctrl+R** after interruption or **r** after success
-  or failure. Review the inputs. **Ctrl+U** clears a field. Press **Enter** to
+- After failure, press **r** to retry unfinished work in the same run. DFL
+  marks completed steps as `restored`, including successful branches of a
+  failed `parallel`. Partial edits remain in place. Retry is unavailable
+  after you apply or discard private changes.
+- To start over, press **Ctrl+R** after interruption or failure, or **r**
+  after success. Review the inputs. **Ctrl+U** clears a field. Press **Enter** to
   advance, then **Enter** on the confirmation screen to start a **new run**.
   **Esc** cancels.
 - Press **q** to exit (code 0, 1 or 130 for success, failure or interruption).

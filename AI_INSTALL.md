@@ -368,8 +368,9 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   select a file to preview its diff. Enter on a file opens it full screen.
   In the other tabs, Enter opens Details. Press `l` to expand or collapse the log.
   Esc closes Details. Ctrl+C interrupts
-  work. After interruption, press `r` to resume or Ctrl+R to rerun. After
-  success or failure, `r` opens the rerun menu. Confirm with Enter.
+  work. Press `r` to resume after interruption or retry after failure.
+  Ctrl+R opens the rerun menu in either case. After success, `r` opens
+  that menu. Confirm with Enter.
   Press `q` to close the dashboard.
   Use `--verbose` for streaming text or `--output jsonl`
   for machine-readable events. Noninteractive `resume` requires an unfinished run ID.

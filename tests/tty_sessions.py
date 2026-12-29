@@ -95,7 +95,7 @@ class Session:
         self.finish(code)
 
     def close_result(self, code=0):
-        self.expect("r rerun", "q exit")
+        self.expect("r retry" if code == 1 else "r rerun", "q exit")
         self.assert_running()
         os.write(self.fd, b"q")
         self.finish(code)
@@ -258,6 +258,45 @@ with Session("resume", failed.name) as tty:
 assert statuses(failed)[-1] == "done"
 assert Path("trace").read_text().splitlines() == ["once", "attempt", "attempt"]
 
+# Retry keeps one journal across failures. Only unfinished branches run again.
+Path("retry-child.dfl").write_text('''(dfl 1)
+(parallel (shell saved "echo once >> saved.calls; printf kept")
+          (shell "echo attempt >> left.calls; test -f allow-left"))
+(return (output "saved"))
+''')
+Path("retry-parent.dfl").write_text('''(dfl 1)
+(parallel (run-file child "retry-child.dfl")
+          (shell "echo attempt >> right.calls; test -f allow-right"))
+(shell "echo {{output:child}} > kept.txt")
+''')
+prior = set(Path(".dfl/runs").iterdir())
+with Session("run", "retry-parent.dfl", "--config", "init.dfl") as tty:
+    tty.expect("Failed", "r retry", "Ctrl+R rerun")
+    retry_run, = set(Path(".dfl/runs").iterdir()) - prior
+    tty.send(b"\x12")
+    tty.expect("Start a new run?")
+    tty.send(b"\x1b")
+    tty.expect("r retry")
+    Path("allow-right").touch()
+    tty.send(b"3")
+    tty.expect("▶ [3] Result", "r retry")
+    tty.send(b"r")
+    tty.expect("Failed", "r retry", "▶ [3] Result")
+    tty.send(b"1")
+    tty.expect("▶ [1] Tree", "restored")
+    assert b"\x1b[?1049l" not in tty.output
+    Path("allow-left").touch()
+    tty.send(b"r")
+    tty.expect("Completed", "restored", "r rerun")
+    assert b"\x1b[?1049l" not in tty.output
+    tty.close_result()
+assert set(Path(".dfl/runs").iterdir()) - prior == {retry_run}
+assert statuses(retry_run)[-1] == "done"
+assert Path("saved.calls").read_text() == "once\n"
+assert Path("left.calls").read_text() == "attempt\n" * 3
+assert Path("right.calls").read_text() == "attempt\n" * 2
+assert Path("kept.txt").read_text() == "kept\n"
+
 Path("cancel.dfl").write_text('(dfl 1)\n(shell "touch started; sleep 30")\n')
 for stop in ("running", "signal"):
     previous = set(Path(".dfl/runs").iterdir())
@@ -419,10 +458,10 @@ assert Path("attempts").read_text().splitlines() == ["first", "second", "last"]
 
 # A completed selection cannot become permission to restart unfinished work.
 with Session("resume") as tty:
-    tty.expect("Resume", "history.dfl")
+    tty.expect("Resume sessions", "/ search")
     assert titles(tty)[-1] == "DFL · Resume"
     tty.send(b"/findme")
-    tty.expect("Search: findme", "done", run.name)
+    tty.expect("Search: findme", "history.dfl", "done", run.name)
     journal = run / "journal.jsonl"
     original = journal.read_bytes()
     meta = original.splitlines()[0]
@@ -868,6 +907,27 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     assert Path(".git/index").read_bytes() == index
     tty.send(b"q")
     tty.finish()
+
+# Partial publication disables Retry, including its key binding.
+Path("partial.dfl").write_text('''(dfl 1)
+(shell "echo once >> partial.txt")
+(shell "echo attempt >> partial.txt; exit 1")
+''')
+with Session("run", "partial.dfl", "--config", "init.dfl", "--isolate") as tty:
+    tty.expect("Failed", "r retry", "Private")
+    tty.send(b"r")
+    tty.expect("Failed", "r retry", "restored")
+    tty.send(b"p")
+    tty.expect("partial edits")
+    tty.send(b"\r")
+    tty.expect("Applied", "Ctrl+R rerun")
+    assert b"r retry" not in tty.output
+    tty.send(b"r3")
+    tty.expect("Result", "Ctrl+R rerun")
+    assert b"dfl resume" not in tty.output
+    tty.send(b"q")
+    tty.finish(1)
+assert Path("partial.txt").read_text() == "once\nattempt\nattempt\n"
 
 # A completed parent remains inspectable, but no action opens a dialog here.
 before = snapshot()

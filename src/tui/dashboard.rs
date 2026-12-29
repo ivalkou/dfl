@@ -364,11 +364,16 @@ impl Dashboard {
         let interrupted = matches!(status, Status::Interrupted);
         let partial = matches!(status, Status::Failed | Status::Interrupted);
         let publication_failed = matches!(status, Status::AutoApplyFailed);
-        let rerun_key = if interrupted { '\u{12}' } else { 'r' };
+        let rerun_key = if partial { '\u{12}' } else { 'r' };
         let notice = status.notice();
         let status = status.label();
         let mut unread = notice.is_some();
         let mut report_width = 0;
+        let can_resume = partial
+            && !self.read_only
+            && report
+                .iter()
+                .any(|block| matches!(block, console::ReportBlock::Resume(_)));
         let mut hide_resume = false;
         let mut content = Vec::new();
         self.attach_run();
@@ -407,7 +412,7 @@ impl Dashboard {
                 report_width = 0;
                 console::live_clear_resume();
             }
-            let resumable = interrupted && !hide_resume;
+            let resumable = can_resume && !hide_resume;
             let operations = if changes && !self.read_only {
                 Operation::available(&self.changes)
             } else if offer_apply {
@@ -425,9 +430,11 @@ impl Dashboard {
             }
             actions.push_str(if self.read_only {
                 "q exit"
-            } else if resumable {
+            } else if resumable && interrupted {
                 "r resume  Ctrl+R rerun  q exit"
-            } else if interrupted {
+            } else if resumable {
+                "r retry  Ctrl+R rerun  q exit"
+            } else if partial {
                 "Ctrl+R rerun  q exit"
             } else {
                 "r rerun  q exit"
@@ -533,7 +540,13 @@ impl Dashboard {
                 continue;
             }
             match key {
-                Key::Char('r') if resumable => return Ok(Action::Resume),
+                Key::Char('r') if resumable => {
+                    // Keep the selected view, but rebuild Result for the next attempt.
+                    self.partial_width = 0;
+                    self.result_scroll = Default::default();
+                    console::live_start();
+                    return Ok(Action::Resume);
+                }
                 Key::Exit | Key::Char('q') => return Ok(Action::Exit),
                 Key::Char(ch) if ch == rerun_key => {
                     if let Some((program, params)) = rerun {

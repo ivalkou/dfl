@@ -168,7 +168,8 @@ struct State {
     run_dir: Option<std::path::PathBuf>,
     messages: Vec<(ReportBlock, bool)>,
     steps: HashMap<String, Entry>,
-    restored_logs: HashMap<String, std::path::PathBuf>,
+    // A journaled step may have no agent log (e.g. a shell command).
+    restored_logs: HashMap<String, Option<std::path::PathBuf>>,
     summary: Option<String>,
     resume_line: Option<String>,
     stats: String,
@@ -436,6 +437,7 @@ impl Drop for Scope {
 }
 
 struct TrackGuard {
+    restored: bool,
     scope: Scope,
 }
 
@@ -444,17 +446,20 @@ pub fn track_begin(addr: &str) -> Box<dyn std::any::Any> {
         return Box::new(());
     }
     let id = dfl::journal::static_step_id(addr);
+    let mut restored = false;
     {
         let mut guard = lock();
         if let Some(state) = guard.as_mut() {
             state.order += 1;
+            let log = state.restored_logs.remove(addr);
+            restored = log.is_some();
             let entry = Entry {
                 status: "running",
                 started: Instant::now(),
                 elapsed: None,
                 order: state.order,
                 agent_step: None,
-                agent_log: state.restored_logs.remove(addr),
+                agent_log: log.flatten(),
                 activity: Vec::new(),
                 answer: None,
             };
@@ -467,6 +472,7 @@ pub fn track_begin(addr: &str) -> Box<dyn std::any::Any> {
         }
     }
     Box::new(TrackGuard {
+        restored,
         scope: Scope("failed"),
     })
 }
@@ -476,6 +482,7 @@ pub fn track_end(mut guard: Box<dyn std::any::Any>, outcome: TrackOutcome<'_>) {
         return;
     };
     match outcome {
+        TrackOutcome::Done if tracked.restored => tracked.scope.0 = "restored",
         TrackOutcome::Done => tracked.scope.0 = "done",
         TrackOutcome::Interrupted => tracked.scope.0 = "interrupted",
         TrackOutcome::Failed(message) => {
@@ -495,7 +502,7 @@ pub(crate) fn live_failed() {
     }
 }
 
-pub fn live_restore_logs(logs: HashMap<String, std::path::PathBuf>) {
+pub fn live_restore_logs(logs: HashMap<String, Option<std::path::PathBuf>>) {
     if let Some(state) = lock().as_mut() {
         state.restored_logs = logs;
     }

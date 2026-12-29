@@ -24,6 +24,7 @@ fn badge(step: &LiveStep) -> String {
     let symbol = match step.status {
         "running" => console::spinner_frame(step.elapsed),
         "done" => "✓",
+        "restored" => return "✓ restored ".into(),
         "failed" => "✗",
         "interrupted" => "■",
         _ => "○",
@@ -282,9 +283,13 @@ impl Live {
             let mut events: &[String] = &[];
             let mut output = Vec::new();
             if let Some(step) = steps.get(&self.selected) {
-                let label = format!("{}{}  ·  {}", node.badge, step.status, node.title);
+                let label = if step.status == "restored" {
+                    format!("{} ·  {}", node.badge, node.title)
+                } else {
+                    format!("{}{}  ·  {}", node.badge, step.status, node.title)
+                };
                 lines.push(match step.status {
-                    "done" => console::bold_green(&label),
+                    "done" | "restored" => console::bold_green(&label),
                     "failed" => console::bold_red(&label),
                     "interrupted" => console::bold_yellow(&label),
                     _ => console::bold_cyan(&label),

@@ -6,6 +6,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- Press `r` after a workflow failure to retry unfinished work without leaving
+  the dashboard. Completed steps appear as `restored`. Use Ctrl+R instead
+  to start a new run.
+
 - [JSON document contracts](docs/language.md#json-schemas) accept an inline
   `:schema` string or a local resource using a strict subset of JSON Schema Draft 2020-12.
   Agents receive the literal schema. DFL rejects duplicate object keys and

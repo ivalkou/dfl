@@ -534,8 +534,9 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   The log starts collapsed. Press `l` to expand or collapse it.
   Scroll up to read older lines or back to the end to resume following. Esc
   closes Details. A dot marks unread results. Ctrl+C interrupts work.
-  After interruption, press `r` to resume or Ctrl+R to rerun. After success
-  or failure, press `r` to rerun. Confirm a new run with Enter. Press `q` to
+  Press `r` to resume after interruption or retry after failure. To rerun,
+  press Ctrl+R in either case or `r` after success. Confirm a new run
+  with Enter. Press `q` to
   exit the dashboard. Use `--verbose` for streaming text or `dfl resume` to
   retry failures without repeating completed steps.
   `dfl resume` opens a session picker; completed runs show a read-only summary

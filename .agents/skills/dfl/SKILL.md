@@ -152,8 +152,9 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    select a file to preview its diff. Enter on a file opens it full screen.
    In the other tabs, Enter opens Details. Press `l` to expand or collapse
    the log. Esc closes Details. Ctrl+C
-   interrupts work. After interruption, `r` resumes and Ctrl+R opens the rerun
-   menu. After success or failure, `r` opens that menu. Confirm with Enter.
+   interrupts work. Press `r` to resume after interruption or retry after
+   failure. Ctrl+R opens the rerun menu in either case. After success, `r`
+   opens that menu. Confirm with Enter.
 5. Report changed paths, which checks ran, their outcomes and any remaining
    warnings or runtime assumptions. Distinguish static checks from previews
    and real runs.

@@ -178,9 +178,10 @@ from a checkpoint. History is read-only.
 In Tree and Graph: arrows select, Enter details, Space fold, f follow.
 Result and Details follow new output. Use the arrows to scroll.
 In Details, press l to expand or collapse the log.
-Esc closes Details. Ctrl+C interrupts. After interruption, press r to resume
-or Ctrl+R to rerun. After success or failure, r opens the rerun menu.
-Confirm a new run with Enter. Press q to exit. Use --verbose for streaming text.
+Esc closes Details. Ctrl+C interrupts. Press r to resume after interruption
+or retry after failure. Ctrl+R opens the rerun menu in either case.
+After success, r opens that menu. Confirm with Enter. Press q to exit.
+Use --verbose for streaming text.
 
   --isolate               Run in a private Git snapshot with step checkpoints.
   --no-isolate            Work in place and disable automatic publication.
@@ -276,9 +277,10 @@ read-only in Tree with recorded steps and Activity. Press 3 for Result or
 Tab and Shift+Tab cycle through views. Use / to search. Enter opens step
 details. Result and Details follow new output. Use the arrows to scroll.
 In Details, press l to expand or collapse the log.
-Esc closes Details. Ctrl+C interrupts. After interruption, press r to resume
-or Ctrl+R to rerun. After success or failure, r opens the rerun menu.
-Confirm a new run with Enter. Press q to exit. Read-only sessions cannot rerun.
+Esc closes Details. Ctrl+C interrupts. Press r to resume after interruption
+or retry after failure. Ctrl+R opens the rerun menu in either case.
+After success, r opens that menu. Confirm with Enter. Press q to exit.
+Read-only sessions cannot rerun.
 Resume keeps the saved publication policy unless you override it.
 
   --auto-apply            Publish an isolated run after success.

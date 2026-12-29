@@ -104,7 +104,7 @@ results and verdicts always leads to the same retry decisions.
 | See what happened | Inspect the [execution graph, tool calls and results](docs/running.md#interrupt-resume-or-inspect-a-run). |
 | Review edits before applying them | Use [`dfl run --isolate --no-auto-apply`](docs/running.md#review-isolated-changes) in a Git project. Preview files by checkpoint in **[4] Changes**, then [apply, discard or fork](docs/runtime.md#changes-tab). |
 | Publish on success | Use `dfl run --auto-apply`. Inspect `dfl diff ID --applied` before a [safe rollback](docs/runtime.md#recover-or-publish-isolated-work) with `dfl rollback ID`. |
-| Continue after an interruption | Use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps. |
+| Retry after failure or resume after interruption | Press `r` in the dashboard or use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps. |
 | Version your process | Keep workflows alongside the code, review changes in pull requests and revert them with Git. |
 | Share workflows across tools | Run the same workflow with Pi or Codex using local model settings. Check [adapter differences](docs/runtime.md#agent-options-by-adapter) for tool restrictions. |
 | Integrate with CI/CD | Use [`dfl exec`](docs/runtime.md#dfl-exec) for return values and exit codes, or `dfl run FILE --output jsonl` for machine-readable events. |

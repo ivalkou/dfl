@@ -871,7 +871,8 @@ during execution may not appear in the preview.
 | --- | --- |
 | Running in any view, including Details | Ctrl+C stops active work and sets the status to Interrupted. SIGTERM exits without waiting for input. |
 | Interrupted | Press r to resume from the journal. DFL skips completed work and restarts the interrupted step. Press Ctrl+R to open the rerun menu instead. |
-| Completed or Failed | Press r to open the rerun menu. |
+| Failed | Press r to retry unfinished work in the same run, or Ctrl+R to start over from the rerun menu. Retry uses `dfl resume` semantics: completed steps, including successful `parallel` branches, are marked `restored`. Partial edits remain in place. Applying or discarding private changes disables Retry. |
+| Completed | Press r to open the rerun menu. |
 | Rerun menu | Review the previous inputs. Use ←/→ and Backspace to edit, Ctrl+U to clear, Enter to advance, ↑ to go back and Esc to cancel. Press Enter on the confirmation screen to start over with a new run ID. Without inputs, the menu opens directly on that screen. |
 | Completed, Failed or Interrupted | Scroll with ↑/↓. Press 1, 2, 3 or 4 to open Tree, Graph, Result or Changes. Tab cycles forward and Shift+Tab backward. Press q or Ctrl+C to exit. DFL may [warn about pending changes](#changes-tab) first. Exit codes are 0 for success, 1 for failure and 130 for interruption. |
 | Viewing a completed run | Tree opens first with recorded steps and Activity. Press 3 for Result. Only q appears as an exit shortcut. Both q and Ctrl+C close the view with code 0. Neither r nor Ctrl+R starts work. |

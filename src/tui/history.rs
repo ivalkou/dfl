@@ -632,13 +632,10 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<StepSummary> {
 }
 
 pub fn restore_logs(journal: &Journal, raw: &str) {
-    let Some(mut summary) = journal
+    let mut summary = journal
         .path()
         .parent()
-        .and_then(|dir| step_summary(dir, journal))
-    else {
-        return;
-    };
+        .and_then(|dir| step_summary(dir, journal));
     let mut logs = HashMap::new();
     for event in records(raw).filter_map(parse_json_line) {
         if dfl::cancel::stopping() {
@@ -647,11 +644,11 @@ pub fn restore_logs(journal: &Journal, raw: &str) {
         let Some(stmt) = event.get("stmt").and_then(Json::as_str) else {
             continue;
         };
-        let log = summary.match_leaf(&event, &journal::static_step_id(stmt));
+        let log = summary
+            .as_mut()
+            .and_then(|s| s.match_leaf(&event, &journal::static_step_id(stmt)));
         if event.get("type").and_then(Json::as_str) == Some("leaf") {
-            if let Some(path) = log.and_then(|s| s.agent_log) {
-                logs.insert(stmt.to_owned(), path);
-            }
+            logs.insert(stmt.to_owned(), log.and_then(|s| s.agent_log));
         }
     }
     console::live_restore_logs(logs);
