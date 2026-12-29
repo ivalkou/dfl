@@ -1,0 +1,41 @@
+;; Automatically build the queue before any repair work.
+(dfl 1
+  :hidden #t
+  :name "Plan audit repairs"
+  :description "Recheck and classify all findings."
+  :params ())
+
+(include
+  #"fix-agents.dfl"
+  #"fix-spec.dfl")
+
+(until
+  (equal? (output "status") "OK")
+  :max 3
+  :on-limit (fail "Invalid repair plan after three attempts.")
+
+  (run analyst
+    """
+    Read audit.md. This backlog includes older findings, possibly fixed by
+    other changes. Recheck each against current behavior, not line numbers.
+    Exclude already fixed issues as RESOLVED with evidence. Never reimplement
+    existing fixes. Only schedule defects still present today. Order tasks by
+    dependencies first, then P0 to P4. Group only shared root causes. Include
+    affected paths, dependencies and risk in solution, and testable acceptance
+    criteria. Defer architectural decisions, unsupported work and changes to
+    audit/repair tooling. Account for each audit ID exactly once, either in
+    tasks or excluded. For duplicates name the retained issue in the reason.
+    Return only JSON, no fences. Use at most 100 tasks and single-line Russian
+    strings for prose. Exact schema (choose one status per exclusion):
+    {"tasks":[{"ids":["DFL-001"],"title":"...","cause":"...","solution":"...","acceptance":"..."}],"excluded":[{"id":"DFL-002","status":"RESOLVED|DUPLICATE|INVALID|DEFERRED","reason":"..."}]}
+    Empty arrays are allowed. Previous validation error: {{output?:status}}
+    """
+    :reads ((artifact "audit.md" :spec audit-report) "AGENTS.md"))
+
+  (run-script status
+    #"fix.py"
+    :interpreter "python3"
+    :args ("plan")
+    :env (("PLAN" "{{output:analyst}}"))))
+
+(validate fix-plan (artifact "fix-plan.md"))

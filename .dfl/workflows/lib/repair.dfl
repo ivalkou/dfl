@@ -1,0 +1,38 @@
+;; One fresh correction budget per task. The parent owns the queue.
+(dfl 1
+  :hidden #t
+  :name "Repair one planned task"
+  :description "Test, implement and review the current task."
+  :params ())
+
+(include
+  #"fix-agents.dfl"
+  #"fix-spec.dfl")
+
+(run-script #"fix.py" :interpreter "python3" :args ("guard"))
+
+(run regression engineer
+  """
+  Recheck applicability. Write focused regression tests for the current task
+  before implementation. Edit only tests. If already covered or not testable,
+  explain why and leave files unchanged.
+  """
+  :reads ((artifact "current-task.md" :spec task) "AGENTS.md"))
+
+(until
+  (equal? (output "verdict") "PASS")
+  :max 4
+  :on-limit
+    (fail "Task failed after the initial attempt and three corrections.")
+
+  (run implementation engineer
+    """
+    Implement only the current planned task, or correct the prior attempt.
+    Recheck applicability: do not force changes if already resolved. Respect
+    documented behavior. Include required documentation and changelog entries.
+    Regression test notes: {{output:regression}}
+    Prior checks and review: {{output?:verdict}}
+    """
+    :reads ((artifact "current-task.md" :spec task) "AGENTS.md"))
+
+  (run-file verdict #"verify-task.dfl" :changes "{{output:implementation}}"))

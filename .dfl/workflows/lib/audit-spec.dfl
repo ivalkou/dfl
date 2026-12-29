@@ -1,0 +1,12 @@
+;; Import this contract and validate .dfl/reports/audit.md before consuming it.
+(dfl 1 :type library)
+
+(spec audit-report
+  :format markdown
+  :title "Аудит проекта DFL"
+  :sections ((section "Сводка" :min-items 8)
+             (section "P0 — Критические" :nonempty #t)
+             (section "P1 — Высокие" :nonempty #t)
+             (section "P2 — Средние" :nonempty #t)
+             (section "P3 — Низкие" :nonempty #t)
+             (section "P4 — Незначительные" :nonempty #t)))

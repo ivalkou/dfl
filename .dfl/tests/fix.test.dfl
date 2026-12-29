@@ -1,0 +1,131 @@
+;; dfl test .dfl/tests/fix.test.dfl
+;; Gate decisions and actual publication are exercised separately in test_fix.py.
+(dfl 1 :type test)
+
+(test
+  "Direct mode cannot reach planning"
+  :workflow "fix.dfl"
+  (mock-script intake :error "Run this workflow with --isolate")
+  (expect :error "--isolate")
+  (expect :calls analyst 0)
+  (expect :calls engineer 0))
+
+(test
+  "All findings already resolved skips planning, edits and verification"
+  :workflow "fix.dfl"
+  (mock-script
+    intake
+    :output "EMPTY"
+    :writes (((artifact "audit.md")
+              """
+              # Аудит проекта DFL
+              ## Сводка
+              - Дата
+              - Версия
+              - Всего: 0
+              - P0: 0
+              - P1: 0
+              - P2: 0
+              - P3: 0
+              - P4: 0
+              ## P0 — Критические
+              Нет.
+              ## P1 — Высокие
+              Нет.
+              ## P2 — Средние
+              Нет.
+              ## P3 — Низкие
+              Нет.
+              ## P4 — Незначительные
+              Нет.
+              """)))
+  (expect :order ("run-script:intake"))
+  (expect :return "No pending findings."))
+
+(test
+  "A malformed backlog fails validation even when marked empty"
+  :workflow "fix.dfl"
+  (mock-script
+    intake
+    :output "EMPTY"
+    :writes (((artifact "audit.md") "Invalid")))
+  (expect :status failure)
+  (expect :calls analyst 0)
+  (expect :calls engineer 0))
+
+(test
+  "A failed build returns diagnostics without marking the task complete"
+  :workflow "lib/verify-task.dfl"
+  :params ((changes "first attempt"))
+  (mock-shell checks :output "Verification failed: missing test")
+  (expect :order ("shell:checks"))
+  (expect :return "Verification failed: missing test"))
+
+(test
+  "A task has one initial implementation and at most three corrections"
+  :workflow "lib/repair.dfl"
+  (fixture "AGENTS.md" "rules")
+  (mock-script
+    :output "guarded"
+    :writes (((artifact "current-task.md")
+              """
+              # Задача DFL
+              ## Требования
+              Исправить ошибку.
+              """)))
+  (mock engineer :output "changes")
+  (mock-shell checks :output "Verification failed")
+  (expect :error "three corrections")
+  (expect :calls engineer 5)
+  (expect :calls "shell:checks" 4)
+  (expect :calls analyst 0)
+  (expect :calls "run-script:recorded" 0))
+
+(test
+  "Review rejection retries only implementation and records one passing result"
+  :workflow "lib/repair.dfl"
+  (fixture "AGENTS.md" "rules")
+  (mock-script
+    :output "guarded"
+    :writes (((artifact "current-task.md")
+              """
+              # Задача DFL
+              ## Требования
+              Исправить ошибку.
+              """)
+             ((artifact "audit.md")
+              """
+              # Аудит проекта DFL
+              ## Сводка
+              - Дата
+              - Версия
+              - Всего: 1
+              - P0: 0
+              - P1: 1
+              - P2: 0
+              - P3: 0
+              - P4: 0
+              ## P0 — Критические
+              Нет.
+              ## P1 — Высокие
+              DFL-001 — Пропуск строки.
+              ## P2 — Средние
+              Нет.
+              ## P3 — Низкие
+              Нет.
+              ## P4 — Незначительные
+              Нет.
+              """)))
+  (mock engineer :outputs ("tests" "implementation" "correction"))
+  (mock-shell checks :output "PASS")
+  (mock
+    analyst
+    :outputs ("REVISE: Нет проверки."
+              "PASS: Проверено."
+              "PASS: Ранний выход. | Убрали выход."
+              "PASS: Проверено."))
+  (mock-script recorded :output "PASS")
+  (expect :calls engineer 3)
+  (expect :calls analyst 4)
+  (expect :calls "shell:checks" 2)
+  (expect :calls "run-script:recorded" 1))

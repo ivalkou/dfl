@@ -1,0 +1,101 @@
+;; dfl test .dfl/tests/audit.test.dfl
+;; Mock both report files and the known-findings input, not the host filesystem.
+(dfl 1 :type test)
+
+(test
+  "An unreadable history stops the audit before review"
+  :workflow "audit.dfl"
+  (mock-script baseline :error "Malformed audit")
+  (expect :error "Malformed audit")
+  (expect :calls reviewer 0)
+  (expect :calls "run-script" 0))
+
+(test
+  "An incomplete review cannot replace the report"
+  :workflow "audit.dfl"
+  (fixture "src/main.rs" "source")
+  (fixture "tests/program.rs" "tests")
+  (fixture "docs/language.md" "language")
+  (fixture "docs/runtime.md" "runtime")
+  (fixture "editors/example" "editor")
+  (fixture "examples/example" "example")
+  (mock-script
+    baseline
+    :output "digest"
+    :writes (((artifact "known-audit.md") "history")))
+  (mock reviewer :output "INCOMPLETE")
+  (expect :error "Review incomplete")
+  (expect :calls reviewer 4)
+  (expect :calls reporter 0)
+  (expect :calls "run-script" 0))
+
+(test
+  "No new findings still publishes validated reports after one format retry"
+  :workflow "audit.dfl"
+  (fixture "src/main.rs" "source")
+  (fixture "tests/program.rs" "tests")
+  (fixture "docs/language.md" "language")
+  (fixture "docs/runtime.md" "runtime")
+  (fixture "editors/example" "editor")
+  (fixture "examples/example" "example")
+  (fixture "AGENTS.md" "rules")
+  (mock-script
+    baseline
+    :output "digest"
+    :writes (((artifact "known-audit.md") "history")))
+  (mock reviewer :output "NONE")
+  (mock reporter :outputs ("invalid" "[]"))
+  (mock-script
+    status
+    :outputs ("Invalid JSON" "OK")
+    :writes (((artifact "audit.md")
+              """
+              # Аудит проекта DFL
+              ## Сводка
+              - Дата
+              - Версия
+              - Всего: 0
+              - P0: 0
+              - P1: 0
+              - P2: 0
+              - P3: 0
+              - P4: 0
+              ## P0 — Критические
+              Нет.
+              ## P1 — Высокие
+              Нет.
+              ## P2 — Средние
+              Нет.
+              ## P3 — Низкие
+              Нет.
+              ## P4 — Незначительные
+              Нет.
+              """)
+             ((artifact "audit-history.md")
+              """
+              # Аудит проекта DFL
+              ## Сводка
+              - Дата
+              - Версия
+              - Всего: 1
+              - P0: 0
+              - P1: 1
+              - P2: 0
+              - P3: 0
+              - P4: 0
+              ## P0 — Критические
+              Нет.
+              ## P1 — Высокие
+              DFL-001 — Известная проблема.
+              ## P2 — Средние
+              Нет.
+              ## P3 — Низкие
+              Нет.
+              ## P4 — Незначительные
+              Нет.
+              """)))
+  (mock-script :output "published")
+  (expect :calls reviewer 5)
+  (expect :calls reporter 2)
+  (expect :calls "run-script:status" 2)
+  (expect :calls "run-script" 1))

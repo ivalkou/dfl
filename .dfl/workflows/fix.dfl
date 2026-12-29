@@ -1,0 +1,71 @@
+;; dfl run .dfl/workflows/fix.dfl --isolate --no-auto-apply
+;; Requires the local audit report, Python 3, Git, Make and Rust.
+;; The selected adapter must permit editing the isolated workspace.
+;; Work proceeds automatically until the final review. Inspect Changes there.
+(dfl 1
+  :name "Fix audit findings"
+  :description
+    "Process the local audit in isolation and request one final review."
+  :params ())
+
+(include
+  #"lib/fix-agents.dfl"
+  #"lib/fix-spec.dfl")
+
+(run-script intake #"lib/fix.py" :interpreter "python3" :args ("init"))
+
+(validate audit-report (artifact "audit.md"))
+
+(if (equal? (output "intake") "EMPTY") (return "No pending findings."))
+
+(run-file #"lib/plan.dfl")
+
+(run-script #"lib/fix.py" :interpreter "python3" :args ("guard"))
+
+(until
+  (equal? (output "queue") "DONE")
+  :max 101
+  :on-limit (fail "Task queue did not terminate.")
+
+  (run-script queue #"lib/fix.py" :interpreter "python3" :args ("next"))
+
+  (if (equal? (output "queue") "TASK") (run-file #"lib/repair.dfl")))
+
+(shell "make verify" :timeout "20m")
+
+(run-script #"lib/fix.py" :interpreter "python3" :args ("guard"))
+
+(until
+  (equal? (output "result-status") "PASS")
+  :max 3
+  :on-limit (fail "Invalid final review format.")
+
+  (run final-review analyst
+    """
+    Review the combined result against all planned tasks. Check interactions,
+    regressions and scope against actual sources and tests. Do not implement
+    anything. Start with PASS: only if all tasks pass, otherwise REVISE: .
+    Give a concise Russian summary of evidence and remaining limitations.
+    Previous format error: {{output?:result-status}}
+    """
+    :reads ((artifact "fix-plan.md" :spec fix-plan)
+            (artifact "audit.md" :spec audit-report)
+            "AGENTS.md"))
+
+  (if
+    (not (starts-with? (output "final-review") "PASS:"))
+    (fail "Final review did not pass. Inspect the review and isolated changes."))
+
+  (run-script result-status
+    #"lib/fix.py"
+    :interpreter "python3"
+    :args ("result")
+    :env (("FINAL" "{{output:final-review}}"))))
+
+(gate finish
+  "Review the summary. Approval finishes the run; manual publication is \
+   separate."
+  :reads ((artifact "fix-result.md" :spec result)))
+
+;; Save evidence only on approval. Future runs check the actual workspace.
+(run-script #"lib/fix.py" :interpreter "python3" :args ("approved"))

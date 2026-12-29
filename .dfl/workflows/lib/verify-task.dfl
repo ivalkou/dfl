@@ -1,0 +1,72 @@
+;; Return diagnostics for the next correction; never advance on a failed check.
+(dfl 1
+  :hidden #t
+  :name "Check one repair"
+  :description "Verify the build and require both independent reviews."
+  :params ((changes :description "Implementation notes")))
+
+(include
+  #"fix-agents.dfl"
+  #"fix-spec.dfl")
+
+(shell checks
+  """
+  log="$DFL_TMP_DIR/task-check.log"
+  if (cargo fmt && make verify) >"$log" 2>&1; then
+    echo PASS
+  else
+    echo 'Verification failed:'
+    tail -c 8000 "$log" | python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "replace"))'
+  fi
+  """
+  :timeout "20m")
+
+(if (not (equal? (output "checks") "PASS")) (return (output "checks")))
+
+(parallel
+  (run review analyst
+    """
+    Review the current implementation for correctness, minimal scope and
+    regressions. Inspect actual sources and tests, not just these notes:
+    {{changes}}
+    If satisfied return exactly PASS: <root cause> | <actual solution>.
+    Use one concise Russian sentence per field, at most 320 characters each.
+    State why the failure occurred and how the actual edit resolves it.
+    No labels, IDs or review commentary. Say explicitly if no edit was needed.
+    Otherwise return REVISE: with concrete diagnostics.
+    """
+    :reads ((artifact "current-task.md" :spec task) "AGENTS.md"))
+
+  (run acceptance analyst
+    """
+    Independently verify every acceptance criterion against current source,
+    tests and original findings for this task. Reject missing regression
+    coverage where applicable or weakened tests. Start with PASS: only if
+    satisfied, otherwise REVISE: . Give concise Russian evidence.
+    """
+    :reads ((artifact "current-task.md" :spec task)
+            (artifact "audit.md" :spec audit-report))))
+
+(if
+  (and
+    (starts-with? (output "review") "PASS:")
+    (starts-with? (output "acceptance") "PASS:"))
+  (seq
+    (run-script recorded
+      #"fix.py"
+      :interpreter "python3"
+      :args ("complete")
+      :env (("REVIEW" "{{output:review}}")
+            ("ACCEPTANCE" "{{output:acceptance}}")))
+
+    (return (output "recorded"))))
+
+(return
+  (concat
+    "Review: "
+    (output "review")
+    """
+
+    Acceptance: 
+    """
+    (output "acceptance")))

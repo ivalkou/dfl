@@ -1,0 +1,20 @@
+;; Shared repair documents, all scoped to the current run.
+(dfl 1 :type library)
+
+(include #"audit-spec.dfl")
+
+(spec fix-plan
+  :format markdown
+  :title "План исправлений DFL"
+  :sections ((section "Задачи" :nonempty #t)
+             (section "Исключения" :nonempty #t)))
+
+(spec task
+  :format markdown
+  :title "Задача DFL"
+  :sections ((section "Требования" :nonempty #t)))
+
+(spec result
+  :format markdown
+  :title "Результаты исправления DFL"
+  :sections ((section "Что изменилось" :nonempty #t)))
