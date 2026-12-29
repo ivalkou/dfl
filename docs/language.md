@@ -22,7 +22,7 @@ export of declarations, steps and expressions, see the [workflow JSON schema](ru
 | Write a file | [First workflow](#first-workflow) · [Header](#program-and-header) · [Strings and comments](#lexical-syntax) · [Block strings](#block-strings) |
 | Track versions | [Language versions and compatibility](#language-versions-and-compatibility) |
 | Pass data | [Parameters and templates](#parameters-and-templates) · [Step outputs](#step-outputs) · [Locators](#locators) · [Paths and workspaces](#paths-and-workspaces) |
-| Check Markdown | [Document contracts](#document-contracts) · [validate](#validate) · [Corrections](#corrections) |
+| Check Markdown or JSON | [Document contracts](#document-contracts) · [JSON schemas](#json-schemas) · [validate](#validate) · [Corrections](#corrections) |
 | Share agents | [Libraries and include](#libraries-and-include) · [Static agent text](#static-agent-text) |
 | Define an agent | [Agent options](#agent-declarations) · [Models](#model-profiles) · [Tools and MCP](#tools-and-mcp) · [Skills](#skills) · [Flags](#adapter-flags) |
 | Run a step | [run](#run) · [gate](#gate) · [shell](#shell) · [run-script](#run-script) · [run-file](#run-file) · [return](#return) |
@@ -517,8 +517,9 @@ not the built-in adapters' command-line flags.
 
 ## Document contracts
 
-Use a top-level `spec` to describe a Markdown document. Bind it to a path
-on a particular `run` to tell the agent the rules and check the file. To
+Use a top-level `spec` to describe a Markdown or [JSON](#json-schemas) document.
+Bind it to a path on a particular `run` to tell the agent the rules and
+check the file. To
 check an existing document without an agent, use [validate](#validate).
 
 ```scheme
@@ -551,7 +552,11 @@ FAIL
 
 ### Contract definition
 
-`spec` requires exactly `:format markdown`, `:title` and `:sections`.
+The format selects the rules, not the file extension. A Markdown `spec`
+requires exactly `:format markdown`, `:title` and `:sections`. A JSON `spec`
+requires exactly `:format json` and `:schema`. Do not mix the two sets of keys.
+
+For Markdown, define the title and sections inline.
 The sections value is a nonempty ordered list of `(section "heading" ...)`.
 Each section accepts only these optional keys:
 
@@ -577,6 +582,81 @@ invalid bindings and unknown spec references, including in untaken branches.
 Diagnostics identify the DFL source and location. `check` does not read the
 target documents.
 A containing file's static errors cannot be caught by its `:on-fail`.
+
+### JSON schemas
+
+```scheme
+(dfl 1)
+(spec review :format json :schema #"schemas/review.schema.json")
+(validate review "review.json")
+```
+
+`:schema` accepts a resource locator or literal JSON in an ordinary or block
+string. A string is always the schema itself, never a path. No templates,
+`concat`, artifacts or network lookups are allowed. For short workflows:
+
+```scheme
+(dfl 1)
+(spec verdict
+  :format json
+  :schema """
+    {"enum": ["PASS", "FAIL"]}
+    """)
+(validate verdict "verdict.json")
+```
+
+Use `:schema "true"` to check only JSON syntax and document limits.
+DFL resolves `schemas/review.schema.json` relative to
+the declaring workflow or library and confines it to the source root.
+`dfl check` loads and validates the schema even if the spec is unused. It does
+not open `review.json`. For example, use this schema:
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["verdict", "findings"],
+  "properties": {
+    "verdict": {"enum": ["PASS", "FAIL"]},
+    "findings": {"type": "array", "items": {"type": "string", "minLength": 1}}
+  },
+  "additionalProperties": false
+}
+```
+
+`{"verdict":"PASS","findings":[]}` passes. An empty string in the first
+array slot violates `minLength` at JSON Pointer `/findings/0`. Pointers use
+zero-based array indexes and escape `~` as `~0` and `/` as `~1`. The empty
+pointer denotes the root. Both schema and document must contain one strict
+UTF-8 JSON value. Duplicate object keys, comments, trailing commas and
+Markdown fences are errors. Nesting is limited to 128 arrays or objects.
+DFL compares decimal values exactly. Exponents and normalized decimal point
+positions must fit signed 64-bit integers; item and length bounds must fit
+an unsigned machine word.
+
+DFL supports a **strict subset of JSON Schema Draft 2020-12**. A schema is
+`true` (accept any JSON value), `false` (accept none) or an object using only
+these keywords. The same rules apply to nested schemas.
+
+| Keywords | Meaning |
+| --- | --- |
+| `$schema` | Root only. Use the Draft 2020-12 URI shown above, optionally followed by `#`. DFL does not fetch it. |
+| `title`, `description` | String annotations, not constraints. |
+| `type` | One type name or a nonempty array of distinct names: `null`, `boolean`, `object`, `array`, `number`, `integer`, `string`. Any listed type matches. |
+| `enum`, `const` | `enum` matches one value from a nonempty array of distinct JSON values. `const` matches one specified value. |
+| `properties` | Map property names to schemas. Only present properties are checked. |
+| `required` | Array of distinct property names that must be present. |
+| `additionalProperties` | Schema for unlisted properties. They are allowed by default; `false` rejects them. |
+| `items` | One schema for every array element. |
+| `minItems`, `maxItems` | Inclusive nonnegative integer bounds on array size. |
+| `minLength`, `maxLength` | Inclusive nonnegative integer bounds on string length in Unicode code points. |
+| `minimum`, `maximum` | Inclusive numeric bounds. |
+| `exclusiveMinimum`, `exclusiveMaximum` | Strict numeric bounds. |
+
+Type-specific keywords do not require that type: use `"type": "object"`
+with `required` to reject non-objects. DFL rejects any other schema keyword,
+including `$ref`, `$defs`, `format`, `pattern` and `oneOf`, rather than
+ignoring it. This restriction does not apply to property names.
 
 ### Bindings
 
@@ -1605,7 +1685,8 @@ param-decl   = "(" symbol param-opt* ")" ;
 param-opt    = ":default" string | ":description" string ;
 top          = agent | spec | include | stmt ;
 spec         = "(" "spec" symbol spec-opt+ ")" ;
-spec-opt     = ":format" "markdown" | ":title" string
+spec-opt     = ":format" ("markdown" | "json") | ":schema" (resource | string)
+             | ":title" string
              | ":sections" "(" section+ ")" ;
 section      = "(" "section" string section-opt* ")" ;
 section-opt  = (":required" | ":nonempty") ("#t" | "#f")

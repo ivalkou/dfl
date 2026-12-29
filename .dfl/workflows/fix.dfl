@@ -54,7 +54,7 @@
     Previous format error: {{output?:result-status}}
     """
     :reads ((artifact "fix-plan.md" :spec fix-plan)
-            (artifact "progress.json")
+            (artifact "progress.json" :spec progress)
             (artifact "audit.md" :spec audit-report)
             "AGENTS.md"))
 
@@ -68,6 +68,8 @@
     :args ("result")
     :env (("FINAL" "{{output:final-review}}"))))
 
+(validate receipts (artifact "repairs.pending"))
+
 (gate finish
   "Review the summary. Approval finishes the run; manual publication is \
    separate."
@@ -75,3 +77,5 @@
 
 ;; Save evidence only on approval. Future runs check the actual workspace.
 (run-script #"lib/fix.py" :interpreter "python3" :args ("approved"))
+
+(validate receipts (artifact "repairs.json"))

@@ -156,7 +156,7 @@ a line of text would close the block. The same template rules apply to both.
   marked `(optional ...)` may be absent and is then omitted from the agent's
   inputs. Declared `:writes` are verified after the agent finishes.
 
-## Check Markdown documents
+## Check Markdown or JSON documents
 
 ```scheme
 (dfl 1)
@@ -177,6 +177,14 @@ a line of text would close the block. The same template rules apply to both.
   `:min-items` or `:enum`. Use `:required #f` to permit omission. Section
   `:instructions` guide the writer but are not checked. A valid `FAIL` verdict
   is not approval. Keep the decision separate from structural validation.
+- For JSON, use `(spec review :format json :schema #"schemas/review.schema.json")`
+  instead of Markdown options. Bundle the schema relative to the declaring
+  file or use inline JSON in an ordinary or block string. Review its literal text: DFL includes
+  it in the task. `dfl check` rejects unsupported [schema keywords](language.md#json-schemas).
+  Set `type` explicitly, list mandatory fields under `required` and use
+  `additionalProperties: false` to reject extra fields. Require strict UTF-8
+  JSON without duplicate keys or code fences. Use JSON Pointers in errors
+  to locate failing values. Bind with `(file "review.json" :spec review)`.
 - Bind the spec on each producer and consumer. Use `file` for the agent
   workspace or `(artifact "review.md" :spec decision)` for a handoff. DFL
   adds the rules to the task. An optional read may be absent, not invalid.

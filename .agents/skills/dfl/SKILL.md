@@ -84,10 +84,13 @@ Before you write a workflow, separate the role from the assignment:
   request. Approval continues execution; it does not itself publish edits.
   Rejection ends the run (exit `4`) without undoing edits. Never use
   `dfl apply ID` to answer a gate: publishing partial edits prevents resume.
-- For a checked Markdown handoff, declare a [spec](references/language.md#document-contracts)
-  and bind it on each relevant call, e.g. `:writes ((file "review.md" :spec review))`.
-  DFL appends the rules to the task. Use `(validate review "review.md")` for a
-  standalone check. `dfl check` checks declarations, not documents. A dry run
+- For Markdown or JSON, declare a [spec](references/language.md#document-contracts)
+  and bind it on each relevant call. For example, use
+  `(spec review :format json :schema #"schemas/review.schema.json")` with
+  `:writes ((file "review.json" :spec review))`. For short schemas, `:schema` also
+  accepts literal JSON in an ordinary or block string. Use the [supported subset](references/language.md#json-schemas);
+  DFL appends the literal schema to the task. Use `(validate review "review.json")`
+  for a standalone check. `dfl check` checks schemas, not documents. A dry run
   checks reached inputs and validations but skips producers.
 - Prefer [block strings](references/language.md#block-strings) for multiline
   prompts. Keep the closing `"""` aligned with the body text. Extra indentation

@@ -1,5 +1,7 @@
 //! Minimal JSON parser shared by adapters and run journals.
 
+pub(crate) mod exact;
+
 #[derive(Debug, PartialEq)]
 pub enum Json {
     Null,
@@ -147,6 +149,14 @@ impl JsonParser<'_> {
     }
 
     fn number(&mut self) -> std::result::Result<Json, ()> {
+        let text = self.number_text()?;
+        if let Ok(value) = text.parse::<u64>() {
+            return Ok(Json::UInt(value));
+        }
+        text.parse::<f64>().map(Json::Number).map_err(|_| ())
+    }
+
+    fn number_text(&mut self) -> Result<&str, ()> {
         let start = self.pos;
         let negative = self.peek() == Some(b'-');
         if negative {
@@ -166,9 +176,7 @@ impl JsonParser<'_> {
             }
             _ => return Err(()),
         }
-        let mut has_fraction_or_exponent = false;
         if self.peek() == Some(b'.') {
-            has_fraction_or_exponent = true;
             self.pos += 1;
             let frac = self.pos;
             while matches!(self.peek(), Some(b'0'..=b'9')) {
@@ -179,7 +187,6 @@ impl JsonParser<'_> {
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
-            has_fraction_or_exponent = true;
             self.pos += 1;
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
@@ -192,13 +199,7 @@ impl JsonParser<'_> {
                 return Err(());
             }
         }
-        let text = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-        if !negative && !has_fraction_or_exponent {
-            if let Ok(value) = text.parse::<u64>() {
-                return Ok(Json::UInt(value));
-            }
-        }
-        text.parse::<f64>().map(Json::Number).map_err(|_| ())
+        std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())
     }
 
     fn object(&mut self, depth: usize) -> std::result::Result<Json, ()> {

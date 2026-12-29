@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Repair evidence",
+  "type": "array",
+  "maxItems": 100,
+  "items": {
+    "type": "object",
+    "required": ["issues", "files"],
+    "additionalProperties": false,
+    "properties": {
+      "issues": {
+        "type": "object",
+        "additionalProperties": { "type": "string", "minLength": 64, "maxLength": 64 }
+      },
+      "files": {
+        "description": "Paths mapped to file fingerprints, link targets or null for deletions.",
+        "type": "object",
+        "additionalProperties": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

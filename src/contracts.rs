@@ -6,7 +6,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::ast::{AgentPath, AgentPathKind, DocumentSpec};
+pub(crate) mod json_schema;
+use crate::ast::{AgentPath, AgentPathKind, DocumentFormat, DocumentSpec};
 use crate::error::{Error, Result};
 use crate::interp::{
     ensure_confined_path, new_run_id, resolve_contract_path, AgentRunner, RunDirs,
@@ -15,6 +16,16 @@ use crate::journal::RetryTurn;
 use crate::markdown::{self, Violation};
 use crate::report::json_string;
 use crate::sexp::Span;
+
+pub fn describe(spec: &DocumentSpec) -> String {
+    match &spec.format {
+        DocumentFormat::Markdown(md) => markdown::describe(md),
+        DocumentFormat::Json(json) => format!(
+            "JSON: one strict UTF-8 value without duplicate keys or Markdown fences. JSON Schema:\n{}",
+            json.text
+        ),
+    }
+}
 
 pub(crate) struct Checks<'a> {
     pub runner: &'a dyn AgentRunner,
@@ -202,7 +213,15 @@ impl Checks<'_> {
                                 absent = true;
                                 Vec::new()
                             }
-                            Ok(Some(text)) => markdown::check(spec, &text),
+                            Ok(Some(text)) => match &spec.format {
+                                DocumentFormat::Markdown(md) => markdown::check(md, &text),
+                                DocumentFormat::Json(json) => {
+                                    json_schema::validate(&json.schema, &text)
+                                        .into_iter()
+                                        .map(|message| violation("json", message))
+                                        .collect()
+                                }
+                            },
                             Err(problem) => vec![problem],
                         }
                     };
@@ -216,7 +235,7 @@ impl Checks<'_> {
                     "\n{role}{status}: {} — spec {}\n{}\n",
                     json_string(&target),
                     json_string(name),
-                    markdown::describe(spec)
+                    describe(spec)
                 ));
             }
             for v in violations {

@@ -230,13 +230,28 @@
                            ## Исключения
                            Нет.
                            """)
-                          ((artifact "progress.json") "{}")))))
+                          ((artifact "progress.json")
+                           """
+                           {
+                             "audit_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                             "plan": {
+                               "tasks": [{
+                                 "ids": ["DFL-001"], "depends": [],
+                                 "title": "Пропуск строки", "cause": "Нет теста",
+                                 "solution": "Добавить тест", "acceptance": "Тест проходит"
+                               }],
+                               "excluded": []
+                             },
+                             "completed": []
+                           }
+                           """)))))
   (mock-script
     :responses ((:output "guard")
                 (:output "guard")
                 (:output "guard")
                 (:output "approved"
-                 :writes (((artifact "repairs.json") "approved evidence")))))
+                 :writes (((artifact "repairs.json")
+                           "[{\"issues\":{\"DFL-001\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"files\":{\"old.rs\":null}}]")))))
   (mock-script
     queue
     :responses ((:output "TASK"
@@ -254,7 +269,28 @@
   (mock-run review :output "PASS: Причина. | Решение.")
   (mock-run acceptance :outputs ("REVISE: Нет теста." "PASS: Тест добавлен."))
   (mock-script budget :output "RETRY:")
-  (mock-script recorded :output "PASS")
+  (mock-script
+    recorded
+    :output "PASS"
+    :writes (((artifact "progress.json")
+              """
+              {
+                "audit_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "plan": {
+                  "tasks": [{
+                    "ids": ["DFL-001"], "depends": [],
+                    "title": "Пропуск строки", "cause": "Нет теста",
+                    "solution": "Добавить тест", "acceptance": "Тест проходит"
+                  }],
+                  "excluded": []
+                },
+                "completed": [{
+                  "ids": ["DFL-001"], "changed": ["old.rs"],
+                  "review": "PASS: Причина. | Решение.",
+                  "acceptance": "PASS: Тест добавлен."
+                }]
+              }
+              """)))
   (mock-shell :output "verified")
   (mock-run final-review :outputs ("PASS:" "PASS: Проверено."))
   (mock-script
@@ -266,7 +302,9 @@
                            # Результаты исправления DFL
                            ## Что изменилось
                            Тест добавлен.
-                           """)))))
+                           """)
+                          ((artifact "repairs.pending")
+                           "[{\"issues\":{\"DFL-001\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"files\":{\"old.rs\":null}}]")))))
   (mock-gate finish :decision approve)
   (expect :calls "run-file:lib/plan.dfl" 1)
   (expect :calls "run-file:lib/repair.dfl" 1)
@@ -328,7 +366,9 @@
             "gate:finish"
             "run-script"))
   (expect :args "run-script" ("approved"))
-  (expect :artifact "repairs.json" "approved evidence"))
+  (expect
+    :artifact "repairs.json"
+    "[{\"issues\":{\"DFL-001\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"files\":{\"old.rs\":null}}]"))
 
 (test
   "Rejecting the finished queue leaves evidence pending and skips blocked tasks"
@@ -371,7 +411,27 @@
               ## Исключения
               Нет.
               """)
-             ((artifact "progress.json") "{}")))
+             ((artifact "progress.json")
+              """
+              {
+                "audit_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "plan": {
+                  "tasks": [
+                    {"ids": ["DFL-001"], "depends": [], "title": "Parser",
+                     "cause": "Missing check", "solution": "Validate input",
+                     "acceptance": "Invalid input fails"},
+                    {"ids": ["DFL-002"], "depends": ["DFL-001"], "title": "CLI",
+                     "cause": "Missing diagnostic", "solution": "Report errors",
+                     "acceptance": "CLI prints the parser error"}
+                  ],
+                  "excluded": []
+                },
+                "completed": [
+                  {"ids": ["DFL-001"], "changed": [], "skipped": "Review failed"},
+                  {"ids": ["DFL-002"], "changed": [], "skipped": "Blocked by DFL-001"}
+                ]
+              }
+              """)))
   (mock-script :outputs ("guard" "guard"))
   (mock-script queue :outputs ("TASK" "BLOCKED" "DONE"))
   (mock-file "lib/repair.dfl" :output "SKIPPED")
@@ -486,7 +546,17 @@
               ## Исключения
               DFL-001
               """)
-             ((artifact "progress.json") "{}")))
+             ((artifact "progress.json")
+              """
+              {
+                "audit_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "plan": {
+                  "tasks": [],
+                  "excluded": [{"id": "DFL-001", "status": "RESOLVED", "reason": "Исправлено"}]
+                },
+                "completed": []
+              }
+              """)))
   (mock-script :outputs ("guard" "guard"))
   (mock-script queue :output "DONE")
   (mock-shell :output "verified")

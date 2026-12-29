@@ -58,14 +58,25 @@ fn agent(a: &AgentSpec, unit: &PreviewUnit) -> String {
     ])
 }
 fn spec(s: &DocumentSpec, unit: &PreviewUnit) -> String {
+    let md = match &s.format {
+        DocumentFormat::Markdown(md) => md,
+        DocumentFormat::Json(json) => {
+            return object([
+                ("name", quote(&s.name)),
+                ("source", location(unit.spec_source(&s.name), s.span)),
+                ("format", quote("json")),
+                ("schema", quote(&json.text)),
+            ])
+        }
+    };
     object([
         ("name", quote(&s.name)),
         ("source", location(unit.spec_source(&s.name), s.span)),
         ("format", quote("markdown")),
-        ("title", quote(&s.title)),
+        ("title", quote(&md.title)),
         (
             "sections",
-            array(&s.sections, |v| {
+            array(&md.sections, |v| {
                 object([
                     ("heading", quote(&v.heading)),
                     ("required", v.required.to_string()),

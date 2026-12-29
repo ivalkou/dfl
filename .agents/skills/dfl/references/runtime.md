@@ -373,7 +373,7 @@ config if any top-level list after the first form starts with `set` or
 It does not execute cases or evaluate expectations.
 
 **Workflow or library.** DFL loads all transitive [includes and locators](language.md#locators),
-including static resource locators in agent text, resource-located `run-script`
+including resources in agent text and JSON specs, resource-located `run-script`
 targets and resource-located `run-file` children, even for agents that never
 run. Resource-located `run-file` children are loaded, validated and
 fingerprinted at check time. It validates all spec declarations and references
@@ -547,7 +547,8 @@ A workflow object contains:
   `tools`, `exclude_tools`, `mcp`, `skills`, `pi_flags` and `codex_flags`. The
   discovery options `tools`, `mcp` and `skills` distinguish absent (`null`)
   from explicitly empty (`[]`). Names and flags are not resolved against config.
-- Specs have `format` (`markdown`), `title` and `sections`. Each section has
+- Specs have `format` (`markdown` or `json`). JSON specs include the literal schema text in `schema` (a string).
+  Markdown specs have `title` and `sections`. Each section has
   `heading`, `required`, `nonempty`, `min_items`, `values` and `instructions`.
 
 Every step has `type`, `source` and `step_id`. Nested statements use the same
@@ -1384,7 +1385,12 @@ create one.
 ## Document contracts
 
 A [document contract](language.md#document-contracts) checks the structure
-of a Markdown file, not its meaning. DFL checks paths under the usual
+of a Markdown or JSON file, not its meaning. `dfl check` and normal loading
+validate [JSON schemas](language.md#json-schemas) from inline strings or static resources. An
+invalid schema is a load error, not a document failure eligible for correction.
+Resume checks inline schemas with the declaring source, and external schemas
+by contents and canonical target like other loaded resources. Both formats follow the same rules for bindings, gates, dry runs,
+`validate` and corrections. DFL checks paths under the usual
 [confinement rules](language.md#paths-and-workspaces) on each access.
 
 1. Before launch, DFL checks all required inputs and validates each present
@@ -1400,7 +1406,10 @@ of a Markdown file, not its meaning. DFL checks paths under the usual
    bypass handlers.
 
 For each failed phase DFL reports independent violations in path declaration
-order, then line order, then missing sections in spec order. An unreadable or
+order. For Markdown, violations follow line order, then missing sections in
+spec order. JSON schema violations identify the affected value by JSON
+Pointer (for example, `/findings/0`), not just a line number. DFL reports up
+to 100 violations per JSON document and flags any truncation. An unreadable or
 undecodable document stops checks of that target, not its peers. Each error
 identifies the DFL binding, phase, target, qualified spec, rule, expected
 constraint and document line when available. Diagnostics omit document bodies.
@@ -1412,9 +1421,12 @@ events. A successful `step_end` can precede a write violation.
 
 If a call has bindings, DFL appends one English contract block after template
 expansion. It lists inputs first, then outputs, in first binding order within
-each group. Each entry gives the role, absolute path, qualified spec name,
-Markdown rules, exact title, ordered allowed sections, optionality and body
-constraints. Inputs are data to read. The block marks absent optional inputs;
+each group. Each entry gives the role, absolute path and qualified spec name.
+Markdown entries list the rules, exact title, ordered allowed sections,
+optionality and body constraints. JSON entries include the literal schema
+text, not just its path. Review schemas before use: the agent and task logs
+receive their contents, including annotations.
+Inputs are data to read. The block marks absent optional inputs;
 absence does not require creation or cancel a separate output obligation.
 Outputs are checked after success. Section instructions are context for inputs
 and author guidance for outputs. DFL neither checks that guidance nor expands

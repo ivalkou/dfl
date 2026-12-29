@@ -26,7 +26,7 @@
 ((symbol) @property
   (#any-of? @property
     ":reads" ":writes" ":on-fail" ":on-revise" ":on-reject" ":spec" ":retries"
-    ":format" ":title" ":sections" ":required" ":nonempty" ":min-items" ":enum"
+    ":format" ":schema" ":title" ":sections" ":required" ":nonempty" ":min-items" ":enum"
     ":system-prompt" ":instructions" ":restrictions" ":model"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max"
     ":on-limit" ":timeout" ":env" ":args" ":interpreter" ":workspace" ":log-dir" ":isolate" ":auto-apply" ":format-width" ":models" ":agent-vars"

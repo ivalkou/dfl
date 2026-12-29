@@ -100,11 +100,15 @@
     },
     "spec": {
       "type": "object",
-      "required": ["name", "source", "format", "title", "sections"],
+      "required": ["name", "source", "format"],
+      "oneOf": [
+        {"properties": {"format": {"const": "markdown"}}, "required": ["title", "sections"]},
+        {"properties": {"format": {"const": "json"}}, "required": ["schema"]}
+      ],
       "properties": {
         "name": {"type": "string"},
         "source": {"$ref": "#/$defs/source"},
-        "format": {"const": "markdown"},
+        "schema": {"type": "string"},
         "title": {"type": "string"},
         "sections": {"type": "array", "items": {"$ref": "#/$defs/section"}}
       }

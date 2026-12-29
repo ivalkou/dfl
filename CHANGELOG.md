@@ -6,6 +6,11 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- [JSON document contracts](docs/language.md#json-schemas) accept an inline
+  `:schema` string or a local resource using a strict subset of JSON Schema Draft 2020-12.
+  Agents receive the literal schema. DFL rejects duplicate object keys and
+  reports constraint violations with JSON Pointers. Bindings, `validate` and
+  corrections work as for Markdown.
 - Workflow tests can mock gate decisions, named runs and child workflows,
   vary results and file writes per call, and check rejection, arguments,
   environment entries, prompts and files. Existing agent counts and call

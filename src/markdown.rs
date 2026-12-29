@@ -1,6 +1,6 @@
 //! The line-based Markdown profile for DFL document contracts.
 
-use crate::ast::{DocumentSpec, Section};
+use crate::ast::{MarkdownSpec, Section};
 use crate::report::{json_string, json_string_array};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -131,7 +131,7 @@ impl<'a> Body<'a> {
 }
 
 /// Check decoded document text. Diagnostics never quote text from the document.
-pub fn check(spec: &DocumentSpec, text: &str) -> Vec<Violation> {
+pub fn check(spec: &MarkdownSpec, text: &str) -> Vec<Violation> {
     let sections: BTreeMap<_, _> = spec
         .sections
         .iter()
@@ -288,7 +288,7 @@ pub fn check(spec: &DocumentSpec, text: &str) -> Vec<Violation> {
 }
 
 /// Shared by input and output bindings. The caller supplies the path and role.
-pub fn describe(spec: &DocumentSpec) -> String {
+pub fn describe(spec: &MarkdownSpec) -> String {
     let mut text = format!(
         "Markdown: regular UTF-8 file, LF or CRLF, optional initial BOM and final newline; no NUL or bare CR. \
          Blank lines and trimming use only spaces and tabs. Match literal text exactly, including case, without Unicode normalization.\n\
@@ -334,7 +334,6 @@ pub fn describe(spec: &DocumentSpec) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sexp::Span;
 
     fn section(name: &str) -> Section {
         Section {
@@ -347,9 +346,8 @@ mod tests {
         }
     }
 
-    fn spec() -> DocumentSpec {
-        DocumentSpec {
-            name: "docs.test".into(),
+    fn spec() -> MarkdownSpec {
+        MarkdownSpec {
             title: "Test".into(),
             sections: vec![
                 Section {
@@ -366,7 +364,6 @@ mod tests {
                     ..section("Verdict")
                 },
             ],
-            span: Span::new(0, 0, 1, 1),
         }
     }
 

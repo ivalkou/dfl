@@ -89,8 +89,10 @@ from a workflow. The picker skips both libraries and workflows with
 inputs of unfinished runs: changes can prevent resume.
 
 For [document contracts](docs/language.md#document-contracts), copy libraries
-that declare `spec` even if they contain no agents. `dfl check` checks the
-bindings, not the documents. A dry run checks reached inputs and `validate`
+that declare `spec` even if they contain no agents. For [JSON specs](docs/language.md#json-schemas),
+copy each `:schema` resource with its path relative to the declaring file
+intact. Review the schema before running: DFL sends its literal text to the
+agent. `dfl check` checks schemas and bindings, not the documents. A dry run checks reached inputs and `validate`
 against real files but skips producers. Positive `:retries` requires Pi or
 Codex with native session support, not an external command. Preserve private
 session state as well as the journal for interrupted corrections.

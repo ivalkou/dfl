@@ -9,6 +9,10 @@
   :sections ((section "Задачи" :nonempty #t)
              (section "Исключения" :nonempty #t)))
 
+(spec progress :format json :schema #"schemas/progress.schema.json")
+
+(spec receipts :format json :schema #"schemas/receipts.schema.json")
+
 (spec task
   :format markdown
   :title "Задача DFL"

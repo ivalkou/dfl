@@ -24,9 +24,9 @@ pub mod text;
 pub mod validate;
 pub mod workflows;
 
+pub use contracts::describe as describe_contract;
 pub use error::{Error, Phase, Result};
 pub use loader::{load_preview, load_preview_in, load_preview_with_base, Unit as PreviewUnit};
-pub use markdown::describe as describe_contract;
 pub use parser::parse_program;
 pub use validate::validate;
 

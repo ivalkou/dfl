@@ -41,3 +41,5 @@
     :env (("PLAN" "{{output:analyst}}"))))
 
 (validate fix-plan (artifact "fix-plan.md"))
+
+(validate progress (artifact "progress.json"))

@@ -13426,6 +13426,146 @@ mod document_contracts {
     }
 
     #[test]
+    fn json_contract_resource_is_library_relative_literal_and_checked_on_resume() {
+        let temp = TempDir::new("json-contract-import");
+        let root = &temp.path;
+        let lib = root.join("lib");
+        fs::create_dir(&lib).unwrap();
+        fs::write(
+            lib.join("review.dfl"),
+            r#"(dfl 1 :type library)
+(spec review :format json :schema #"review.json")"#,
+        )
+        .unwrap();
+        let schema = r#"{
+  "description": "Literal {{prompt}} and {{output:missing}}",
+  "type": "boolean"
+}"#;
+        let path = lib.join("review.json");
+        fs::write(&path, schema).unwrap();
+        let mut cmd = workflow(
+            root,
+            r#"(dfl 1)
+(include (team #"lib/review.dfl"))
+(agent writer)
+(run writer "Draft {{prompt}}" :writes ((file "review.json" :spec team.review)))
+(validate team.review "final.json")"#,
+        );
+        let view = success(suite_cli(&temp).args(["view", "task.dfl", "--output", "json"]));
+        let doc = TestJson::parse(&view);
+        let spec = &doc.array_field("specs")[0];
+        assert_eq!(spec.str_field("name"), "team.review");
+        assert_eq!(spec.str_field("format"), "json");
+        assert_eq!(spec.str_field("schema"), schema);
+
+        let first = cmd
+            .args([
+                "--prompt",
+                "now",
+                "--agent-command",
+                r#"printf '%s' "$DFL_AGENT_PROMPT" >prompt && printf true >review.json"#,
+            ])
+            .output()
+            .unwrap();
+        assert!(!first.status.success(), "{first:?}");
+        assert!(
+            String::from_utf8_lossy(&first.stderr).contains("final.json"),
+            "{first:?}"
+        );
+        let prompt = fs::read_to_string(root.join("prompt")).unwrap();
+        assert!(
+            prompt.starts_with("Draft now") && prompt.contains(schema),
+            "{prompt}"
+        );
+
+        let run = only_run_dir(root);
+        let id = run.file_name().unwrap().to_str().unwrap();
+        fs::write(root.join("final.json"), "false").unwrap();
+        fs::write(&path, "{}").unwrap();
+        let changed = cli_resume(id, root).output().unwrap();
+        assert!(
+            !changed.status.success()
+                && String::from_utf8_lossy(&changed.stderr)
+                    .contains("changed since the run started"),
+            "{changed:?}"
+        );
+        fs::write(&path, schema).unwrap();
+        success(&mut cli_resume(id, root));
+    }
+
+    #[test]
+    fn json_contract_inline_strings_and_blocks_validate_with_json_pointers() {
+        let temp = TempDir::new("json-contract-inline");
+        let mut cmd = workflow(
+            &temp.path,
+            r#"(dfl 1)
+(spec object :format json :schema "{\"type\":\"object\"}")
+(spec report :format json :schema """
+  {
+    "properties": {"a/b~c": {"items": {"type": "integer"}}}
+  }
+  """)
+(validate object "data.json")
+(validate report "data.json")"#,
+        );
+        success(suite_cli(&temp).args(["check", "task.dfl"]));
+        let data = temp.path.join("data.json");
+        fs::write(&data, r#"{"a/b~c":[1,false]}"#).unwrap();
+        let bad = cmd.output().unwrap();
+        let err = String::from_utf8_lossy(&bad.stderr);
+        assert!(
+            !bad.status.success() && err.contains("/a~1b~0c/1"),
+            "{bad:?}"
+        );
+        fs::write(&data, r#"{"a/b~c":[1,2]}"#).unwrap();
+        success(&mut cmd);
+    }
+
+    #[test]
+    fn json_contract_check_rejects_mixed_options_and_invalid_schemas() {
+        let temp = TempDir::new("json-contract-check");
+        for (options, expected) in [
+            (":format json", "missing :schema"),
+            (
+                r#":format json :schema "{}" :title "T""#,
+                ":format markdown",
+            ),
+            (
+                r#":format json :schema "{}" :sections ()"#,
+                ":format markdown",
+            ),
+            (r#":format markdown :schema "{}""#, ":format json"),
+            (
+                r#":format json :schema "{}" :extra #t"#,
+                "unknown key :extra",
+            ),
+            (
+                r#":format json :schema "{}" :schema "{}""#,
+                "duplicate key :schema",
+            ),
+            (
+                r#":format json :schema "{\"typo\":true}""#,
+                "unsupported JSON Schema keyword",
+            ),
+            (
+                r#":format json :schema "{\"type\":\"null\",\"type\":\"null\"}""#,
+                "duplicate object key",
+            ),
+        ] {
+            let src = format!("(dfl 1 :type library) (spec unused {options})");
+            fs::write(temp.path.join("bad.dfl"), &src).unwrap();
+            let out = suite_cli(&temp)
+                .args(["check", "bad.dfl"])
+                .output()
+                .unwrap();
+            assert!(
+                !out.status.success() && String::from_utf8_lossy(&out.stderr).contains(expected),
+                "{src}: {out:?}"
+            );
+        }
+    }
+
+    #[test]
     fn invalid_contracts_fail_at_load_time() {
         for rule in [
             ":required 1",

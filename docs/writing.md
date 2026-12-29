@@ -261,6 +261,24 @@ To check an existing file without a model, replace the agent and call with
 not the accuracy of the summary. `dfl check` checks the workflow, not the file.
 See the [shared review contracts](../examples/README.md#check-a-review).
 
+## Check a JSON handoff
+
+For structured data, put the [JSON schema](language.md#json-schemas) in a
+resource file. Use the same bindings and correction budget as for Markdown:
+
+```scheme
+(dfl 1)
+(spec review :format json :schema #"schemas/review.schema.json")
+(agent reviewer)
+(run reviewer "Review patch.diff and write review.json without code fences."
+  :reads ("patch.diff")
+  :writes ((file "review.json" :spec review))
+  :retries 1)
+```
+
+`dfl check` checks the schema. To check the document without running the
+agent, replace the agent and call with `(validate review "review.json")`.
+
 ## Format DFL files
 
 [`dfl fmt`](runtime.md#dfl-fmt) formats files in place without running

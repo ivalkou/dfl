@@ -120,7 +120,7 @@ pub(crate) fn parse_unit(
         if head == "agent" {
             agents.push(parse_agent(items, form.span, resource)?);
         } else if head == "spec" {
-            specs.push(parse_spec(items, form.span)?);
+            specs.push(parse_spec(items, form.span, resource)?);
         } else if head == "include" {
             if items.len() == 1 {
                 return Err(Error::parse(
@@ -225,12 +225,21 @@ fn contract_line(item: &Sexp, what: &str) -> Result<String> {
     Ok(line.to_owned())
 }
 
-fn parse_spec(items: &[Sexp], span: Span) -> Result<DocumentSpec> {
+fn parse_spec(
+    items: &[Sexp],
+    span: Span,
+    resource: &mut ResourceReader<'_>,
+) -> Result<DocumentSpec> {
+    use crate::ast::{DocumentFormat, JsonSpec, MarkdownSpec};
     let name = items
         .get(1)
         .ok_or_else(|| Error::parse("spec: name is required", Some(span)))?;
     let name = as_symbol(name, "spec: name")?.to_owned();
-    let options = contract_options(&items[2..], "spec", &["format", "title", "sections"])?;
+    let options = contract_options(
+        &items[2..],
+        "spec",
+        &["format", "title", "sections", "schema"],
+    )?;
     let required = |key: &str| {
         options
             .get(key)
@@ -238,9 +247,45 @@ fn parse_spec(items: &[Sexp], span: Span) -> Result<DocumentSpec> {
             .ok_or_else(|| Error::parse(format!("spec '{name}': missing :{key}"), Some(span)))
     };
     let format = required("format")?;
+    if format.symbol() == Some("json") {
+        if options.contains_key("title") || options.contains_key("sections") {
+            return Err(Error::parse(
+                "spec: :title and :sections require :format markdown",
+                Some(span),
+            ));
+        }
+        let value = required("schema")?;
+        let (text, source) = match &value.kind {
+            SexpKind::String(text) => (text.clone(), "inline schema"),
+            SexpKind::ResourcePath(path) => (resource(path, value.span)?, path.as_str()),
+            _ => {
+                return Err(Error::parse(
+                    "spec :schema expects a JSON string or resource locator",
+                    Some(value.span),
+                ))
+            }
+        };
+        let schema = crate::contracts::json_schema::compile(&text).map_err(|e| {
+            Error::parse(format!("spec '{name}' ({source}): {e}"), Some(value.span))
+        })?;
+        return Ok(DocumentSpec {
+            name,
+            span,
+            format: DocumentFormat::Json(JsonSpec {
+                text,
+                schema: schema.into(),
+            }),
+        });
+    }
+    if options.contains_key("schema") {
+        return Err(Error::parse(
+            "spec: :schema requires :format json",
+            Some(span),
+        ));
+    }
     if format.symbol() != Some("markdown") {
         return Err(Error::parse(
-            "spec: expected :format markdown",
+            "spec: expected :format markdown or json",
             Some(format.span),
         ));
     }
@@ -266,8 +311,7 @@ fn parse_spec(items: &[Sexp], span: Span) -> Result<DocumentSpec> {
     }
     Ok(DocumentSpec {
         name,
-        title,
-        sections,
+        format: DocumentFormat::Markdown(MarkdownSpec { title, sections }),
         span,
     })
 }
@@ -1617,7 +1661,11 @@ mod tests {
                     Literal {{prompt}}
                     details
                     """)))"########;
-        let spec = &crate::check_source(source).unwrap().specs[0];
+        let crate::ast::DocumentFormat::Markdown(spec) =
+            &crate::check_source(source).unwrap().specs[0].format
+        else {
+            panic!()
+        };
         assert_eq!(spec.sections[0].values.len(), 4);
         assert!(spec.sections[0].required && !spec.sections[0].nonempty);
         assert!(!spec.sections[1].required);

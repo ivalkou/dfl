@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Requirements review",
+  "type": "object",
+  "required": ["verdict", "questions"],
+  "additionalProperties": false,
+  "properties": {
+    "verdict": { "enum": ["PASS", "REVISE"] },
+    "questions": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}

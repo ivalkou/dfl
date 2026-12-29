@@ -49,9 +49,26 @@ pub struct ParamSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentSpec {
     pub name: String,
+    pub format: DocumentFormat,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentFormat {
+    Markdown(MarkdownSpec),
+    Json(JsonSpec),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsonSpec {
+    pub text: String,
+    pub(crate) schema: std::sync::Arc<crate::contracts::json_schema::Schema>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownSpec {
     pub title: String,
     pub sections: Vec<Section>,
-    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
