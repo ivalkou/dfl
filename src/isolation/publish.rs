@@ -263,6 +263,18 @@ struct Change {
     new_mode: u32,
 }
 
+impl Change {
+    fn check_regular(&self) -> Result<()> {
+        if self.old.iter().chain(&self.new).any(|e| e.mode == "120000") {
+            return Err(error(format!(
+                "cannot apply symlink change {:?}",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+}
+
 struct Plan {
     changes: Vec<Change>,
     data: BTreeMap<String, Vec<u8>>,
@@ -277,9 +289,6 @@ fn plan(run: &Path, tree: &str) -> Result<Plan> {
         let new = after.get(name);
         if old == new {
             continue;
-        }
-        if old.into_iter().chain(new).any(|e| e.mode == "120000") {
-            return Err(error(format!("cannot apply symlink change {name:?}")));
         }
         changes.push(Change {
             name: name.clone(),
@@ -311,7 +320,22 @@ fn prepare(run: &Path, root: &Path) -> Result<Plan> {
     let mut plan = plan(run, &tree)?;
     let work = workspace(run)?;
     let mut manifest = format!("{} {tree}\n", baseline(run)?);
+    let names = plan.changes.iter().map(|c| c.name.as_str());
+    let mut aliases = run_aliases(&work, names.clone());
+    aliases.extend(run_aliases(root, names));
     for c in &mut plan.changes {
+        // Missing run data from an older baseline is not a deletion. Keep
+        // the manifest aligned without changing past publication records.
+        if is_run_path(&c.name)
+            || aliases
+                .iter()
+                .any(|dir| Path::new(&c.name).starts_with(dir))
+        {
+            c.skip = true;
+            manifest.push_str("skip\n");
+            continue;
+        }
+        c.check_regular()?;
         parents(root, &c.name).map_err(|_| conflict(&c.name))?;
         let dest = root.join(&c.name);
         // Both sides independently reached the same result. Preserve the
@@ -326,17 +350,19 @@ fn prepare(run: &Path, root: &Path) -> Result<Plan> {
             c.old_mode = permissions(&dest)?;
         }
         if let Some(entry) = &c.new {
-            // Git only records the owner execute bit. For additions take the
-            // actual source permissions, not the staged file's umask defaults.
-            if c.old.is_none() {
-                parents(&work, &c.name)?;
-                c.new_mode = permissions(&work.join(&c.name))? & 0o777;
-            } else {
-                c.new_mode = c.old_mode & 0o666;
-                if entry.mode == "100755" {
-                    c.new_mode |= (c.new_mode & 0o444) >> 2;
+            // Git tracks only owner execute. Preserve all ordinary destination
+            // permissions unless the snapshot explicitly changes executability.
+            c.new_mode = match &c.old {
+                None => {
+                    parents(&work, &c.name)?;
+                    permissions(&work.join(&c.name))? & 0o777
                 }
-            }
+                Some(old) if old.mode == entry.mode => c.old_mode & 0o777,
+                Some(_) if entry.mode == "100755" => {
+                    (c.old_mode & 0o666) | ((c.old_mode & 0o444) >> 2)
+                }
+                Some(_) => c.old_mode & 0o666,
+            };
         }
         manifest.push_str(&format!("{} {}\n", c.old_mode, c.new_mode));
     }
@@ -437,6 +463,7 @@ fn load(run: &Path, text: &str) -> Result<Plan> {
             c.skip = true;
             continue;
         }
+        c.check_regular()?;
         let (old, new) = line.split_once(' ').ok_or_else(invalid)?;
         c.old_mode = old.parse().map_err(|_| invalid())?;
         c.new_mode = new.parse().map_err(|_| invalid())?;

@@ -56,6 +56,7 @@ impl PiAdapter {
         stats: &mut PiStats,
         on_stats: Option<&dyn Fn(&PiStats)>,
     ) -> Result<Option<String>> {
+        let log_dir = super::PinnedDir::for_file(step_log, "log")?;
         let mut session = super::Session::open(agent)?;
         if let Some(session) = &mut session {
             let path = session.dir.join("pi.jsonl");
@@ -85,6 +86,7 @@ impl PiAdapter {
             envs,
             step_log,
             stderr_log,
+            &log_dir,
             &super::AgentDeadline::new(&agent.name, agent_timeout),
             stats,
             on_stats,
@@ -472,16 +474,52 @@ pub struct PiStats {
 }
 
 impl PiStats {
-    pub fn merge(&mut self, other: &PiStats) {
-        self.turns += other.turns;
-        self.tools += other.tools;
-        self.tool_errors += other.tool_errors;
-        self.input_tokens += other.input_tokens;
-        self.output_tokens += other.output_tokens;
-        self.cache_read_tokens += other.cache_read_tokens;
-        self.total_tokens += other.total_tokens;
-        self.cost_total += other.cost_total;
-        self.cost_reported |= other.cost_reported;
+    pub fn pi_turn(usage: Option<&Json>) -> std::result::Result<Self, &'static str> {
+        let mut turn = Self {
+            turns: 1,
+            ..Self::default()
+        };
+        if let Some(usage) = usage {
+            let tokens = |key| usage.get(key).and_then(Json::as_u64).unwrap_or(0);
+            turn.input_tokens = tokens("input");
+            turn.output_tokens = tokens("output");
+            turn.cache_read_tokens = tokens("cacheRead");
+            turn.total_tokens = usage
+                .get("totalTokens")
+                .and_then(Json::as_u64)
+                .or_else(|| {
+                    turn.input_tokens
+                        .checked_add(turn.output_tokens)?
+                        .checked_add(turn.cache_read_tokens)?
+                        .checked_add(tokens("cacheWrite"))
+                })
+                .ok_or("pi totalTokens overflow")?;
+            if let Some(cost) = usage
+                .get("cost")
+                .and_then(|cost| cost.get("total"))
+                .and_then(Json::as_f64)
+            {
+                turn.cost_total = cost;
+                turn.cost_reported = true;
+            }
+        }
+        Ok(turn)
+    }
+
+    pub fn merge(&mut self, other: &PiStats) -> std::result::Result<(), &'static str> {
+        let add = |a: u64, b| a.checked_add(b).ok_or("adapter statistics overflow");
+        *self = Self {
+            turns: add(self.turns, other.turns)?,
+            tools: add(self.tools, other.tools)?,
+            tool_errors: add(self.tool_errors, other.tool_errors)?,
+            input_tokens: add(self.input_tokens, other.input_tokens)?,
+            output_tokens: add(self.output_tokens, other.output_tokens)?,
+            cache_read_tokens: add(self.cache_read_tokens, other.cache_read_tokens)?,
+            total_tokens: add(self.total_tokens, other.total_tokens)?,
+            cost_total: self.cost_total + other.cost_total,
+            cost_reported: self.cost_reported || other.cost_reported,
+        };
+        Ok(())
     }
 }
 
@@ -621,12 +659,13 @@ impl PiStreamSummary {
         tool: &str,
         is_error: bool,
         result: Option<&Json>,
-    ) {
+    ) -> std::result::Result<(), String> {
+        self.stats.merge(&PiStats {
+            tools: 1,
+            tool_errors: u64::from(is_error),
+            ..PiStats::default()
+        })?;
         let entry = id.and_then(|id| self.tool_calls.remove(id));
-        self.stats.tools += 1;
-        if is_error {
-            self.stats.tool_errors += 1;
-        }
 
         let result_text = result.map(extract_tool_result_text).unwrap_or_default();
         if self.live_output {
@@ -674,6 +713,7 @@ impl PiStreamSummary {
                         )
             });
         }
+        Ok(())
     }
 }
 
@@ -748,35 +788,11 @@ impl Stream for PiStreamSummary {
                     tool,
                     is_error,
                     value.get("result"),
-                );
+                )?;
             }
             "turn_end" => {
-                self.stats.turns += 1;
-                if let Some(usage) = value
-                    .get("message")
-                    .and_then(|message| message.get("usage"))
-                {
-                    let input = usage.get("input").and_then(Json::as_u64).unwrap_or(0);
-                    let output = usage.get("output").and_then(Json::as_u64).unwrap_or(0);
-                    let cache_read = usage.get("cacheRead").and_then(Json::as_u64).unwrap_or(0);
-                    let cache_write = usage.get("cacheWrite").and_then(Json::as_u64).unwrap_or(0);
-                    let total = usage
-                        .get("totalTokens")
-                        .and_then(Json::as_u64)
-                        .unwrap_or(input + output + cache_read + cache_write);
-                    self.stats.input_tokens += input;
-                    self.stats.output_tokens += output;
-                    self.stats.cache_read_tokens += cache_read;
-                    self.stats.total_tokens += total;
-                    if let Some(cost) = usage
-                        .get("cost")
-                        .and_then(|cost| cost.get("total"))
-                        .and_then(Json::as_f64)
-                    {
-                        self.stats.cost_total += cost;
-                        self.stats.cost_reported = true;
-                    }
-                }
+                let usage = value.get("message").and_then(|m| m.get("usage"));
+                self.stats.merge(&PiStats::pi_turn(usage)?)?;
             }
             "message_end" => {
                 if let Some(message) = value.get("message") {
@@ -2124,6 +2140,89 @@ mod tests {
         assert!(summary.stats.cost_reported);
         let err = summary.feed_line(r#"{"type":"agent_start"}"#).unwrap_err();
         assert!(err.contains("record after agent_settled"));
+    }
+
+    fn usage_stream() -> PiStreamSummary {
+        let mut summary = PiStreamSummary::new(
+            1,
+            "worker",
+            "run-1",
+            Path::new("."),
+            OutputFormat::Text,
+            false,
+        );
+        summary.feed_line(r#"{"type":"session"}"#).unwrap();
+        summary
+    }
+
+    #[test]
+    fn pi_checks_the_fallback_sum_only_when_total_tokens_is_absent() {
+        let mut summary = usage_stream();
+        summary
+            .feed_line(r#"{"type":"turn_end","message":{"usage":{"input":18446744073709551609,"output":1,"cacheRead":2,"cacheWrite":3}}}"#)
+            .unwrap();
+        assert_eq!(summary.stats.total_tokens, u64::MAX);
+
+        let mut summary = usage_stream();
+        let err = summary
+            .feed_line(r#"{"type":"turn_end","message":{"usage":{"input":18446744073709551609,"output":1,"cacheRead":2,"cacheWrite":4}}}"#)
+            .unwrap_err();
+        assert!(err.contains("overflow"), "{err}");
+        assert_eq!(summary.stats, PiStats::default());
+
+        let mut summary = usage_stream();
+        summary
+            .feed_line(r#"{"type":"turn_end","message":{"usage":{"input":18446744073709551615,"cacheWrite":1,"totalTokens":42}}}"#)
+            .unwrap();
+        assert_eq!(summary.stats.total_tokens, 42);
+    }
+
+    #[test]
+    fn pi_rejects_an_overflowing_turn_without_partial_stats() {
+        for field in ["input", "output", "cacheRead", "totalTokens"] {
+            let mut summary = usage_stream();
+            let turn = |n: u64| {
+                let total = if field == "totalTokens" {
+                    ""
+                } else {
+                    r#", "totalTokens":1"#
+                };
+                format!(
+                    r#"{{"type":"turn_end","message":{{"usage":{{"{field}":{n}{total},"cost":{{"total":0.25}}}}}}}}"#
+                )
+            };
+            summary.feed_line(&turn(u64::MAX - 1)).unwrap();
+            summary.feed_line(&turn(1)).unwrap();
+            assert_eq!(summary.stats.turns, 2);
+            assert_eq!(summary.stats.cost_total, 0.5);
+            let before = summary.stats.clone();
+            let err = summary.feed_line(&turn(1)).unwrap_err();
+            assert!(err.contains("overflow"), "{field}: {err}");
+            assert_eq!(summary.stats, before, "{field}");
+        }
+    }
+
+    #[test]
+    fn pi_checks_turn_and_tool_counters() {
+        for (turns, tools, tool_errors, event) in [
+            (u64::MAX, 0, 0, r#"{"type":"turn_end"}"#),
+            (0, u64::MAX, 0, r#"{"type":"tool_execution_end"}"#),
+            (
+                0,
+                0,
+                u64::MAX,
+                r#"{"type":"tool_execution_end","isError":true}"#,
+            ),
+        ] {
+            let mut summary = usage_stream();
+            summary.stats.turns = turns;
+            summary.stats.tools = tools;
+            summary.stats.tool_errors = tool_errors;
+            let before = summary.stats.clone();
+            let err = summary.feed_line(event).unwrap_err();
+            assert!(err.contains("overflow"), "{err}");
+            assert_eq!(summary.stats, before);
+        }
     }
 
     #[test]

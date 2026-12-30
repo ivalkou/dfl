@@ -81,7 +81,7 @@
             (optional (artifact "check.log")))
     :writes ((artifact "changes.md")))
 
-  ;; Iterations share artifacts. Require a fresh review after each fix.
+  ;; Clear the previous round's report after the agents have used it.
   (shell check
     """
     rm -f -- "$DFL_ARTIFACTS_DIR/review.md" || exit 1
@@ -97,24 +97,48 @@
     :env (("CHECK" "{{check}}"))
     :timeout "10m")
 
-  (run reviewer
-    """
-    Verify the fix for this bug: {{bug}}
-    Verify the original scenario with a test, safe local reproduction or
-    other concrete evidence. Check nearby cases for regressions.
-    Extra check: {{check}}
-    Result: {{output:check}}
-    Read diagnosis.md, changes.md and any check.log in $DFL_ARTIFACTS_DIR.
-    SKIPPED means no extra check was supplied. It is not verification.
-    Write only $DFL_ARTIFACTS_DIR/review.md. Put one verdict on the first line:
-    APPROVED if verified, no blocking issues remain and no check failed.
-    REVISE for a failed check or an actionable defect. Give specific fixes.
-    BLOCKED if verification needs missing access, data or manual action.
-    """
-    :reads ((artifact "diagnosis.md")
-            (artifact "changes.md")
-            (optional (artifact "check.log")))
-    :writes ((artifact "review.md")))
+  ;; One sequential branch gives the review and its freshness check a single
+  ;; checkpoint. A fork restores both results, not the parent's attempt logs.
+  (parallel
+    (seq
+      (run reviewer
+        """
+        Verify the fix for this bug: {{bug}}
+        Verify the original scenario with a test, safe local reproduction or
+        other concrete evidence. Check nearby cases for regressions.
+        Extra check: {{check}}
+        Result: {{output:check}}
+        Read diagnosis.md, changes.md and any check.log in $DFL_ARTIFACTS_DIR.
+        SKIPPED means no extra check was supplied. It is not verification.
+        Write only $DFL_ARTIFACTS_DIR/review.md. Put one verdict on the first line:
+        APPROVED if verified, no blocking issues remain and no check failed.
+        REVISE for a failed check or an actionable defect. Give specific fixes.
+        BLOCKED if verification needs missing access, data or manual action.
+        """
+        :reads ((artifact "diagnosis.md")
+                (artifact "changes.md")
+                (optional (artifact "check.log")))
+        :writes ((artifact "review.md")))
+
+      ;; Resume can replay check without clearing an interrupted review. Look
+      ;; back past any interrupted attempts of this shell to the reviewer log.
+      (shell
+        """
+        name=${DFL_STEP_LOG##*/}
+        n=$((10#${name%%-*}))
+        while :; do
+          (( --n > 0 )) || exit 1
+          printf -v prefix '%s/%03d' "$DFL_RUN_LOGS_DIR" "$n"
+          [[ -f $prefix-agent.jsonl ]] && break
+          [[ -f $prefix-bash.stdout.log ]] || exit 1
+        done
+        {
+          IFS= read -r verdict || exit 1
+          IFS= read -r attempt
+          [[ $attempt == "Review attempt: $prefix-agent.jsonl" ]]
+        } < "$DFL_ARTIFACTS_DIR/review.md"
+        """
+        :on-fail (fail "Missing or stale review attempt in review.md."))))
 
   (if
     (starts-with? (read-file (artifact "review.md")) "BLOCKED\n")

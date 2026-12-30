@@ -1,5 +1,5 @@
 //! Inspect pending external decisions or continue a run with a bound reply.
-use crate::tui::gate::{pick, Item};
+use crate::tui::gate::{matches_run_dir, pick, Item};
 use crate::{help, history, run_resume, Terminal};
 use dfl::config;
 use dfl::error::{Error, Result};
@@ -12,7 +12,7 @@ fn pending(base: &Path, id: &str) -> Result<Option<Item>> {
     let run = journal::locate_run_dir(base, id)?;
     let (journal, _) = Journal::inspect_snapshot(&run.join(journal::JOURNAL_FILE))?;
     let meta = journal.meta();
-    if meta.run_id != id || meta.program_workspace.join(".dfl/runs").join(id) != run {
+    if meta.run_id != id || !matches_run_dir(&journal, &run) {
         return Err(Error::runtime(
             format!("journal does not belong to run '{id}'"),
             None,

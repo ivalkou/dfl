@@ -237,7 +237,7 @@ Flag applicability (see [`doctor`](#dfl-doctor) for its separate flag list;
 
 | Flag / value | `check` | `run` | `exec` | `info` | `resume` |
 | --- | --- | --- | --- | --- | --- |
-| `--workspace <dir>` | Accepted, ignored | Base workspace | Base workspace | Rejected | Base directory used to locate the run |
+| `--workspace <dir>` | Base workspace for static workflow and library imports | Base workspace | Base workspace | Rejected | Base directory used to locate the run |
 | `--config <path>` | Startup config path | Startup config path | Startup config path | Rejected | Rejected |
 | `--adapter pi` or `--adapter codex` | Adapter, profile and option validation | Adapter selection | Adapter selection | Rejected | Rejected |
 | `--codex-command <exe>` | Accepted, ignored | Codex executable override | Codex executable override | Rejected | Rejected |
@@ -381,11 +381,20 @@ without opening target documents. Diagnostics identify the source, line,
 column and include chain. Conflicts identify both origins; resource and
 locator errors identify the option and path. DFL checks syntax, static
 semantics and all agent profile references against the selected startup
-profiles. Both adapters check the syntax of both flag lists. With Codex
+profiles, including those of imported agents in nested resource workflows.
+Repeated calls to the same child do not repeat identical profile warnings.
+The agent and statement counts describe only the root program.
+Both adapters check the syntax of both flag lists. With Codex
 selected, DFL skips three Pi conflicts: empty `:tools` with non-empty `:mcp`,
 empty `:mcp` with `mcp__` tool patterns, and MCP with agent
 `--no-extensions`/`-ne`. Pi and external commands retain those checks. See
 [model warnings and errors](#model-profiles-and-defaults).
+
+For static imports in workflows and libraries, `dfl check` uses `--workspace`
+as the base workspace (default: launch directory). The workflow header's
+`:workspace`, if present, selects a subdirectory of that base as the program
+workspace. `(include "lib.dfl")` resolves from the program workspace, while
+`(include #"lib.dfl")` resolves from the directory of the declaring file.
 
 **Config.** DFL parses and evaluates the target independently. It checks
 keys, types, adapter sections, section commands, flag lists, required profiles
@@ -421,8 +430,8 @@ Without a file, DFL searches recursively in sorted path order. Choose one scope:
 | `all` | Project first, then user. DFL visits an identical root only once. |
 
 Scope selects suites, not workflow dependencies. See [workflow lookup](language.md#test-suites).
-DFL skips symbolic links inside the test directories. The roots themselves
-must not be symbolic links. Each `*.test.dfl` must be a suite.
+Discovery skips symbolic links and nested `.dfl/runs/` directories. The test
+roots themselves must not be symbolic links. Each `*.test.dfl` must be a suite.
 Other `.dfl` files run only if they start with `(dfl 1 :type test)`. DFL reports
 read and syntax errors instead of silently skipping files. It prints each suite
 path, continues after failed cases or invalid suites and prints one summary.
@@ -512,9 +521,12 @@ check runtime inputs, run commands or agents, or create a run directory.
 
 DFL resolves workspace `run-file` locators from each program workspace,
 starting at the current directory or `--workspace`, and resolves resource
-locators from the declaring file and its source root. It marks unavailable,
-invalid, recursive or unsafe children as `not expanded` and continues. It stops
-opening additional children after 2,000 previewed statements or at the runtime
+locators from the declaring file and its source root. For both kinds of
+`run-file`, the preview marks unavailable, invalid, recursive or unsafe children
+as `not expanded` at the affected call and continues. These child errors do not
+hide the parent from the `view` picker. `dfl check` and execution still reject
+invalid static resource children. The preview stops opening additional
+children after 2,000 previewed statements or at the runtime
 nesting limit. Artifact locators require a run's artifacts directory and are
 shown without expansion outside a run.
 
@@ -557,6 +569,7 @@ shape. Lists preserve source order. Absent handlers and branches are `null`.
 | Type | Additional fields |
 | --- | --- |
 | `run` | `name` (output key), `agent`, `prompt`, `reads`, `writes`, `retries`, `on_fail` |
+| `gate` | `name`, `instructions` (strings), `reads`, `writes` (path arrays), `on_revise`, `on_reject` (each a step or `null`) |
 | `shell` | `name`, `command`, `timeout`, `env` (array of `{name, value}`), `on_fail` |
 | `validate` | `path`, `on_fail` |
 | `run-file` | `name`, `target` (locator path string), `params` (object), `workflow` (nested document), `diagnostic`, `on_fail` |
@@ -654,7 +667,9 @@ Use `--verbose` or `--output jsonl` for the full task and contract block;
 compact text shows only the first prompt line.
 
 Unavailable required outputs in templates and `(output "name")` become
-`<output:name>`. `(param "name")` reads the effective parameter. A reached
+`<output:name>`. Unavailable optional outputs expand to an empty string.
+As in a normal run, a blank `run` prompt or `shell` command after expansion
+fails the step. `(param "name")` reads the effective parameter. A reached
 `return` evaluates its expression, emits its event and ends the current
 program. A reached `fail` stops the dry run with its message.
 
@@ -709,9 +724,13 @@ if enabled. `--no-isolate` disables both. If either setting enables isolation,
 
 DFL takes a snapshot of the resolved program workspace, not necessarily
 its entire repository. It uses current file contents, including edits,
-deletions and nonignored untracked files. It excludes ignored untracked
-files and `.dfl/runs`. The private Git repository starts from that snapshot,
-not the original commit history or staging area. If Git or the snapshot is
+deletions and nonignored untracked files. Workspace snapshots exclude
+ignored untracked files and `.dfl/runs` directories at any depth, even
+when Git tracks their contents. This exclusion does not extend to nested
+`.dfl/runs` paths in user artifacts.
+
+The private Git repository starts from that snapshot, not the original
+commit history or staging area. If Git or the snapshot is
 unavailable, an isolated run stops before executing any step. It never falls
 back to the original workspace. Snapshots require UTF-8 paths, regular
 files, directories or relative symlinks without `..`. Submodules and special
@@ -758,10 +777,11 @@ after publication or after rollback, but not after discard.
   checkpoint N. The new run restores the saved files and artifacts and replays
   the journal through N without repeating completed steps. Use `--from 0` to
   start from the original snapshot. The fork keeps the original diff baseline
-  and records the parent ID and checkpoint in `fork-origin`. A saved output
-  that is an absolute path under the parent's `workspace/`, `artifacts/` or
-  `tmp/` points into the new run instead. Paths embedded in prose or files
-  are not rewritten. Fork accepts `--verbose` and `--output text|jsonl`.
+  and records the parent ID and checkpoint in `fork-origin`. If the entire
+  saved output is a single-line absolute path under the parent's `workspace/`,
+  `artifacts/` or `tmp/`, it points into the new run instead. Spaces are part
+  of the path even if the file does not yet exist. DFL does not search prose
+  or file contents for paths. Fork accepts `--verbose` and `--output text|jsonl`.
   Forks default to manual publication regardless of the parent or config.
   Use `--auto-apply` to opt in or `--no-auto-apply` to select manual publication.
 - `dfl resume ID` retries unfinished work **with** partial edits still in place.
@@ -782,8 +802,12 @@ when safe. Do not resume or rerun the workflow to retry publication.
 - **Apply:** DFL copies the private workspace changes to the original directory.
   The repository and branch must match the initial snapshot. Each destination
   must match the starting file or already match the result. In the latter
-  case, DFL skips it. DFL saves the old and new contents and permissions for
-  paths it actually changed. The status becomes `applied`.
+  case, DFL skips it. If the Git mode is unchanged, DFL preserves the destination's
+  read, write and execute permissions. Turning on owner execute grants execute
+  permission to each class with read access; turning it off clears all execute
+  bits. New files keep the private workspace's read, write and execute permissions.
+  DFL saves the old and new contents and permissions for paths it actually
+  changed. The status becomes `applied`.
 - **Rollback:** `dfl rollback ID` reverses only those saved changes, including
   additions and deletions. It never restores skipped files. The status becomes
   `rolled_back`. Both manual and automatic publication support rollback.
@@ -966,6 +990,10 @@ At a [gate](language.md#gate), the workflow engine saves the request, marks
 the run `waiting` and releases the run lock. Only the CLI prompts for input.
 No agent or polling process needs to stay connected.
 
+For direct runs, you can review and answer requests when `.dfl` is a symlink
+that resolves inside the program workspace. Isolated runs require the run
+directory to stay at its original path without redirection.
+
 **Pending gates inbox.** In a foreground terminal (TTY) with text output,
 `dfl gate` opens **Pending gates**. Use ↑/↓ to select a request, `/` to
 search and Enter to open the selected request. Press `Q` or Esc to close
@@ -1118,8 +1146,10 @@ journal still exists and matches its recorded fingerprint. This includes the
 root workflow, loaded `run-file` children, all loaded libraries and static
 resources, and executed or resource-located `run-script` files. For every
 loaded source and resource, a changed canonical target also stops resume, even
-when the new content is identical. Older journals without source records need
-no new records.
+when the new content is identical. For workspace and artifact scripts, DFL
+checks the path declared in `run-script`. Older records that saved only the
+resolved script path still verify that file but cannot detect changes to the
+original symlink. Older journals without source records need no new records.
 
 An exclusive
 advisory lock on `<run_dir>/.lock` rejects concurrent resume while another
@@ -1163,13 +1193,15 @@ Logs continue in the same per-run log directory:
 - `run.jsonl` is appended with a `run_resume` event; an interrupted step has
   its `step_end` with `ok:false` and an error naming the interruption, and its
   partial `NNN-agent.jsonl` log is preserved for inspection.
-- A retried step keeps its logical step number: step numbering counts
-  completed steps and ignores failed or interrupted attempts that are retried,
-  so the console and `step_start`/`step_end` events show the
-  same number as the original attempt.
-- Log-file sequence numbers continue after the highest existing numbered log
-  in the log directory, so a retried step gets a new `NNN-agent.jsonl` and its
-  earlier attempt logs are preserved. The `NNN` prefix is therefore an attempt
+- A retried agent, shell or script step keeps its original number in `DFL_STEP`,
+  console output and JSONL events, even if the process succeeded but a required
+  output was missing. DFL matches the unfinished operation by execution address,
+  not by the order in which parallel branches finished. New iterations, handlers
+  and correction turns get new numbers after the highest one already assigned.
+- DFL reserves log numbers in `.log-attempts` in the run directory before
+  launch. Resume also checks existing numbered logs and `run.jsonl`. Deleting
+  logs alone cannot make a new attempt reuse a reserved `NNN-agent.jsonl` path.
+  Older runs without a counter rely on the surviving logs. `NNN` is an attempt
   sequence and can differ from the logical step number after a resume.
 - Text mode prints `resume <id>` and an indented `logs  <dir>` line at start
   and a `done` summary with the [execution outcome](#real-run-jsonl).
@@ -1290,6 +1322,26 @@ workflow header `:log-dir` is confined to the base workspace. `artifacts/`,
 `tmp/`, and (for resumable `run`) `journal.jsonl` and `.lock` remain under
 `<program_workspace>/.dfl/runs/<run_id>/` even when the log root is overridden.
 
+The per-run directory under an external log root must resolve inside that root.
+For CLI, environment and config overrides, DFL saves the root's canonical
+path in the journal. `resume` and `fork` reject a missing or redirected root.
+DFL records the canonical paths of the journal directory and the per-run log
+directory independently. `resume` rejects redirection of either directory,
+even within the same workspace or log root. It checks the journal directory
+before writing the PID or repairing the journal. A symlink that still resolves
+to the same directory is valid.
+Older journals cannot detect changes to paths they did not record.
+
+Each invocation remembers the canonical directories of the journal and logs when
+it opens them. Before reopening a file for writing, DFL checks that its parent
+still resolves to the same directory and that the file is a regular file, not
+a symlink. On Unix, DFL also rejects files with multiple hard links, including
+an existing `.lock` before writing the PID. The same file checks apply to
+external logs. When you edit a file during gate review, DFL checks the journal
+directory before taking the lock and reads the pending request without
+truncating an incomplete record. These checks do not prevent concurrent
+filesystem races.
+
 | Command | Run directory contents with default logging | Resumable? |
 | --- | --- | --- |
 | `run` | `artifacts/`, `tmp/`, `logs/`, `journal.jsonl`, `.lock`, optional snapshot data and isolated `workspace/` | Only if unfinished and, for isolated runs, still pending |
@@ -1311,6 +1363,12 @@ sequence, not necessarily the logical step number after a retry.
 Codex MCP discovery does not write its inventory or stderr to the attempt
 logs. DFL reads the Codex response from a separate temporary file. The raw
 stream is not the [public JSONL event stream](#jsonl-events).
+
+On interruption or timeout, DFL waits for the Pi or Codex process group to
+stop, then appends any unread stdout to `NNN-agent.jsonl`, including an
+incomplete final line. DFL does not use these bytes for events or summaries.
+Keep `NNN-agent.summary-bytes` with the raw log: it tells history how many
+bytes to replay. Without this marker, history reads the entire log.
 
 `NNN-bash.stdout.log` and `NNN-bash.stderr.log` — raw stdout and stderr of a
 shell step attempt. Shell steps reuse the existing Bash process runner and
@@ -1335,6 +1393,19 @@ prompts, instructions, commands and environment values.
 | `contract_error` | `ts`, `run_id`, `phase` (`read`, `write` or `validate`), `source`, `source_line`, `path` (declared path if resolution failed), `spec`, `rule`, `message`, `line` (document line or `null`). |
 | `step_end` | `ts`, `run_id`, `step`, `kind` (`"agent"`, `"bash"` for shell steps or `"script"`), `ok` (bool), `duration_ms`, `step_log`, `error` (string or `null`). Shell and script steps also include `exit_code` (integer exit code, or `null` when no exit status was obtained, for example on spawn failure, timeout, or interruption). |
 
+When an attempt would overflow the run counters, its `step_end` in `run.jsonl`
+includes `stats_rejected: true`, even if another error caused the step to fail.
+Read-only history skips that attempt's tokens and cost. It keeps earlier turns
+when a turn overflows. If the remaining attempts still overflow the counters
+(for example, in older logs without rejection markers), history omits both
+usage totals rather than guessing which attempt to exclude.
+
+All three kinds of `step_start` in `run.jsonl` also include `step_addr`, the
+execution address used on resume. Unlike the static `step_id`, it distinguishes
+loop iterations, gate rounds and correction turns. Older logs without addresses
+retain the previous count-based numbering, which cannot reliably identify a
+retried parallel branch or a failure after process success.
+
 `run_start` is written once when a fresh run starts (real runs only); each
 resume that starts execution appends a `run_resume` event. Each executed agent,
 shell or script attempt writes `step_start` then `step_end`; a retried step
@@ -1356,7 +1427,7 @@ a trailing incomplete line after a hard crash is ignored on load.
 
 | `type` | Fields / meaning |
 | --- | --- |
-| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, adapter launch data for Pi, Codex or the external command, `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`, covering shell and script steps). Isolated runs add `isolate: true`. Written once at run creation. |
+| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, optional `journal_dir_target` (canonical journal directory), `log_root_target` (canonical external log root) and `log_dir_target` (canonical per-run log directory), adapter launch data for Pi, Codex or the external command, `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`, covering shell and script steps). Isolated runs add `isolate: true`. Written once at run creation. |
 | `auto_apply` | Saved automatic publication policy. A resume override updates the policy; forks do not inherit it. |
 | `checkpoint` | Initial state or completed parallel block: `ts`, `stmt`, `checkpoint` (zero-based), `workspace_tree`, `artifacts_tree`. |
 | `source` | A loaded source (root workflow, child workflow, library, resource or executed script): lexical `path`, canonical `target` and content `fingerprint` (FNV-1a). Repeated paths must match. Resume verifies both the fingerprint and canonical target. Older records can omit `target`. |
@@ -1936,6 +2007,13 @@ There is no standalone `error` event. A failed attempt has `ok: false` and an
   statistics from failed attempts. See [Pi events](#pi-events-and-usage) and
   [Codex events](#codex-events-and-usage). Only Pi can report cost. Without
   reported cost, `cost` is `null` and `cost_reported` is `false`.
+- Pi and Codex counters accept sums up to `2^64 - 1`. If an event would
+  overflow a counter, DFL rejects the event and keeps earlier statistics.
+  If adding a finished attempt would overflow the run totals, DFL excludes
+  that attempt's entire contribution, including cost. Either overflow fails
+  the step without replacing an existing execution error. While parallel
+  attempts would overflow the live total, the footer shows only completed
+  attempts whose statistics were accepted.
 - `tool` records completed calls. The raw attempt log retains adapter events,
   including starts. `agent_final.text` never receives Markdown formatting,
   control-character replacement or line wrapping.

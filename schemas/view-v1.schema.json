@@ -201,6 +201,19 @@
         },
         {
           "type": "object",
+          "required": ["type", "name", "instructions", "reads", "writes", "on_revise", "on_reject"],
+          "properties": {
+            "type": {"const": "gate"},
+            "name": {"type": "string"},
+            "instructions": {"type": "string"},
+            "reads": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+            "writes": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+            "on_revise": {"anyOf": [{"$ref": "#/$defs/step"}, {"type": "null"}]},
+            "on_reject": {"anyOf": [{"$ref": "#/$defs/step"}, {"type": "null"}]}
+          }
+        },
+        {
+          "type": "object",
           "required": ["type", "path", "on_fail"],
           "properties": {
             "type": {"const": "validate"},

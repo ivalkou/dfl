@@ -9,7 +9,8 @@ dfl() {
   cargo run --quiet -- "$@"
 }
 
-mapfile -t files < <(
+# A standalone assignment propagates pipeline failures before we use any paths.
+file_list=$(
   find . \
     -path ./.git -prune -o \
     -path ./target -prune -o \
@@ -18,10 +19,15 @@ mapfile -t files < <(
     LC_ALL=C sort
 )
 
-if ((${#files[@]} == 0)); then
+if [[ -z "$file_list" ]]; then
   printf 'No DFL files found.\n' >&2
   exit 1
 fi
+
+files=()
+while IFS= read -r file; do
+  files+=("$file")
+done <<< "$file_list"
 
 printf 'Checking formatting of %d DFL files.\n' "${#files[@]}"
 dfl fmt --config examples/init.dfl --check "${files[@]}"
@@ -30,15 +36,21 @@ for file in "${files[@]}"; do
   dfl check "$file" --config examples/init.dfl
 done
 
-suites=()
+# Let DFL discover project suites by header as well as by suffix.
+if [[ -d .dfl/tests ]]; then
+  dfl test
+fi
+
+external_suites=0
 for file in "${files[@]}"; do
   case "$file" in
-    *.test.dfl) suites+=("$file") ;;
+    ./.dfl/tests/*) continue ;;
+    *.test.dfl)
+      dfl test "$file"
+      external_suites=$((external_suites + 1))
+      ;;
   esac
 done
 
-for suite in "${suites[@]}"; do
-  dfl test "$suite"
-done
-
-printf '%d DFL files and %d test suites passed.\n' "${#files[@]}" "${#suites[@]}"
+printf '%d DFL files checked. Outside .dfl/tests/: %d test suites passed.\n' \
+  "${#files[@]}" "$external_suites"

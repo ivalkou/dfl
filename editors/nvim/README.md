@@ -35,10 +35,12 @@ Formatting on save is off by default. The command sends the buffer to
 
 On supported macOS and Linux systems, use `:terminal dfl resume` to browse sessions in the current workspace.
 Press `i` to send keys to DFL. Use the arrow keys to select a run and Enter
-to open it. During execution, Esc cancels active work; it does not switch
-to Normal mode. Use `Ctrl+\` followed by `Ctrl+N` for Normal mode.
-DFL exits automatically on success or failure. Only the read-only result
-view stays open after completion.
+to open it. To return to Neovim's Normal mode, press `Ctrl+\` followed by `Ctrl+N`.
+
+In the interactive dashboard, `Esc` closes Details and `Ctrl+C` interrupts
+active work. After success, failure or interruption, the dashboard stays
+open. Press `q` or `Ctrl+C` to exit. Noninteractive runs do not wait for a
+keypress.
 
 See [interactive sessions](../../docs/runtime.md#interactive-sessions) for
 terminal requirements and retry behavior.

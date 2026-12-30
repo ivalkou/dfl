@@ -100,22 +100,64 @@ pub fn load_preview(source: &str, file: &Path) -> Result<Unit> {
 }
 
 pub fn load_preview_with_base(source: &str, file: &Path, base: Option<&Path>) -> Result<Unit> {
-    load_root(source, Some(file), base, None, Some(true), None)
+    load_preview_at(source, file, base, None, false)
 }
 
 pub fn load_preview_in(source: &str, file: &Path, base: &Path, source_root: &Path) -> Result<Unit> {
-    load_root(
-        source,
-        Some(file),
-        Some(base),
-        Some(source_root),
-        Some(true),
-        None,
-    )
+    load_preview_at(source, file, Some(base), Some(source_root), false)
+}
+
+/// Validate one preview node. The viewer expands run-file calls within its own
+/// recursion and statement limits, carrying parallel context across calls.
+pub fn load_preview_at(
+    source: &str,
+    file: &Path,
+    base: Option<&Path>,
+    source_root: Option<&Path>,
+    in_parallel: bool,
+) -> Result<Unit> {
+    let loader = Loader {
+        codex: Some(true),
+        preview: true,
+        in_parallel,
+        ..Loader::default()
+    };
+    load_root(source, Some(file), base, source_root, loader, None)
+}
+
+pub fn resolve_preview_resource(
+    file: &Path,
+    source_root: &Path,
+    raw: &str,
+    span: Span,
+) -> Result<PathBuf> {
+    let (_, canonical) = Loader::input(file, source_root, raw, true, "run-file", span)?;
+    Ok(canonical)
+}
+
+type ChildCheck<'a> = dyn FnMut(&Path, &Program) -> Result<()> + 'a;
+
+/// Validate the root and additionally inspect each resolved resource workflow
+/// with its own local and imported agents, without executing any steps.
+pub fn check_source_with_children(
+    source: &str,
+    path: &Path,
+    workspace: &Path,
+    codex: bool,
+    mut check_child: impl FnMut(&Path, &Program) -> Result<()>,
+) -> Result<Program> {
+    let loader = Loader {
+        codex: Some(codex),
+        check_child: Some(&mut check_child),
+        ..Loader::default()
+    };
+    Ok(load_root(source, Some(path), Some(workspace), None, loader, None)?.program)
 }
 
 #[derive(Default)]
-struct Loader {
+struct Loader<'a> {
+    preview: bool,
+    check_child: Option<&'a mut ChildCheck<'a>>,
     dependencies: BTreeMap<PathBuf, Dependency>,
     // Depth, source root and program workspace are part of the key so cached
     // libraries cannot leak a different resolution context.
@@ -161,7 +203,11 @@ pub(crate) fn load_tracked(
     codex: Option<bool>,
     journal: Option<&crate::journal::Journal>,
 ) -> Result<Program> {
-    Ok(load_root(source, path, base_workspace, None, codex, journal)?.program)
+    let loader = Loader {
+        codex,
+        ..Loader::default()
+    };
+    Ok(load_root(source, path, base_workspace, None, loader, journal)?.program)
 }
 
 /// Loads a child source with an explicit program workspace base and source
@@ -196,7 +242,7 @@ fn load_root(
     path: Option<&Path>,
     base_workspace: Option<&Path>,
     source_root_override: Option<&Path>,
-    codex: Option<bool>,
+    mut loader: Loader<'_>,
     journal: Option<&crate::journal::Journal>,
 ) -> Result<Unit> {
     let cwd = env::current_dir()
@@ -223,10 +269,6 @@ fn load_root(
             (Some(canonical), root)
         }
         None => (None, base.clone()),
-    };
-    let mut loader = Loader {
-        codex,
-        ..Loader::default()
     };
     let result = loader
         .unit(source, file.as_deref(), &base, &source_root, false, 0)
@@ -268,9 +310,8 @@ fn insert_dependency(
     Ok(())
 }
 
-impl Loader {
+impl Loader<'_> {
     fn input(
-        &mut self,
         file: &Path,
         source_root: &Path,
         raw: &str,
@@ -311,12 +352,6 @@ impl Loader {
         if !canonical.is_file() {
             return Err(error("expected a regular file"));
         }
-        insert_dependency(
-            &mut self.dependencies,
-            path.clone(),
-            canonical.clone(),
-            error,
-        )?;
         Ok((path, canonical))
     }
 
@@ -337,7 +372,14 @@ impl Loader {
                 Some(span),
             ));
         };
-        self.input(file, source_root, raw, require_dfl, label, span)
+        let (path, canonical) = Self::input(file, source_root, raw, require_dfl, label, span)?;
+        insert_dependency(
+            &mut self.dependencies,
+            path.clone(),
+            canonical.clone(),
+            |message| Error::validate(format!("{label} '{raw}': {message}"), Some(span)),
+        )?;
+        Ok((path, canonical))
     }
 
     fn workspace_input(
@@ -401,7 +443,7 @@ impl Loader {
             StmtKind::RunFile {
                 target, on_fail, ..
             } => {
-                if let LocatorKind::Resource(_) = &target.kind {
+                if !self.preview && matches!(target.kind, LocatorKind::Resource(_)) {
                     let raw = target.path().to_string();
                     let span = target.span.unwrap_or(stmt.span);
                     let (dep_path, canonical) =
@@ -430,17 +472,20 @@ impl Loader {
                         true,
                         run_depth + 1,
                     );
-                    let child = child.map_err(|error| {
-                        let mut error = at(&canonical, error);
+                    let at_call = |mut error: Error| {
                         error.message = format!("run-file '{raw}': {}", error.message);
                         error.span = Some(span);
                         error
-                    })?;
+                    };
+                    let child = child.map_err(|error| at_call(at(&canonical, error)))?;
                     if child.program.library {
                         return Err(Error::validate(
                             format!("run-file '{raw}': cannot execute a library"),
                             Some(span),
                         ));
+                    }
+                    if let Some(check) = &mut self.check_child {
+                        check(&canonical, &child.program).map_err(at_call)?;
                     }
                 }
                 if let Some(fallback) = on_fail.as_deref_mut() {
@@ -491,7 +536,7 @@ impl Loader {
                 on_reject,
                 ..
             } => {
-                if self.in_parallel && run_depth > 0 {
+                if self.in_parallel && (self.preview || run_depth > 0) {
                     return Err(Error::validate(
                         "parallel: gate is not allowed inside parallel",
                         Some(stmt.span),
@@ -816,6 +861,30 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn artifact_prefix_qualifies_resource_agents_and_specs_before_and_after_formatting() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "lib.dfl",
+            r#"(dfl 1 :type library)
+            (agent writer)
+            (spec report :format markdown :title "Report" :sections ((section "Summary")))"#,
+        );
+        let source = r#"(dfl 1)
+            (include (artifact #"lib.dfl"))
+            (run artifact.writer "Write the report."
+              :writes ((file "report.md" :spec artifact.report)))
+            (return (output "artifact.writer"))"#;
+        let formatted = crate::format::format_source(source).unwrap();
+        for input in [source, formatted.as_str()] {
+            let program = fixture.check(input).unwrap();
+            assert_eq!(program.agents.len(), 1);
+            assert_eq!(program.agents[0].name, "artifact.writer");
+            assert_eq!(program.specs.len(), 1);
+            assert_eq!(program.specs[0].name, "artifact.report");
         }
     }
 

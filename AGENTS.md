@@ -88,9 +88,12 @@ Each file starts with `(dfl 1)`. The header can include options:
   Libraries re-export imports. Prefixes stack outermost first and form part
   of the agent identity and default output key. Deduplicate only the same
   origin under the same name. Reject collisions, cycles and depth over 16.
-- Resolve resource locators `#"path"` and includes from the declaring file,
-  never the workspace. Source root confinement allows `..` only inside the
-  source root; require existing regular UTF-8 files, literal relative paths
+- Resolve `(include "lib.dfl")` from the program workspace. For static imports
+  in workflows and libraries, `dfl check` uses `--workspace` as the base
+  (default: launch directory) and resolves the workflow header's `:workspace`
+  relative to it. Resolve resource locators `#"path"`, including those in
+  `include`, from the declaring file's directory. Allow `..` in resources only
+  inside the source root; require existing regular UTF-8 files, literal relative paths
   without `~` or placeholders, and `.dfl` for libraries. Plain `"path"` is a
   workspace locator; `(artifact "path")` is the current run's artifacts.
   `include` accepts only workspace/resource locators and libraries; `run-file`

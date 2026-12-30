@@ -55,6 +55,7 @@ pub(crate) fn new_run_id() -> String {
 /// A resolved shell statement passed to the runner.
 pub struct BashRequest<'a> {
     pub step_id: String,
+    pub step_addr: &'a str,
     pub name: Option<&'a str>,
     pub command: &'a str,
     pub env: &'a [(String, String)],
@@ -67,6 +68,7 @@ pub struct BashRequest<'a> {
 /// A resolved run-script statement passed to the runner.
 pub struct ScriptRequest<'a> {
     pub step_id: String,
+    pub step_addr: &'a str,
     pub name: Option<&'a str>,
     pub interpreter: Option<&'a str>,
     pub script: &'a Path,
@@ -489,6 +491,7 @@ fn run_program_with_source(
     // Validate ownership before creating directories, repairing the tail or
     // writing a PID into a different run's lock file.
     if let CheckpointMode::Resume(journal) = &checkpoint {
+        journal.check_log_dir(&run_dir)?;
         let expected_journal = fs::canonicalize(run_dir.join(JOURNAL_FILE)).map_err(|err| {
             Error::runtime(
                 format!(
@@ -610,7 +613,7 @@ fn run_program_with_source(
             (Some(journal), Some(lock))
         }
         CheckpointMode::Resume(journal) => {
-            let lock = RunLock::acquire(&run_dir, &run_id)?;
+            let lock = journal.lock_run()?;
             // Another invocation may have advanced the journal since selection.
             let mut journal = journal.reload_for_resume()?;
             if journal.status() == "done" {
@@ -1711,6 +1714,7 @@ fn exec_run(
             )
         })?;
     spec.step_id = crate::journal::static_step_id(addr);
+    spec.step_addr = addr.to_owned();
     let owner = spec.model_owner();
     let explicit_model = spec.model.as_ref();
     let (vars, warning) = resolve_vars(
@@ -1745,6 +1749,12 @@ fn exec_run(
         ctx.runner.is_dry_run(),
         span,
     )?;
+    if spec.prompt.trim().is_empty() {
+        return Err(Error::runtime(
+            "run: expanded task prompt must not be blank",
+            Some(span),
+        ));
+    }
     let agent_workspace = match spec.workspace.as_deref() {
         Some(rel) => resolve_workspace(
             ctx.workspace,
@@ -1792,12 +1802,6 @@ fn exec_run(
     };
     spec.retries = *retries;
     let checks = checks(ctx, &agent_workspace, span, agent);
-    if spec.prompt.trim().is_empty() && reads.iter().chain(writes).any(|p| p.spec.is_some()) {
-        return Err(Error::runtime(
-            "run: expanded task prompt must not be blank",
-            Some(span),
-        ));
-    }
     // A replay of the initial turn must not start a replacement conversation.
     if turn
         .as_ref()
@@ -1826,6 +1830,10 @@ fn exec_run(
             current.verify(ctx.run_dirs, &agent_workspace, *retries)?;
             spec.session_dir = Some(current.session_dir.clone());
             spec.correction = current.feedback.is_some();
+            // A new correction is a new step, but replay preserves its budget.
+            if spec.correction {
+                spec.step_addr = extend_addr(addr, &format!("correction:{}", current.remaining));
+            }
         }
         if let Some(feedback) = turn.as_ref().and_then(|current| current.feedback.as_ref()) {
             progress::activity("Retrying after a contract violation");
@@ -1894,6 +1902,12 @@ fn exec_shell(
             err.message = format!("shell: command: {}", err.message);
             err
         })?;
+    if expanded_command.trim().is_empty() {
+        return Err(Error::runtime(
+            "shell: expanded command must not be blank",
+            Some(span),
+        ));
+    }
     let mut expanded_env = Vec::with_capacity(env.len());
     for (key, value) in env {
         let expanded = expand_template(value, ctx.params, &ctx.outputs, dry_run, span).map_err(
@@ -1911,6 +1925,7 @@ fn exec_shell(
     };
     let request = BashRequest {
         step_id: crate::journal::static_step_id(addr),
+        step_addr: addr,
         name,
         command: &expanded_command,
         env: &expanded_env,
@@ -1947,9 +1962,13 @@ fn exec_shell(
     }
 }
 
-fn resolve_script_target(target: &Locator, ctx: &ExecCtx<'_>, span: Span) -> Result<PathBuf> {
+fn resolve_script_target(
+    target: &Locator,
+    ctx: &ExecCtx<'_>,
+    span: Span,
+) -> Result<(PathBuf, Option<PathBuf>)> {
     let label = target.path();
-    let path = match &target.kind {
+    let (path, declared) = match &target.kind {
         LocatorKind::Resource(_) => {
             let resolved = target.resolved.as_ref().ok_or_else(|| {
                 Error::runtime(
@@ -1957,11 +1976,19 @@ fn resolve_script_target(target: &Locator, ctx: &ExecCtx<'_>, span: Span) -> Res
                     Some(span),
                 )
             })?;
-            rebase_isolated_path(ctx, resolved)
+            // The loader already tracks the declared resource path.
+            (rebase_isolated_path(ctx, resolved), None)
         }
-        LocatorKind::Workspace(_) => resolve_in_workspace(ctx.workspace, label, Some(span))?,
+        LocatorKind::Workspace(_) => (
+            resolve_in_workspace(ctx.workspace, label, Some(span))?,
+            Some(ctx.workspace.join(label)),
+        ),
         LocatorKind::Artifact(_) => {
-            resolve_in_workspace(&ctx.run_dirs.artifacts_dir, label, Some(span))?
+            let base = &ctx.run_dirs.artifacts_dir;
+            (
+                resolve_in_workspace(base, label, Some(span))?,
+                Some(base.join(label)),
+            )
         }
     };
     let meta = fs::metadata(&path).map_err(|err| {
@@ -1976,7 +2003,7 @@ fn resolve_script_target(target: &Locator, ctx: &ExecCtx<'_>, span: Span) -> Res
             Some(span),
         ));
     }
-    Ok(path)
+    Ok((path, declared))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1992,7 +2019,7 @@ fn exec_script(
     span: Span,
 ) -> Result<Option<String>> {
     let dry_run = ctx.runner.is_dry_run();
-    let script = resolve_script_target(target, ctx, span)?;
+    let (script, declared) = resolve_script_target(target, ctx, span)?;
     let mut expanded_args = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
         let expanded =
@@ -2026,11 +2053,16 @@ fn exec_script(
                     Some(span),
                 )
             })?;
-            journal.ensure_source_bytes(&script, &bytes)?;
+            if let Some(declared) = declared {
+                journal.ensure_loaded_source(&declared, &script, &bytes)?;
+            } else {
+                journal.ensure_source_bytes(&script, &bytes)?;
+            }
         }
     }
     let request = ScriptRequest {
         step_id: crate::journal::static_step_id(addr),
+        step_addr: addr,
         name,
         interpreter,
         script: &script,
@@ -2523,6 +2555,103 @@ pub fn ensure_confined_path(
     ensure_confined(base, candidate, &rel, span, what)
 }
 
+/// The runner may not have created the per-run directory yet. Resolve the
+/// existing prefix so an unchanged alias compares equal on resume.
+pub(crate) fn log_dir_target(meta: &JournalMeta, run_dir: &Path) -> Result<PathBuf> {
+    let (base, dir) = match &meta.log_root {
+        Some(root) => (
+            meta.log_base.as_deref().unwrap_or(root),
+            root.join(&meta.run_id),
+        ),
+        None => (run_dir, run_dir.join("logs")),
+    };
+    confined_path(
+        base,
+        &dir,
+        &dir.to_string_lossy(),
+        None,
+        "log directory",
+        true,
+    )
+}
+
+/// Keep the original canonical parent across steps. Resolving both the base
+/// and the candidate again would trust a redirected base.
+#[derive(Clone)]
+pub(crate) struct PinnedDir {
+    canonical: PathBuf,
+    what: &'static str,
+}
+
+impl PinnedDir {
+    pub(crate) fn for_file(path: &Path, what: &'static str) -> Result<Self> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let canonical = fs::canonicalize(parent).map_err(|err| {
+            Error::runtime(
+                format!(
+                    "failed to resolve directory for {what} '{}': {err}",
+                    path.display()
+                ),
+                None,
+            )
+        })?;
+        Ok(Self { canonical, what })
+    }
+
+    pub(crate) fn canonical(&self) -> &Path {
+        &self.canonical
+    }
+
+    pub(crate) fn check_parent(&self, path: &Path) -> Result<()> {
+        if Self::for_file(path, self.what)?.canonical != self.canonical {
+            return Err(Error::runtime(
+                format!(
+                    "{} '{}' resolves outside its original directory",
+                    self.what,
+                    path.display()
+                ),
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_file(&self, path: &Path) -> Result<()> {
+        self.check_parent(path)?;
+        let metadata = fs::symlink_metadata(path).map_err(|err| {
+            Error::runtime(
+                format!(
+                    "failed to inspect {} '{}': {err}",
+                    self.what,
+                    path.display()
+                ),
+                None,
+            )
+        })?;
+        if !metadata.is_file() {
+            return Err(Error::runtime(
+                format!("{} '{}' must be a regular file", self.what, path.display()),
+                None,
+            ));
+        }
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&metadata) != 1 {
+            return Err(Error::runtime(
+                format!(
+                    "refusing to write hard-linked {} '{}'",
+                    self.what,
+                    path.display()
+                ),
+                None,
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn resolve_predicate_path(
     workspace: &Path,
     artifacts_dir: &Path,
@@ -2654,12 +2783,29 @@ mod tests {
     }
 
     #[test]
+    fn blank_expanded_prompts_and_commands_trigger_on_fail() {
+        for step in ["run worker", "shell"] {
+            let program = parse_program(&format!(
+                r#"(dfl 1) (agent worker)
+                   ({step} "{{{{output?:worker}}}}" :on-fail (return))
+                   (fail "handler did not run")"#
+            ))
+            .unwrap();
+            let workspace = env::temp_dir().join(format!("dfl-blank-{}", new_run_id()));
+            fs::create_dir(&workspace).unwrap();
+            let result = run_program(&program, &workspace, &mut NoopRunner);
+            fs::remove_dir_all(&workspace).unwrap();
+            result.unwrap();
+        }
+    }
+
+    #[test]
     fn parallel_merges_only_updated_results_including_blank_replacements() {
         struct Echo;
         impl AgentRunner for Echo {
             fn run(&self, agent: &AgentSpec, _: &Path) -> Result<Option<String>> {
                 assert_eq!(agent.name, "worker");
-                Ok(Some(agent.prompt.clone()))
+                Ok(Some(agent.prompt.trim_start_matches("echo:").to_owned()))
             }
         }
         let program = parse_program(
@@ -2667,7 +2813,7 @@ mod tests {
                (agent worker)
                (run worker "old")
                (parallel (run worker "new") (run right worker "{{output:worker}}"))
-               (parallel (run worker "{{output?:left}}") (run left worker "{{output:worker}}"))
+               (parallel (run worker "echo:{{output?:left}}") (run left worker "{{output:worker}}"))
                (run check worker "{{output:left}}:{{output:right}}:{{output?:worker}}")
                (if (not (equal? (output "check") "new:old:")) (fail "wrong outputs"))"#,
         )

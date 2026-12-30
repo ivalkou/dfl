@@ -339,7 +339,10 @@ impl Context<'_> {
             }
             Parallel { body } => {
                 write!(self.out, r#""type":"parallel","steps":"#)?;
+                let outer = self.preview.in_parallel;
+                self.preview.in_parallel = true;
                 self.body(body, id, "branch")?;
+                self.preview.in_parallel = outer;
             }
             If {
                 cond,

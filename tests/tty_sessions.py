@@ -564,6 +564,26 @@ with Session("gate", pending_run.name) as tty:
 assert statuses(pending_run)[-1] == "rejected"
 assert not Path("published").exists()
 
+# A direct run can enter review and resume through an internal .dfl link.
+linked = Path("linked-workspace")
+(linked / "state").mkdir(parents=True)
+(linked / ".dfl").symlink_to("state", target_is_directory=True)
+(linked / "draft.md").write_text("Linked draft preview\n")
+with Session("run", "publish.dfl", "--workspace", str(linked), "--config", "init.dfl") as tty:
+    tty.expect("publication", "Direct workspace", "Linked draft preview", *gate_actions)
+    tty.send(b"Q")
+    tty.finish(3)
+linked_run, = (linked / "state/runs").iterdir()
+assert statuses(linked_run)[-1] == "waiting"
+assert not (linked / "published").exists()
+with Session("gate", linked_run.name, "--workspace", str(linked)) as tty:
+    tty.expect("publication", "Linked draft preview", *gate_actions)
+    tty.send(b"A")
+    tty.expect("Completed")
+    tty.close_result()
+assert statuses(linked_run)[-1] == "done"
+assert (linked / "published").is_file()
+
 # Interactive editing refreshes, never approves. Explicit actions and JSONL
 # remain noninteractive even on a controlling terminal.
 Path("editing.dfl").write_text('''(dfl 1)

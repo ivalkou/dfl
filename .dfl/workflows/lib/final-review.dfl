@@ -1,0 +1,80 @@
+;; Each review gets its own format budget, independent of repair rounds.
+(dfl 1
+  :hidden #t
+  :name "Review the combined repairs"
+  :description "Verify final corrections and review the combined audit repairs."
+  :params ((changes :default "" :description "Latest final correction")
+           (revision :default "" :description "Initial request for corrections")))
+
+(include
+  #"fix-agents.dfl"
+  #"fix-spec.dfl")
+
+(if
+  (not (equal? (param "revision") ""))
+  (seq
+    (shell final-checks
+      """
+      export RUST_TEST_THREADS=1 CARGO_TARGET_DIR="$DFL_TMP_DIR/target"
+      log="$DFL_TMP_DIR/final-check.log"
+      if (cargo fmt && make verify) >"$log" 2>&1; then
+        echo PASS
+      else
+        echo 'Verification failed:'
+        tail -c 8000 "$log" | python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "replace"))'
+      fi
+      """
+      :timeout "20m"
+      :on-fail (return "BUILD: Verification timed out or could not run."))
+
+    (if
+      (not (equal? (output "final-checks") "PASS"))
+      (return (concat "BUILD: " (output "final-checks"))))))
+
+(until
+  (equal? (output "result-status") "PASS")
+  :max 3
+  :on-limit
+    (seq
+      (run-script invalid-review
+        #"fix.py"
+        :interpreter "python3"
+        :args ("failed")
+        :env (("FAILURE"
+               "Invalid final review format: {{output?:final-review}}")
+              ("CHANGES" "{{changes}}")))
+
+      (fail "Invalid final review format."))
+
+  (run final-review analyst
+    """
+    Review the combined result against completed repairs in progress.json.
+    Records with a skipped reason are unresolved, not fixes. Verify no partial
+    edits remain from skipped tasks; do not require solving them. Check interactions,
+    regressions and scope against actual sources and tests. Do not implement
+    anything. Start with PASS: only if all completed repairs pass and skipped
+    tasks left no partial edits. Otherwise start with REVISE: and identify
+    concrete defects, locations and required corrections. Use Russian prose.
+    Give a concise summary of evidence and remaining limitations.
+    Read final-rounds.json if present and verify all prior objections were resolved.
+    Verify the original objections were resolved: {{revision}}
+    Latest correction notes: {{changes}}
+    Previous format error: {{output?:result-status}}
+    """
+    :reads ((optional (artifact "final-rounds.json"))
+            (artifact "fix-plan.md" :spec fix-plan)
+            (artifact "progress.json" :spec progress)
+            (artifact "audit.md" :spec audit-report)
+            "AGENTS.md"))
+
+  (run-script result-status
+    #"fix.py"
+    :interpreter "python3"
+    :args ("result")
+    :env (("FINAL" "{{output?:final-review}}") ("CHANGES" "{{changes}}")))
+
+  (if
+    (equal? (output "result-status") "REVISE")
+    (return (output "final-review"))))
+
+(return "PASS")

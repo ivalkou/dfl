@@ -181,6 +181,10 @@ mix both locator forms:
   (qa #"lib/review.dfl"))
 ```
 
+In `(include (artifact #"lib/review.dfl"))`, `artifact` is a prefix, so the
+agent is named `artifact.reviewer`. Without `#`, `(artifact "lib/review.dfl")`
+is an artifact locator and `include` rejects it.
+
 `"lib/common.dfl"` resolves from the current program workspace. `#"lib/review.dfl"`
 resolves relative to the declaring DFL file and is confined to its
 [source root](#locators). Static includes are loaded and checked with the
@@ -290,6 +294,11 @@ Template expansion applies only to:
   never template-expanded); and
 - `run-file` parameter values, using the parent scope's effective parameters
   and captured outputs.
+
+A `run` prompt or `shell` command must remain nonblank after expansion.
+DFL checks the prompt before adding document contracts. A blank result
+fails the step and can trigger `:on-fail`. Individual substitutions,
+`:env` values and `:args` items may be empty.
 
 `:system-prompt`, `:instructions`, `:restrictions`, locators and paths,
 metadata, defaults, descriptions, `log`, `fail` and expression strings are
@@ -406,6 +415,10 @@ on whether the selected adapter has `:models`:
   `--model` is passed (`DFL_AGENT_MODEL` is unset), while explicit thinking
   still applies. `dfl check` prints the same warning. This lets portable
   examples and workflows run without a model configuration.
+
+`dfl check` applies these rules to all agents in the root file and in every
+resource child (`run-file #"child.dfl"`), including nested children and imported
+agents. It does not load workspace or artifact `run-file` targets.
 
 Global defaults come from `(set :agent-vars (model "profile" thinking "level"))`
 in the configuration and apply to all agents, including agents entered through
@@ -970,7 +983,8 @@ just like an agent’s final response. This does not change the returned string.
 
 Use expressions rather than placeholders: `(return (output "writer"))` is
 valid; `(return "{{output:writer}}")` is not. Recognized placeholders in any
-string literal inside the expression fail validation.
+string literal inside the expression fail validation, including in artifact
+paths such as `(return (read-file (artifact "{{topic}}.md")))`.
 
 A return propagates out of `seq`, `if`, `until` and fallbacks. Later statements
 are still validated but do not run. A return inside `parallel` is invalid.

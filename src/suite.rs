@@ -948,7 +948,9 @@ fn suite_files(root: &Path) -> Result<Vec<PathBuf>> {
             let path = entry.path();
             let kind = entry.file_type().map_err(|e| io(&path, e))?;
             if kind.is_dir() {
-                pending.push(path);
+                if !path.ends_with(".dfl/runs") {
+                    pending.push(path);
+                }
             } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "dfl") {
                 files.push(path);
             }

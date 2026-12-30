@@ -5,8 +5,12 @@ for `.dfl` files. It needs no build step or npm packages.
 
 Run `dfl resume` in the integrated terminal on macOS or Linux to browse sessions for
 the current workspace. The [session controls](../../docs/runtime.md#interactive-sessions)
-belong to the CLI, not the extension. Terminal tasks finish automatically on
-success or failure.
+belong to the CLI, not the extension.
+
+In the interactive dashboard, `Esc` closes Details and `Ctrl+C` interrupts
+active work. After success, failure or interruption, the dashboard stays
+open. Press `q` or `Ctrl+C` to exit. Noninteractive runs do not wait for a
+keypress.
 
 ## Install
 

@@ -164,18 +164,10 @@ fn prefix(raw: &str, from: usize, parent: &Path, run: &Path) -> Result<String> {
             Some("meta" | "status" | "retry" | "retry_session" | "auto_apply") => continue,
             Some("source") => result.push_str(&rebase_source(&record, parent, run)?),
             Some("leaf") => {
-                // A returned artifact path is an absolute string. Only move whole
-                // paths under this run, never occurrences embedded in prose.
+                // Match the entire line as a path. A later step may create the file.
                 let output = record.get("output").and_then(Json::as_str);
                 let relative = output
-                    .filter(|s| {
-                        !s.contains(['\n', '\r'])
-                            && (!s
-                                .strip_prefix(parent.to_str().unwrap_or_default())
-                                .unwrap_or(s)
-                                .contains(char::is_whitespace)
-                                || Path::new(s).exists())
-                    })
+                    .filter(|s| !s.contains(['\n', '\r']))
                     .and_then(|s| Path::new(s).strip_prefix(parent).ok())
                     .filter(|p| {
                         (p.starts_with("workspace")
@@ -221,6 +213,7 @@ pub fn fork(parent: &Path, from: usize) -> Result<String> {
             None,
         ));
     }
+    source.check_log_root()?;
     isolation::recover_publication(parent)?;
     isolation::workspace(parent)?;
     let points = source.checkpoints();
@@ -242,8 +235,7 @@ pub fn fork(parent: &Path, from: usize) -> Result<String> {
             .and_then(|mut file| std::io::Write::write_all(&mut file, origin.as_bytes()))
             .map_err(|e| Error::runtime(format!("failed to record fork origin: {e}"), None))?;
         let staging = run.join("journal.pending");
-        Journal::create_run(&staging, meta, true)?;
-        journal::append_line(&staging, &records)?;
+        Journal::create_run(&staging, meta, true)?.append_line(&records)?;
         let forked = Journal::load(&staging)?;
         execution_workspace(&run, &forked)?;
         forked.verify_sources()?;

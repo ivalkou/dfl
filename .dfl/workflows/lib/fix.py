@@ -71,13 +71,18 @@ def pending(artifacts, findings):
     return remaining
 
 
-def receipts(completed, findings):
-    after = workspace()
+def changed_paths(before, after):
+    return sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+
+
+def receipts(completed, findings, after, final_paths):
     entries = []
     for record in completed:
         names = set(record['changed'])
-        if not names:
+        if 'skipped' in record or not (names or final_paths):
             continue
+        # Combined corrections can affect any completed repair, never a skipped one.
+        names.update(final_paths)
         names.update(findings[key]['location'].rsplit(':', 1)[0] for key in record['ids'])
         entries.append({'issues': {key: audit.digest(findings[key]) for key in record['ids']},
                         'files': {name: after.get(name) for name in sorted(names)}})
@@ -180,11 +185,12 @@ def verdict(text):
     return ' '.join(text.split())
 
 
-def result_text(plan, completed):
+def result_text(plan, completed, final_paths, evidence, failed=False):
     skipped = sum('skipped' in record for record in completed)
     lines = ['# Результаты исправления DFL', '',
              f"Выполнено задач: {len(completed) - skipped}. Не решено: {skipped}. "
-             f"Вне плана: {len(plan['excluded'])}. Проверки пройдены.",
+             f"Вне плана: {len(plan['excluded'])}. "
+             + ('Итоговая проверка не пройдена.' if failed else 'Проверки пройдены.'),
              '', '## Что изменилось', '']
     for task, record in zip(plan['tasks'], completed):
         if 'skipped' in record:
@@ -196,6 +202,12 @@ def result_text(plan, completed):
                       f'- Причина: {cause}', f'- Решение: {solution}', ''])
     if not completed:
         lines.append('Изменений нет.')
+    lines.extend(['', '### Итоговая проверка', ''])
+    if changes := os.environ.get('CHANGES', '').strip():
+        lines.extend(['Последняя корректировка: ' + ' '.join(changes.split()), ''])
+    if final_paths:
+        lines.extend(['Изменённые файлы: ' + ', '.join(final_paths), ''])
+    lines.append(evidence)
     return '\n'.join(lines) + '\n'
 
 
@@ -259,8 +271,28 @@ def main(action):
         verdict(record['review'])
         verdict(record['acceptance'])
 
+    baseline = artifacts / 'final-before.json'
+    history = artifacts / 'final-rounds.json'
+    if action == 'guard' and 'CORRECTION' in os.environ:
+        require(n == len(tasks), 'Unfinished repair tasks')
+        # A resumed guard may have written its entry before the journal was updated.
+        index = int(os.environ['PRIOR_ROUND'] or 0)
+        rounds = json.loads(read(history))[:index]
+        require(len(rounds) == index < 3, 'Unexpected final repair round')
+        after = workspace()
+        previous = json.loads(read(baseline))
+        for entry in rounds:
+            previous.update(entry['files'])
+        changes = {key: after.get(key) for key in changed_paths(previous, after)}
+        rounds.append(dict(reason=os.environ['REASON'] or os.environ['INITIAL'],
+                           correction=os.environ['CORRECTION'], files=changes))
+        write(history, json.dumps(rounds, ensure_ascii=False, indent=2))
+        print(len(rounds))
+        return
     if action == 'next':
         if n == len(tasks):
+            write(baseline, json.dumps(workspace()))
+            write(history, '[]')
             print('DONE')
         else:
             write(active, current(n, tasks[n]))
@@ -306,28 +338,38 @@ def main(action):
                 return
             before = json.loads(read(artifacts / 'before.json'))
             after = workspace()
-            changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+            changed = changed_paths(before, after)
             completed.append({'ids': tasks[n]['ids'], 'review': review,
                               'acceptance': acceptance, 'changed': changed})
             save(state)
         print('PASS')
-    elif action == 'result':
+    elif action in ('result', 'failed', 'approved'):
         require(n == len(tasks), 'Unfinished repair tasks')
-        try:
-            verdict(os.environ['FINAL'])
-        except ValueError as error:
-            print(error)
+        if action == 'result':
+            final = os.environ['FINAL']
+            if not final.startswith(('PASS:', 'REVISE:')) or not re.search('[А-Яа-яЁё]', final):
+                print('Expected PASS: or REVISE: followed by Russian details')
+                return
+            if final.startswith('REVISE:'):
+                print('REVISE')
+                return
+        after = workspace()
+        final_paths = changed_paths(json.loads(read(baseline)), after)
+        result = artifacts / 'fix-result.md'
+        if action == 'failed':
+            write(result, result_text(plan, completed, final_paths, os.environ['FAILURE'], failed=True))
             return
-        write(artifacts / 'fix-result.md', result_text(plan, completed))
-        write(artifacts / 'repairs.pending', receipts(completed, findings))
-        print('PASS')
-    elif action == 'approved':
-        require(n == len(tasks), 'Unfinished repair tasks')
-        expected = read(artifacts / 'repairs.pending')
-        require(expected == receipts(completed, findings), 'Files changed during review')
-        write(artifacts / 'repairs.json', expected)
+        expected = receipts(completed, findings, after, final_paths)
+        pending_file = artifacts / 'repairs.pending'
+        if action == 'approved':
+            require(read(pending_file) == expected, 'Files changed during review')
+            write(artifacts / 'repairs.json', expected)
+        else:
+            write(result, result_text(plan, completed, final_paths, verdict(final)[5:].strip()))
+            write(pending_file, expected)
+            print('PASS')
     elif action != 'guard':
-        raise ValueError('Expected init, plan, next, retry, skip, complete, result, approved or guard')
+        raise ValueError('Expected init, plan, next, retry, skip, complete, result, failed, approved or guard')
 
 
 if __name__ == '__main__':

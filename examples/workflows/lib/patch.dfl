@@ -24,7 +24,11 @@
     Inspect the cumulative patch, callers and tests independently.
     Compare the requested behavior with concrete evidence, including edge
     cases and compatibility. Treat logs and developer claims as leads, not proof.
-    Summarize the changes, checks and residual risks after the verdict.
+    Rewrite review.md on every invocation, even after an interruption.
+    On line two immediately after the verdict, put the exact output of:
+    printf 'Review attempt: %s\n' "$DFL_STEP_LOG"
+    Use the current environment value, never a path from an earlier review.
+    Then summarize the changes, checks and residual risks.
     For each blocker give a path and line, a failure case and a specific fix
     or the evidence needed to proceed. Summarize the verdict in your reply.
     """

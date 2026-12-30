@@ -81,8 +81,7 @@ fn run_view(args: &[String]) -> Result<()> {
                 ));
             };
             let dirs = workflows::default_workflow_dirs(&cwd);
-            // Preview accepts both adapters; skip Pi-only option conflicts.
-            let scan = workflows::scan_workflow_dirs_with_workspace(&dirs, &base, true);
+            let scan = workflows::scan_preview_dirs(&dirs, &base);
             for warning in scan.warnings {
                 console::stderr_line(&clean(&warning));
             }
@@ -103,11 +102,7 @@ fn run_view(args: &[String]) -> Result<()> {
             scan.candidates[i].path.clone()
         }
     };
-    let mut preview = Preview {
-        stack: vec![],
-        source_roots: vec![],
-        count: 0,
-    };
+    let mut preview = Preview::default();
     if output == Some("json") {
         let mut out = io::BufWriter::new(io::stdout().lock());
         preview
@@ -271,10 +266,12 @@ impl Node {
         !self.children.is_empty() || self.handler.is_some()
     }
 }
+#[derive(Default)]
 struct Preview {
     stack: Vec<PathBuf>,
     source_roots: Vec<PathBuf>,
     count: usize,
+    in_parallel: bool,
 }
 impl Preview {
     fn load_at<T>(
@@ -287,23 +284,32 @@ impl Preview {
         let path = file
             .canonicalize()
             .map_err(|e| Error::runtime(format!("{}: {e}", file.display()), None))?;
-        if self.stack.contains(&path) || self.stack.len() > interp::MAX_RUN_FILE_DEPTH {
+        if source_root.is_some_and(|root| !path.starts_with(root)) {
             return Err(Error::runtime(
-                "recursive or too deeply nested run-file",
+                "canonical path is outside the source root",
                 None,
             ));
+        }
+        if self.stack.contains(&path) {
+            return Err(Error::runtime("recursive run-file", None));
         }
         if !path.is_file() {
             return Err(Error::runtime("expected a regular workflow file", None));
         }
-        let source = fs::read_to_string(file).map_err(io_error)?;
+        let source = fs::read_to_string(&path).map_err(io_error)?;
         let root = source_root
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf)
             .or_else(|| path.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| program_base.to_path_buf());
         let root = root.canonicalize().unwrap_or(root);
-        let unit = dfl::load_preview_in(&source, file, program_base, &root)?;
+        let unit = dfl::load_preview_at(
+            &source,
+            &path,
+            Some(program_base),
+            Some(&root),
+            self.in_parallel,
+        )?;
         let p = &unit.program;
         if p.library {
             return Err(Error::validate(
@@ -330,21 +336,32 @@ impl Preview {
         if self.count >= 2000 {
             return Err(Error::runtime("preview expansion limit reached", None));
         }
+        if self.stack.len() > interp::MAX_RUN_FILE_DEPTH {
+            return Err(Error::runtime(
+                format!(
+                    "run-file: nesting depth limit exceeded ({})",
+                    interp::MAX_RUN_FILE_DEPTH
+                ),
+                Some(s.span),
+            ));
+        }
         let (file, source_root) = match &target.kind {
             LocatorKind::Workspace(_) => (
                 interp::resolve_in_workspace(&ws, target.path(), Some(s.span))?,
                 fs::canonicalize(&ws).unwrap_or_else(|_| ws.clone()),
             ),
-            LocatorKind::Resource(_) => {
-                let resolved = target.resolved.as_ref().ok_or_else(|| {
-                    Error::runtime("resource target was not resolved at load time", None)
-                })?;
-                let root = self
-                    .source_roots
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| fs::canonicalize(&ws).unwrap_or_else(|_| ws.clone()));
-                (resolved.clone(), root)
+            LocatorKind::Resource(raw) => {
+                let root = self.source_roots.last().expect("loaded workflow");
+                let file = match &target.resolved {
+                    Some(path) => path.clone(),
+                    None => dfl::resolve_preview_resource(
+                        self.stack.last().expect("loaded workflow"),
+                        root,
+                        raw,
+                        target.span.unwrap_or(s.span),
+                    )?,
+                };
+                (file, root.clone())
             }
             LocatorKind::Artifact(_) => {
                 return Err(Error::runtime(
@@ -577,7 +594,10 @@ impl Preview {
             }
             Parallel { body } => {
                 n.kind = Kind::Parallel;
+                let outer = self.in_parallel;
+                self.in_parallel = true;
                 n.children = self.body(body, p, base, &id, "branch");
+                self.in_parallel = outer;
                 format!("parallel · {} branches", body.len())
             }
             If {
@@ -644,7 +664,7 @@ fn gate_preview_and_json_share_static_handler_paths() {
     let mut preview = Preview {
         stack: vec![file],
         source_roots: vec![base.clone()],
-        count: 0,
+        ..Preview::default()
     };
     let tree = preview.tree(&unit.program, &base, "root");
     let gate = &tree.children[0];

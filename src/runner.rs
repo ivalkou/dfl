@@ -20,7 +20,7 @@ use crate::cancel;
 use crate::config;
 use crate::error::{Error, Result};
 use crate::interp::{
-    new_run_id, resolve_agent_path, AgentRunner, BashRequest, RunDirs, ScriptRequest,
+    new_run_id, resolve_agent_path, AgentRunner, BashRequest, PinnedDir, RunDirs, ScriptRequest,
 };
 use crate::json::{parse_json_line, Json};
 use crate::progress;
@@ -467,13 +467,15 @@ struct RunnerState {
     resumable: bool,
     gate_status: Option<&'static str>,
     next_step: usize,
+    resumed_steps: BTreeMap<String, usize>,
     next_log_step: usize,
+    attempt_counter: Option<fs::File>,
     steps_run: usize,
     steps_ok: usize,
     pi_steps: usize,
     pi_stats: PiStats,
     live_stats: BTreeMap<usize, PiStats>,
-    run_log: Option<PathBuf>,
+    log_dir: Option<PinnedDir>,
     started: Option<Instant>,
 }
 
@@ -609,7 +611,11 @@ impl SubprocessRunner {
     fn status_usage_from(state: &RunnerState) -> report::StatusUsage {
         let mut stats = state.pi_stats.clone();
         for live in state.live_stats.values() {
-            stats.merge(live);
+            if stats.merge(live).is_err() {
+                // Show only committed totals until completion determines which attempt fails.
+                stats = state.pi_stats.clone();
+                break;
+            }
         }
         report::StatusUsage {
             total_tokens: stats.total_tokens,
@@ -623,7 +629,7 @@ impl SubprocessRunner {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .run_log
+            .log_dir
             .is_some()
         {
             return Ok(());
@@ -635,6 +641,10 @@ impl SubprocessRunner {
                 None,
             )
         })?;
+        if let (Some(root), None) = (&self.log_dir, &self.log_base) {
+            // An external root is allowed, but the per-run directory belongs to it.
+            crate::interp::ensure_confined_path(root, &dir, None, "log directory")?;
+        }
         let run_log = dir.join("run.jsonl");
         let (event_type, line) = if self.resume {
             (
@@ -663,38 +673,14 @@ impl SubprocessRunner {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.run_log.is_some() {
+        if state.log_dir.is_some() {
             return Ok(());
         }
-        if self.resume {
-            match fs::symlink_metadata(&run_log) {
-                Ok(metadata) if !metadata.file_type().is_file() => {
-                    return Err(Error::runtime(
-                        format!("log '{}' must be a regular file", run_log.display()),
-                        None,
-                    ));
-                }
-                Ok(_) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => {
-                    return Err(Error::runtime(
-                        format!("failed to inspect log '{}': {err}", run_log.display()),
-                        None,
-                    ));
-                }
-            }
-        }
-        let mut file = if self.resume {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&run_log)
-                .map_err(|err| {
-                    Error::runtime(
-                        format!("failed to open log '{}': {err}", run_log.display()),
-                        None,
-                    )
-                })?
+        let log_dir = PinnedDir::for_file(&run_log, "log")?;
+        let mut file = if self.resume
+            && !matches!(fs::symlink_metadata(&run_log), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            Self::open_append(&log_dir, &run_log)?
         } else {
             OpenOptions::new()
                 .create_new(true)
@@ -707,6 +693,42 @@ impl SubprocessRunner {
                     )
                 })?
         };
+        if self.resume {
+            state.next_log_step = Self::max_existing_step(&dir);
+            self.restore_steps(&run_log, &mut state);
+        }
+        if state.resumable {
+            let dirs = state.run_dirs.as_ref().expect("configure_run before start");
+            // Keep the high-water mark with the run, independent of log retention.
+            // One byte per attempt lets us extend the file without rewriting a
+            // counter in place or leaving a torn numeric record on interruption.
+            let path = dirs.run_dir.join(".log-attempts");
+            let counter = match OpenOptions::new().create_new(true).write(true).open(&path) {
+                Ok(file) => file,
+                Err(err) if self.resume && err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Self::open_append(&PinnedDir::for_file(&path, "attempt counter")?, &path)?
+                }
+                Err(err) => {
+                    return Err(Error::runtime(
+                        format!(
+                            "failed to create attempt counter '{}': {err}",
+                            path.display()
+                        ),
+                        None,
+                    ))
+                }
+            };
+            let len = counter
+                .metadata()
+                .map_err(|err| {
+                    Error::runtime(format!("failed to read attempt counter: {err}"), None)
+                })?
+                .len();
+            state.next_log_step = state
+                .next_log_step
+                .max(usize::try_from(len).unwrap_or(usize::MAX));
+            state.attempt_counter = Some(counter);
+        }
         writeln!(file, "{line}").map_err(|err| {
             Error::runtime(
                 format!("failed to write log '{}': {err}", run_log.display()),
@@ -716,7 +738,7 @@ impl SubprocessRunner {
         let started = state.started.unwrap_or_else(Instant::now);
         let initial_usage = Self::status_usage_from(&state);
         let run_dirs = state.run_dirs.clone();
-        state.run_log = Some(run_log);
+        state.log_dir = Some(log_dir);
         drop(state);
         let title = if self.resume { "resume" } else { "run" };
         let text = format!(
@@ -757,30 +779,68 @@ impl SubprocessRunner {
         Ok(())
     }
 
+    fn log_number(name: &str) -> Option<usize> {
+        let prefix = name.split('-').next()?;
+        if prefix.len() < 3 || !prefix.bytes().all(|ch| ch.is_ascii_digit()) {
+            return None;
+        }
+        prefix.parse().ok()
+    }
+
     fn max_existing_step(dir: &Path) -> usize {
         let Ok(entries) = fs::read_dir(dir) else {
             return 0;
         };
-        let mut max = 0usize;
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let Some(prefix) = name.split('-').next() else {
-                continue;
-            };
-            if prefix.len() >= 3 && prefix.chars().all(|ch| ch.is_ascii_digit()) {
-                if let Ok(step) = prefix.parse::<usize>() {
-                    max = max.max(step);
-                }
-            }
-        }
-        max
+        entries
+            .flatten()
+            .filter_map(|entry| Self::log_number(&entry.file_name().to_string_lossy()))
+            .max()
+            .unwrap_or(0)
     }
 
-    fn completed_step_count(dir: &Path) -> usize {
-        let Ok(content) = fs::read_to_string(dir.join("run.jsonl")) else {
-            return 0;
+    fn restore_steps(&self, run_log: &Path, state: &mut RunnerState) {
+        let Ok(content) = fs::read_to_string(run_log) else {
+            return;
         };
+        // The interpreter skips journaled leaves (including caught failures).
+        // Only unfinished addresses will request their numbers again. A process
+        // end alone says nothing about the subsequent output checks.
+        for event in content.lines().filter_map(parse_json_line) {
+            if event.get("type").and_then(Json::as_str) != Some("step_start")
+                || event.get("run_id").and_then(Json::as_str) != Some(self.run_id.as_str())
+            {
+                continue;
+            }
+            // Runs predating the counter can have missing per-attempt logs.
+            if let Some(number) = event
+                .get("step_log")
+                .and_then(Json::as_str)
+                .and_then(|path| Path::new(path).file_name()?.to_str())
+                .and_then(Self::log_number)
+            {
+                state.next_log_step = state.next_log_step.max(number);
+            }
+            let Some(addr) = event.get("step_addr").and_then(Json::as_str) else {
+                continue;
+            };
+            let Some(step) = event
+                .get("step")
+                .and_then(Json::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| n > 0)
+            else {
+                continue;
+            };
+            state.next_step = state.next_step.max(step);
+            state.resumed_steps.insert(addr.to_owned(), step);
+        }
+        if state.resumed_steps.is_empty() {
+            state.next_step = Self::legacy_step_count(&content);
+        }
+    }
+
+    // Older logs have no execution addresses. Preserve their previous fallback.
+    fn legacy_step_count(content: &str) -> usize {
         let mut completed = 0usize;
         let mut pending_failed = 0usize;
         for line in content.lines() {
@@ -809,71 +869,73 @@ impl SubprocessRunner {
         completed
     }
 
-    fn prepare_step(&self, kind: &str) -> Result<(usize, PathBuf, PathBuf)> {
-        self.prepare_run()?;
-        let dir = self.run_dir()?;
-        let (step, log_step, run_log) = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.next_step += 1;
-            state.next_log_step += 1;
-            let step = state.next_step;
-            let log_step = state.next_log_step;
-            let run_log = state.run_log.clone().expect("run_log is initialized above");
-            (step, log_step, run_log)
+    fn step_numbers(&self, addr: &str) -> Result<(usize, usize)> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let step = match state.resumed_steps.remove(addr) {
+            Some(step) => step,
+            None => {
+                state.next_step = state
+                    .next_step
+                    .checked_add(1)
+                    .ok_or_else(|| Error::runtime("logical step number overflow", None))?;
+                state.next_step
+            }
         };
-        let step_log = dir.join(format!("{log_step:03}-{kind}.jsonl"));
-        Self::create_step_logs(&step_log)?;
-        Ok((step, run_log, step_log))
+        state.next_log_step = state
+            .next_log_step
+            .checked_add(1)
+            .ok_or_else(|| Error::runtime("attempt log number overflow", None))?;
+        // Reserve the path before creating either log or launching a subprocess.
+        if let Some(counter) = &state.attempt_counter {
+            counter
+                .set_len(state.next_log_step as u64)
+                .and_then(|()| counter.sync_data())
+                .map_err(|err| {
+                    Error::runtime(format!("failed to reserve attempt log: {err}"), None)
+                })?;
+        }
+        Ok((step, state.next_log_step))
     }
 
-    fn prepare_bash_step(&self) -> Result<(usize, PathBuf, PathBuf, PathBuf)> {
+    fn prepare_step(&self, addr: &str) -> Result<(usize, PathBuf, PathBuf)> {
         self.prepare_run()?;
         let dir = self.run_dir()?;
-        let (step, log_step, run_log) = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.next_step += 1;
-            state.next_log_step += 1;
-            let step = state.next_step;
-            let log_step = state.next_log_step;
-            let run_log = state.run_log.clone().expect("run_log is initialized above");
-            (step, log_step, run_log)
-        };
-        let stdout_log = dir.join(format!("{log_step:03}-bash.stdout.log"));
-        let stderr_log = dir.join(format!("{log_step:03}-bash.stderr.log"));
-        Self::create_log_file(&stdout_log)?;
-        Self::create_log_file(&stderr_log)?;
+        let (step, log_step) = self.step_numbers(addr)?;
+        let step_log = dir.join(format!("{log_step:03}-agent.jsonl"));
+        self.create_step_logs(&step_log)?;
+        Ok((step, dir.join("run.jsonl"), step_log))
+    }
+
+    fn prepare_command_step(
+        &self,
+        addr: &str,
+        kind: &str,
+    ) -> Result<(usize, PathBuf, PathBuf, PathBuf)> {
+        self.prepare_run()?;
+        let dir = self.run_dir()?;
+        let (step, log_step) = self.step_numbers(addr)?;
+        let run_log = dir.join("run.jsonl");
+        let stdout_log = dir.join(format!("{log_step:03}-{kind}.stdout.log"));
+        let stderr_log = dir.join(format!("{log_step:03}-{kind}.stderr.log"));
+        self.create_log_file(&stdout_log)?;
+        self.create_log_file(&stderr_log)?;
         Ok((step, run_log, stdout_log, stderr_log))
     }
 
-    fn prepare_script_step(&self) -> Result<(usize, PathBuf, PathBuf, PathBuf)> {
-        self.prepare_run()?;
-        let dir = self.run_dir()?;
-        let (step, log_step, run_log) = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.next_step += 1;
-            state.next_log_step += 1;
-            let step = state.next_step;
-            let log_step = state.next_log_step;
-            let run_log = state.run_log.clone().expect("run_log is initialized above");
-            (step, log_step, run_log)
-        };
-        let stdout_log = dir.join(format!("{log_step:03}-script.stdout.log"));
-        let stderr_log = dir.join(format!("{log_step:03}-script.stderr.log"));
-        Self::create_log_file(&stdout_log)?;
-        Self::create_log_file(&stderr_log)?;
-        Ok((step, run_log, stdout_log, stderr_log))
+    fn pinned_log_dir(&self) -> PinnedDir {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .log_dir
+            .clone()
+            .expect("prepare_run initialized the log directory")
     }
 
-    fn create_log_file(path: &Path) -> Result<()> {
+    fn create_log_file(&self, path: &Path) -> Result<()> {
+        self.pinned_log_dir().check_parent(path)?;
         OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -887,10 +949,20 @@ impl SubprocessRunner {
             })
     }
 
-    fn create_step_logs(step_log: &Path) -> Result<()> {
+    fn create_step_logs(&self, step_log: &Path) -> Result<()> {
         let stderr_log = Self::stderr_log_path(step_log);
-        Self::create_log_file(step_log)?;
-        Self::create_log_file(&stderr_log)
+        self.create_log_file(step_log)?;
+        self.create_log_file(&stderr_log)
+    }
+
+    fn open_append(dir: &PinnedDir, path: &Path) -> Result<fs::File> {
+        dir.check_file(path)?;
+        OpenOptions::new().append(true).open(path).map_err(|err| {
+            Error::runtime(
+                format!("failed to open log '{}': {err}", path.display()),
+                None,
+            )
+        })
     }
 
     fn append_line(&self, path: &Path, line: &str) -> Result<()> {
@@ -898,16 +970,7 @@ impl SubprocessRunner {
             .write_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut file = OpenOptions::new()
-            .create(false)
-            .append(true)
-            .open(path)
-            .map_err(|err| {
-                Error::runtime(
-                    format!("failed to open log '{}': {err}", path.display()),
-                    None,
-                )
-            })?;
+        let mut file = Self::open_append(&self.pinned_log_dir(), path)?;
         writeln!(file, "{line}").map_err(|err| {
             Error::runtime(
                 format!("failed to write log '{}': {err}", path.display()),
@@ -1075,13 +1138,19 @@ impl SubprocessRunner {
         step_log: &Path,
         duration_ms: u128,
         result: &Result<T>,
+        stats_rejected: bool,
     ) -> Result<()> {
+        let rejected = if stats_rejected {
+            r#","stats_rejected":true"#
+        } else {
+            ""
+        };
         let error = match result {
             Ok(_) => "null".to_string(),
             Err(err) => json_string(&err.message),
         };
         let line = format!(
-            "{{\"type\":\"step_end\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":{},\"ok\":{},\"duration_ms\":{},\"step_log\":{},\"error\":{}}}",
+            "{{\"type\":\"step_end\",\"ts\":{},\"run_id\":{},\"step\":{},\"kind\":{},\"ok\":{},\"duration_ms\":{},\"step_log\":{},\"error\":{}{rejected}}}",
             unix_millis(),
             json_string(run_id),
             step,
@@ -1214,17 +1283,6 @@ impl AgentRunner for SubprocessRunner {
     }
 
     fn start_run(&self) -> Result<()> {
-        if self.resume {
-            let dir = self.run_dir()?;
-            let max_log_step = Self::max_existing_step(&dir);
-            let completed = Self::completed_step_count(&dir);
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.next_step = completed;
-            state.next_log_step = max_log_step;
-        }
         {
             let mut state = self
                 .state
@@ -1528,7 +1586,8 @@ impl AgentRunner for SubprocessRunner {
             )
         })?;
         let log_dir = self.run_dir()?;
-        let (step, run_log, stdout_log, stderr_log) = self.prepare_bash_step()?;
+        let (step, run_log, stdout_log, stderr_log) =
+            self.prepare_command_step(bash.step_addr, "bash")?;
         let mut envs = self.log_environment(&log_dir, &run_log, step, &stdout_log);
         envs.extend([
             ("DFL_WORKSPACE".into(), bash.workspace.display().to_string()),
@@ -1547,11 +1606,12 @@ impl AgentRunner for SubprocessRunner {
             .join(",");
         let step_log_text = stdout_log.display().to_string();
         let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"step_id\":{},\"kind\":\"bash\",\"name\":{},\"command\":{},\"workspace\":{},\"timeout_secs\":{},\"env\":{{{}}},\"step_log\":{}}}",
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"step_id\":{},\"step_addr\":{},\"kind\":\"bash\",\"name\":{},\"command\":{},\"workspace\":{},\"timeout_secs\":{},\"env\":{{{}}},\"step_log\":{}}}",
             unix_millis(),
             json_string(&self.run_id),
             step,
             json_string(&bash.step_id),
+            json_string(bash.step_addr),
             json_optional_string(bash.name),
             json_string(bash.command),
             json_string(&bash.workspace.display().to_string()),
@@ -1591,24 +1651,9 @@ impl AgentRunner for SubprocessRunner {
         let result: Result<Option<Vec<u8>>> = (|| {
             let _activity =
                 progress::active().then(|| progress::register_activity(step, &label, None));
-            let stdout_file = OpenOptions::new()
-                .append(true)
-                .open(&stdout_log)
-                .map_err(|err| {
-                    Error::runtime(
-                        format!("failed to open log '{}': {err}", stdout_log.display()),
-                        None,
-                    )
-                })?;
-            let stderr_file = OpenOptions::new()
-                .append(true)
-                .open(&stderr_log)
-                .map_err(|err| {
-                    Error::runtime(
-                        format!("failed to open log '{}': {err}", stderr_log.display()),
-                        None,
-                    )
-                })?;
+            let dir = self.pinned_log_dir();
+            let stdout_file = Self::open_append(&dir, &stdout_log)?;
+            let stderr_file = Self::open_append(&dir, &stderr_log)?;
             let mut cmd = step_command("bash", bash.workspace, bash.run_dirs);
             cmd.arg("-c")
                 .arg(bash.command)
@@ -1696,7 +1741,7 @@ impl AgentRunner for SubprocessRunner {
                 result.is_ok(),
             )
         });
-        if result.is_err() {
+        if result.is_err() && self.pinned_log_dir().check_file(&stderr_log).is_ok() {
             report::echo_step_stderr(
                 &stderr_log,
                 &format!("stderr  step {step}  {label}  "),
@@ -1731,7 +1776,8 @@ impl AgentRunner for SubprocessRunner {
             )
         })?;
         let log_dir = self.run_dir()?;
-        let (step, run_log, stdout_log, stderr_log) = self.prepare_script_step()?;
+        let (step, run_log, stdout_log, stderr_log) =
+            self.prepare_command_step(script.step_addr, "script")?;
         let mut envs = self.log_environment(&log_dir, &run_log, step, &stdout_log);
         envs.extend([
             (
@@ -1760,11 +1806,12 @@ impl AgentRunner for SubprocessRunner {
         let step_log_text = stdout_log.display().to_string();
         let script_text = script.script.display().to_string();
         let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"step_id\":{},\"kind\":\"script\",\"name\":{},\"script\":{},\"interpreter\":{},\"args\":[{}],\"workspace\":{},\"timeout_secs\":{},\"env\":{{{}}},\"step_log\":{}}}",
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"step_id\":{},\"step_addr\":{},\"kind\":\"script\",\"name\":{},\"script\":{},\"interpreter\":{},\"args\":[{}],\"workspace\":{},\"timeout_secs\":{},\"env\":{{{}}},\"step_log\":{}}}",
             unix_millis(),
             json_string(&self.run_id),
             step,
             json_string(&script.step_id),
+            json_string(script.step_addr),
             json_optional_string(script.name),
             json_string(&script_text),
             json_optional_string(script.interpreter),
@@ -1808,24 +1855,9 @@ impl AgentRunner for SubprocessRunner {
         let result: Result<Option<Vec<u8>>> = (|| {
             let _activity =
                 progress::active().then(|| progress::register_activity(step, &label, None));
-            let stdout_file = OpenOptions::new()
-                .append(true)
-                .open(&stdout_log)
-                .map_err(|err| {
-                    Error::runtime(
-                        format!("failed to open log '{}': {err}", stdout_log.display()),
-                        None,
-                    )
-                })?;
-            let stderr_file = OpenOptions::new()
-                .append(true)
-                .open(&stderr_log)
-                .map_err(|err| {
-                    Error::runtime(
-                        format!("failed to open log '{}': {err}", stderr_log.display()),
-                        None,
-                    )
-                })?;
+            let dir = self.pinned_log_dir();
+            let stdout_file = Self::open_append(&dir, &stdout_log)?;
+            let stderr_file = Self::open_append(&dir, &stderr_log)?;
             let mut cmd = match script.interpreter {
                 Some(interpreter) => {
                     let mut cmd = step_command(interpreter, script.workspace, script.run_dirs);
@@ -1919,7 +1951,7 @@ impl AgentRunner for SubprocessRunner {
                 result.is_ok(),
             )
         });
-        if result.is_err() {
+        if result.is_err() && self.pinned_log_dir().check_file(&stderr_log).is_ok() {
             report::echo_step_stderr(
                 &stderr_log,
                 &format!("stderr  step {step}  {label}  "),
@@ -1968,7 +2000,7 @@ impl AgentRunner for SubprocessRunner {
         })?;
         let reads = Self::resolve_paths(&agent.reads, workspace, &run_dirs)?;
         let writes = Self::resolve_paths(&agent.writes, workspace, &run_dirs)?;
-        let (step, run_log, step_log) = self.prepare_step("agent")?;
+        let (step, run_log, step_log) = self.prepare_step(&agent.step_addr)?;
         let run_dir = self.run_dir()?;
         let step_log_text = step_log.display().to_string();
         let skills_log = agent
@@ -1976,11 +2008,12 @@ impl AgentRunner for SubprocessRunner {
             .as_ref()
             .map(|_| agent.resolved_skills.as_slice());
         let start_line = format!(
-            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"step_id\":{},\"kind\":\"agent\",\"agent\":{},\"name\":{},\"workspace\":{},\"prompt\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
+            "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"step_id\":{},\"step_addr\":{},\"kind\":\"agent\",\"agent\":{},\"name\":{},\"workspace\":{},\"prompt\":{},\"system_prompt\":{},\"instructions\":{},\"model\":{},\"thinking\":{},\"tools\":{},\"exclude_tools\":{},\"mcp\":{},\"skills\":{},\"reads\":{},\"writes\":{},\"step_log\":{}}}",
             unix_millis(),
             json_string(&self.run_id),
             step,
             json_string(&agent.step_id),
+            json_string(&agent.step_addr),
             json_string(&agent.name),
             json_string(name),
             json_string(&workspace.display().to_string()),
@@ -2094,9 +2127,10 @@ impl AgentRunner for SubprocessRunner {
 
         let started = Instant::now();
         let mut pi_step_stats: Option<PiStats> = None;
+        let mut stats_rejected = false;
         let _external = (progress::active() && matches!(command, RunnerCommand::Shell(_)))
             .then(|| progress::external(&step_start_line));
-        let result = match command {
+        let mut result = match command {
             RunnerCommand::Shell(command) => Self::spawn_shell(
                 command,
                 &run_dirs,
@@ -2162,17 +2196,20 @@ impl AgentRunner for SubprocessRunner {
                             )
                         };
                     }
-                    match command {
-                        RunnerCommand::Pi(adapter) => run_agent!(adapter),
-                        RunnerCommand::Codex(adapter) => run_agent!(adapter),
-                        RunnerCommand::Shell(_) => unreachable!(),
-                    }
+                    self.pinned_log_dir()
+                        .check_parent(&step_log)
+                        .and_then(|_| match command {
+                            RunnerCommand::Pi(adapter) => run_agent!(adapter),
+                            RunnerCommand::Codex(adapter) => run_agent!(adapter),
+                            RunnerCommand::Shell(_) => unreachable!(),
+                        })
                 };
                 // A failed or invalid stream can bypass the adapter's final report.
                 // On a terminal, echo stderr here once for either outcome.
                 if self.output_format.is_text()
                     && report::terminal_diagnostics()
                     && !result.as_ref().is_err_and(|e| e.is_interrupted())
+                    && self.pinned_log_dir().check_file(&stderr_log).is_ok()
                 {
                     let prefix = format!(
                         "{indent}{}  step {step}  {}  ",
@@ -2187,6 +2224,34 @@ impl AgentRunner for SubprocessRunner {
         };
         let duration = started.elapsed();
         let duration_ms = duration.as_millis();
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.steps_run += 1;
+            if let Some(stats) = pi_step_stats {
+                state.pi_steps += 1;
+                state.live_stats.remove(&step);
+                if let Err(message) = state.pi_stats.merge(&stats) {
+                    stats_rejected = true;
+                    if result.is_ok() {
+                        result = Err(Error::runtime(
+                            format!("agent '{}': {message}", agent.name),
+                            None,
+                        ));
+                    }
+                }
+            }
+            if result.is_ok() {
+                state.steps_ok += 1;
+            }
+            let usage = Self::status_usage_from(&state);
+            drop(state);
+            if self.output_format.is_text() {
+                progress::set_status_usage(usage);
+            }
+        }
         let log_result = self.log_step_end(
             &run_log,
             &self.run_id,
@@ -2195,27 +2260,8 @@ impl AgentRunner for SubprocessRunner {
             &step_log,
             duration_ms,
             &result,
+            stats_rejected,
         );
-        {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.steps_run += 1;
-            if result.is_ok() {
-                state.steps_ok += 1;
-            }
-            if let Some(stats) = pi_step_stats {
-                state.pi_steps += 1;
-                state.pi_stats.merge(&stats);
-                state.live_stats.remove(&step);
-            }
-            let usage = Self::status_usage_from(&state);
-            drop(state);
-            if self.output_format.is_text() {
-                progress::set_status_usage(usage);
-            }
-        }
         let styled_marker = if result.is_ok() {
             report::green(report::marker_ok())
         } else {
@@ -2673,6 +2719,74 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn resumed_log_append_rejects_redirected_external_directory() {
+        let root = status_test_dir("redirected-logs").canonicalize().unwrap();
+        let logs = root.join("logs");
+        let dir = logs.join("run-1");
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("run.jsonl");
+        fs::write(&log, "{\"type\":\"run_start\"}\n").unwrap();
+        let runner = SubprocessRunner::new(None, Some(logs))
+            .for_resume("run-1")
+            .with_output_format(OutputFormat::Exec);
+        runner.start_run().unwrap();
+        let events = fs::read_to_string(&log).unwrap();
+        assert!(events.starts_with("{\"type\":\"run_start\"}\n"));
+        assert!(events.contains("\"run_resume\""));
+
+        let outside = root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        let target = outside.join("run.jsonl");
+        fs::write(&target, "safe").unwrap();
+        fs::rename(&dir, root.join("original")).unwrap();
+        std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        let result = runner.append_line(&log, "{}");
+        assert_eq!(fs::read_to_string(target).unwrap(), "safe");
+        let err = result.unwrap_err();
+        assert!(err.message.contains("log"), "{err}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_log_root_allows_aliases_but_not_escaped_run_directories() {
+        use std::os::unix::fs::symlink;
+
+        let root = status_test_dir("log-aliases");
+        let logs = root.join("logs");
+        let alias = root.join("alias");
+        fs::create_dir_all(logs.join("original")).unwrap();
+        symlink("logs", &alias).unwrap();
+        symlink("original", logs.join("run-1")).unwrap();
+        let resume = || {
+            SubprocessRunner::new(None, Some(alias.clone()))
+                .for_resume("run-1")
+                .with_output_format(OutputFormat::Exec)
+        };
+        let runner = resume();
+        runner.start_run().unwrap();
+        runner
+            .append_line(&alias.join("run-1/run.jsonl"), "{}")
+            .unwrap();
+        assert!(fs::read_to_string(logs.join("original/run.jsonl"))
+            .unwrap()
+            .ends_with("{}\n"));
+
+        let target = root.join("run.jsonl");
+        fs::write(&target, "safe").unwrap();
+        fs::remove_file(logs.join("run-1")).unwrap();
+        symlink("..", logs.join("run-1")).unwrap();
+        assert!(resume()
+            .start_run()
+            .unwrap_err()
+            .message
+            .contains("outside"));
+        assert_eq!(fs::read_to_string(target).unwrap(), "safe");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn isolated_steps_drop_inherited_git_routing() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -2719,6 +2833,7 @@ mod tests {
         let expected = format!(":author:{}\n", dirs.run_dir.display());
         let bash = BashRequest {
             step_id: "bash".into(),
+            step_addr: "bash",
             name: Some("check"),
             command: probe,
             env: &[],
@@ -2794,6 +2909,35 @@ esac
             assert!(!discover(path).status.success(), "{}", path.display());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_usage_never_shows_a_partial_sum_on_overflow() {
+        let mut state = RunnerState::default();
+        state.pi_stats.total_tokens = 1;
+        let committed = SubprocessRunner::status_usage_from(&state);
+        state.live_stats.insert(
+            1,
+            PiStats {
+                total_tokens: u64::MAX - 1,
+                cost_total: 0.25,
+                cost_reported: true,
+                ..PiStats::default()
+            },
+        );
+        let valid = SubprocessRunner::status_usage_from(&state);
+        assert_eq!(valid.total_tokens, u64::MAX);
+        assert_eq!(valid.cost_total, 0.25);
+        state.live_stats.insert(
+            2,
+            PiStats {
+                total_tokens: 1,
+                ..PiStats::default()
+            },
+        );
+        assert_eq!(SubprocessRunner::status_usage_from(&state), committed);
+        state.live_stats.remove(&2);
+        assert_eq!(SubprocessRunner::status_usage_from(&state), valid);
     }
 
     #[test]

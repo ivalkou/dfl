@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::ast::{is_valid_param_name, AgentVars, ModelProfile, ModelProfiles, Params};
 use crate::config::{DEFAULT_AGENT_TIMEOUT, DEFAULT_BASH_TIMEOUT};
 use crate::error::{Error, Result};
+use crate::interp::PinnedDir;
 use crate::json::{parse_json_line, Json};
 use crate::report::{json_optional_list, json_optional_string, json_string, json_string_array};
 
@@ -275,6 +276,9 @@ pub struct Journal {
     gate_reply: Option<GateDecision>,
     report_checkpoints: bool,
     path: PathBuf,
+    dir: PinnedDir,
+    log_root_target: Option<PathBuf>,
+    log_dir_target: Option<PathBuf>,
     meta: JournalMeta,
     inner: Mutex<JournalInner>,
 }
@@ -286,18 +290,55 @@ impl Journal {
     }
 
     pub(crate) fn create_run(path: &Path, meta: JournalMeta, isolated: bool) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|err| {
-                Error::runtime(
-                    format!(
-                        "failed to create run directory '{}': {err}",
-                        parent.display()
-                    ),
-                    None,
-                )
-            })?;
-        }
+        let run_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(run_dir).map_err(|err| {
+            Error::runtime(
+                format!(
+                    "failed to create run directory '{}': {err}",
+                    run_dir.display()
+                ),
+                None,
+            )
+        })?;
+        let dir = PinnedDir::for_file(path, "run journal")?;
         let mut line = meta_json(&meta);
+        // Keep the configured path for the runner, but remember where an
+        // unrestricted CLI, environment or config root originally resolved.
+        let log_root_target = if let (Some(root), None) = (&meta.log_root, &meta.log_base) {
+            let target = fs::create_dir_all(root)
+                .and_then(|_| fs::canonicalize(root))
+                .map_err(|err| {
+                    Error::runtime(
+                        format!(
+                            "failed to prepare log directory '{}': {err}",
+                            root.display()
+                        ),
+                        None,
+                    )
+                })?;
+            Some(target)
+        } else {
+            None
+        };
+        let log_dir_target = crate::interp::log_dir_target(&meta, run_dir)?;
+        for (key, target) in [
+            ("journal_dir_target", Some(dir.canonical())),
+            ("log_root_target", log_root_target.as_deref()),
+            ("log_dir_target", Some(log_dir_target.as_path())),
+        ] {
+            if let Some(target) = target {
+                let text = target.to_str().ok_or_else(|| {
+                    Error::runtime(format!("'{key}' path is not valid UTF-8"), None)
+                })?;
+                line.insert_str(
+                    line.len() - 1,
+                    &format!(r#","{key}":{}"#, json_string(text)),
+                );
+            }
+        }
         if isolated {
             line.insert_str(line.len() - 1, r#","isolate":true"#);
         }
@@ -331,6 +372,9 @@ impl Journal {
             gate_reply: None,
             report_checkpoints: false,
             path: path.to_path_buf(),
+            dir,
+            log_root_target,
+            log_dir_target: Some(log_dir_target),
             meta,
             inner: Mutex::new(JournalInner {
                 gates: GateHistory::default(),
@@ -367,6 +411,7 @@ impl Journal {
                 None,
             ));
         }
+        let dir = PinnedDir::for_file(path, "run journal")?;
         let mut raw = fs::read(path).map_err(|err| {
             Error::runtime(
                 format!("failed to read run journal '{}': {err}", path.display()),
@@ -383,6 +428,8 @@ impl Journal {
             )
         })?;
         let mut meta: Option<JournalMeta> = None;
+        let mut log_root_target = None;
+        let mut log_dir_target = None;
         let mut saw_meta = false;
         let mut isolated = false;
         let mut auto_apply = false;
@@ -420,6 +467,25 @@ impl Journal {
                 meta = Some(
                     parse_meta(&value).map_err(|message| journal_error(path, index, &message))?,
                 );
+                if let Some(target) =
+                    optional_path(value.get("journal_dir_target"), "journal_dir_target")
+                        .map_err(|message| journal_error(path, index, &message))?
+                {
+                    if target != dir.canonical() {
+                        return Err(journal_error(
+                            path,
+                            index,
+                            &format!(
+                                "journal directory differs from its original target '{}'",
+                                target.display()
+                            ),
+                        ));
+                    }
+                }
+                log_root_target = optional_path(value.get("log_root_target"), "log_root_target")
+                    .map_err(|message| journal_error(path, index, &message))?;
+                log_dir_target = optional_path(value.get("log_dir_target"), "log_dir_target")
+                    .map_err(|message| journal_error(path, index, &message))?;
                 isolated = match value.get("isolate") {
                     None => false,
                     Some(v) => v
@@ -644,6 +710,7 @@ impl Journal {
             entry.insert(SourceRecord::root(&meta));
         }
         if repair && partial {
+            dir.check_file(path)?;
             let file = OpenOptions::new().write(true).open(path).map_err(|err| {
                 Error::runtime(
                     format!("failed to truncate run journal '{}': {err}", path.display()),
@@ -666,6 +733,9 @@ impl Journal {
                 gate_reply: None,
                 report_checkpoints: false,
                 path: path.to_path_buf(),
+                dir,
+                log_root_target,
+                log_dir_target,
                 meta,
                 inner: Mutex::new(inner),
             },
@@ -682,14 +752,61 @@ impl Journal {
         self
     }
 
+    pub(crate) fn check_log_root(&self) -> Result<()> {
+        if let (Some(root), Some(target)) = (&self.meta.log_root, &self.log_root_target) {
+            if fs::canonicalize(root).ok().as_ref() != Some(target) {
+                return Err(Error::runtime(
+                    format!(
+                        "log directory '{}' no longer resolves to its original target '{}'",
+                        root.display(),
+                        target.display()
+                    ),
+                    None,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_log_dir(&self, run_dir: &Path) -> Result<()> {
+        self.check_log_root()?;
+        if let Some(target) = &self.log_dir_target {
+            let current = crate::interp::log_dir_target(&self.meta, run_dir)?;
+            if current != *target {
+                return Err(Error::runtime(
+                    format!(
+                        "log directory for run '{}' resolves to '{}' instead of its original target '{}'",
+                        self.meta.run_id,
+                        current.display(),
+                        target.display()
+                    ),
+                    None,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn lock_run(&self) -> Result<RunLock> {
+        self.dir.check_parent(&self.path)?;
+        RunLock::acquire(self.path.parent().unwrap(), &self.meta.run_id)
+    }
+
+    /// Recheck a pending review under the original lock without repairing the journal.
+    pub fn lock_for_edit(&self) -> Result<(RunLock, Self)> {
+        let lock = self.lock_run()?;
+        let (current, _) = Self::inspect_snapshot(self.path())?;
+        Ok((lock, current))
+    }
+
     // A reviewer can suspend without submitting a decision. Persist the policy
     // before showing it, but never hold the run lock while waiting for input.
     pub fn save_review_policy(&mut self, request_id: &str) -> Result<()> {
         if self.policy_override.is_none() {
             return Ok(());
         }
+        let _lock = self.lock_run()?;
         let dir = self.path.parent().unwrap();
-        let _lock = RunLock::acquire(dir, &self.meta.run_id)?;
         let mut current = self.reload_for_resume()?;
         if current.meta.run_id != self.meta.run_id
             || !current
@@ -707,6 +824,7 @@ impl Journal {
 
     // Reload under the exclusive run lock before persisting a CLI override.
     pub(crate) fn reload_for_resume(&self) -> Result<Self> {
+        self.dir.check_file(&self.path)?;
         let mut journal = Self::load(self.path())?.with_auto_apply_override(self.policy_override);
         // A competing response or refresh may have won the lock first. Reject
         // stale CLI input before replay can execute any new steps.
@@ -739,13 +857,10 @@ impl Journal {
                 }
                 return Ok(());
             }
-            append_line(
-                &self.path,
-                &format!(
-                    r#"{{"type":"auto_apply","ts":{},"enabled":{enabled}}}"#,
-                    unix_millis()
-                ),
-            )?;
+            self.append_line(&format!(
+                r#"{{"type":"auto_apply","ts":{},"enabled":{enabled}}}"#,
+                unix_millis()
+            ))?;
             self.auto_apply = enabled;
         }
         Ok(())
@@ -782,6 +897,26 @@ impl Journal {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn append_line(&self, line: &str) -> Result<()> {
+        let path = self.path();
+        self.dir.check_file(path)?;
+        let mut file = OpenOptions::new().append(true).open(path).map_err(|err| {
+            Error::runtime(
+                format!("failed to append run journal '{}': {err}", path.display()),
+                None,
+            )
+        })?;
+        file.write_all(line.as_bytes())
+            .and_then(|_| file.write_all(b"\n"))
+            .and_then(|_| file.sync_data())
+            .map_err(|err| {
+                Error::runtime(
+                    format!("failed to write run journal '{}': {err}", path.display()),
+                    None,
+                )
+            })
     }
 
     pub fn meta(&self) -> &JournalMeta {
@@ -857,7 +992,7 @@ impl Journal {
             request.allow_revise,
             json_string(&request.revision)
         );
-        append_line(&self.path, &line)?;
+        self.append_line(&line)?;
         inner.gates.open(request.clone());
         Ok(())
     }
@@ -875,7 +1010,7 @@ impl Journal {
             json_string(&decision.action),
             json_optional_string(decision.comment.as_deref())
         );
-        append_line(&self.path, &line)?;
+        self.append_line(&line)?;
         inner.gates.resolve(decision.clone());
         Ok(())
     }
@@ -915,7 +1050,7 @@ impl Journal {
             json_string(&turn.identity), json_string(&turn.workspace.to_string_lossy()),
             turn.remaining, json_optional_string(turn.feedback.as_deref())
         );
-        append_line(&self.path, &line)?;
+        self.append_line(&line)?;
         inner.turns.insert(key.to_owned(), turn.clone());
         Ok(())
     }
@@ -932,7 +1067,7 @@ impl Journal {
             json_string(key),
             json_string(id)
         );
-        append_line(&self.path, &line)?;
+        self.append_line(&line)?;
         turn.native_id = Some(id.to_owned());
         Ok(())
     }
@@ -948,7 +1083,7 @@ impl Journal {
             json_string(key),
             value
         );
-        append_line(&self.path, &line)?;
+        self.append_line(&line)?;
         inner.decisions.insert(key.to_string(), value);
         Ok(())
     }
@@ -965,6 +1100,7 @@ impl Journal {
         key: &str,
         mut line: String,
     ) -> Result<()> {
+        self.dir.check_parent(&self.path)?;
         let (workspace, artifacts) = crate::isolation::snapshot(self.path.parent().unwrap())?;
         line.pop();
         line.push_str(&format!(
@@ -973,7 +1109,7 @@ impl Journal {
             json_string(&workspace),
             json_string(&artifacts)
         ));
-        append_line(&self.path, &line)?;
+        self.append_line(&line)?;
         if self.report_checkpoints {
             self.emit_checkpoint(inner.checkpoints.len(), key);
         }
@@ -1021,7 +1157,7 @@ impl Journal {
         if snapshot && self.isolated {
             self.append_checkpoint(&mut inner, key, line)?;
         } else {
-            append_line(&self.path, &line)?;
+            self.append_line(&line)?;
         }
         inner.turns.remove(key);
         inner.leaves.insert(
@@ -1044,7 +1180,7 @@ impl Journal {
             json_string(key),
             json_string(error)
         );
-        append_line(&self.path, &line)?;
+        self.append_line(&line)?;
         inner.turns.remove(key);
         inner.leaves.insert(
             key.to_string(),
@@ -1066,7 +1202,7 @@ impl Journal {
             std::process::id(),
             json_string(status)
         );
-        append_line(&self.path, &line)?;
+        self.append_line(&line)?;
         inner.status = status.to_string();
         Ok(())
     }
@@ -1123,13 +1259,18 @@ impl Journal {
         dependencies: &[crate::ast::Dependency],
     ) -> Result<()> {
         for input in dependencies {
-            self.record_target(
-                &input.path,
-                fingerprint_bytes(input.text.as_bytes()),
-                Some(&input.target),
-            )?;
+            self.ensure_loaded_source(&input.path, &input.target, input.text.as_bytes())?;
         }
         Ok(())
+    }
+
+    pub(crate) fn ensure_loaded_source(
+        &self,
+        path: &Path,
+        target: &Path,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.record_target(path, fingerprint_bytes(bytes), Some(target))
     }
 
     /// Records a newly loaded source file or verifies an already known one.
@@ -1181,7 +1322,7 @@ impl Journal {
             json_string(&target.to_string_lossy()),
             json_string(&fingerprint)
         );
-        append_line(&self.path, &line)?;
+        self.append_line(&line)?;
         inner.sources.insert(
             key,
             SourceRecord {
@@ -1419,18 +1560,7 @@ impl RunLock {
         {
             Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                let metadata = fs::symlink_metadata(&path).map_err(|err| {
-                    Error::runtime(
-                        format!("failed to inspect run lock '{}': {err}", path.display()),
-                        None,
-                    )
-                })?;
-                if !metadata.file_type().is_file() {
-                    return Err(Error::runtime(
-                        format!("run lock '{}' must be a regular file", path.display()),
-                        None,
-                    ));
-                }
+                PinnedDir::for_file(&path, "run lock")?.check_file(&path)?;
                 OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -1475,28 +1605,6 @@ impl RunLock {
         let _ = file.sync_data();
         Ok(Self { _file: file })
     }
-}
-
-pub(crate) fn append_line(path: &Path, line: &str) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .create(false)
-        .append(true)
-        .open(path)
-        .map_err(|err| {
-            Error::runtime(
-                format!("failed to append run journal '{}': {err}", path.display()),
-                None,
-            )
-        })?;
-    file.write_all(line.as_bytes())
-        .and_then(|_| file.write_all(b"\n"))
-        .and_then(|_| file.sync_data())
-        .map_err(|err| {
-            Error::runtime(
-                format!("failed to write run journal '{}': {err}", path.display()),
-                None,
-            )
-        })
 }
 
 fn journal_error(path: &Path, index: usize, message: &str) -> Error {
@@ -1849,6 +1957,81 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn resumed_log_directory_accepts_an_alias_to_the_original_target() {
+        use std::os::unix::fs::symlink;
+
+        let temp = temp_dir("log-dir-alias");
+        let logs = temp.join("logs");
+        let run = temp.join("run");
+        let path = run.join(JOURNAL_FILE);
+        fs::create_dir_all(logs.join("original")).unwrap();
+        let mut meta = meta_for(&temp);
+        let alias = logs.join(&meta.run_id);
+        symlink("original", &alias).unwrap();
+        meta.log_root = Some(logs.clone());
+        Journal::create(&path, meta).unwrap();
+        fs::remove_file(&alias).unwrap();
+        symlink(logs.join("original"), &alias).unwrap();
+        Journal::load(&path).unwrap().check_log_dir(&run).unwrap();
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_append_rechecks_file_and_parent_after_load() {
+        use std::os::unix::fs::symlink;
+
+        for replace_parent in [false, true] {
+            let temp = temp_dir("journal-redirect");
+            let work = temp.join("work");
+            let run = work.join(".dfl/runs/run-1");
+            let path = run.join(JOURNAL_FILE);
+            let journal = Journal::create(&path, meta_for(&work)).unwrap();
+            journal.set_status("failed").unwrap();
+            let journal = Journal::load(&path).unwrap();
+            let outside = temp.join("outside");
+            fs::create_dir(&outside).unwrap();
+            let target = outside.join(JOURNAL_FILE);
+            fs::write(&target, "safe").unwrap();
+            if replace_parent {
+                fs::rename(&run, temp.join("original")).unwrap();
+                symlink(&outside, &run).unwrap();
+            } else {
+                fs::remove_file(&path).unwrap();
+                symlink(&target, &path).unwrap();
+            }
+
+            let result = journal.set_status("running");
+            assert_eq!(fs::read_to_string(target).unwrap(), "safe");
+            let err = result.unwrap_err();
+            assert!(err.message.contains("journal"), "{err}");
+            assert_eq!(journal.status(), "failed");
+            fs::remove_dir_all(temp).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_append_rejects_a_hard_link_to_another_file() {
+        let temp = temp_dir("journal-hard-link");
+        let run = temp.join("run");
+        let path = run.join(JOURNAL_FILE);
+        let journal = Journal::create(&path, meta_for(&temp)).unwrap();
+        let target = temp.join("target");
+        fs::write(&target, "safe").unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&target, &path).unwrap();
+        assert!(journal
+            .set_status("done")
+            .unwrap_err()
+            .message
+            .contains("journal"));
+        assert_eq!(fs::read_to_string(target).unwrap(), "safe");
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn rechecks_recorded_dependencies_even_when_symlink_contents_match() {
         use std::os::unix::fs::symlink;
         let temp = temp_dir("dependencies");
@@ -1903,16 +2086,14 @@ mod tests {
         meta.root_fingerprint = fingerprint_bytes(b"root");
         let child = temp.join("child.dfl");
         fs::write(&child, "child").unwrap();
-        Journal::create(&path, meta).unwrap();
-        append_line(
-            &path,
-            &format!(
+        let journal = Journal::create(&path, meta).unwrap();
+        journal
+            .append_line(&format!(
                 r#"{{"type":"source","path":{},"fingerprint":{}}}"#,
                 json_string(&child.to_string_lossy()),
                 json_string(&fingerprint_bytes(b"child"))
-            ),
-        )
-        .unwrap();
+            ))
+            .unwrap();
         let loaded = Journal::load(&path).unwrap();
         loaded.verify_sources().unwrap();
         fs::write(&child, "changed").unwrap();
@@ -1924,8 +2105,8 @@ mod tests {
     fn isolation_checkpoint_and_leaf_are_one_replay_boundary() {
         let temp = temp_dir("isolation-journal");
         let path = temp.join(JOURNAL_FILE);
-        Journal::create_run(&path, meta_for(&temp), true).unwrap();
-        append_line(&path, r#"{"type":"checkpoint","stmt":"root","checkpoint":0,"workspace_tree":"a","artifacts_tree":"b"}"#).unwrap();
+        let journal = Journal::create_run(&path, meta_for(&temp), true).unwrap();
+        journal.append_line(r#"{"type":"checkpoint","stmt":"root","checkpoint":0,"workspace_tree":"a","artifacts_tree":"b"}"#).unwrap();
         let leaf = r#"{"type":"leaf","stmt":"child","ok":true,"output":"done","checkpoint":1,"workspace_tree":"c","artifacts_tree":"d"}"#;
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
         write!(file, "{leaf}").unwrap();
@@ -1942,7 +2123,7 @@ mod tests {
                 output: Some("done".into())
             })
         );
-        append_line(&path, leaf).unwrap();
+        journal.append_line(leaf).unwrap();
         assert!(Journal::load(&path).is_err());
     }
 
@@ -1958,6 +2139,41 @@ mod tests {
             allow_revise: true,
             revision: "first".into(),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gate_edit_does_not_repair_or_lock_a_redirected_journal() {
+        let temp = temp_dir("gate-edit-redirect");
+        let run = temp.join("run");
+        let path = run.join(JOURNAL_FILE);
+        let journal = Journal::create(&path, meta_for(&temp)).unwrap();
+        journal.record_gate(&gate_request("a")).unwrap();
+        journal.set_status("waiting").unwrap();
+        let (review, _) = Journal::inspect_snapshot(&path).unwrap();
+        let partial = format!("{}unfinished", fs::read_to_string(&path).unwrap());
+        fs::write(&path, &partial).unwrap();
+        {
+            let (_lock, current) = review.lock_for_edit().unwrap();
+            assert_eq!(current.pending_gate().unwrap().request_id, "a");
+            assert_eq!(fs::read_to_string(&path).unwrap(), partial);
+        }
+
+        let outside = temp.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join(JOURNAL_FILE), &partial).unwrap();
+        fs::write(outside.join(".lock"), "safe").unwrap();
+        fs::rename(&run, temp.join("original")).unwrap();
+        std::os::unix::fs::symlink(&outside, &run).unwrap();
+        assert!(review
+            .lock_for_edit()
+            .is_err_and(|e| e.message.contains("journal")));
+        assert_eq!(fs::read_to_string(outside.join(".lock")).unwrap(), "safe");
+        assert_eq!(
+            fs::read_to_string(outside.join(JOURNAL_FILE)).unwrap(),
+            partial
+        );
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]
@@ -2274,6 +2490,22 @@ mod tests {
         write_locator(&temp, run_id, &run_dir).unwrap();
         assert_eq!(locate_run_dir(&temp, run_id).unwrap(), run_dir);
         assert!(locate_run_dir(&temp, "../x").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_lock_rejects_a_hard_link_to_the_journal_before_writing_pid() {
+        let run = temp_dir("lock-hard-link");
+        let path = run.join(JOURNAL_FILE);
+        let journal = Journal::create(&path, meta_for(&run)).unwrap();
+        let before = fs::read(&path).unwrap();
+        fs::hard_link(&path, run.join(".lock")).unwrap();
+
+        let result = journal.lock_run();
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let err = result.unwrap_err();
+        assert!(err.message.contains("hard-linked run lock"), "{err}");
+        fs::remove_dir_all(run).unwrap();
     }
 
     #[test]

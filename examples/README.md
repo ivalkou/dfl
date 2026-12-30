@@ -126,10 +126,14 @@ dfl exec examples/include.dfl --param 'task=Explain the CLI changes'
 
 The first declaration imports `team.writer` and `team.qa.reviewer`. The second gives the reviewer its inner `qa` prefix. Its [instructions](lib/quality/reviewer.md) use `#"reviewer.md"` beside [the agent](lib/quality/agents.dfl). The [hidden compatibility check](include-hidden.dfl) imports the same reviewer directly as `qa.reviewer`.
 
-`include` paths start beside the **source file**. `run-file` workspace paths
-start in the **workspace**, while resource locators start beside the
-**declaring file**. To see the difference, run the [parent workflow](run-file.dfl)
-from this repository root:
+The `#"lib/team.dfl"` resource starts beside the **declaring file**,
+`examples/include.dfl`. A plain `(include "lib/team.dfl")` would instead
+look under the **program workspace**. For static imports, `dfl check` uses
+`--workspace` as the base (default: launch directory) and applies the workflow
+header's `:workspace` relative to that base.
+
+To compare workspace and resource paths in `run-file`, run the
+[parent workflow](run-file.dfl) from this repository root:
 
 ```sh
 dfl exec examples/run-file.dfl --prompt 'Support JSON output for dfl info'

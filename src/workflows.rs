@@ -63,6 +63,19 @@ pub fn scan_workflow_dirs_with_workspace(
     base_workspace: &Path,
     codex: bool,
 ) -> ScanResult {
+    scan_dirs(dirs, |source, path| {
+        check_source_at_workspace(source, path, base_workspace, codex)
+    })
+}
+
+/// Only the view picker defers child diagnostics until expansion.
+pub fn scan_preview_dirs(dirs: &[PathBuf], base_workspace: &Path) -> ScanResult {
+    scan_dirs(dirs, |source, path| {
+        crate::load_preview_with_base(source, path, Some(base_workspace)).map(|unit| unit.program)
+    })
+}
+
+fn scan_dirs(dirs: &[PathBuf], load: impl Fn(&str, &Path) -> crate::Result<Program>) -> ScanResult {
     let mut result = ScanResult::default();
     let mut seen = BTreeSet::new();
 
@@ -144,7 +157,7 @@ pub fn scan_workflow_dirs_with_workspace(
             if crate::suite::is_suite(&source) {
                 continue;
             }
-            match check_source_at_workspace(&source, &path, base_workspace, codex) {
+            match load(&source, &path) {
                 Ok(program) if program.library || program.hidden => continue,
                 Ok(program) => {
                     let name = program.name.clone().unwrap_or_else(|| fallback_name(&path));
@@ -267,6 +280,25 @@ mod tests {
             "{:?}",
             result.warnings
         );
+    }
+
+    #[test]
+    fn only_preview_lists_workflows_with_missing_resource_children() {
+        let temp = TempDir::new("preview-children");
+        let dirs = std::slice::from_ref(&temp.path);
+        fs::write(
+            temp.path.join("main.dfl"),
+            r#"(dfl 1) (run-file #"missing.dfl")"#,
+        )
+        .unwrap();
+        fs::write(temp.path.join("bad.dfl"), "(dfl 1) (run unknown \"task\")").unwrap();
+        let preview = scan_preview_dirs(dirs, &temp.path);
+        assert_eq!(preview.candidates.len(), 1);
+        assert_eq!(preview.candidates[0].name, "main");
+        assert_eq!(preview.warnings.len(), 1);
+        assert!(scan_workflow_dirs_with_workspace(dirs, &temp.path, true)
+            .candidates
+            .is_empty());
     }
 
     #[test]

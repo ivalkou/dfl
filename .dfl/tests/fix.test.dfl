@@ -188,7 +188,7 @@
   (expect :calls "run-script:skipped" 0))
 
 (test
-  "Approval saves evidence only after plan, acceptance and summary corrections"
+  "Approval follows REVISE and a failed verification skips the next review"
   :workflow "fix.dfl"
   (fixture "AGENTS.md" "rules")
   (mock-script
@@ -292,10 +292,16 @@
               }
               """)))
   (mock-shell :output "verified")
-  (mock-run final-review :outputs ("PASS:" "PASS: Проверено."))
+  (mock-run
+    final-review
+    :outputs ("REVISE: Нет проверки." "PASS:" "PASS: Проверено."))
+  (mock-run final-fix :outputs ("Added check" "Fixed test"))
+  (mock-script final-guard :output "guard")
+  (mock-shell final-checks :outputs ("Verification failed: test.rs" "PASS"))
   (mock-script
     result-status
-    :responses ((:output "Expected Russian details")
+    :responses ((:output "REVISE")
+                (:output "Expected Russian details")
                 (:output "PASS"
                  :writes (((artifact "fix-result.md")
                            """
@@ -333,6 +339,20 @@
   (expect
     :prompt-contains "run:final-review"
     "Previous format error: Expected Russian details")
+  (expect :calls "run-file:lib/final-review.dfl" 3)
+  (expect
+    :prompt-contains "run:final-fix"
+    "Initial review: REVISE: Нет проверки.")
+  (expect
+    :prompt-contains "run:final-fix"
+    "BUILD: Verification failed: test.rs")
+  (expect :prompt-contains "run:final-fix" "Previous correction: Added check")
+  (expect :args "run-script:final-guard" ("guard"))
+  (expect :prompt-contains "run:final-review" "REVISE: Нет проверки.")
+  (expect
+    :prompt-contains "run:final-review"
+    "Latest correction notes: Fixed test")
+  (expect :env "run-script:result-status" "CHANGES" "Fixed test")
   (expect :args "run-script:result-status" ("result"))
   (expect :env "run-script:result-status" "FINAL" "PASS: Проверено.")
   (expect
@@ -359,6 +379,14 @@
             "run-script:queue"
             "shell"
             "run-script"
+            analyst
+            "run-script:result-status"
+            engineer
+            "run-script:final-guard"
+            "shell:final-checks"
+            engineer
+            "run-script:final-guard"
+            "shell:final-checks"
             analyst
             "run-script:result-status"
             analyst
@@ -459,6 +487,7 @@
             "run-script:queue"
             "shell"
             "run-script"
+            "run-file:lib/final-review.dfl"
             analyst
             "run-script:result-status"
             "gate:finish"))
@@ -564,12 +593,117 @@
   (mock-script
     result-status
     :output "Expected PASS followed by Russian details")
+  (mock-script invalid-review :output "recorded")
   (expect :error "Invalid final review format.")
+  (expect :args "run-script:invalid-review" ("failed"))
+  (expect
+    :env "run-script:invalid-review"
+    "FAILURE"
+    "Invalid final review format: PASS:")
+  (expect :calls "run:final-fix" 0)
   (expect :calls "run-file:lib/repair.dfl" 0)
   (expect :calls "run:final-review" 3)
   (expect :calls "run-script:result-status" 3)
   (expect :calls "gate:finish" 0)
   (expect :absent (artifact "repairs.json")))
+
+(test
+  "Three failed final repairs record the original and latest defects without \
+   approval"
+  :workflow "fix.dfl"
+  (fixture "AGENTS.md" "rules")
+  (mock-script
+    intake
+    :output "READY"
+    :writes (((artifact "audit.md")
+              """
+              # Аудит проекта DFL
+              ## Сводка
+              - Дата
+              - Версия
+              - Всего: 1
+              - P0: 0
+              - P1: 1
+              - P2: 0
+              - P3: 0
+              - P4: 0
+              ## P0 — Критические
+              Нет.
+              ## P1 — Высокие
+              DFL-001
+              ## P2 — Средние
+              Нет.
+              ## P3 — Низкие
+              Нет.
+              ## P4 — Незначительные
+              Нет.
+              """)))
+  (mock-file
+    "lib/plan.dfl"
+    :output ""
+    :writes (((artifact "fix-plan.md")
+              """
+              # План исправлений DFL
+              ## Задачи
+              DFL-001
+              ## Исключения
+              Нет.
+              """)
+             ((artifact "progress.json")
+              """
+              {
+                "audit_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "plan": {
+                  "tasks": [{"ids": ["DFL-001"], "depends": [], "title": "Parser",
+                    "cause": "Missing check", "solution": "Validate input",
+                    "acceptance": "Invalid input fails"}],
+                  "excluded": []
+                },
+                "completed": [{"ids": ["DFL-001"], "changed": ["parser.rs"],
+                  "review": "PASS: Проверено.", "acceptance": "PASS: Проверено."}]
+              }
+              """)))
+  (mock-script :outputs ("guard" "guard"))
+  (mock-script queue :output "DONE")
+  (mock-shell :output "verified")
+  (mock-run
+    final-review
+    :outputs ("REVISE: Parser"
+              "REVISE: CLI"
+              "REVISE: Tests"
+              "REVISE: Regression"))
+  (mock-script result-status :output "REVISE")
+  (mock-run final-fix :outputs ("first" "second" "third"))
+  (mock-script final-guard :output "guard")
+  (mock-shell final-checks :output "PASS")
+  (mock-script final-failure :output "recorded")
+  (expect :error "Final repairs exhausted.")
+  (expect :calls "run:final-fix" 3)
+  (expect :calls "run-script:final-guard" 3)
+  (expect :calls "shell:final-checks" 3)
+  (expect :calls "run:final-review" 4)
+  (expect
+    :prompt-contains "run:final-fix"
+    "Latest review or failed verification: REVISE: Tests")
+  (expect :args "run-script:final-failure" ("failed"))
+  (expect
+    :env "run-script:final-failure"
+    "FAILURE"
+    """
+    REVISE: Parser
+    REVISE: Regression
+    """)
+  (expect :env "run-script:final-failure" "CHANGES" "third")
+  (expect :calls "gate:finish" 0)
+  (expect :absent (artifact "repairs.json")))
+
+(test
+  "A final verification timeout returns build feedback without review"
+  :workflow "lib/final-review.dfl"
+  :params ((revision "REVISE: Parser") (changes "Added check"))
+  (mock-shell final-checks :error "timeout")
+  (expect :return "BUILD: Verification timed out or could not run.")
+  (expect :order ("shell:final-checks")))
 
 (test
   "A real retry budget preserves five corrections per failure class"

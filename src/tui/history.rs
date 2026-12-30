@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::tui::console;
 use crate::tui::terminal::{Key, Terminal};
+use dfl::adapters::pi::PiStats;
 use dfl::error::{Error, Result};
 use dfl::journal::{self, Journal, JOURNAL_FILE};
 use dfl::json::{parse_json_line, Json};
@@ -428,49 +429,13 @@ struct Usage {
 }
 
 impl Usage {
-    fn add(&mut self, event: &Json) {
-        let (tokens, cost) = match event.get("type").and_then(Json::as_str) {
-            Some("turn_end") => {
-                let Some(usage) = event.get("message").and_then(|m| m.get("usage")) else {
-                    return;
-                };
-                let tokens = usage.get("totalTokens").and_then(Json::as_u64).or_else(|| {
-                    ["input", "output", "cacheRead", "cacheWrite"]
-                        .iter()
-                        .filter_map(|key| usage.get(key).and_then(Json::as_u64))
-                        .reduce(u64::saturating_add)
-                });
-                let cost = usage
-                    .get("cost")
-                    .and_then(|c| c.get("total"))
-                    .and_then(Json::as_f64);
-                (tokens, cost)
-            }
-            Some("turn.completed") => {
-                let Some(usage) = event.get("usage") else {
-                    return;
-                };
-                let tokens = ["input_tokens", "output_tokens"]
-                    .iter()
-                    .filter_map(|key| usage.get(key).and_then(Json::as_u64))
-                    .reduce(u64::saturating_add);
-                (tokens, None)
-            }
-            _ => return,
-        };
-        if let Some(tokens) = tokens {
-            self.tokens = Some(self.tokens.unwrap_or_default().saturating_add(tokens));
-        }
-        if let Some(cost) = cost.filter(|v| v.is_finite() && *v >= 0.0) {
-            self.cost = Some(self.cost.unwrap_or_default() + cost);
-        }
-    }
-
-    fn read_logs(&mut self, logs: &Path) {
-        use std::io::{BufRead, BufReader};
+    fn read_logs(&mut self, logs: &Path, rejected: &BTreeSet<PathBuf>) {
+        use std::io::{BufRead, BufReader, Read};
         let Ok(entries) = fs::read_dir(logs) else {
             return;
         };
+        let mut total = PiStats::default();
+        let mut tokens_reported = false;
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(number) = name.to_str().and_then(|s| s.strip_suffix("-agent.jsonl")) else {
@@ -478,6 +443,7 @@ impl Usage {
             };
             if number.len() < 3
                 || !number.bytes().all(|b| b.is_ascii_digit())
+                || rejected.contains(&entry.path())
                 || !entry.file_type().is_ok_and(|kind| kind.is_file())
             {
                 continue;
@@ -485,22 +451,75 @@ impl Usage {
             let Ok(file) = fs::File::open(entry.path()) else {
                 continue;
             };
-            let mut reader = BufReader::new(file);
+            let mut attempt = PiStats::default();
+            // Stopped attempts may include complete events drained only for
+            // diagnostics. Legacy logs and normal exits have no byte limit.
+            let marker = entry.path().with_extension("summary-bytes");
+            let limit = match fs::symlink_metadata(&marker) {
+                Err(err) if err.kind() == ErrorKind::NotFound => u64::MAX,
+                Ok(meta) if meta.is_file() && meta.len() == 8 => {
+                    let mut bytes = [0; 8];
+                    if fs::File::open(marker)
+                        .and_then(|mut file| file.read_exact(&mut bytes))
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    u64::from_le_bytes(bytes)
+                }
+                _ => continue,
+            };
+            let mut reader = BufReader::new(file.take(limit));
             let mut line = String::new();
             while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
                 if dfl::cancel::stopping() {
                     return;
                 }
-                if line.ends_with('\n')
-                    && (line.contains("turn_end") || line.contains("turn.completed"))
-                {
-                    if let Some(event) = parse_json_line(&line) {
-                        self.add(&event);
+                if !line.ends_with('\n') {
+                    break;
+                }
+                if let Some(event) = parse_json_line(&line) {
+                    // Like the adapter, keep only the prefix before a bad turn.
+                    match add_turn(&mut attempt, &event) {
+                        Ok(reported) => tokens_reported |= reported,
+                        Err(_) => break,
                     }
                 }
                 line.clear();
             }
+            if total.merge(&attempt).is_err() {
+                // Older logs lack rejection markers. Directory order cannot
+                // tell us which parallel attempt won, so omit both totals.
+                return;
+            }
         }
+        self.tokens = tokens_reported.then_some(total.total_tokens);
+        self.cost = total.cost_reported.then_some(total.cost_total);
+    }
+}
+
+fn add_turn(stats: &mut PiStats, event: &Json) -> std::result::Result<bool, String> {
+    match event.get("type").and_then(Json::as_str) {
+        Some("turn_end") => {
+            let usage = event.get("message").and_then(|m| m.get("usage"));
+            let mut turn = PiStats::pi_turn(usage)?;
+            if !turn.cost_total.is_finite() || turn.cost_total < 0.0 {
+                turn.cost_total = 0.0;
+                turn.cost_reported = false;
+            }
+            stats.merge(&turn)?;
+            Ok(usage.is_some_and(|usage| {
+                ["totalTokens", "input", "output", "cacheRead", "cacheWrite"]
+                    .iter()
+                    .any(|key| usage.get(key).and_then(Json::as_u64).is_some())
+            }))
+        }
+        Some("turn.completed") => {
+            let usage = event.get("usage");
+            stats.merge(&PiStats::codex_turn(usage)?)?;
+            Ok(usage.is_some())
+        }
+        _ => Ok(false),
     }
 }
 
@@ -517,6 +536,7 @@ struct StepSummary {
     logs: Option<PathBuf>,
     steps: HashMap<String, std::collections::VecDeque<LoggedStep>>,
     usage: Usage,
+    rejected_stats: BTreeSet<PathBuf>,
 }
 
 impl StepSummary {
@@ -609,14 +629,19 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<StepSummary> {
                 let ok = event.get("ok").and_then(Json::as_bool);
                 let ms = event.get("duration_ms").and_then(Json::as_u64);
                 let end = event.get("ts").and_then(Json::as_u64);
-                let (Some(id), Some(end)) = (id, end) else {
-                    continue;
-                };
                 let agent_log = event
                     .get("step_log")
                     .and_then(Json::as_str)
                     .filter(|_| kind == "agent" && meta.agent_command.is_none())
                     .and_then(|path| agent_log(&logs, path));
+                if event.get("stats_rejected").and_then(Json::as_bool) == Some(true) {
+                    if let Some(path) = &agent_log {
+                        summary.rejected_stats.insert(path.clone());
+                    }
+                }
+                let (Some(id), Some(end)) = (id, end) else {
+                    continue;
+                };
                 summary.steps.entry(id).or_default().push_back(LoggedStep {
                     agent_log,
                     name,
@@ -796,7 +821,7 @@ pub fn view(dir: &Path, journal: &Journal, raw: &str, terminal: &mut Terminal) -
             && summary.usage.tokens.is_none()
             && summary.usage.cost.is_none()
         {
-            summary.usage.read_logs(&logs);
+            summary.usage.read_logs(&logs, &summary.rejected_stats);
         }
         report.push(Text(format!(
             "Logs: {}",
@@ -902,16 +927,36 @@ mod tests {
 
     #[test]
     fn usage_counts_only_completed_turns() {
-        let mut usage = Usage::default();
-        for line in [
+        let (base, _journal) = history_journal();
+        let lines = [
             r#"{"type":"message_end","message":{"usage":{"totalTokens":42}}}"#,
             r#"{"type":"turn_end","message":{"usage":{"totalTokens":42,"cost":{"total":0.125}}}}"#,
             r#"{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":3,"output_tokens":2}}"#,
-        ] {
-            usage.add(&parse_json_line(line).unwrap());
-        }
+        ];
+        fs::write(base.join("001-agent.jsonl"), lines.join("\n") + "\n").unwrap();
+        let mut usage = Usage::default();
+        usage.read_logs(&base, &BTreeSet::new());
         assert_eq!(usage.tokens, Some(54));
         assert_eq!(usage.cost, Some(0.125));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn usage_ignores_complete_turns_drained_after_stop() {
+        let (base, _journal) = history_journal();
+        let pi = "{\"type\":\"turn_end\",\"message\":{\"usage\":{\"totalTokens\":42,\"cost\":{\"total\":0.125}}}}\r\n";
+        let codex = r#"{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}"#;
+        let log = base.join("001-agent.jsonl");
+        fs::write(&log, format!("{pi}{codex}\n{pi}")).unwrap();
+        let marker = log.with_extension("summary-bytes");
+        fs::write(&marker, (pi.len() as u64).to_le_bytes()).unwrap();
+        let mut usage = Usage::default();
+        usage.read_logs(&base, &BTreeSet::new());
+        assert_eq!((usage.tokens, usage.cost), (Some(42), Some(0.125)));
+        fs::write(&marker, 0u64.to_le_bytes()).unwrap();
+        usage.read_logs(&base, &BTreeSet::new());
+        assert_eq!((usage.tokens, usage.cost), (None, None));
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -932,8 +977,7 @@ mod tests {
         assert_eq!(timing(&done, Some(3000)).elapsed, 100);
     }
 
-    #[test]
-    fn discovery_respects_locators_locks_and_journal_contents() {
+    fn history_journal() -> (PathBuf, Journal) {
         let base = std::env::temp_dir().join(format!(
             "dfl-history-{}",
             SystemTime::now()
@@ -968,6 +1012,100 @@ mod tests {
             },
         )
         .unwrap();
+        (base, journal)
+    }
+
+    #[test]
+    fn history_decodes_turn_types_before_checking_usage_overflow() {
+        let (base, _journal) = history_journal();
+        for (events, cost) in [
+            (
+                r#"{"type":"turn\u005fend","message":{"usage":{"totalTokens":18446744073709551615,"cost":{"total":0.5}}}}
+{"type":"turn_end","message":{"usage":{"totalTokens":1,"cost":{"total":1}}}}
+"#,
+                Some(0.5),
+            ),
+            (
+                r#"{"type":"turn\u002ecompleted","usage":{"input_tokens":18446744073709551615,"output_tokens":0}}
+{"type":"turn.completed","usage":{"input_tokens":0,"output_tokens":1}}
+"#,
+                None,
+            ),
+        ] {
+            fs::write(base.join("001-agent.jsonl"), events).unwrap();
+            let mut usage = Usage::default();
+            usage.read_logs(&base, &BTreeSet::new());
+            assert_eq!(usage.tokens, Some(u64::MAX), "{events}");
+            assert_eq!(usage.cost, cost, "{events}");
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn history_excludes_rejected_attempts_and_stops_at_overflowing_turns() {
+        let (base, journal) = history_journal();
+        let dir = journal.path().parent().unwrap();
+        let logs = dir.join("logs");
+        fs::create_dir(&logs).unwrap();
+        let first = logs.join("001-agent.jsonl");
+        let second = logs.join("002-agent.jsonl");
+        fs::write(
+            first,
+            r#"{"type":"turn_end","message":{"usage":{"totalTokens":1,"cost":{"total":1}}}}
+{"type":"turn_end","message":{"usage":{"totalTokens":9223372036854775807}}}
+"#,
+        )
+        .unwrap();
+        fs::write(&second, r#"{"type":"turn_end","message":{"usage":{"input":1,"cacheWrite":9223372036854775807,"cost":{"total":0.25}}}}
+"#).unwrap();
+        let mut legacy = Usage::default();
+        legacy.read_logs(&logs, &BTreeSet::new());
+        assert_eq!((legacy.tokens, legacy.cost), (None, None));
+
+        // The earlier log belongs to the branch that finished last. An
+        // execution error can mask the overflow in the step's error text.
+        fs::write(logs.join("run.jsonl"), r#"{"run_id":"run-1","step":2,"kind":"agent","type":"step_end","step_log":"002-agent.jsonl","ok":true}
+{"run_id":"run-1","step":1,"kind":"agent","type":"step_end","step_log":"001-agent.jsonl","ok":false,"error":"exit 7","stats_rejected":true}
+"#).unwrap();
+        let mut summary = step_summary(dir, &journal).unwrap();
+        summary.usage.read_logs(&logs, &summary.rejected_stats);
+        assert_eq!(summary.usage.tokens, Some(1 << 63));
+        assert_eq!(summary.usage.cost, Some(0.25));
+
+        let later = r#"{"type":"turn_end","message":{"usage":{"cost":{"total":2}}}}"#;
+        for (tokens, invalid) in [
+            (
+                0,
+                r#"{"type":"turn_end","message":{"usage":{"input":18446744073709551615,"cacheWrite":1,"cost":{"total":1}}}}"#,
+            ),
+            (
+                0,
+                r#"{"type":"turn.completed","usage":{"input_tokens":18446744073709551615,"output_tokens":1}}"#,
+            ),
+            (
+                u64::MAX,
+                r#"{"type":"turn_end","message":{"usage":{"totalTokens":1,"cost":{"total":1}}}}"#,
+            ),
+        ] {
+            let valid = format!(
+                r#"{{"type":"turn_end","message":{{"usage":{{"totalTokens":{tokens},"cost":{{"total":0.5}}}}}}}}"#
+            );
+            fs::write(&second, format!("{valid}\n{invalid}\n{later}\n")).unwrap();
+            let mut usage = Usage::default();
+            usage.read_logs(&logs, &summary.rejected_stats);
+            assert_eq!(usage.tokens, Some(tokens), "{invalid}");
+            assert_eq!(usage.cost, Some(0.5), "{invalid}");
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn discovery_respects_locators_locks_and_journal_contents() {
+        let (base, journal) = history_journal();
+        let workspace = base.join("sub");
+        let id = "run-1";
+        let path = journal.path().to_path_buf();
+        let dir = path.parent().unwrap().to_path_buf();
         let unrelated = base.join("other");
         journal::write_locator(&unrelated, id, &dir).unwrap();
         assert!(sessions(&unrelated).unwrap().is_empty());

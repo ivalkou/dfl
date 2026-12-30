@@ -6,6 +6,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- The project audit repair workflow (`.dfl/workflows/fix.dfl`) now allows up
+  to three correction rounds after a final `REVISE:` verdict. It records
+  corrections in `final-rounds.json` and requires a passing review before approval.
 - Press `r` after a workflow failure to retry unfinished work without leaving
   the dashboard. Completed steps appear as `restored`. Use Ctrl+R instead
   to start a new run.
@@ -22,6 +25,71 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - `dfl test --integration` includes cases marked `:integration #t` alongside
   ordinary tests. Only commands explicitly selected with `real-shell` or
   `real-script` can run. The temporary workspace is not a sandbox.
+
+### Fixed
+
+- Resume reserves distinct attempt log paths even after log cleanup, preventing
+  patch workflows from accepting an earlier review as a fresh approval.
+- Isolation excludes run data reached through nested `.dfl` symlinks.
+- History excludes stdout drained after interruption or timeout from token
+  and cost totals.
+- Corrected the Neovim, VS Code and Emacs guides: Esc closes Details and
+  Ctrl+C interrupts active work. After a run, the interactive dashboard
+  stays open until you press `q` or Ctrl+C.
+- Corrected the documentation for `dfl check --workspace`: plain `include`
+  paths resolve from the program workspace, while resource paths resolve
+  from the declaring file's directory.
+- `include` now accepts `artifact` as a prefix in `(artifact #"lib.dfl")`
+  while still rejecting the artifact locator `(artifact "lib.dfl")`.
+- Pi and Codex now report counter overflow across events and attempts,
+  including parallel calls, instead of panicking or wrapping the totals.
+  DFL keeps the last valid totals and any original execution error.
+  Read-only history excludes rejected usage, including its cost, and hides
+  totals it cannot reconstruct safely from older logs.
+- Repository checks now run suites under `.dfl/tests/` even when only the
+  `(dfl 1 :type test)` header identifies them. Each suite runs once.
+  `dfl test` discovery skips nested `.dfl/runs/` directories so repository
+  checks ignore files from previous runs.
+- `make check-workflows` and `make check-repo` now work with the Bash 3.2
+  shipped with macOS, including when there are no test suites. They stop
+  before formatting if `find` or `sort` fails.
+- `dfl view` now reports missing, invalid, recursive or unsafe resource
+  `run-file` children at the affected call instead of losing the entire
+  preview. `dfl check` and execution still reject invalid static children.
+- `return` now rejects recognized placeholders in `artifact` paths, even
+  when the `artifact` expression is nested inside another call.
+- `run` and `shell` now reject prompts and commands that are blank after
+  template expansion, including in dry runs.
+- Interrupted Pi and Codex attempts now retain all captured stdout in
+  `NNN-agent.jsonl`, including an incomplete final line.
+- `dfl resume` now preserves the original `DFL_STEP` and console and JSONL
+  step numbers after a missing output or a partially completed `parallel`
+  block. Each attempt still gets new log files.
+- `dfl check` now checks model profiles for local and imported agents in
+  resource `run-file` children at every depth, using the selected adapter.
+- Publishing content-only edits from an isolated run now preserves the original
+  file's execute permissions instead of deriving them from read permissions.
+- Workspace snapshots, diffs and new publications now exclude `.dfl/runs`
+  directories at any depth, even when Git tracks their contents.
+- The feature and bug-fix starters no longer accept an interrupted reviewer's
+  approval on resume. External reviewers must include the current attempt's
+  `DFL_STEP_LOG` on [line two of `review.md`](docs/running.md#ready-to-run-developer-workflows).
+  Forks from the review checkpoint reuse the verified report.
+- DFL now rechecks journal and log files before reopening them for writing,
+  so a step cannot redirect later writes through a symlink or a changed
+  parent directory. This also covers gate editing and Codex MCP discovery.
+  `resume` and `fork` reject redirected external log roots for new runs.
+  `resume` checks the journal and per-run log directories independently,
+  even when redirected within the same workspace or log root. On Unix,
+  DFL refuses to write the PID to a hard-linked `.lock`.
+- `dfl gate` and terminal review now let you inspect and answer requests
+  for direct runs when `.dfl` is a symlink inside the program workspace.
+- `dfl fork` now redirects saved paths with spaces to the new run even when
+  the file does not yet exist, so later writes do not affect the parent run.
+- `dfl resume` now detects retargeted symlinks for executed workspace and
+  artifact scripts, even when the new target has identical contents.
+- The v1 schema and reference for `dfl view FILE --output json` now cover
+  `gate` steps and their revision and rejection handlers.
 
 ## 0.10.0 — 2026-12-28
 

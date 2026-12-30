@@ -131,7 +131,9 @@ pub(crate) fn parse_unit(
             for item in &items[1..] {
                 let (prefix, target) = match &item.kind {
                     SexpKind::List(pair)
-                        if pair.len() == 2 && pair[0].symbol() != Some("artifact") =>
+                        if pair.len() == 2
+                            && (pair[0].symbol() != Some("artifact")
+                                || matches!(pair[1].kind, SexpKind::ResourcePath(_))) =>
                     {
                         let name = as_symbol(&pair[0], "include prefix")?;
                         if name.is_empty() || name.contains('.') {
@@ -604,6 +606,7 @@ fn parse_agent(items: &[Sexp], span: Span, resource: &mut ResourceReader<'_>) ->
 
     Ok(AgentSpec {
         step_id: String::new(),
+        step_addr: String::new(),
         name,
         import_origin: None,
         retries: 0,
@@ -2059,6 +2062,22 @@ mod tests {
 
         let error = parse_program(r#"(dfl 1) (agent a :instructions #"x")"#).unwrap_err();
         assert!(error.message.contains("source file"), "{error}");
+    }
+
+    #[test]
+    fn resource_include_accepts_artifact_but_not_dotted_prefixes() {
+        let source = r#"(dfl 1) (include (artifact #"lib.dfl"))"#;
+        let (_, includes) = parse_unit(source, &mut |_, _| Ok(String::new())).unwrap();
+        assert_eq!(includes.len(), 1);
+        assert_eq!(includes[0].prefix.as_deref(), Some("artifact"));
+        assert_eq!(
+            includes[0].target.kind,
+            crate::ast::LocatorKind::Resource("lib.dfl".into())
+        );
+
+        let dotted = r#"(dfl 1) (include (artifact.docs #"lib.dfl"))"#;
+        let error = parse_unit(dotted, &mut |_, _| Ok(String::new())).unwrap_err();
+        assert!(error.message.contains("without dots"), "{error}");
     }
 
     #[test]

@@ -163,7 +163,7 @@ pub fn start(run: &Path, original: &Path, isolate: bool) -> Result<()> {
         }
         check_checkout(original, false)?;
         let initial = isolate.then(|| guard::initial(original)).transpose()?;
-        let names = names(original, isolate)?;
+        let names = names(original, isolate, BTreeSet::new())?;
         init(&store(run), true)?;
         let base = save(run, original, names, None)?;
         create(&run.join("baseline"), base.as_bytes())?;
@@ -204,8 +204,13 @@ fn live(run: &Path, retain: bool) -> Result<String> {
 
 fn capture(run: &Path, directories: bool, scratch: Option<&Path>) -> Result<String> {
     let work = workspace(run)?;
-    let mut paths = names(&work, directories)?;
-    paths.extend(entries(run, &baseline(run)?)?.into_keys());
+    // Filter older baselines and current Git paths together: either can
+    // contain nested run data, including paths behind a .dfl symlink.
+    let baseline_paths = entries(run, &baseline(run)?)?
+        .into_keys()
+        .filter(|name| !is_run_path(name))
+        .collect();
+    let paths = names(&work, directories, baseline_paths)?;
     save(run, &work, paths, scratch)
 }
 
@@ -293,7 +298,6 @@ fn patch_paths(
     paths: &[String],
 ) -> Result<String> {
     let mut args = vec![
-        "--literal-pathspecs",
         "diff",
         "--no-color",
         "--no-ext-diff",
@@ -303,7 +307,29 @@ fn patch_paths(
         b,
         "--",
     ];
-    args.extend(paths.iter().map(String::as_str));
+    let exclusions: Vec<String>;
+    if paths.is_empty() {
+        args.extend(RUN_EXCLUDES);
+        // Legacy snapshots can still contain files behind nested .dfl links.
+        let mut list = args.clone();
+        list.splice(1..1, ["--name-only", "-z"]);
+        let raw = objects(run, scratch, &list, &[])?;
+        if raw.is_empty() {
+            return Ok(String::new());
+        }
+        let names = std::str::from_utf8(&raw)
+            .map_err(error)?
+            .split_terminator('\0');
+        exclusions = run_aliases(&workspace(run)?, names)
+            .into_iter()
+            .map(|dir| format!(":(exclude,literal){}", dir.display()))
+            .collect();
+        args.extend(exclusions.iter().map(String::as_str));
+    } else {
+        // Applied diffs use the exact paths recorded at publication time.
+        args.insert(0, "--literal-pathspecs");
+        args.extend(paths.iter().map(String::as_str));
+    }
     let patch = objects(run, scratch, &args, &[])?;
     Ok(String::from_utf8_lossy(&patch).into_owned())
 }

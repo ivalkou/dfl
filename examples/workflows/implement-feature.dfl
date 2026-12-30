@@ -93,7 +93,7 @@
             (optional (artifact "check.log")))
     :writes ((artifact "changes.md")))
 
-  ;; Iterations share artifacts. Require a fresh review after each attempt.
+  ;; Clear the previous round's report after the agents have used it.
   (shell check
     """
     rm -f -- "$DFL_ARTIFACTS_DIR/review.md" || exit 1
@@ -106,21 +106,47 @@
     :env (("CHECK" "{{check}}"))
     :timeout "10m")
 
-  (run reviewer
-    """
-    Review this feature: {{task}}
-    Check: {{check}}
-    Result: {{output:check}}
-    Read plan.md, changes.md and check.log in $DFL_ARTIFACTS_DIR.
-    Write only $DFL_ARTIFACTS_DIR/review.md.
-    Match each acceptance criterion to implementation and test evidence.
-    Put one verdict on the first line:
-    APPROVED only if the check passed, all criteria are met and no blockers remain.
-    REVISE for a defect, missing test or check failure the developer can fix.
-    BLOCKED if verification needs missing access, data or a user decision.
-    """
-    :reads ((artifact "plan.md") (artifact "changes.md") (artifact "check.log"))
-    :writes ((artifact "review.md")))
+  ;; One sequential branch gives the review and its freshness check a single
+  ;; checkpoint. A fork restores both results, not the parent's attempt logs.
+  (parallel
+    (seq
+      (run reviewer
+        """
+        Review this feature: {{task}}
+        Check: {{check}}
+        Result: {{output:check}}
+        Read plan.md, changes.md and check.log in $DFL_ARTIFACTS_DIR.
+        Write only $DFL_ARTIFACTS_DIR/review.md.
+        Match each acceptance criterion to implementation and test evidence.
+        Put one verdict on the first line:
+        APPROVED only if the check passed, all criteria are met and no blockers remain.
+        REVISE for a defect, missing test or check failure the developer can fix.
+        BLOCKED if verification needs missing access, data or a user decision.
+        """
+        :reads ((artifact "plan.md")
+                (artifact "changes.md")
+                (artifact "check.log"))
+        :writes ((artifact "review.md")))
+
+      ;; Resume can replay check without clearing an interrupted review. Look
+      ;; back past any interrupted attempts of this shell to the reviewer log.
+      (shell
+        """
+        name=${DFL_STEP_LOG##*/}
+        n=$((10#${name%%-*}))
+        while :; do
+          (( --n > 0 )) || exit 1
+          printf -v prefix '%s/%03d' "$DFL_RUN_LOGS_DIR" "$n"
+          [[ -f $prefix-agent.jsonl ]] && break
+          [[ -f $prefix-bash.stdout.log ]] || exit 1
+        done
+        {
+          IFS= read -r verdict || exit 1
+          IFS= read -r attempt
+          [[ $attempt == "Review attempt: $prefix-agent.jsonl" ]]
+        } < "$DFL_ARTIFACTS_DIR/review.md"
+        """
+        :on-fail (fail "Missing or stale review attempt in review.md."))))
 
   (if
     (starts-with? (read-file (artifact "review.md")) "BLOCKED\n")

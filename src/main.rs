@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::io::{IsTerminal, Write};
@@ -446,13 +446,29 @@ fn run_cli() -> Result<()> {
                     actions.len()
                 ));
             } else {
-                let program =
-                    dfl::check_source_at_workspace(&source, file, &effective_workspace, codex)?;
+                let mut child_warnings = BTreeSet::new();
+                let program = dfl::check_source_with_children(
+                    &source,
+                    file,
+                    &effective_workspace,
+                    codex,
+                    |path, child| {
+                        child_warnings.extend(workflow_model_warnings(
+                            child,
+                            &config_models,
+                            Some(path),
+                        )?);
+                        Ok(())
+                    },
+                )?;
                 for warning in &config_model_warnings {
                     emit_warning(warning);
                 }
-                for warning in workflow_model_warnings(&program, &config_models)? {
+                for warning in workflow_model_warnings(&program, &config_models, None)? {
                     emit_warning(&warning);
+                }
+                for warning in &child_warnings {
+                    emit_warning(warning);
                 }
                 console::stdout_line(&format!(
                     "{} {}  agents {}  statements {}",
@@ -1084,7 +1100,11 @@ fn emit_warning(message: &str) {
     console::stderr_line(&console::stderr_warning_line(message));
 }
 
-fn workflow_model_warnings(program: &Program, models: &ModelProfiles) -> Result<Vec<String>> {
+fn workflow_model_warnings(
+    program: &Program,
+    models: &ModelProfiles,
+    child_source: Option<&Path>,
+) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     for agent in &program.agents {
         let Some(model) = &agent.model else {
@@ -1093,7 +1113,16 @@ fn workflow_model_warnings(program: &Program, models: &ModelProfiles) -> Result<
         if models.contains_key(&model.name) {
             continue;
         }
-        let owner = agent.model_owner();
+        let owner = match (child_source, &agent.import_origin) {
+            (Some(path), None) => format!(
+                "{}:{}:{}: {}",
+                path.display(),
+                agent.span.line,
+                agent.span.col,
+                agent.model_owner()
+            ),
+            _ => agent.model_owner(),
+        };
         if models.is_empty() {
             warnings.push(dfl::ast::fallback_model_warning(&owner, &model.name));
         } else {
@@ -1422,7 +1451,7 @@ mod tests {
             dfl::parse_program("(dfl 1 :type library) (agent qa.a :model missing)").unwrap();
         let origin = "root.dfl:2:1 -> team.dfl:4:2 -> reviewer.dfl:8:1";
         program.agents[0].import_origin = Some(origin.into());
-        let warnings = workflow_model_warnings(&program, &ModelProfiles::new()).unwrap();
+        let warnings = workflow_model_warnings(&program, &ModelProfiles::new(), None).unwrap();
         assert!(warnings[0].contains(origin));
         let models = ModelProfiles::from([(
             "default".into(),
@@ -1431,7 +1460,7 @@ mod tests {
                 thinking: None,
             },
         )]);
-        let error = workflow_model_warnings(&program, &models).unwrap_err();
+        let error = workflow_model_warnings(&program, &models, None).unwrap_err();
         assert!(error.message.contains(origin));
         assert!(error
             .message

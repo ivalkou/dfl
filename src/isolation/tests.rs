@@ -137,6 +137,151 @@ fn live_diff_does_not_accumulate_private_objects() {
     }
 }
 
+const RUN_DIRS: [&str; 2] = [".dfl/runs", "packages/app/.dfl/runs"];
+
+fn write_run_data(root: &Path) {
+    for dir in RUN_DIRS {
+        let path = root.join(dir).join("other");
+        fs::create_dir_all(path.join("empty")).unwrap();
+        fs::write(path.join("tracked"), "private").unwrap();
+        fs::write(path.join("untracked"), "private").unwrap();
+        assert!(git(root)
+            .args(["add", "-f", "--"])
+            .arg(path.join("tracked"))
+            .status()
+            .unwrap()
+            .success());
+    }
+}
+
+#[test]
+fn checkout_excludes_run_directories_but_keeps_similar_paths() {
+    let p = Project::new();
+    write_run_data(&p.0);
+    let keep = [
+        "packages/app/.dfl/workflows/main.dfl",
+        "packages/app/.dfl/tests/main.dfl",
+        "packages/app/.dfl/runs-backup/file",
+        "packages/app/other.dfl/runs/file",
+        "packages/app/.dfl/cache/runs/file",
+    ];
+    for name in keep {
+        let path = p.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "keep").unwrap();
+    }
+    let run = p.run("checkout");
+    start(&run, &p.0, true).unwrap();
+    let work = workspace(&run).unwrap();
+    for dir in RUN_DIRS {
+        assert!(!work.join(dir).exists(), "{dir}");
+    }
+    for name in keep {
+        assert_eq!(fs::read(work.join(name)).unwrap(), b"keep", "{name}");
+    }
+}
+
+#[test]
+fn nested_dfl_link_excludes_physical_run_data_only() {
+    let p = Project::new();
+    let sub = p.0.join("sub");
+    fs::create_dir_all(sub.join("state/runs/old/empty")).unwrap();
+    symlink("state", sub.join(".dfl")).unwrap();
+    fs::write(sub.join("state/runs/old/log"), "private").unwrap();
+    p.git(&["add", "-f", "sub/state/runs/old/log"]);
+    fs::write(sub.join("state/keep"), "keep").unwrap();
+    fs::create_dir_all(sub.join("other/runs")).unwrap();
+    fs::write(sub.join("other/runs/file"), "keep").unwrap();
+
+    let run = p.run("linked");
+    start(&run, &p.0, true).unwrap();
+    let work = workspace(&run).unwrap().join("sub");
+    assert!(!work.join("state/runs").exists());
+    assert_eq!(fs::read(work.join(".dfl/keep")).unwrap(), b"keep");
+    assert_eq!(fs::read(work.join("other/runs/file")).unwrap(), b"keep");
+
+    fs::create_dir_all(work.join(".dfl/runs/new")).unwrap();
+    fs::write(work.join(".dfl/runs/new/log"), "private").unwrap();
+    assert!(diff(&run, None).unwrap().is_empty());
+    let (tree, artifacts) = snapshot(&run).unwrap();
+    let fork = p.run("fork");
+    branch(&run, &fork, &tree, &artifacts).unwrap();
+    assert!(!fork.join("workspace/sub/state/runs").exists());
+    fs::write(work.join("result"), "publish").unwrap();
+    apply(&run).unwrap();
+    assert_eq!(fs::read(sub.join("result")).unwrap(), b"publish");
+    assert!(!sub.join("state/runs/new").exists());
+    assert_eq!(
+        fs::read(sub.join("state/runs/old/log")).unwrap(),
+        b"private"
+    );
+}
+
+#[test]
+fn new_run_data_stays_out_of_checkpoints_diff_and_publication() {
+    let p = Project::new();
+    let run = p.run("source");
+    start(&run, &p.0, true).unwrap();
+    let work = workspace(&run).unwrap();
+    write_run_data(&work);
+    assert!(diff(&run, None).unwrap().is_empty());
+
+    let artifact = "artifacts/packages/app/.dfl/runs/report";
+    fs::create_dir_all(run.join(artifact).parent().unwrap()).unwrap();
+    fs::write(run.join(artifact), "user data").unwrap();
+    let (tree, artifacts) = snapshot(&run).unwrap();
+    let fork = p.run("fork");
+    branch(&run, &fork, &tree, &artifacts).unwrap();
+    for dir in RUN_DIRS {
+        assert!(!fork.join("workspace").join(dir).exists(), "{dir}");
+    }
+    assert_eq!(fs::read(fork.join(artifact)).unwrap(), b"user data");
+
+    fs::write(work.join("result"), "publish").unwrap();
+    apply(&run).unwrap();
+    assert_eq!(fs::read(p.0.join("result")).unwrap(), b"publish");
+    for dir in RUN_DIRS {
+        assert!(!p.0.join(dir).join("other").exists(), "{dir}");
+    }
+}
+
+#[test]
+fn legacy_run_data_is_not_recaptured_or_published_as_a_deletion() {
+    let p = Project::new();
+    let run = p.run("legacy");
+    let name = "sub/.dfl/runs/old/log";
+    let log = p.0.join(name);
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, "private").unwrap();
+    let linked = "other/state/runs/old/log";
+    fs::create_dir_all(p.0.join(linked).parent().unwrap()).unwrap();
+    symlink("state", p.0.join("other/.dfl")).unwrap();
+    fs::write(p.0.join(linked), "private").unwrap();
+    // Build a baseline as it was saved before nested exclusions.
+    init(&store(&run), true).unwrap();
+    let files = BTreeSet::from([name.into(), linked.into(), "other/.dfl".into()]);
+    let base = save(&run, &p.0, files, None).unwrap();
+    create(&run.join("baseline"), base.as_bytes()).unwrap();
+    checkout(&run, &base, &guard::initial(&p.0).unwrap()).unwrap();
+
+    let work = workspace(&run).unwrap();
+    fs::write(work.join(name), "changed").unwrap();
+    let (tree, _) = snapshot(&run).unwrap();
+    let files = entries(&run, &tree).unwrap();
+    assert!(!files.contains_key(name));
+    assert!(!files.contains_key(linked));
+    assert!(diff(&run, None).unwrap().is_empty());
+    assert!(diff(&run, Some((&base, &tree))).unwrap().is_empty());
+    fs::write(work.join("result"), "publish").unwrap();
+    apply(&run).unwrap();
+    assert_eq!(fs::read(&log).unwrap(), b"private");
+    assert_eq!(fs::read(p.0.join(linked)).unwrap(), b"private");
+    assert!(applied_diff(&run).unwrap().contains("+publish"));
+    rollback(&run).unwrap();
+    assert!(!p.0.join("result").exists());
+    assert_eq!(fs::read(&log).unwrap(), b"private");
+}
+
 #[test]
 fn dirty_working_bytes_and_index_are_independent() {
     let p = Project::new();
@@ -186,6 +331,83 @@ fn dirty_working_bytes_and_index_are_independent() {
     assert_eq!(fs::read(root.join("a\n\"b")).unwrap(), [0, 1, 2]);
     assert!(!root.join("new").exists());
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+}
+
+#[test]
+fn content_only_publication_preserves_exact_permissions() {
+    let p = Project::new();
+    let run = p.run("permissions");
+    let files = [
+        ("owner-exec", 0o744),
+        ("shared", 0o750),
+        ("private", 0o700),
+        ("data", 0o640),
+        ("group-exec", 0o650),
+    ];
+    for (name, mode) in files {
+        fs::write(p.0.join(name), "old").unwrap();
+        fs::set_permissions(p.0.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    start(&run, &p.0, true).unwrap();
+    let work = workspace(&run).unwrap();
+    for (name, _) in files {
+        fs::write(work.join(name), "new").unwrap();
+    }
+    let check = |contents: &str| {
+        for (name, mode) in files {
+            let path = p.0.join(name);
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents, "{name}");
+            assert_eq!(fs::metadata(path).unwrap().mode() & 0o7777, mode, "{name}");
+        }
+    };
+    apply(&run).unwrap();
+    check("new");
+    rollback(&run).unwrap();
+    check("old");
+
+    // Git cannot see a change to just the group execute bit.
+    let path = p.0.join("owner-exec");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o754)).unwrap();
+    assert!(apply(&run).unwrap_err().message.contains("conflict"));
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o754);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o744)).unwrap();
+    check("old");
+    apply(&run).unwrap();
+    check("new");
+}
+
+#[test]
+fn publication_honors_executable_changes_and_new_file_permissions() {
+    let p = Project::new();
+    let run = p.run("executable");
+    let changes = [("enable", 0o640, 0o750), ("disable", 0o750, 0o640)];
+    for (name, before, _) in changes {
+        fs::write(p.0.join(name), "unchanged").unwrap();
+        fs::set_permissions(p.0.join(name), fs::Permissions::from_mode(before)).unwrap();
+    }
+    start(&run, &p.0, true).unwrap();
+    let work = workspace(&run).unwrap();
+    for (name, _, after) in changes {
+        fs::set_permissions(work.join(name), fs::Permissions::from_mode(after)).unwrap();
+    }
+    fs::write(work.join("added"), "new").unwrap();
+    fs::set_permissions(work.join("added"), fs::Permissions::from_mode(0o744)).unwrap();
+    let mode = |name: &str| fs::metadata(p.0.join(name)).unwrap().mode() & 0o7777;
+    let check_published = || {
+        for (name, _, after) in changes {
+            assert_eq!(mode(name), after, "{name}");
+        }
+        assert_eq!(mode("added"), 0o744);
+    };
+    apply(&run).unwrap();
+    check_published();
+    rollback(&run).unwrap();
+    for (name, before, _) in changes {
+        assert_eq!(mode(name), before, "{name}");
+    }
+    assert!(!p.0.join("added").exists());
+    apply(&run).unwrap();
+    check_published();
 }
 
 #[test]

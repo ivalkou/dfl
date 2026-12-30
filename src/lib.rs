@@ -26,7 +26,10 @@ pub mod workflows;
 
 pub use contracts::describe as describe_contract;
 pub use error::{Error, Phase, Result};
-pub use loader::{load_preview, load_preview_in, load_preview_with_base, Unit as PreviewUnit};
+pub use loader::{
+    check_source_with_children, load_preview, load_preview_at, load_preview_in,
+    load_preview_with_base, resolve_preview_resource, Unit as PreviewUnit,
+};
 pub use parser::parse_program;
 pub use validate::validate;
 

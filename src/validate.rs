@@ -886,7 +886,7 @@ fn merge_on_fail_available(
 
 fn expr_template_span(expr: &Expr) -> Option<Span> {
     match &expr.kind {
-        ExprKind::Str(text) => {
+        ExprKind::Str(text) | ExprKind::Artifact(text) => {
             let has_placeholder = parse_template(text).iter().any(|part| {
                 matches!(
                     part,
@@ -896,9 +896,7 @@ fn expr_template_span(expr: &Expr) -> Option<Span> {
             has_placeholder.then_some(expr.span)
         }
         ExprKind::Call { args, .. } => args.iter().find_map(expr_template_span),
-        ExprKind::Bool(_) | ExprKind::Artifact(_) | ExprKind::Output(_) | ExprKind::Param(_) => {
-            None
-        }
+        ExprKind::Bool(_) | ExprKind::Output(_) | ExprKind::Param(_) => None,
     }
 }
 
@@ -2286,6 +2284,12 @@ mod tests {
             r#"(concat "{{prompt}}" "!")"#,
             r#"(read-file "{{path}}")"#,
             r#"(concat "ok" (concat "{{output:a}}"))"#,
+            r#"(artifact "reports/{{topic}}.md")"#,
+            r#"(artifact "reports/{{output:a}}.md")"#,
+            r#"(artifact "reports/{{output?:a}}.md")"#,
+            r#"(read-file (artifact "{{topic}}"))"#,
+            r#"(concat "ok" (artifact "{{output:a}}"))"#,
+            r#"(concat "ok" (read-file (artifact "{{output?:a}}")))"#,
         ] {
             let source = format!(
                 r#"

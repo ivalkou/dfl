@@ -19,6 +19,11 @@ prompt = os.environ['DFL_AGENT_PROMPT']
 answer = 'PASS: Проверено на примере.'
 if os.environ['DFL_AGENT_NAME'] == 'reporter':
     answer = Path('fixture.json').read_text()
+elif 'Correct only outstanding final review defects' in prompt:
+    Path('final.txt').write_text('corrected')
+    answer = 'Исправлена итоговая ошибка.'
+elif 'Review the combined result' in prompt and Path('case-final').exists() and not Path('final.txt').exists():
+    answer = 'REVISE: Исправьте итоговую ошибку.'
 elif 'Review the combined result' in prompt and 'Previous format error: Expected' not in prompt:
     answer = 'PASS:'
 elif '"tasks":[' in prompt:
@@ -121,6 +126,19 @@ class FixTest(unittest.TestCase):
             self.command('dfl', 'rollback', original)
             self.cli(*self.start, '--isolate')
             self.gate('reject', code=4)
+
+    def test_final_correction_reaches_gate_and_receipts(self):
+        self.prepare('pi')
+        (self.root / 'case-final').touch()
+        self.cli(*self.start, '--isolate')
+        artifacts = self.run_dir / 'artifacts'
+        rounds = json.loads((artifacts / 'final-rounds.json').read_text())
+        self.assertEqual(len(rounds), 1)
+        self.assertIn('final.txt', rounds[0]['files'])
+        self.assertIn('Исправлена итоговая ошибка.', (artifacts / 'fix-result.md').read_text())
+        self.assertFalse((artifacts / 'repairs.json').exists())
+        self.gate('approve', code=0)
+        self.assertIn('final.txt', json.loads((artifacts / 'repairs.json').read_text())[0]['files'])
 
     def test_pi(self):
         self.exercise('pi')

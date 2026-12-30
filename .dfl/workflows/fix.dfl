@@ -33,40 +33,77 @@
 
 (shell
   "RUST_TEST_THREADS=1 CARGO_TARGET_DIR=\"$DFL_TMP_DIR/target\" make verify"
-  :timeout "20m")
+  :timeout "20m"
+  :on-fail
+    (seq
+      (run-script initial-failure
+        #"lib/fix.py"
+        :interpreter "python3"
+        :args ("failed")
+        :env (("FAILURE"
+               "Initial verification failed. See the verification log.")))
+
+      (fail "Initial verification failed.")))
 
 (run-script #"lib/fix.py" :interpreter "python3" :args ("guard"))
 
-(until
-  (equal? (output "result-status") "PASS")
-  :max 3
-  :on-limit (fail "Invalid final review format.")
+(run-file initial #"lib/final-review.dfl")
 
-  (run final-review analyst
-    """
-    Review the combined result against completed repairs in progress.json.
-    Records with a skipped reason are unresolved, not fixes. Verify no partial
-    edits remain from skipped tasks; do not require solving them. Check interactions,
-    regressions and scope against actual sources and tests. Do not implement
-    anything. Start with PASS: only if all completed repairs pass and skipped
-    tasks left no partial edits. Otherwise start with REVISE: .
-    Give a concise Russian summary of evidence and remaining limitations.
-    Previous format error: {{output?:result-status}}
-    """
-    :reads ((artifact "fix-plan.md" :spec fix-plan)
-            (artifact "progress.json" :spec progress)
-            (artifact "audit.md" :spec audit-report)
-            "AGENTS.md"))
+(if
+  (starts-with? (output "initial") "REVISE:")
+  (until
+    (equal? (output "followup") "PASS")
+    :max 3
+    :on-limit
+      (seq
+        (run-script final-failure
+          #"lib/fix.py"
+          :interpreter "python3"
+          :args ("failed")
+          :env (("FAILURE"
+                 """
+                 {{output:initial}}
+                 {{output:followup}}
+                 """)
+                ("CHANGES" "{{output?:final-fix}}")))
 
+        (fail
+          "Final repairs exhausted. Inspect fix-result.md and isolated changes."))
+
+    (run final-fix engineer
+      """
+      Correct only outstanding final review defects and verification failures.
+      Preserve completed repairs. Do not implement skipped, blocked or excluded
+      findings. Remove any partial edits from skipped tasks. Add focused tests
+      where appropriate. Summarize actual changes and remaining risks.
+      Read final-rounds.json if present. Address all earlier unresolved objections
+      even if the latest attempt failed verification before review.
+      Initial review: {{output:initial}}
+      Latest review or failed verification: {{output?:followup}}
+      Previous correction: {{output?:final-fix}}
+      """
+      :reads ((optional (artifact "final-rounds.json"))
+              (artifact "fix-plan.md" :spec fix-plan)
+              (artifact "progress.json" :spec progress)
+              (artifact "audit.md" :spec audit-report)
+              "AGENTS.md"))
+
+    (run-script final-guard
+      #"lib/fix.py"
+      :interpreter "python3"
+      :args ("guard")
+      :env (("CORRECTION" "{{output?:final-fix}}")
+            ("PRIOR_ROUND" "{{output?:final-guard}}")
+            ("REASON" "{{output?:followup}}")
+            ("INITIAL" "{{output:initial}}")))
+
+    (run-file followup
+      #"lib/final-review.dfl"
+      :revision "{{output:initial}}"
+      :changes "{{output?:final-fix}}"))
   (if
-    (not (starts-with? (output "final-review") "PASS:"))
-    (fail "Final review did not pass. Inspect the review and isolated changes."))
-
-  (run-script result-status
-    #"lib/fix.py"
-    :interpreter "python3"
-    :args ("result")
-    :env (("FINAL" "{{output:final-review}}"))))
+    (not (equal? (output "initial") "PASS"))
+    (fail "Final review did not pass.")))
 
 (validate receipts (artifact "repairs.pending"))
 

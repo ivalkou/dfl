@@ -13,6 +13,17 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Command;
 
+// locate_run_dir returns a canonical path. Only direct runs may follow
+// links inside the program workspace, which can be narrower than the base.
+pub(crate) fn matches_run_dir(journal: &Journal, run: &Path) -> bool {
+    let meta = journal.meta();
+    let expected = meta.program_workspace.join(".dfl/runs").join(&meta.run_id);
+    if journal.isolated() {
+        return expected == run;
+    }
+    run.starts_with(&meta.program_workspace) && expected.canonicalize().is_ok_and(|dir| dir == run)
+}
+
 // A path in the saved request may have been replaced while the run was stopped.
 fn check_path(path: &Path, workspace: &Path, artifacts: &Path) -> bool {
     if !(path.starts_with(workspace) || path.starts_with(artifacts)) {
@@ -119,7 +130,7 @@ pub(crate) fn review(
     notice: String,
 ) -> Result<Option<GateDecision>> {
     let id = &journal.meta().run_id;
-    if journal.meta().program_workspace.join(".dfl/runs").join(id) != run
+    if !matches_run_dir(journal, run)
         || journal.isolated() != dfl::isolation::isolated(run)
         || (journal.isolated() && dfl::isolation::publication_status(run) != "pending")
     {
@@ -219,8 +230,7 @@ pub(crate) fn review(
                     continue;
                 };
                 // Release the screen for the editor but prevent approval mid-edit.
-                let _lock = dfl::journal::RunLock::acquire(run, id)?;
-                let current = Journal::load(journal.path())?;
+                let (_lock, current) = journal.lock_for_edit()?;
                 if !current
                     .pending_gate()
                     .is_some_and(|r| r.request_id == request.request_id)

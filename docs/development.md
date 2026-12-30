@@ -15,8 +15,16 @@ and fixtures. Run `(cd examples/tests && dfl test)` for the example project.
 
 Run `make` at the repository root to list the targets. Use `make verify` to check
 formatting, run Clippy and run the test suite. `make check-repo` runs the
-deterministic version and workflow checks. The tests check that the CLI,
-authoring skill and VS Code extension share the version in `Cargo.toml`.
+deterministic version and workflow checks. Both checks work with the Bash 3.2
+shipped with macOS. If `find` or `sort` fails, `make check-workflows` stops
+rather than checking a partial file list. It uses `dfl test` to discover
+suites under `.dfl/tests/` by [header or suffix](runtime.md#dfl-test).
+Outside that directory, it runs each `*.test.dfl` separately, including the
+examples. Both modes skip integration cases. All checks exclude `.dfl/runs/`
+directories at any depth.
+
+The tests check that the CLI, authoring skill and VS Code extension share
+the version in `Cargo.toml`.
 After editing the language or runtime reference in `docs/`, run `make sync-docs`
 before verification. It overwrites the two bundled skill copies. See [AGENTS.md](../AGENTS.md#development-rules)
 for installation overrides and the equivalent Cargo commands.

@@ -482,6 +482,8 @@ impl ModelRef {
 pub struct AgentSpec {
     /// Static location of the current invocation, empty on declarations.
     pub step_id: String,
+    /// Execution address of this turn, including enclosing iterations and branches.
+    pub step_addr: String,
     pub name: String,
     /// Include sites through the original declaration, for imported agents only.
     pub import_origin: Option<String>,

@@ -261,7 +261,53 @@ fn excludes(root: &Path) -> Result<Option<std::ffi::OsString>> {
     }
 }
 
-pub(super) fn names(root: &Path, directories: bool) -> Result<BTreeSet<String>> {
+// Keep workspace exclusions separate from validation of artifacts and stored trees.
+pub(super) const RUN_EXCLUDES: [&str; 2] = [
+    ":(exclude,icase,glob)**/.dfl/runs",
+    ":(exclude,icase,glob)**/.dfl/runs/**",
+];
+
+pub(super) fn is_run_path(name: &str) -> bool {
+    let parts = name.split('/');
+    parts.clone().zip(parts.skip(1)).any(|(parent, child)| {
+        parent.eq_ignore_ascii_case(".dfl") && child.eq_ignore_ascii_case("runs")
+    })
+}
+
+// Git lists sub/state/runs by its physical path when sub/.dfl links to
+// state. Check each potential runs directory once, including when Git ignores
+// the link. Supported relative links cannot leave their parent directory.
+pub(super) fn run_aliases<'a>(
+    root: &Path,
+    names: impl IntoIterator<Item = &'a str>,
+) -> BTreeSet<PathBuf> {
+    let mut candidates = BTreeSet::new();
+    for name in names {
+        for dir in Path::new(name).ancestors() {
+            if dir
+                .file_name()
+                .is_some_and(|part| part.eq_ignore_ascii_case("runs"))
+            {
+                candidates.insert(dir);
+            }
+        }
+    }
+    candidates.retain(|name| {
+        let parent = name.parent().unwrap();
+        let target = root.join(parent);
+        parent.ancestors().any(|ancestor| {
+            let link = root.join(ancestor).join(".dfl");
+            link.is_symlink() && link.canonicalize().is_ok_and(|path| path == target)
+        })
+    });
+    candidates.into_iter().map(Path::to_owned).collect()
+}
+
+pub(super) fn names(
+    root: &Path,
+    directories: bool,
+    mut files: BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
     let option = excludes(root)?;
     let list = |flag: &str, pattern: &str| {
         let mut cmd = git(root);
@@ -277,19 +323,20 @@ pub(super) fn names(root: &Path, directories: bool) -> Result<BTreeSet<String>> 
                 flag,
                 "--",
                 pattern,
-                ":(exclude,icase).dfl/runs",
-            ]),
+            ])
+            .args(RUN_EXCLUDES),
             &[],
         )
     };
     let raw = list("--cached", ".")?;
-    let mut files = BTreeSet::new();
     for name in std::str::from_utf8(&raw)
         .map_err(error)?
         .split_terminator('\0')
     {
-        check_path(name)?;
-        files.insert(name.to_owned());
+        if !is_run_path(name) {
+            check_path(name)?;
+            files.insert(name.to_owned());
+        }
     }
     if directories {
         // --directory collapses each untracked subtree to its outermost
@@ -303,6 +350,9 @@ pub(super) fn names(root: &Path, directories: bool) -> Result<BTreeSet<String>> 
                 .split_terminator('\0')
             {
                 if let Some(dir) = name.strip_suffix('/') {
+                    if is_run_path(dir) {
+                        continue;
+                    }
                     check_path(dir)?;
                     if dir.split('/').count() >= depth {
                         deeper = true;
@@ -315,6 +365,8 @@ pub(super) fn names(root: &Path, directories: bool) -> Result<BTreeSet<String>> 
             }
         }
     }
+    let aliases = run_aliases(root, files.iter().map(String::as_str));
+    files.retain(|name| !aliases.iter().any(|dir| Path::new(name).starts_with(dir)));
     Ok(files)
 }
 

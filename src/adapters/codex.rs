@@ -57,6 +57,8 @@ impl CodexAdapter {
         stats: &mut PiStats,
         on_stats: Option<&dyn Fn(&PiStats)>,
     ) -> Result<Option<String>> {
+        // MCP discovery runs an external command before execute reopens the logs.
+        let log_dir = super::PinnedDir::for_file(step_log, "log")?;
         let temp = Scratch::create(&std::env::temp_dir())?;
         let deadline = AgentDeadline::new(&agent.name, agent_timeout);
         let mut args = agent_args(&self.tokens, agent, Some(&temp.0))?;
@@ -110,6 +112,7 @@ impl CodexAdapter {
             &[],
             step_log,
             stderr_log,
+            &log_dir,
             &deadline,
             stats,
             on_stats,
@@ -679,7 +682,7 @@ impl CodexStream {
             "item.completed" => {
                 let failed = tool_failed(item);
                 let result = item.get("aggregated_output").or_else(|| item.get("result"));
-                self.display.end_tool(id, tool, failed, result);
+                self.display.end_tool(id, tool, failed, result)?;
             }
             _ => {}
         }
@@ -687,6 +690,18 @@ impl CodexStream {
     }
 
     fn complete(&mut self, usage: Option<&Json>) -> std::result::Result<(), String> {
+        self.display.stats.merge(&PiStats::codex_turn(usage)?)?;
+        self.phase = Phase::Completed;
+        Ok(())
+    }
+}
+
+impl PiStats {
+    pub fn codex_turn(usage: Option<&Json>) -> std::result::Result<Self, String> {
+        let mut stats = PiStats {
+            turns: 1,
+            ..PiStats::default()
+        };
         if let Some(usage) = usage {
             let tokens = |key| match usage.get(key) {
                 Some(Json::UInt(n)) => Ok(*n),
@@ -696,7 +711,6 @@ impl CodexStream {
             let input = tokens("input_tokens")?;
             let cached = tokens("cached_input_tokens")?;
             let output = tokens("output_tokens")?;
-            let stats = &mut self.display.stats;
             stats.input_tokens = input
                 .checked_sub(cached)
                 .ok_or("codex cached tokens exceed input")?;
@@ -704,9 +718,7 @@ impl CodexStream {
             stats.output_tokens = output;
             stats.cache_read_tokens = cached;
         }
-        self.display.stats.turns += 1;
-        self.phase = Phase::Completed;
-        Ok(())
+        Ok(stats)
     }
 }
 
@@ -1027,6 +1039,7 @@ exit "$EXIT_CODE"
             &[],
             &root.write("log", "").unwrap(),
             &root.write("stderr", "").unwrap(),
+            &crate::interp::PinnedDir::for_file(&root.0.join("log"), "log").unwrap(),
             &deadline,
             &mut PiStats::default(),
             None,
@@ -1049,6 +1062,7 @@ exit "$EXIT_CODE"
             r#"{"type":"item.completed","item":{"type":"error","severity":"error"}}"#,
             r#"{"type":"item.completed","item":{"type":"agent_message"}}"#,
             r#"{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":3,"output_tokens":0}}"#,
+            r#"{"type":"turn.completed","usage":{"input_tokens":18446744073709551615,"output_tokens":1}}"#,
         ] {
             let mut s = stream(root);
             s.feed_line(THREAD).unwrap();
@@ -1057,6 +1071,7 @@ exit "$EXIT_CODE"
                 .unwrap();
             assert!(s.finish(root, root).is_err());
             assert!(s.feed_line(line).is_err(), "{line}");
+            assert_eq!(s.stats(), &PiStats::default(), "{line}");
         }
     }
 }

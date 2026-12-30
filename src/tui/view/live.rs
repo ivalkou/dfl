@@ -62,7 +62,7 @@ impl Live {
         let mut preview = Preview {
             stack: vec![canonical],
             source_roots: vec![source_root],
-            count: 0,
+            ..Preview::default()
         };
         Self::from_root(preview.tree(program, base, "root"))
     }

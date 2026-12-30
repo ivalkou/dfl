@@ -41,6 +41,17 @@ three attempts total. If verification needs unavailable data or manual action,
 it stops and records the next steps in `review.md`. Inspect the patch before
 committing, even on success.
 
+Both editing workflows require a fresh `review.md` on every reviewer call,
+including a retry after interruption. If you use an external agent command,
+write the verdict on line one and `Review attempt: ` followed by the exact
+value of `DFL_STEP_LOG` on line two. The [attempt log path](runtime.md#attempt-logs)
+changes on retry even when `DFL_STEP` stays the same. A missing or mismatched
+line stops the workflow before it can accept the verdict or auto-apply edits.
+In isolated runs, the reviewer and the freshness check share a checkpoint.
+A [fork](runtime.md#recover-or-publish-isolated-work) from that checkpoint
+restores the checked report without rerunning the reviewer or needing the
+parent's attempt logs.
+
 ## Preview a workflow
 
 From the DFL checkout, run `dfl view examples/fix.dfl` to see the review loop:

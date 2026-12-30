@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use crate::ast::AgentSpec;
 use crate::cancel;
 use crate::error::{Error, Result};
-use crate::interp::RunDirs;
+use crate::interp::{PinnedDir, RunDirs};
 use pi::PiStats;
 
 /// Start isolated steps with Git pointed at the snapshot by discovery, not
@@ -355,6 +355,7 @@ fn execute<S: Stream>(
     envs: &[(String, String)],
     step_log: &Path,
     stderr_log: &Path,
+    log_dir: &PinnedDir,
     deadline: &AgentDeadline,
     stats: &mut PiStats,
     on_stats: Option<&dyn Fn(&PiStats)>,
@@ -363,6 +364,7 @@ fn execute<S: Stream>(
     let started = deadline.started;
     let agent_timeout = deadline.timeout;
     let open = |path: &Path| {
+        log_dir.check_file(path)?;
         OpenOptions::new()
             .write(true)
             .truncate(true)
@@ -406,6 +408,7 @@ fn execute<S: Stream>(
 
     let mut first_error: Option<String> = None;
     let mut total_bytes = 0usize;
+    let mut summarized_bytes = 0u64;
     let mut ended_with_lf = false;
     let mut pending = Vec::new();
     let mut fatal_error: Option<String> = None;
@@ -492,6 +495,8 @@ fn execute<S: Stream>(
                                 }
                                 if let Err(err) = feed_result {
                                     first_error = Some(err);
+                                } else {
+                                    summarized_bytes += (position + 1) as u64;
                                 }
                             }
                             Err(_) => {
@@ -539,29 +544,30 @@ fn execute<S: Stream>(
         cancel::terminate_and_reap(&mut child, &mut child_cancel);
         return Err(Error::runtime(format!("{what}: {err}"), None));
     }
-    if cancel::is_cancelled() {
-        *stats = summary.stats().clone();
+    let cancelled = cancel::is_cancelled();
+    if cancelled || timed_out {
         if status.is_none() {
             cancel::terminate_and_reap(&mut child, &mut child_cancel);
         }
-        return Err(Error::interrupted(format!("{what} interrupted")));
-    }
-    if timed_out {
-        // Preserve any partial output still buffered in the capture file
-        // without feeding it into normal stream validation/summary output.
-        let mut tail = [0u8; 8192];
-        loop {
-            match capture.reader.read(&mut tail) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let _ = step_file.write_all(&tail[..n]);
-                }
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
+        // A chunk may already be logged but only partially parsed. Preserve the
+        // last summarized line boundary for history before draining raw stdout.
+        let marker = step_log.with_extension("summary-bytes");
+        if log_dir.check_parent(&marker).is_ok() {
+            let _ = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(marker)
+                .and_then(|mut file| file.write_all(&summarized_bytes.to_le_bytes()));
         }
+        // Copy only unread bytes, including output written during shutdown.
+        // Do not feed them to the summary or let a log error mask the stop reason.
+        let _ = std::io::copy(&mut capture.reader, &mut step_file);
         *stats = summary.stats().clone();
-        return Err(deadline.timeout_error());
+        return Err(if cancelled {
+            Error::interrupted(format!("{what} interrupted"))
+        } else {
+            deadline.timeout_error()
+        });
     }
     let status = status.expect("child status is observed before leaving the drain loop");
 
