@@ -31,6 +31,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Fixed
 
+- Interactive screens now redraw in a single synchronized update on supported
+  terminals to prevent flicker during navigation.
 - VS Code and Neovim now highlight qualified output references such as
   `{{output:q{a.x}}` and `{{output?:q{a.x}}` in ordinary and block strings.
   They skip overlapping opening braces, allow internal quotes and reject

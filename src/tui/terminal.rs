@@ -215,6 +215,9 @@ impl Frame {
             if !resized && old == line {
                 continue;
             }
+            if batch.is_empty() {
+                batch.push_str("\x1b[?2026h\x1b[?25l");
+            }
             write!(batch, "\x1b[{};1H{line}", i + 1).unwrap();
             if crate::tui::console::visible_width(line) < cols {
                 batch.push_str("\x1b[K");
@@ -225,8 +228,16 @@ impl Frame {
         if batch.is_empty() {
             return Ok(());
         }
-        out.write_all(batch.as_bytes())?;
-        out.flush()
+        const END_SYNC: &str = "\x1b[?2026l";
+        batch.push_str("\x1b[1;1H");
+        batch.push_str(END_SYNC);
+        if let Err(err) = out.write_all(batch.as_bytes()).and_then(|_| out.flush()) {
+            let _ = out.write_all(END_SYNC.as_bytes());
+            let _ = out.flush();
+            *self = Self::default();
+            return Err(err);
+        }
+        Ok(())
     }
 }
 
@@ -236,16 +247,69 @@ fn frame_only_updates_changed_rows_and_erases_shortened_lines() {
     let mut buf = Vec::new();
     let mut lines = vec!["title".into(), "long".into(), "old".into()];
     frame.draw(&mut buf, &lines, (3, 6)).unwrap();
+    assert_eq!(buf, b"\x1b[?2026h\x1b[?25l\x1b[1;1Htitle\x1b[K\x1b[2;1Hlong\x1b[K\x1b[3;1Hold\x1b[K\x1b[1;1H\x1b[?2026l");
     buf.clear();
     frame.draw(&mut buf, &lines, (3, 6)).unwrap();
     assert!(buf.is_empty());
     lines.pop();
     lines[1] = "x".into();
     frame.draw(&mut buf, &lines, (3, 6)).unwrap();
-    assert_eq!(buf, b"\x1b[2;1Hx\x1b[K\x1b[3;1H\x1b[K");
+    assert_eq!(
+        buf,
+        b"\x1b[?2026h\x1b[?25l\x1b[2;1Hx\x1b[K\x1b[3;1H\x1b[K\x1b[1;1H\x1b[?2026l"
+    );
     buf.clear();
     frame.draw(&mut buf, &lines, (2, 5)).unwrap();
-    assert_eq!(buf, b"\x1b[1;1Htitle\x1b[2;1Hx\x1b[K");
+    assert_eq!(
+        buf,
+        b"\x1b[?2026h\x1b[?25l\x1b[1;1Htitle\x1b[2;1Hx\x1b[K\x1b[1;1H\x1b[?2026l"
+    );
+}
+
+#[test]
+fn frame_ends_sync_after_partial_write_or_flush_failure() {
+    struct FailingWriter {
+        partial: bool,
+        bytes: Vec<u8>,
+        flushes: usize,
+    }
+    impl io::Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.partial {
+                if self.bytes.is_empty() {
+                    return self.bytes.write(&buf[..8]);
+                }
+                self.partial = false;
+                return Err(io::Error::other("write"));
+            }
+            self.bytes.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            Err(io::Error::other(format!("flush {}", self.flushes)))
+        }
+    }
+    for partial in [true, false] {
+        let mut out = FailingWriter {
+            partial,
+            bytes: Vec::new(),
+            flushes: 0,
+        };
+        let mut frame = Frame::default();
+        let err = frame.draw(&mut out, &[], (1, 1)).unwrap_err();
+        if partial {
+            assert_eq!(err.to_string(), "write");
+            assert_eq!(out.bytes, b"\x1b[?2026h\x1b[?2026l");
+            assert_eq!(out.flushes, 1);
+        } else {
+            assert_eq!(err.to_string(), "flush 1");
+            assert!(out.bytes.ends_with(b"\x1b[?2026l\x1b[?2026l"));
+            assert_eq!(out.flushes, 2);
+        }
+        let mut retry = Vec::new();
+        frame.draw(&mut retry, &[], (1, 1)).unwrap();
+        assert!(!retry.is_empty());
+    }
 }
 
 pub struct Terminal {
