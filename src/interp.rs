@@ -1569,6 +1569,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             };
             for iteration in 1..=max {
                 check_cancel()?;
+                progress::iteration(iteration, max);
                 let format = ctx.runner.output_format();
                 let indent = "  ".repeat(ctx.indent);
                 let text = format!(

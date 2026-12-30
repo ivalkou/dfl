@@ -732,9 +732,11 @@ fn replay_steps(
                     format!("until · {activity}")
                 },
                 console::LiveStep {
+                    live_addr: None,
                     status: "done",
                     elapsed: Duration::ZERO,
                     order: count,
+                    iteration: None,
                     answer: None,
                     activity: vec![activity],
                     agent_log: None,
@@ -748,6 +750,7 @@ fn replay_steps(
         };
         let output = event.get("output").and_then(Json::as_str);
         let step = console::LiveStep {
+            live_addr: None,
             status: if event.get("ok").and_then(Json::as_bool) == Some(true) {
                 "done"
             } else {
@@ -755,6 +758,7 @@ fn replay_steps(
             },
             elapsed,
             order: count,
+            iteration: None,
             agent_log,
             answer: output.map(|s| clean(s, true).into()),
             activity: event

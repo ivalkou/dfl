@@ -18,13 +18,13 @@ import time
 
 
 class Session:
-    def __init__(self, *args, term="xterm", colors=False, editor=None):
+    def __init__(self, *args, term="xterm", colors=False, editor=None, path="/usr/bin:/bin"):
         self.args = args
         self.output = b""
         self.pid, self.fd = pty.fork()
         if not self.pid:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
-            env = dict(PATH="/usr/bin:/bin", HOME=os.getcwd(), TERM=term, NO_COLOR="1")
+            env = dict(PATH=path, HOME=os.getcwd(), TERM=term, NO_COLOR="1")
             if colors:
                 del env["NO_COLOR"]
             if editor:
@@ -377,6 +377,47 @@ with Session("resume", choice_run.name) as tty:
     tty.expect("Iteration 1: #f")
     tty.exit()
 
+# Stop in iteration two before revisiting the last step. Only the current
+# iteration's completed prefix should reappear as restored on resume.
+Path("iterations.dfl").write_text('''(dfl 1)
+(until (exists? "loop-release") :max 5
+  (shell stamp "if test -f loop-trace; then echo second-stamp; else echo first-stamp; fi")
+  (shell "if test -f loop-trace; then touch loop-waiting; until test -f loop-release; do (( SECONDS < 30 )) || exit 1; sleep 0.05; done; fi")
+  (shell later "echo {{output:stamp}} >> loop-trace"))
+''')
+prior = set(Path(".dfl/runs").iterdir())
+with Session("run", "iterations.dfl", "--config", "init.dfl") as tty:
+    waiting = Path("loop-waiting")
+    tty.wait(waiting.exists, "second iteration")
+    tty.expect("▶ [1] Tree", "2/5", "Ctrl+C interrupt")
+    # Resize after the child's initial PTY setup so Graph also shows the loop header.
+    fcntl.ioctl(tty.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 72, 160, 0, 0))
+    tty.send(b"2")
+    tty.expect("▶ [2] Graph", "2/5", "○ shell later")
+    tty.send(b"1")
+    tty.expect("▶ [1] Tree", "2/5", "○ shell later")
+    tty.send(b"\x1b[B\r")
+    tty.expect("Details", "shell later", "Not visited")
+    tty.send(b"\x1b")
+    tty.expect("Tree", "Ctrl+C interrupt")
+    tty.send(b"\x03")
+    tty.expect("Interrupted", "r resume")
+    waiting.unlink()
+    tty.send(b"r")
+    tty.wait(waiting.exists, "resumed second iteration")
+    tty.send(b"2")
+    tty.expect("▶ [2] Graph", "2/5", "✓ restored shell stamp", "○ shell later")
+    Path("loop-release").touch()
+    tty.expect("Completed", "r rerun")
+    tty.close_result()
+assert Path("loop-trace").read_text().splitlines() == ["first-stamp", "second-stamp"]
+loop_run, = set(Path(".dfl/runs").iterdir()) - prior
+with Session("resume", loop_run.name) as tty:
+    tty.expect("Read only", "Recorded steps", "first-stamp")
+    tty.send(b"\x1b[B" * 4)  # Two more shell steps and the first condition precede stamp #2.
+    tty.expect("second-stamp")
+    tty.exit()
+
 # An interrupt ends the attempt, not the dashboard. Rerun never resumes it.
 Path("stop.dfl").write_text('(dfl 1) (shell "echo before >> count") (shell "if mkdir stopping; then sleep 30; fi")')
 prior = set(Path(".dfl/runs").iterdir())
@@ -653,6 +694,36 @@ with Session("run", "inner.dfl", "--config", "init.dfl", "--output", "jsonl") as
     tty.finish()
     assert [json.loads(line)["type"] for line in tty.output.splitlines()][-1] == "done"
 
+def tree_link(prefix, selected=False):
+    marker = "▶ " if selected else "  "
+    background = "\x1b[48;5;236m" if selected else ""
+    return f"{marker}\x1b[2m{prefix}\x1b[0m{background}".encode()
+
+
+# The longest detail is 162 cells, so panning the 158-cell viewport clips
+# four cells from the left, between the two glyphs of the selected branch.
+Path("links.dfl").write_text(f'''(dfl 1)
+(seq (shell build "{'x' * 144}") (shell check "true"))
+(log "end")
+''')
+with Session("view", "links.dfl", colors=True) as tty:
+    tty.expect("Graph", "Tab → Tree")
+    tty.send(b"\t")
+    tty.expect("Tree", "Tab → Graph", "shell build")
+    label = b"\x1b[35m[-] shell build\x1b[0m"
+    assert tree_link("│  ├─ ") + label in tty.output
+    assert tree_link("│  └─ ") + b"\x1b[35m[-] shell check" in tty.output
+    assert "\x1b[2m│  │".encode() in tty.output
+    tty.send(b"\x1b[B" * 2)
+    tty.expect("▶ │  ├─ [-] shell build")
+    assert tree_link("│  ├─ ", selected=True) + label in tty.output
+    tty.send(b"\x1b[C")
+    tty.expect("▶ ─ [-] shell build")
+    assert tree_link("─ ", selected=True) + label in tty.output
+    tty.send(b"q")
+    tty.finish()
+
+
 # The two streams share the same colored step labels. Only the compact
 # terminal view shortens tool errors, not the trace or verbose output.
 Path("parallel.dfl").write_text('''(dfl 1)
@@ -668,9 +739,20 @@ events = [
      "result": {"content": [{"type": "text", "text": message}]}},
     {"type": "agent_settled", "aborted": False},
 ]
-Path("events").write_text("".join(json.dumps(event) + "\n" for event in events))
+for agent, target in [("left", "alpha"), ("right", "beta")]:
+    events[1]["args"]["command"] = f"compile-{target}"
+    Path(f"start-{agent}").write_text("".join(json.dumps(event) + "\n" for event in events[:2]))
+Path("events").write_text("".join(json.dumps(event) + "\n" for event in events[2:]))
 stub = Path("fake-pi")
-stub.write_text("#!/bin/sh\nsleep 0.5\ncat events\n")
+stub.write_text('''#!/bin/sh
+cat "start-$DFL_AGENT_NAME"
+i=0
+until test -f release-tools; do
+    i=$((i + 1)); test "$i" -lt 600 || exit 1
+    sleep 0.05
+done
+cat events
+''')
 stub.chmod(0o700)
 args = ("run", "parallel.dfl", "--config", "init.dfl", "--adapter", "pi", "--pi-command", "./fake-pi")
 prior = set(Path(".dfl/runs").iterdir())
@@ -679,7 +761,20 @@ with Session(*args, colors=True) as tty:
     # Use the same subdued selection as dfl view, including on running steps.
     tty.wait(lambda: re.search(rb"\x1b\[48;5;236m\x1b\[1;36m[^\x1b]*(left|right)", tty.output), "active tree selection")
     assert b"\x1b[1;7;36m" not in tty.output
+
+    def parallel_tool_rows():
+        # Read the latest complete updates just above stats, not the selected Activity pane.
+        rows = dict(re.findall(rb"\x1b\[(37|38);1H(.*?)\x1b\[K", tty.output))
+        pairs = [(b"left", b"compile-alpha"), (b"right", b"compile-beta")]
+        return all(any(row.count(agent) == 1 and tool in row and peer not in row and other not in row
+                       for row in rows.values())
+                   for (agent, tool), (peer, other) in zip(pairs, reversed(pairs)))
+
+    tty.wait(parallel_tool_rows, "separate running rows with each agent's own tool")
     tree = tty.output
+    # Either parallel branch can be the selected running step.
+    assert any(tree_link(edge, selected=True) + b"\x1b[1;36m[+] " in tree
+               for edge in ("   ├─ ", "   └─ "))
     tty.send(b"\t")
     tty.expect("Graph", "▶ [2] Graph", "▶", "←→ pan")
     assert b"\x1b[1;7;36m" not in tty.output
@@ -690,6 +785,7 @@ with Session(*args, colors=True) as tty:
     reset = b"\x1b[0m"
     assert re.search(re.escape(bg + rail + reset + bg + b"\x1b[1;36m" + "▶".encode())
                      + rb"[^\x1b]*(left|right)[^\x1b]*" + re.escape(reset + reset + bg + rail), tty.output)
+    Path("release-tools").touch()
     tty.output = tree + tty.output
     tty.expect("Completed", "Graph", "stats", "tokens")
     # At 40 rows, the running footer is on row 39; the result reserves
@@ -713,6 +809,8 @@ with Session(*args, colors=True) as tty:
     tty.expect("▶ [4] Changes", "All changes")
     tty.send(b"\t")
     tty.expect("Tree", "left", "right")
+    assert any(tree_link(edge, selected=True) + "\x1b[32m[+] ✓ ".encode() in tty.output
+               for edge in ("   ├─ ", "   └─ "))
     tty.send(b"\r")
     tty.expect("Details", "l expand", "compile", "ERROR[E01]", "3 more lines")
     assert b"extra detail" not in tty.output
@@ -725,8 +823,10 @@ with Session(*args, colors=True) as tty:
     tty.close_result()
 assert any(b"extra detail" in p.read_bytes() for p in Path(".dfl/runs").glob("*/logs/*-agent.jsonl"))
 parallel_run, = set(Path(".dfl/runs").iterdir()) - prior
-with Session("resume", parallel_run.name) as tty:
-    tty.expect("Read only", "Recorded steps")
+with Session("resume", parallel_run.name, colors=True) as tty:
+    tty.expect("Read only", "Recorded steps", "q exit")
+    assert tree_link("├─ ", selected=True) + "\x1b[32m✓ ".encode() in tty.output
+    assert tree_link("└─ ") + "\x1b[32m✓ ".encode() in tty.output
     tty.send(b"\r")
     tty.expect("Details", "l expand", "bash", "compile", "3 more lines")
     assert b"extra detail" not in tty.output
@@ -831,6 +931,12 @@ def git(*args):
     subprocess.run(["git", *args], check=True, env=dict(PATH="/usr/bin:/bin", HOME=os.getcwd()))
 
 
+def expect_change_row(tty, label, totals):
+    # Match the left pane only, not the summary, another row or the patch.
+    pattern = re.escape(label.encode()) + rb" +" + re.escape(totals.encode()) + " +│".encode()
+    tty.wait(lambda: re.search(pattern, tty.output), (label, totals))
+
+
 alpha, beta = Path("alpha.txt"), Path("beta.txt")
 alpha.write_text("original\n")
 Path("init.dfl").write_text("(dfl 1)\n")
@@ -856,6 +962,10 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.expect("▶ [4] Changes", "+intermediate")
     (parent / "tmp/release").touch()
     tty.expect("Completed", "Private", "+published", "beta.txt")
+    expect_change_row(tty, "#1 shell prepare", "+1 -1")
+    expect_change_row(tty, "#2 shell finish", "+2 -1")
+    expect_change_row(tty, "M alpha.txt", "+1 -1")
+    expect_change_row(tty, "A beta.txt", "+1 -0")
     assert alpha.read_text() == "original\n" and not beta.exists()
 
     # All → Live → Initial → first completed step. Fork the saved intermediate
@@ -925,6 +1035,74 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     assert not (child / "workspace").exists()
     assert (parent / "workspace").is_dir()
     assert Path(".git/index").read_bytes() == index
+    tty.send(b"q")
+    tty.finish()
+
+# Count one name scan per retained tree pair, including empty comparisons.
+# All and Live use a scratch object directory and must not enter this count.
+probe = Path("../checkpoint-probe").resolve()
+probe.mkdir()
+(probe / "git").write_text(r'''#!/bin/sh
+case " $* " in
+    *" diff --name-only "*)
+        if test -z "$GIT_OBJECT_DIRECTORY"; then
+            echo "$*" >> "${0%/*}/scans"
+        fi ;;
+esac
+PATH=/usr/bin:/bin exec git "$@"
+''')
+(probe / "git").chmod(0o755)
+Path("undo.dfl").write_text(r'''(dfl 1)
+(shell add "printf 'one\\ntwo\\nthree\\n' > transient.txt")
+(shell undo "until test -f \"$DFL_TMP_DIR/undo\"; do (( SECONDS < 30 )) || exit 1; sleep 0.05; done; rm transient.txt")
+(shell idle "until test -f \"$DFL_TMP_DIR/done\"; do (( SECONDS < 30 )) || exit 1; sleep 0.05; done")
+''')
+prior = set(runs.iterdir())
+with Session("run", "undo.dfl", "--config", "init.dfl", "--isolate", path=f"{probe}:/usr/bin:/bin") as tty:
+    tty.expect("Ctrl+C interrupt")
+    tty.send(b"4")
+    tty.expect("▶ All changes", "1 file  +3 -0")
+    expect_change_row(tty, "A transient.txt", "+3 -0")
+    expect_change_row(tty, "#1 shell add", "+3 -0")
+    run, = set(runs.iterdir()) - prior
+    (run / "tmp/undo").touch()
+    # Stay on All while the workflow is still running and #2 becomes visible.
+    expect_change_row(tty, "#2 shell undo", "+0 -3")
+    tty.expect("All changes  ·  No changes")
+    (run / "tmp/done").touch()
+    tty.expect("Completed")
+    expect_change_row(tty, "#3 shell idle", "No changes")
+    # Force a fresh frame: earlier output cannot satisfy the final assertions.
+    tty.send(b"1")
+    tty.expect("▶ [1] Tree")
+    tty.send(b"4")
+    tty.expect("▶ All changes", "All changes  ·  No changes")
+    expect_change_row(tty, "#1 shell add", "+3 -0")
+    expect_change_row(tty, "#2 shell undo", "+0 -3")
+    expect_change_row(tty, "#3 shell idle", "No changes")
+    assert b"A transient.txt" not in tty.output
+    tty.send(b"q")
+    tty.finish()
+scans = (probe / "scans").read_text().splitlines()
+assert len(scans) == len(set(scans)) == 3, scans
+
+# Graph keeps the run totals but must not attribute iteration one's checkpoint
+# to a branch skipped in iteration two. Only artifacts change in this run.
+Path("loop-checkpoints.dfl").write_text(r'''(dfl 1)
+(until (exists? (artifact "done")) :max 5
+  (if (not (exists? (artifact "seen")))
+      (shell once "touch \"$DFL_ARTIFACTS_DIR/seen\"")
+      (shell twice "touch \"$DFL_ARTIFACTS_DIR/done\"")))
+''')
+with Session("run", "loop-checkpoints.dfl", "--config", "init.dfl", "--isolate") as tty:
+    tty.expect("Completed", "Private", "2/5")
+    tty.send(b"\x1b[A" * 4 + down * 2 + b"\r")
+    tty.expect("Details", "shell once", "Not visited")
+    tty.send(b"2")
+    tty.expect("▶ [2] Graph", "○ shell once", "Not visited", "Changes: No changes", "latest #2")
+    os.write(tty.fd, down)  # Keep both Activity headings in the capture.
+    tty.expect("selected #2")
+    assert b"selected #1" not in tty.output
     tty.send(b"q")
     tty.finish()
 

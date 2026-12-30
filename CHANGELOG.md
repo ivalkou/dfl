@@ -24,6 +24,23 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Fixed
 
+- For named Pi and Codex calls, the decorated `final` header now shows the
+  result name and agent name, for example `check-facts (reviewer)`.
+- Tree connectors stay dim instead of taking on the step's status color or
+  selection background in interactive previews, the dashboard and run history.
+- The live dashboard `stats` timer now matches the console timer, showing
+  `1h02m03s` instead of `62:03` for runs longer than an hour.
+- The dashboard now shows each running step and its active tools on the same
+  row, with separate rows for parallel steps and a count of steps that do not fit.
+  Long model names and a full activity history no longer hide active tools.
+- In isolated runs, **Changes** now shows added and removed line counts for
+  each completed checkpoint without requiring you to select it first.
+- **Graph** and **Changes** now show `No changes` for empty comparisons.
+  Binary edits, mode changes and renames remain visible even at `+0 -0`.
+- Tree and Graph show the current `until` iteration and limit (for example,
+  `2/5`). Steps not yet visited in that iteration no longer show status,
+  elapsed time, Activity or answers from the previous iteration. In isolated
+  runs, Graph no longer labels an earlier iteration's checkpoint as selected.
 - Resume reserves distinct attempt log paths even after log cleanup, preventing
   patch workflows from accepting an earlier review as a fresh approval.
 - Isolation excludes run data reached through nested `.dfl` symlinks.

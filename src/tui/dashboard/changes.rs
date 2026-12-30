@@ -1,6 +1,6 @@
-//! Observe one comparison at a time. Git and patch layout never run on the
-//! terminal thread or under the live console lock. Resizing and file selection
-//! only reflow the cached patch; they never request another Git diff.
+//! Observe the selected comparison independently of checkpoint totals.
+//! Git and patch layout never run on the terminal thread or under the live
+//! console lock. Resizing and file selection only reflow the cached patch.
 mod patch;
 mod render;
 #[cfg(test)]
@@ -87,6 +87,26 @@ impl Observation {
     }
 }
 
+// Missing entries are pending. Even a nonempty patch (e.g. a mode change)
+// can have zero added and removed lines.
+enum Totals {
+    Empty,
+    Counts(String),
+    Unavailable,
+}
+
+impl Totals {
+    fn from_patch(patch: &Patch) -> Self {
+        if patch.error.is_some() {
+            Self::Unavailable
+        } else if patch.is_empty() {
+            Self::Empty
+        } else {
+            Self::Counts(patch.totals.clone())
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Request {
     Graph,
@@ -106,7 +126,9 @@ pub(super) struct Changes {
     fresh: bool,
     next: Option<Instant>,
     data: Observation,
-    totals: BTreeMap<usize, String>,
+    totals: BTreeMap<usize, Totals>,
+    counting: Option<(usize, Receiver<Totals>)>,
+    last_queued: usize,
     file: usize,
     scroll: usize,
     page: usize,
@@ -144,6 +166,8 @@ impl Changes {
         if state == "discarded" {
             self.displayed = None;
             self.data = Observation::default();
+            self.counting = None;
+            self.last_queued = 0;
             self.totals.clear();
             self.preview = render::Preview::default();
             self.range = Range::All;
@@ -171,8 +195,7 @@ impl Changes {
     }
 
     pub fn all_empty(&self) -> bool {
-        self.all()
-            .is_some_and(|o| o.patch.error.is_none() && o.patch.raw.is_empty())
+        self.all().is_some_and(|o| o.patch.is_empty())
     }
 
     pub fn all_summary(&self) -> Option<&str> {
@@ -193,13 +216,60 @@ impl Changes {
     }
 
     pub fn waiting(&self) -> bool {
-        self.pending.is_some() || self.preview.waiting()
+        // Graph and the exit check invalidate Changes and need only the All diff.
+        self.pending.is_some() || self.preview.waiting() || (self.fresh && self.counting.is_some())
+    }
+
+    fn cache_totals(&mut self, n: usize, totals: Totals) {
+        // A foreground request can finish while the same checkpoint is being
+        // counted. Never replace a successful comparison with a failed one.
+        if matches!(totals, Totals::Unavailable) {
+            self.totals.entry(n).or_insert(totals);
+        } else {
+            self.totals.insert(n, totals);
+        }
+    }
+
+    fn refresh_totals(&mut self) {
+        if !self.isolated() {
+            return;
+        }
+        if let Some((n, rx)) = &self.counting {
+            let totals = match rx.try_recv() {
+                Ok(totals) => totals,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Totals::Unavailable,
+            };
+            self.cache_totals(*n, totals);
+            self.counting = None;
+        }
+        // Checkpoints are numbered from #0 and only appended. Walk them once,
+        // skipping comparisons already supplied by the selected diff.
+        while self.last_queued + 1 < self.data.steps.len() {
+            self.last_queued += 1;
+            let n = self.last_queued;
+            if self.totals.contains_key(&n) {
+                continue;
+            }
+            let path = self.run.clone().unwrap();
+            let (tx, rx) = mpsc::channel();
+            // A failed spawn also disconnects the channel.
+            let _ = std::thread::Builder::new().spawn(move || {
+                let totals = match recovery::diff(&path, Some(n)) {
+                    Ok(raw) => Totals::from_patch(&Patch::parse(raw)),
+                    Err(_) => Totals::Unavailable,
+                };
+                let _ = tx.send(totals);
+            });
+            self.counting = Some((n, rx));
+            break;
+        }
     }
 
     fn accept(&mut self, range: Range, data: Observation) {
         if let Range::Step(n) = range {
-            if data.patch.error.is_none() && n != 0 {
-                self.totals.insert(n, data.patch.totals.clone());
+            if n != 0 && self.isolated() {
+                self.cache_totals(n, Totals::from_patch(&data.patch));
             }
         }
         if !Arc::ptr_eq(&self.data.patch, &data.patch) {
@@ -227,7 +297,10 @@ impl Changes {
     fn complete(&mut self, request: Request, data: Observation) {
         match request {
             Request::Graph => self.graph = Some(data),
-            Request::Changes(range) => self.accept(range, data),
+            Request::Changes(range) => {
+                self.accept(range, data);
+                self.refresh_totals();
+            }
         }
     }
 
@@ -235,6 +308,7 @@ impl Changes {
         self.preview.poll();
         if self.run.is_none() || self.publication == Some("discarded") {
             self.pending = None;
+            self.counting = None;
             return;
         }
         let (target, range) = if width == 0 {
@@ -258,6 +332,8 @@ impl Changes {
                 Ok(_) => {} // Changed comparison or invalidated while reading.
             }
             self.pending = None;
+        } else if width != 0 && self.fresh && self.displayed == Some(range) {
+            self.refresh_totals();
         }
         let previous = match target {
             Request::Graph => self.graph.as_ref(),
@@ -292,18 +368,16 @@ impl Changes {
         }
     }
 
-    pub fn summary(&self, selected: &str) -> String {
+    pub fn summary(&self, selected_addr: Option<&str>) -> String {
         let Some(data) = self.all() else {
             return String::new();
         };
         let mut text = format!("  ·  Changes: {}", data.patch.summary);
         if let Some((last, _)) = data.steps.last() {
             text.push_str(&format!("  ·  latest #{last}"));
-            if let Some((n, _)) = data
-                .steps
-                .iter()
-                .rev()
-                .find(|(_, addr)| journal::static_step_id(addr) == selected)
+            // A static node can have checkpoints from earlier loop iterations.
+            if let Some((n, _)) = selected_addr
+                .and_then(|selected| data.steps.iter().rev().find(|(_, addr)| addr == selected))
             {
                 text.push_str(&format!("  ·  selected #{n}"));
             }

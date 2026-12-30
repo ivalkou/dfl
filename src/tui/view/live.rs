@@ -39,6 +39,9 @@ impl Node {
         let step = steps.get(&self.step_id);
         if !self.step_id.is_empty() {
             self.badge = step.map_or_else(|| "○ ".into(), badge);
+            self.live_title = step
+                .and_then(|s| s.iteration)
+                .map(|(iteration, max)| format!("until · {iteration}/{max}"));
         }
         self.children
             .iter_mut()
@@ -347,7 +350,7 @@ impl Live {
                 0,
             );
         }
-        let (start, end, right) = layout.bounds(y, x, node);
+        let (start, end, right) = layout.bounds(y, node);
         let activity = if self.graph {
             match activity.min(rows.saturating_sub(end - start)) {
                 0 | 1 => 0,
@@ -403,12 +406,51 @@ mod tests {
 
     fn step(status: &'static str, order: usize) -> LiveStep {
         LiveStep {
+            live_addr: None,
             status,
             elapsed: Duration::from_millis(1250),
             order,
+            iteration: None,
             agent_log: None,
             activity: vec!["reading notes".into()],
             answer: None,
+        }
+    }
+
+    #[test]
+    fn tree_and_graph_show_the_current_iteration_and_reset_pinned_details() {
+        let source = r#"(dfl 1) (agent probe) (agent writer)
+            (until #f :max 5 :on-limit (log "end")
+              (run probe "start") (run writer "write") (run probe "finish"))"#;
+        let frames = console::loop_snapshots(source);
+        let mut live = pane(source);
+        let first = &frames[1];
+        let second = &frames[2];
+        live.refresh(first);
+        live.key(&Key::Up);
+        assert_eq!(live.selected(), "root/stmt:0/stmt:1");
+        live.key(&Key::Enter);
+        live.key(&Key::Char('l'));
+        let before = live.render(40, 100, first).join("\n");
+        assert!(before.contains("previous activity") && before.contains("previous answer"));
+        let after = live.render(40, 100, second).join("\n");
+        assert!(after.contains("Not visited"), "{after}");
+        assert!(!after.contains("previous activity") && !after.contains("previous answer"));
+        live.key(&Key::Esc);
+        for mode in ["Tree", "Graph"] {
+            assert_eq!(live.mode(), mode);
+            let lines = live.render(80, 120, second);
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains("until") && line.contains("2/5")),
+                "{lines:?}"
+            );
+            assert!(
+                lines.iter().any(|line| line.contains("○ run writer")),
+                "{lines:?}"
+            );
+            live.key(&Key::Char('\t'));
         }
     }
 

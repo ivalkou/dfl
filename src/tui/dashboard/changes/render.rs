@@ -112,17 +112,25 @@ fn item(text: &str, counts: &str, width: usize, selected: bool, active: bool) ->
         "  "
     };
     let room = width.saturating_sub(2);
-    let suffix = if room >= counts.len() + 5 { counts } else { "" };
-    let space = room.saturating_sub(suffix.len());
-    let label = pad(text, space.saturating_sub(usize::from(!suffix.is_empty())));
-    let row = if let Some((added, removed)) = suffix.split_once(' ') {
+    let size = console::visible_width(counts);
+    let (suffix, space) = if size > 0 && room >= size + 5 {
+        (counts, room - size - 1)
+    } else {
+        ("", room)
+    };
+    let label = pad(text, space);
+    let row = if let Some((added, removed)) =
+        suffix.split_once(' ').filter(|(a, _)| a.starts_with('+'))
+    {
         format!(
             "{cursor}{label} {} {}",
             console::green(added),
             console::red(removed)
         )
-    } else {
+    } else if suffix.is_empty() {
         format!("{cursor}{label}")
+    } else {
+        format!("{cursor}{label} {suffix}")
     };
     if selected && active {
         console::selected(&row)
@@ -166,7 +174,12 @@ impl Changes {
                 _ => {
                     let (n, addr) = &self.data.steps[i - 2];
                     let id = journal::static_step_id(addr);
-                    counts = self.totals.get(n).map_or("", String::as_str);
+                    counts = match self.totals.get(n) {
+                        None => "…",
+                        Some(Totals::Empty) => "No changes",
+                        Some(Totals::Counts(text)) => text,
+                        Some(Totals::Unavailable) => "Unavailable",
+                    };
                     format!("#{n} {}", plain(pane.step_title(&id).unwrap_or(&id)))
                 }
             };

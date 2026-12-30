@@ -72,6 +72,10 @@ impl Patch {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.error.is_none() && self.raw.is_empty() && self.files.is_empty()
+    }
+
     pub fn parse(raw: String) -> Self {
         let mut files = Vec::new();
         let mut offset = 0;
@@ -105,14 +109,24 @@ impl Patch {
             }
         }
         let n = files.len();
-        let totals = format!("+{added} -{removed}");
-        Self {
-            summary: format!("{n} {}  {totals}", if n == 1 { "file" } else { "files" }),
-            totals,
+        let mut patch = Self {
             files,
             raw,
-            error: None,
+            ..Self::default()
+        };
+        if patch.is_empty() {
+            patch.summary = "No changes".into();
+        } else if n == 0 {
+            return Self {
+                raw: patch.raw,
+                ..Self::unavailable("Cannot identify files in the diff")
+            };
+        } else {
+            let unit = if n == 1 { "file" } else { "files" };
+            patch.totals = format!("+{added} -{removed}");
+            patch.summary = format!("{n} {unit}  {}", patch.totals);
         }
+        patch
     }
 
     pub fn layout(&self, index: usize, width: usize) -> Layout {

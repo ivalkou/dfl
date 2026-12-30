@@ -855,6 +855,8 @@ the rerun editor keep the characters you type.
 
 The default live screen fits the terminal. Follow highlights the newest running
 step in Tree and Graph. With color disabled, look for the ▶ marker.
+In Tree, status colors and the selection background apply only to step labels.
+Connectors stay dim in the dashboard, run history and interactive previews.
 The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
 Press a number to select a tab. Tab cycles forward and Shift+Tab cycles
 backward during execution, after execution and in read-only sessions.
@@ -888,8 +890,14 @@ If the file is unavailable, DFL shows `Log unavailable` and any saved activity.
 The answer uses Markdown formatting. A spinner marks each
 running step and active tool. The tree is a static preview with live status:
 ○ not visited, ✓ completed, ✗ failed,
-■ interrupted. A loop shows the latest visit to each step. Children generated
-during execution may not appear in the preview.
+■ interrupted. In Tree and Graph, `until` shows the current iteration and
+limit (for example, `2/5`). Each iteration starts with all steps inside that
+loop marked `Not visited`. Their status, time, Activity and answers reflect
+only the current iteration. In isolated runs, Graph shows `selected #N` only
+for a checkpoint from that step's current execution. `latest #N` refers to
+the entire run. On resume, completed steps in the current iteration appear
+as `restored`. Read-only history keeps separate executions.
+Children generated during execution may not appear in the preview.
 
 | State | Action |
 | --- | --- |
@@ -902,19 +910,27 @@ during execution may not appear in the preview.
 | Viewing a completed run | Tree opens first with recorded steps and Activity. Press 3 for Result. Only q appears as an exit shortcut. Both q and Ctrl+C close the view with code 0. Neither r nor Ctrl+R starts work. |
 
 After completion, failure or interruption, a persistent status line replaces
-the running step above the statistics. A green dot next to Result and a hint
+the running steps above the statistics. A green dot next to Result and a hint
 to press `3` appear until you view the final result. If Result is already open,
 it updates without an unread marker. There is no sound or desktop notification.
 
 The new run uses the same workflow and settings. If the root source, its
 libraries, resource locators or resource-located children changed, launch the
 workflow again from the CLI.
-To resume after exiting, use `dfl resume <run_id>`. Statistics stay above the keyboard hints
-while you scroll or switch views. Above the statistics, the activity line shows
-running step numbers, agent names or shell/script labels, models when available,
-step times and active tools. Selecting another step does not change this line.
-During execution the footer shows elapsed time and available usage. After execution it shows duration and step counts,
-plus tokens, reported cost, tool calls and turns for built-in agents.
+To resume after exiting, use `dfl resume <run_id>`. Statistics stay above the
+keyboard hints while you scroll or switch views. Above the statistics, each
+running agent, shell or script has its own row with the step number and name.
+Active tools appear next, before the model (when available) and elapsed time,
+so a long model name cannot push them off the right edge. New activity does
+not evict a running tool from the row. Selecting another step does not
+change these rows. The dashboard keeps at least half
+the remaining space for the selected view. If not all steps fit, the last
+available status row shows how many are hidden. The rows update as steps
+finish or you resize the terminal.
+During execution the `stats` footer shows elapsed time in whole seconds
+(`43s`, `43m09s`, `1h02m03s`) and available usage. Hours do not reset at 24.
+After execution it shows duration and step counts, plus tokens, reported cost,
+tool calls and turns for built-in agents.
 Successful results omit failed attempts and tool diagnostics. Inspect Activity,
 step details or logs for diagnostics. Short terminals show the first statistics that fit. The normal terminal retains the summary after you close the screen.
 `--verbose` streams text and exits without a result screen. Ctrl+C during
@@ -935,8 +951,15 @@ compact layout.
 - **CHECKPOINTS:** Use ↑/↓ to select a comparison. **All changes** compares
   the initial snapshot with the live workspace. **Live** shows edits since
   the latest checkpoint. **#0 Initial** is the starting state. Each later
-  checkpoint shows what changed since the preceding checkpoint, with a
-  label for the step. Press → or Enter to move to **FILES**.
+  checkpoint shows the step label and lines added and removed since the
+  preceding checkpoint. Counts appear automatically, even if you stay on
+  **All changes**. `…` means the count is pending and `Unavailable` means
+  the comparison failed. Empty comparisons show `No changes` in checkpoint
+  rows and in the **Changes** and **Graph** summaries. `+0 -0` means files
+  changed without adding or removing text lines, as with binary edits or
+  permission changes. Later edits can cancel out in **All changes** without
+  changing earlier checkpoint counts.
+  Press → or Enter to move to **FILES**.
 - **FILES:** Use ↑/↓ to select a file and update the preview. Each row shows
   added (A), modified (M) or deleted (D) and the counts of added and removed
   lines (`+N -N`). Press Enter for a full-screen diff. In isolated runs,
@@ -1668,7 +1691,7 @@ agent final response and decorated `return` blocks are word-wrapped to the
 terminal width instead of being truncated (continuation lines keep the
 block indentation, and words
 longer than the available width are split by characters); the `final:` and
-`◆ final  step <n>  <agent>` header lines are not wrapped. Piped output,
+`◆ final  step <n>  <label>` header lines are not wrapped. Piped output,
 `--output jsonl`, and `--verbose` keep the original unwrapped lines.
 
 #### Terminal title
@@ -1754,8 +1777,8 @@ wrapped to the terminal width with the original leading indentation kept
 on continuation lines instead of being truncated with an ellipsis; piped
 output stays unwrapped. Pi supplies `result`; Codex supplies
 `aggregated_output` or, if absent, `result`. DFL displays a string, text items
-from a `content` array, or a `text` field if there is no such array. In parallel
-execution, when more than one step is active, tool lines carry a bold
+from a `content` array, or a `text` field if there is no such array. In streaming
+output, when more than one step is active, tool lines carry a bold
 `[step <n> <agent>]` tag before the tool name. The tag and the corresponding
 spinner label share a color chosen by step number. `NO_COLOR` keeps the text.
 
@@ -1783,9 +1806,12 @@ can appear in the display and statistics without failing the agent step.
 
 In plain/non-TTY mode (and `TERM=dumb`) the block keeps the legacy raw
 layout: an indented `final:` line followed by the original text, indented
-four spaces. On a decorated terminal it is separated by blank lines, starts
-with a bold cyan `◆ final  step <n>  <agent>` header, and renders a small
-Markdown subset: ATX headings, bold/italic, inline code, fenced code blocks
+four spaces. On a decorated terminal, blank lines separate the block from
+other output. Its bold cyan header is `◆ final  step <n>  <label>`. For a
+named `run`, the label is `<name> (<agent>)`, for example `check-facts (reviewer)`.
+An unnamed `run` shows just `<agent>`.
+
+The body renders a small Markdown subset: ATX headings, bold/italic, inline code, fenced code blocks
 (```/~~~, content indented two extra spaces, no inline parsing inside),
 bullet lists (`•`), task lists (`☐` and `☑`), numbered lists, block quotes
 (`›`), horizontal rules, and inline links as `label (url)`. Wrapped list

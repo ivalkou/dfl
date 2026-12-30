@@ -195,6 +195,7 @@ impl Kind {
 struct Node {
     kind: Kind,
     title: String,
+    live_title: Option<String>,
     step_id: String,
     badge: String,
     details: Vec<String>,
@@ -207,6 +208,7 @@ impl Node {
         Self {
             kind,
             title: clean(title.as_ref()),
+            live_title: None,
             step_id: String::new(),
             badge: String::new(),
             details: vec![],

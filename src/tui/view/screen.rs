@@ -135,7 +135,7 @@ pub(super) fn browse(tty: &mut Terminal, root: &Node) -> Result<()> {
                     )
                 });
                 if follow {
-                    let (start, end, right) = layout.bounds(y, x, node);
+                    let (start, end, right) = layout.bounds(y, node);
                     viewport.0 = viewport
                         .0
                         .min(start)

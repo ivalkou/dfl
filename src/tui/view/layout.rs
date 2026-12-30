@@ -69,14 +69,16 @@ impl<'a> Layout<'a> {
             .iter()
             .enumerate()
             .flat_map(|(y, row)| {
-                row.iter()
-                    .filter(|s| s.anchor)
-                    .filter_map(move |s| s.node.map(|n| (y, s.x, n)))
+                row.iter().filter(|s| s.anchor).filter_map(move |s| {
+                    // Tree navigation starts at the branch, not the indented label.
+                    let x = if s.card.is_some() { s.x } else { 0 };
+                    s.node.map(|n| (y, x, n))
+                })
             })
             .collect()
     }
     // Exclusive bottom and right edges of the selected card (one row in the tree).
-    pub fn bounds(&self, y: usize, x: usize, node: &Node) -> (usize, usize, usize) {
+    pub fn bounds(&self, y: usize, node: &Node) -> (usize, usize, usize) {
         let owns = |s: &Span<'_>| s.node.is_some_and(|n| std::ptr::eq(n, node));
         let title = self.rows[y].iter().find(|s| owns(s)).unwrap();
         let top = if title.card.is_some() { y - 1 } else { y };
@@ -84,7 +86,7 @@ impl<'a> Layout<'a> {
             .iter()
             .take_while(|row| row.iter().any(owns))
             .count();
-        (top, y + height, x + width(&title.text))
+        (top, y + height, title.x + width(&title.text))
     }
     pub fn clipped_right(&self, y: usize, right: usize) -> bool {
         self.rows[y]
@@ -197,7 +199,20 @@ impl<'a> Layout<'a> {
         } else {
             ""
         };
-        format!("{marker}{}{}", n.badge, n.title)
+        let title = n.live_title.as_deref().unwrap_or(&n.title);
+        format!("{marker}{}{title}", n.badge)
+    }
+    fn tree_row(&mut self, links: String, text: String, node: Option<&'a Node>) {
+        self.row(width(&links), text, node);
+        if !links.is_empty() {
+            self.rows.last_mut().unwrap().insert(
+                0,
+                Span {
+                    text: links,
+                    ..Span::default()
+                },
+            );
+        }
     }
     fn tree(
         &mut self,
@@ -216,9 +231,9 @@ impl<'a> Layout<'a> {
             toggled
         };
         let interactive = fold.is_some() && (!compact || !n.step_id.is_empty());
-        self.row(
-            0,
-            format!("{prefix}{edge}{}", Self::label(n, closed, interactive)),
+        self.tree_row(
+            format!("{prefix}{edge}"),
+            Self::label(n, closed, interactive),
             Some(n),
         );
         if closed {
@@ -228,9 +243,9 @@ impl<'a> Layout<'a> {
         let count = n.children.len() + usize::from(n.handler.is_some());
         for d in n.details.iter().filter(|_| !compact || !n.group()) {
             for line in d.split('\n') {
-                self.row(
-                    0,
-                    format!("{indent}{}  {line}", if count > 0 { "│" } else { " " }),
+                self.tree_row(
+                    format!("{indent}{}  ", if count > 0 { "│" } else { " " }),
+                    line.to_owned(),
                     None,
                 )
             }
@@ -488,6 +503,36 @@ fn navigation_follows_source_order_even_across_parallel_columns() {
             .map(|(_, _, n)| n.title.as_str())
             .collect();
         assert_eq!(names, ["parallel", "seq", "first", "second"]);
+    }
+}
+
+#[test]
+fn tree_connectors_are_outside_the_node_and_clip_at_cell_boundaries() {
+    let mut root = Node::new(Kind::Workflow, "workflow");
+    let mut group = Node::new(Kind::Parallel, "parallel");
+    let mut step = Node::new(Kind::Step, "build");
+    step.badge = "✓ ".into();
+    group.children = vec![step, Node::new(Kind::Step, "check")];
+    root.children = vec![group, Node::new(Kind::Step, "end")];
+    let step = &root.children[0].children[0];
+    let folded = HashSet::new();
+    for layout in [
+        Layout::new(&root, false, Some(&folded)),
+        Layout::compact(&root, &folded),
+    ] {
+        let positions = layout.positions();
+        assert_eq!(positions.len(), 5);
+        let (y, x, node) = positions[2];
+        assert_eq!((y, x, node.id()), (2, 0, step.id()));
+        assert_eq!(layout.bounds(y, node), (2, 3, 13));
+        assert!(layout.clipped_right(y, 12));
+        assert!(!layout.clipped_right(y, 13));
+        assert_eq!(layout.line(y, 0, 80, None), "│  ├─ ✓ build");
+        assert_eq!(layout.line(y, 4, 5, None), "─ ✓ b");
+        assert_eq!(layout.line(y, 6, 7, None), "✓ build");
+        let title = layout.rows[y].iter().find(|s| s.anchor).unwrap();
+        assert_eq!(title.text, "✓ build");
+        assert!(layout.rows[y].iter().all(|s| s.x >= 6 || s.node.is_none()));
     }
 }
 

@@ -56,6 +56,46 @@ impl PiAdapter {
         stats: &mut PiStats,
         on_stats: Option<&dyn Fn(&PiStats)>,
     ) -> Result<Option<String>> {
+        self.run_agent_with_label(
+            step,
+            agent,
+            &agent.name,
+            reads,
+            writes,
+            workspace,
+            run_dirs,
+            envs,
+            step_log,
+            stderr_log,
+            run_id,
+            output_format,
+            verbose,
+            agent_timeout,
+            stats,
+            on_stats,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_agent_with_label(
+        &self,
+        step: usize,
+        agent: &AgentSpec,
+        final_label: &str,
+        reads: &[String],
+        writes: &[String],
+        workspace: &Path,
+        run_dirs: &RunDirs,
+        envs: &[(String, String)],
+        step_log: &Path,
+        stderr_log: &Path,
+        run_id: &str,
+        output_format: OutputFormat,
+        verbose: bool,
+        agent_timeout: Duration,
+        stats: &mut PiStats,
+        on_stats: Option<&dyn Fn(&PiStats)>,
+    ) -> Result<Option<String>> {
         let log_dir = super::PinnedDir::for_file(step_log, "log")?;
         let mut session = super::Session::open(agent)?;
         if let Some(session) = &mut session {
@@ -72,9 +112,16 @@ impl PiAdapter {
         args.push(build_agent_prompt(agent, reads, writes, run_dirs));
         let mut command = super::step_command(&self.tokens[0], workspace, run_dirs);
         command.args(args).stdin(Stdio::null());
-        let mut summary =
-            PiStreamSummary::new(step, &agent.name, run_id, workspace, output_format, verbose)
-                .with_live_output(crate::progress::output_enabled());
+        let mut summary = PiStreamSummary::new(
+            step,
+            &agent.name,
+            final_label,
+            run_id,
+            workspace,
+            output_format,
+            verbose,
+        )
+        .with_live_output(crate::progress::output_enabled());
         if let Some(session) = &session {
             session.start()?;
         }
@@ -577,6 +624,7 @@ enum ToolRender {
 pub(super) struct PiStreamSummary {
     step: usize,
     agent: String,
+    final_label: String,
     run_id: String,
     workspace: PathBuf,
     output_format: OutputFormat,
@@ -595,6 +643,7 @@ impl PiStreamSummary {
     pub(super) fn new(
         step: usize,
         agent: &str,
+        final_label: &str,
         run_id: &str,
         workspace: &Path,
         output_format: OutputFormat,
@@ -603,6 +652,7 @@ impl PiStreamSummary {
         Self {
             step,
             agent: agent.to_string(),
+            final_label: final_label.to_string(),
             run_id: run_id.to_string(),
             workspace: workspace.to_path_buf(),
             output_format,
@@ -836,7 +886,14 @@ impl PiStreamSummary {
         if !self.last_text.is_empty() {
             report::emit_unlimited_block(
                 self.output_format,
-                || report::final_response_block(&self.last_text, &indent, self.step, &self.agent),
+                || {
+                    report::final_response_block(
+                        &self.last_text,
+                        &indent,
+                        self.step,
+                        &self.final_label,
+                    )
+                },
                 || {
                     format!(
                     "{{\"type\":\"agent_final\",\"run_id\":{},\"step\":{},\"agent\":{},\"text\":{}}}",
@@ -1754,7 +1811,12 @@ fn render_active_tool_line(
 ) -> String {
     let indent = report::line_indent();
     let marker = report::cyan(report::marker_tool_active());
-    let tag = tool_parallel_tag(step, agent);
+    // The dashboard already labels the step beside its active tools.
+    let tag = if crate::progress::active() {
+        String::new()
+    } else {
+        tool_parallel_tag(step, agent)
+    };
     let title_text = call.map(|call| call.tool.as_str()).unwrap_or(fallback_tool);
     let mut out = format!("{indent}  {marker} {tag}{}", report::bold(title_text));
     if let Some(summary) = tool_call_summary(call) {
@@ -2099,8 +2161,15 @@ mod tests {
     fn stream_summary_validates_records_and_tracks_last_text() {
         let session = r#"{"type":"session","version":3}"#;
         let workspace = Path::new("/tmp");
-        let mut summary =
-            PiStreamSummary::new(1, "worker", "run-1", workspace, OutputFormat::Text, false);
+        let mut summary = PiStreamSummary::new(
+            1,
+            "worker",
+            "worker",
+            "run-1",
+            workspace,
+            OutputFormat::Text,
+            false,
+        );
         summary.feed_line(session).unwrap();
         assert!(summary
             .feed_line("[]")
@@ -2108,8 +2177,15 @@ mod tests {
             .contains("must be an object"));
         assert!(summary.feed_line(r#"{"type":"session"}"#).is_ok());
 
-        let mut summary =
-            PiStreamSummary::new(1, "worker", "run-1", workspace, OutputFormat::Text, false);
+        let mut summary = PiStreamSummary::new(
+            1,
+            "worker",
+            "worker",
+            "run-1",
+            workspace,
+            OutputFormat::Text,
+            false,
+        );
         summary.feed_line(session).unwrap();
         summary
             .feed_line(r#"{"type":"tool_execution_end","toolName":"read","isError":true}"#)
@@ -2145,6 +2221,7 @@ mod tests {
     fn usage_stream() -> PiStreamSummary {
         let mut summary = PiStreamSummary::new(
             1,
+            "worker",
             "worker",
             "run-1",
             Path::new("."),
@@ -2571,8 +2648,15 @@ mod tests {
     #[test]
     fn joins_text_blocks_from_final_assistant_message() {
         let workspace = Path::new("/tmp");
-        let mut summary =
-            PiStreamSummary::new(1, "worker", "run-1", workspace, OutputFormat::Text, false);
+        let mut summary = PiStreamSummary::new(
+            1,
+            "worker",
+            "worker",
+            "run-1",
+            workspace,
+            OutputFormat::Text,
+            false,
+        );
         summary
             .feed_line(r#"{"type":"session","version":3}"#)
             .unwrap();

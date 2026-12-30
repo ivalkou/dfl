@@ -13,9 +13,11 @@ use dfl::text::{collect_escape_sequence, format_cost, format_count, skip_escape}
 
 #[derive(Clone, Debug)]
 pub struct LiveStep {
+    pub live_addr: Option<Arc<str>>,
     pub status: &'static str,
     pub elapsed: Duration,
     pub order: usize,
+    pub iteration: Option<(u32, u32)>,
     pub activity: Vec<String>,
     pub agent_log: Option<std::path::PathBuf>,
     pub answer: Option<Arc<str>>,
@@ -25,10 +27,12 @@ const MAX_ACTIVITY: usize = 32;
 const MAX_CHARS: usize = 512;
 
 struct Entry {
+    addr: Arc<str>,
     status: &'static str,
     started: Instant,
     elapsed: Option<Duration>,
     order: usize,
+    iteration: Option<(u32, u32)>,
     agent_step: Option<usize>,
     agent_log: Option<std::path::PathBuf>,
     activity: Vec<(Option<String>, String)>,
@@ -41,6 +45,9 @@ impl Entry {
             self.elapsed = Some(self.started.elapsed());
             self.status = status;
             self.agent_step = None;
+            // An interrupted step may still have more previews than the history limit.
+            let excess = self.activity.len().saturating_sub(MAX_ACTIVITY);
+            self.activity.drain(..excess);
         }
     }
 
@@ -55,25 +62,24 @@ impl Entry {
         } else {
             key.map(str::to_owned)
         };
-        if let Some(key) = key {
-            if let Some(i) = self
-                .activity
+        let existing = key.and_then(|key| {
+            self.activity
                 .iter()
                 .position(|(id, _)| id.as_deref() == Some(key))
-            {
-                if line.is_empty() {
-                    self.activity.remove(i);
-                } else {
-                    self.activity[i] = (preview, line);
-                }
-                return;
+        });
+        match existing {
+            Some(i) if line.is_empty() => {
+                self.activity.remove(i);
             }
+            Some(i) => self.activity[i] = (preview, line),
+            None if !line.is_empty() => self.activity.push((preview, line)),
+            None => return,
         }
-        if !line.is_empty() {
-            if self.activity.len() == MAX_ACTIVITY {
-                self.activity.remove(0);
+        // Only concurrent calls may exceed the limit. Trim again on completion.
+        if self.activity.len() > MAX_ACTIVITY {
+            if let Some(i) = self.activity.iter().position(|(id, _)| id.is_none()) {
+                self.activity.remove(i);
             }
-            self.activity.push((preview, line));
         }
     }
 }
@@ -337,30 +343,45 @@ pub(crate) fn live_summary(text: String, stats: String, resume_line: Option<Stri
 
 /// Execution status is independent of the selected node and Follow mode.
 pub fn live_status() -> Option<String> {
-    let mut line = {
-        let stdout = super::lock_stdout_state();
-        if stdout.activities.is_empty() {
-            return None;
-        }
-        super::render_spinner_line(&stdout)
-    };
+    // Snapshot the guards separately: never hold the stdout and live locks together.
+    let activities = super::lock_stdout_state().activities.clone();
+    if activities.is_empty() {
+        return None;
+    }
+    let mut tools = HashMap::<usize, String>::new();
     if let Some(state) = lock().as_ref() {
-        let mut active: Vec<_> = state
-            .steps
-            .values()
-            .filter_map(|s| Some((s.agent_step?, &s.activity)))
-            .collect();
-        active.sort_unstable_by_key(|(step, _)| *step);
-        for (_, events) in active {
-            for (key, tool) in events {
+        for entry in state.steps.values() {
+            let Some(step) = entry.agent_step else {
+                continue;
+            };
+            for (key, tool) in &entry.activity {
                 if key.is_some() {
-                    line.push_str("  ·  ");
-                    line.push_str(tool.lines().next().unwrap_or_default());
+                    let previews = tools.entry(step).or_default();
+                    previews.push_str("  ");
+                    previews.push_str(tool.lines().next().unwrap_or_default());
                 }
             }
         }
     }
-    Some(line)
+    let parallel = activities.len() > 1;
+    let mut status = String::new();
+    for mut activity in activities {
+        if !status.is_empty() {
+            status.push('\n');
+        }
+        activity.agent = plain(&activity.agent);
+        activity.model = activity.model.as_deref().map(plain);
+        status.push_str(&super::cyan(super::spinner_frame(
+            activity.started.elapsed(),
+        )));
+        status.push(' ');
+        status.push_str(&super::render_activity(
+            &activity,
+            parallel,
+            tools.get(&activity.step).map(String::as_str),
+        ));
+    }
+    Some(status)
 }
 
 pub fn live_metrics() -> (String, String) {
@@ -393,11 +414,13 @@ pub fn live_steps() -> HashMap<String, LiveStep> {
         .map(|(id, step)| {
             let elapsed = step.elapsed.unwrap_or_else(|| step.started.elapsed());
             let snapshot = LiveStep {
+                live_addr: Some(step.addr.clone()),
                 status: step.status,
                 elapsed,
                 answer: step.answer.clone(),
                 agent_log: step.agent_log.clone(),
                 order: step.order,
+                iteration: step.iteration,
                 activity: step
                     .activity
                     .iter()
@@ -454,10 +477,12 @@ pub fn track_begin(addr: &str) -> Box<dyn std::any::Any> {
             let log = state.restored_logs.remove(addr);
             restored = log.is_some();
             let entry = Entry {
+                addr: addr.into(),
                 status: "running",
                 started: Instant::now(),
                 elapsed: None,
                 order: state.order,
+                iteration: None,
                 agent_step: None,
                 agent_log: log.flatten(),
                 activity: Vec::new(),
@@ -524,6 +549,27 @@ pub(crate) fn live_answer(text: Option<&str>) {
     }
 }
 
+pub(crate) fn live_iteration(iteration: u32, max: u32) {
+    if !live_active() {
+        return;
+    }
+    let mut guard = lock();
+    let Some(state) = guard.as_mut() else { return };
+    let Some(id) = state
+        .current
+        .get(&thread::current().id())
+        .and_then(|stack| stack.last())
+    else {
+        return;
+    };
+    if let Some(step) = state.steps.get_mut(id) {
+        step.iteration = Some((iteration, max));
+        // Clear only the live subtree. Restored logs use full iteration addresses.
+        let prefix = format!("{id}/");
+        state.steps.retain(|key, _| !key.starts_with(&prefix));
+    }
+}
+
 pub(crate) fn live_activity(text: &str) {
     if live_active() {
         if let Some(step) = lock().as_mut().and_then(State::current) {
@@ -566,6 +612,9 @@ pub(super) fn live_tool(key: &str, text: &str, finished: bool) {
 }
 
 #[cfg(test)]
+pub(crate) use tests::{loop_snapshots, with_live_test};
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use dfl::error::Error;
@@ -599,6 +648,160 @@ mod tests {
     }
 
     static LIVE_TEST: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn with_live_test<T>(capture: impl FnOnce() -> T) -> T {
+        let _guard = LIVE_TEST.lock().unwrap();
+        live_start();
+        let snapshots = capture();
+        live_stop();
+        snapshots
+    }
+
+    #[test]
+    fn parallel_status_pairs_tools_by_step_not_registration_order() {
+        use crate::tui::console::start_activity;
+
+        let (both, remaining, finished) = with_live_test(|| {
+            let first = track_begin("root/8:branch:0");
+            let writer = start_activity(42, "writer", Some("draft-model"));
+            let second = track_begin("root/8:branch:1");
+            let reviewer = start_activity(17, "reviewer", None);
+            let both = thread::spawn(|| {
+                live_tool("run:17:reviewer:t", "check-doc", false);
+                live_tool("run:42:writer:t", "edit-doc\nsecond line", false);
+                live_tool("run:42:writer:u", "read-notes", false);
+                live_status().unwrap_or_default()
+            })
+            .join()
+            .unwrap();
+            // The activity can disappear before its tracking scope closes.
+            drop(writer);
+            let remaining = live_status().unwrap_or_default();
+            live_tool("run:17:reviewer:t", "checked", true);
+            let finished = live_status().unwrap_or_default();
+            drop(reviewer);
+            track_end(second, TrackOutcome::Done);
+            track_end(first, TrackOutcome::Done);
+            (both, remaining, finished)
+        });
+
+        assert_eq!(both.lines().count(), 2, "{both:?}");
+        let writer = both.lines().find(|row| row.contains("writer")).unwrap();
+        let reviewer = both.lines().find(|row| row.contains("reviewer")).unwrap();
+        for part in ["42", "draft-model", "edit-doc", "read-notes"] {
+            assert!(
+                writer.contains(part) && !reviewer.contains(part),
+                "{both:?}"
+            );
+        }
+        assert!(reviewer.contains("17") && reviewer.contains("check-doc"));
+        assert!(!writer.contains("check-doc") && !both.contains("second line"));
+        assert!(remaining.contains("reviewer") && remaining.contains("check-doc"));
+        for stale in ["writer", "edit-doc", "read-notes"] {
+            assert!(!remaining.contains(stale), "{remaining:?}");
+        }
+        assert!(finished.contains("reviewer") && !finished.contains("check"));
+    }
+
+    #[test]
+    fn active_tool_survives_history_eviction_until_it_finishes() {
+        let (running, crowded, finished, history) = with_live_test(|| {
+            let scope = track_begin("root/4:test");
+            let writer = crate::tui::console::start_activity(7, "writer", None);
+            let key = "run:7:writer:long";
+            live_tool(key, "long-running", false);
+            for i in 0..MAX_ACTIVITY {
+                live_tool(&format!("run:7:writer:{i}"), "short", false);
+                live_tool(&format!("run:7:writer:{i}"), "done", true);
+            }
+            let running = live_status().unwrap_or_default();
+            for i in 0..MAX_ACTIVITY {
+                live_tool(&format!("run:7:writer:{i}"), "pending", false);
+            }
+            let crowded = live_status().unwrap_or_default();
+            live_tool(key, "complete", true);
+            let finished = live_status().unwrap_or_default();
+            drop(writer);
+            track_end(scope, TrackOutcome::Done);
+            (running, crowded, finished, live_steps())
+        });
+        assert!(running.contains("long-running") && !running.contains("short"));
+        assert!(crowded.contains("long-running"));
+        assert_eq!(crowded.matches("pending").count(), MAX_ACTIVITY);
+        assert!(!finished.contains("long-running") && !finished.contains("complete"));
+        assert_eq!(finished.matches("pending").count(), MAX_ACTIVITY);
+        assert_eq!(history["root/test"].activity.len(), MAX_ACTIVITY);
+    }
+
+    // Capture real interpreter progress at each probe, before later steps are revisited.
+    pub(crate) fn loop_snapshots(source: &str) -> Vec<HashMap<String, LiveStep>> {
+        #[derive(Default)]
+        struct Probe(Mutex<Vec<HashMap<String, LiveStep>>>);
+
+        impl dfl::interp::AgentRunner for Probe {
+            fn is_mock(&self) -> bool {
+                true // Visit parallel branches in source order.
+            }
+
+            fn run(
+                &self,
+                agent: &dfl::ast::AgentSpec,
+                _: &std::path::Path,
+            ) -> dfl::Result<Option<String>> {
+                if agent.name == "probe" {
+                    self.0.lock().unwrap().push(live_steps());
+                    return Ok(None);
+                }
+                live_activity("previous activity");
+                Ok(Some("previous answer".into()))
+            }
+        }
+
+        let program = dfl::check_source(source).unwrap();
+        let _guard = LIVE_TEST.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("dfl-live-loop-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut probe = Probe::default();
+        crate::tui::console::install_backend();
+        live_start();
+        let result = dfl::interp::run_program(&program, &dir, &mut probe);
+        live_stop();
+        std::fs::remove_dir_all(dir).unwrap();
+        result.unwrap();
+        probe.0.into_inner().unwrap()
+    }
+
+    #[test]
+    fn new_iterations_clear_only_their_own_descendants() {
+        let frames = loop_snapshots(
+            r#"(dfl 1) (agent probe) (agent writer)
+            (parallel (log "sibling")
+              (until #f :max 2 :on-limit (log "outer end")
+                (run probe "outer start")
+                (until #f :max 2 :on-limit (log "inner end")
+                  (run probe "inner start")
+                  (run writer "write")
+                  (run probe "inner end"))))"#,
+        );
+        let outer = "root/stmt:0/branch:1";
+        let inner = format!("{outer}/stmt:1");
+        let writer = format!("{inner}/stmt:1");
+        let first = &frames[2];
+        assert_eq!(first[&writer].answer.as_deref(), Some("previous answer"));
+        let next_inner = &frames[3];
+        assert_eq!(next_inner[outer].iteration, Some((1, 2)));
+        assert_eq!(next_inner[&inner].iteration, Some((2, 2)));
+        assert_eq!(next_inner[&inner].status, "running");
+        assert_eq!(next_inner[&format!("{outer}/stmt:0")].status, "done");
+        assert!(!next_inner.contains_key(&writer));
+        let next_outer = &frames[5];
+        assert_eq!(next_outer[outer].iteration, Some((2, 2)));
+        assert_eq!(next_outer[outer].status, "running");
+        assert!(!next_outer.contains_key(&inner));
+        assert!(!next_outer.contains_key(&writer));
+        assert!(!next_outer.contains_key(&format!("{inner}/on-limit")));
+        assert_eq!(next_outer["root/stmt:0/branch:0"].activity, ["sibling"]);
+    }
 
     #[test]
     fn clearing_resume_preserves_summary_and_agent_text() {

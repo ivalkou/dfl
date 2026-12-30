@@ -2177,9 +2177,10 @@ impl AgentRunner for SubprocessRunner {
                     };
                     macro_rules! run_agent {
                         ($adapter:expr) => {
-                            $adapter.run_agent(
+                            $adapter.run_agent_with_label(
                                 step,
                                 agent,
+                                &label,
                                 &reads,
                                 &writes,
                                 workspace,

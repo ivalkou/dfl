@@ -57,6 +57,46 @@ impl CodexAdapter {
         stats: &mut PiStats,
         on_stats: Option<&dyn Fn(&PiStats)>,
     ) -> Result<Option<String>> {
+        self.run_agent_with_label(
+            step,
+            agent,
+            &agent.name,
+            reads,
+            writes,
+            workspace,
+            run_dirs,
+            envs,
+            step_log,
+            stderr_log,
+            run_id,
+            output_format,
+            verbose,
+            agent_timeout,
+            stats,
+            on_stats,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_agent_with_label(
+        &self,
+        step: usize,
+        agent: &AgentSpec,
+        final_label: &str,
+        reads: &[String],
+        writes: &[String],
+        workspace: &Path,
+        run_dirs: &RunDirs,
+        envs: &[(String, String)],
+        step_log: &Path,
+        stderr_log: &Path,
+        run_id: &str,
+        output_format: OutputFormat,
+        verbose: bool,
+        agent_timeout: Duration,
+        stats: &mut PiStats,
+        on_stats: Option<&dyn Fn(&PiStats)>,
+    ) -> Result<Option<String>> {
         // MCP discovery runs an external command before execute reopens the logs.
         let log_dir = super::PinnedDir::for_file(step_log, "log")?;
         let temp = Scratch::create(&std::env::temp_dir())?;
@@ -97,9 +137,16 @@ impl CodexAdapter {
         command
             .args(args)
             .stdin(File::open(&stdin).map_err(|e| file_error(&stdin, e))?);
-        let display =
-            PiStreamSummary::new(step, &agent.name, run_id, workspace, output_format, verbose)
-                .with_live_output(crate::progress::output_enabled());
+        let display = PiStreamSummary::new(
+            step,
+            &agent.name,
+            final_label,
+            run_id,
+            workspace,
+            output_format,
+            verbose,
+        )
+        .with_live_output(crate::progress::output_enabled());
         let mut summary = CodexStream::new(display, temp.0.join("last-message"));
         if let Some(session) = &session {
             session.start()?;
@@ -862,7 +909,8 @@ mod tests {
     }
 
     fn stream(path: &Path) -> CodexStream {
-        let display = PiStreamSummary::new(1, "test", "run", path, OutputFormat::Exec, false);
+        let display =
+            PiStreamSummary::new(1, "test", "test", "run", path, OutputFormat::Exec, false);
         CodexStream::new(display, path.join("last-message"))
     }
     const THREAD: &str = r#"{"type":"thread.started","thread_id":"id"}"#;

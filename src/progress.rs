@@ -18,6 +18,10 @@ pub(crate) fn activity(text: &str) {
     backend().live_activity(text)
 }
 
+pub(crate) fn iteration(iteration: u32, max: u32) {
+    backend().live_iteration(iteration, max)
+}
+
 pub(crate) fn answer(text: Option<&str>) {
     backend().live_answer(text)
 }

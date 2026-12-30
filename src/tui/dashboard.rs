@@ -657,7 +657,6 @@ impl Dashboard {
         self.observe(w, true);
         let mode = self.mode();
         let mut lines = Vec::new();
-        let seconds = self.started.elapsed().as_secs();
         let (path, usage) = console::live_metrics();
         if h >= 4 {
             let tick = if mode == "Result" {
@@ -694,10 +693,16 @@ impl Dashboard {
         } else {
             "Ctrl+C interrupt  f follow"
         };
-        let reserved = usize::from(h >= 3) + usize::from(status.is_some());
-        let max_hints = h.saturating_sub(lines.len() + reserved + 1).min(3);
+        let stats = usize::from(h >= 3);
+        let max_hints = h
+            .saturating_sub(lines.len() + stats + usize::from(status.is_some()) + 1)
+            .min(3);
         let shortcuts = shortcut_rows(&self.hints(actions), w, max_hints);
-        let body = h.saturating_sub(lines.len() + reserved + shortcuts.len());
+        // Leave at least half the remaining space for the selected view.
+        let available = h.saturating_sub(lines.len() + stats + shortcuts.len());
+        let rows: Vec<_> = status.as_deref().unwrap_or_default().lines().collect();
+        let panel = rows.len().min(available / 2);
+        let body = available - panel;
         if mode == "Result" {
             self.pane.refresh(&console::live_steps());
             if self.partial_width != w {
@@ -723,15 +728,24 @@ impl Dashboard {
             lines.extend(self.workflow(body, w, &console::live_steps()));
         }
         if h >= 3 {
-            lines.resize(h - reserved - shortcuts.len(), String::new());
-            if let Some(status) = status {
-                lines.push(format!(" {status}"));
+            lines.resize(h - stats - panel - shortcuts.len(), String::new());
+            if panel > 0 {
+                let shown = panel - usize::from(rows.len() > panel);
+                lines.extend(rows[..shown].iter().map(|row| format!(" {row}")));
+                let hidden = rows.len() - shown;
+                if hidden > 0 {
+                    let label = format!(" {hidden} more steps");
+                    lines.push(if label.len() <= w {
+                        label
+                    } else {
+                        format!("+{hidden}")
+                    });
+                }
             }
             lines.push(format!(
-                " {}  {:02}:{:02}  {usage}",
+                " {}  {}  {usage}",
                 console::bold_cyan("stats"),
-                seconds / 60,
-                seconds % 60
+                console::format_elapsed_short(self.started.elapsed())
             ));
         }
         lines.extend(shortcuts.iter().map(|line| console::dim(line)));
@@ -801,7 +815,8 @@ impl Dashboard {
         let slots = room - count - usize::from(count > 0);
         let mut heading = console::bold_cyan(" Activity");
         if mode == "Graph" {
-            heading.push_str(&self.changes.summary(self.pane.selected()));
+            let addr = selected.and_then(|step| step.live_addr.as_deref());
+            heading.push_str(&self.changes.summary(addr));
         }
         let mut recent = vec![heading];
         let start = content.len().saturating_sub(slots);
@@ -959,9 +974,11 @@ fn activity_and_details_show_latest_events() {
         steps.insert(
             id.clone(),
             console::LiveStep {
+                live_addr: None,
                 status: "running",
                 elapsed: Default::default(),
                 order: 1,
+                iteration: None,
                 agent_log: None,
                 activity: (0..20).map(|i| format!("event-{i}")).collect(),
                 answer: None,
@@ -1066,6 +1083,185 @@ fn result_follows_until_scrolled_up_and_resumes_at_the_end() {
     assert_eq!(page(&mut screen, &content), ["4", "5"]);
     content.push("6".into());
     assert_eq!(page(&mut screen, &content), ["5", "6"]);
+}
+
+#[test]
+fn narrow_status_keeps_tools_ahead_of_long_models() {
+    let model = "provider/very-long-model-name-with-a-version";
+    let (narrow, wide, single) = console::with_live_test(|| {
+        let mut screen = test_dashboard();
+        screen.key(&Key::Char('3'));
+        let _scope = console::track_begin("root/4:test");
+        let _writer = console::start_activity(7, "writer", Some(model));
+        let other = console::register_activity(8, "shell build", None);
+        console::begin_tool_line("run:7:writer:call", "▸ edit draft.md");
+        let narrow = screen.lines(16, 28);
+        let wide = screen.lines(16, 100);
+        drop(other);
+        (narrow, wide, screen.lines(16, 28))
+    });
+    for frame in [&narrow, &single] {
+        assert!(frame.iter().all(|row| console::visible_width(row) <= 28));
+        assert!(
+            frame
+                .iter()
+                .any(|row| row.contains("writer") && row.contains("▸ edit")),
+            "{frame:?}"
+        );
+        assert!(!frame
+            .iter()
+            .any(|row| row.contains("shell") && row.contains("edit")));
+    }
+    assert!(wide.iter().any(|row| row.contains("writer")
+        && row.contains("▸ edit draft.md")
+        && row.contains(model)));
+}
+
+#[test]
+fn parallel_status_recounts_hidden_steps_on_resize_and_completion() {
+    let labels = [
+        "shell build",
+        "script lint",
+        "writer",
+        "reviewer",
+        "worker-a",
+        "worker-b",
+        "worker-c",
+        "worker-d",
+        "worker-e",
+        "worker-f",
+        "worker-g",
+        "worker-h",
+    ];
+    let frames = console::with_live_test(|| {
+        let mut screen = test_dashboard();
+        screen.key(&Key::Char('3')); // Keep step names out of the workflow pane.
+        let mut active: Vec<_> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| console::register_activity(i + 1, label, None))
+            .collect();
+        let mut frames = Vec::new();
+        for (h, w, count) in [
+            (48, 79, 12),
+            (8, 79, 12),
+            (5, 8, 12),
+            (4, 16, 12),
+            (1, 1, 12),
+            (48, 79, 12),
+            (8, 79, 10),
+            (8, 79, 2),
+            (8, 79, 0),
+        ] {
+            active.truncate(count);
+            frames.push((h, w, count, screen.lines(h, w)));
+        }
+        frames
+    });
+    for (h, w, count, lines) in frames {
+        assert!(lines.len() <= h && lines.iter().all(|line| console::visible_width(line) <= w));
+        if h == 5 {
+            // Only the indicator fits; it must count every active step.
+            assert_eq!(lines[2], "+12");
+        }
+        if h < 8 {
+            continue;
+        }
+        let text = lines.join("\n");
+        for part in ["No output yet", "stats", "Ctrl+C interrupt", "↑↓ scroll"] {
+            assert!(text.contains(part), "{lines:?}");
+        }
+        let mut shown = 0;
+        for (i, label) in labels.iter().enumerate() {
+            let occurrences = text.matches(*label).count();
+            assert!(occurrences <= usize::from(i < count), "{lines:?}");
+            shown += occurrences;
+        }
+        let rows = lines
+            .iter()
+            .filter(|row| labels.iter().any(|label| row.contains(*label)))
+            .count();
+        assert_eq!(rows, shown, "{lines:?}");
+        let indicator = lines
+            .iter()
+            .find(|row| row.contains("hidden") || row.contains("more"));
+        if h == 48 || count <= 2 {
+            assert_eq!(shown, count, "{lines:?}");
+            assert!(indicator.is_none(), "{lines:?}");
+        } else {
+            assert!(shown < count, "{lines:?}");
+            let hidden = (count - shown).to_string();
+            assert!(
+                indicator.is_some_and(|row| row
+                    .split(|c: char| !c.is_ascii_digit())
+                    .any(|n| n == hidden)),
+                "{lines:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn running_stats_show_whole_seconds_and_total_hours() {
+    let mut screen = test_dashboard();
+    for (seconds, expected) in [
+        (43, "43s"),
+        (59, "59s"),
+        (60, "1m00s"),
+        (2_589, "43m09s"),
+        (3_599, "59m59s"),
+        (3_600, "1h00m00s"),
+        (3_723, "1h02m03s"),
+        (90_123, "25h02m03s"),
+    ] {
+        screen.started = Instant::now() - std::time::Duration::from_secs(seconds);
+        let lines = screen.lines(8, 79);
+        let stats = lines.iter().find(|line| line.contains("stats")).unwrap();
+        assert_eq!(stats.split_whitespace().nth(1), Some(expected), "{stats:?}");
+    }
+}
+
+#[test]
+fn long_running_stats_keep_hints_and_restore_usage_on_resize() {
+    let widths = [79, 24, 79];
+    let frames = console::with_live_test(|| {
+        let mut screen = test_dashboard();
+        screen.started = Instant::now() - std::time::Duration::from_secs(90_123);
+        console::set_status_footer(
+            "project".into(),
+            None,
+            screen.started,
+            console::StatusUsage {
+                total_tokens: 12_300,
+                cost_total: 1.25,
+                cost_reported: true,
+            },
+        );
+        let frames = widths.map(|w| screen.lines(8, w));
+        console::clear_status_footer();
+        frames
+    });
+    for (w, lines) in widths.into_iter().zip(frames) {
+        assert!(lines.len() <= 8 && lines.iter().all(|line| console::visible_width(line) <= w));
+        let stats = lines
+            .iter()
+            .position(|line| line.contains("stats"))
+            .unwrap();
+        assert!(lines[stats].contains("25h02m03s"), "{lines:?}");
+        if w == 79 {
+            assert!(lines[stats].contains("12.3k tok  $1.25"), "{lines:?}");
+        }
+        let hints = lines[stats + 1..].join("\n");
+        for hint in [
+            "Ctrl+C interrupt",
+            "f follow",
+            "↑↓ step",
+            "Enter details",
+            "Space fold",
+        ] {
+            assert!(hints.contains(hint), "{lines:?}");
+        }
+    }
 }
 
 #[test]

@@ -52,6 +52,7 @@ const TITLE_MAX_CHARS: usize = 120;
 const TITLE_OSC_PREFIX: &str = "\x1b]2;";
 const TITLE_OSC_SUFFIX: &str = "\x1b\\";
 
+#[derive(Clone)]
 struct Activity {
     id: u64,
     step: usize,
@@ -456,7 +457,7 @@ fn ensure_ticker(state: &mut StdoutState) {
 
 pub const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-fn format_elapsed_short(elapsed: Duration) -> String {
+pub(super) fn format_elapsed_short(elapsed: Duration) -> String {
     if elapsed.as_secs() < 60 {
         format!("{}s", elapsed.as_secs())
     } else {
@@ -468,51 +469,48 @@ pub fn spinner_frame(elapsed: Duration) -> &'static str {
     SPINNER_FRAMES[(elapsed.as_millis() / 100) as usize % SPINNER_FRAMES.len()]
 }
 
+fn render_activity(activity: &Activity, parallel: bool, tools: Option<&str>) -> String {
+    let mut line = if parallel {
+        parallel_label(
+            activity.step,
+            &format!("{} {}", activity.step, activity.agent),
+        )
+    } else {
+        format!(
+            "{} {}  {}",
+            dim("step"),
+            bold(&activity.step.to_string()),
+            cyan(&activity.agent),
+        )
+    };
+    if let Some(tools) = tools {
+        // Keep the tool next to its step when a long model is clipped on the right.
+        line.push_str(tools);
+        line.push_str("  ·");
+    }
+    if let Some(model) = &activity.model {
+        line.push_str(&format!("  {}", cyan(model)));
+    }
+    line.push_str(&format!(
+        "  {}",
+        format_elapsed_short(activity.started.elapsed())
+    ));
+    line
+}
+
 fn render_spinner_line(state: &StdoutState) -> String {
     let elapsed = state
         .activities
         .first()
         .map(|activity| activity.started.elapsed())
         .unwrap_or_default();
-    let frame = spinner_frame(elapsed);
-    let frame = cyan(frame);
-    if state.activities.len() == 1 {
-        let activity = &state.activities[0];
-        let mut line = format!(
-            "{frame} {} {}  {}",
-            dim("step"),
-            bold(&activity.step.to_string()),
-            cyan(&activity.agent),
-        );
-        if let Some(model) = &activity.model {
-            line.push_str(&format!("  {}", cyan(model)));
-        }
-        line.push_str(&format!(
-            "  {}",
-            format_elapsed_short(activity.started.elapsed())
-        ));
-        line
-    } else {
-        let parts: Vec<String> = state
-            .activities
-            .iter()
-            .map(|activity| {
-                let mut part = parallel_label(
-                    activity.step,
-                    &format!("{} {}", activity.step, activity.agent),
-                );
-                if let Some(model) = &activity.model {
-                    part.push_str(&format!("  {}", cyan(model)));
-                }
-                part.push_str(&format!(
-                    "  {}",
-                    format_elapsed_short(activity.started.elapsed())
-                ));
-                part
-            })
-            .collect();
-        format!("{frame} {}", parts.join(&dim(" · ")))
-    }
+    let frame = cyan(spinner_frame(elapsed));
+    let parts: Vec<_> = state
+        .activities
+        .iter()
+        .map(|activity| render_activity(activity, state.activities.len() > 1, None))
+        .collect();
+    format!("{frame} {}", parts.join(&dim(" · ")))
 }
 
 fn render_footer_line(footer: &StatusFooter) -> String {
@@ -788,6 +786,10 @@ impl Backend for ConsoleBackend {
         live_activity(text);
     }
 
+    fn live_iteration(&self, iteration: u32, max: u32) {
+        live_iteration(iteration, max);
+    }
+
     fn live_answer(&self, text: Option<&str>) {
         live_answer(text);
     }
@@ -877,6 +879,24 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn short_elapsed_truncates_fractions_at_minute_and_hour_boundaries() {
+        for (millis, expected) in [
+            (999, "0s"),
+            (43_750, "43s"),
+            (59_999, "59s"),
+            (60_000, "1m00s"),
+            (3_599_999, "59m59s"),
+            (3_600_000, "1h00m00s"),
+            (90_123_999, "25h02m03s"),
+        ] {
+            assert_eq!(
+                format_elapsed_short(Duration::from_millis(millis)),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -1085,11 +1105,28 @@ mod tests {
         assert!(footer.contains("12.3k tok"), "{footer:?}");
         assert!(footer.contains("$0.012"), "{footer:?}");
         assert!(!footer.contains("run "), "{footer:?}");
-        let empty = StdoutState {
+        let mut empty = StdoutState {
             footer: None,
             ..state
         };
         assert_eq!(render_status_lines(&empty).len(), 1);
+
+        // The streaming spinner still shares one line across parallel agents.
+        empty.activities.push(Activity {
+            id: 2,
+            step: 2,
+            agent: "reviewer".into(),
+            model: None,
+            started: Instant::now(),
+        });
+        let lines = render_status_lines(&empty);
+        assert_eq!(lines.len(), 1);
+        let spinner = strip_sgr(&lines[0]);
+        assert_eq!(spinner.lines().count(), 1);
+        assert!(
+            spinner.contains("1 writer") && spinner.contains(" · 2 reviewer"),
+            "{spinner:?}"
+        );
     }
 
     #[test]

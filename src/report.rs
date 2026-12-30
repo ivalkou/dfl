@@ -253,9 +253,9 @@ pub(crate) fn final_response_block(
     text: &str,
     indent: &str,
     step: usize,
-    agent: &str,
+    label: &str,
 ) -> ReportBlock {
-    crate::style::final_response_block(text, indent, step, agent)
+    crate::style::final_response_block(text, indent, step, label)
 }
 
 /// Replaces an active tool line with its final block.

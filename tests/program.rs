@@ -3597,28 +3597,25 @@ fn codex_ignores_pi_tool_conflicts_but_pi_rejects_them() {
 }
 
 #[cfg(unix)]
-#[test]
-fn named_parallel_runs_keep_identity_and_separate_outputs() {
-    let temp = TempDir::new("named-parallel");
-    let program = temp.path.join("workflow.dfl");
-    let config = temp.path.join("init.dfl");
-    let stub = temp.path.join("fake-pi");
-    fs::write(&config, "(dfl 1)\n").unwrap();
+fn named_parallel_fixture(workspace: &Path) {
+    fs::create_dir(workspace.join("codex-home")).unwrap();
+    fs::write(workspace.join("init.dfl"), "(dfl 1)\n").unwrap();
     fs::write(
-        &program,
+        workspace.join("task.dfl"),
         r#"(dfl 1)
 (agent reviewer)
 (parallel
-  (run facts reviewer "facts" :writes ("facts"))
-  (run style reviewer "style" :writes ("style")))
-(run reviewer "{{output:facts}}-{{output:style}}" :reads ("facts" "style") :writes ("facts-style"))
+  (run check-facts reviewer "facts" :writes ("facts"))
+  (run check-style reviewer "style" :writes ("style")))
+(run reviewer "{{output:check-facts}}-{{output:check-style}}" :reads ("facts" "style") :writes ("facts-style"))
 (return (output "reviewer"))"#,
     )
     .unwrap();
     write_executable(
-        &stub,
+        &workspace.join("fake-agent"),
         r#"#!/bin/sh
 set -eu
+if [ "$1" = mcp ]; then echo '[]'; exit 0; fi
 [ "$DFL_AGENT_NAME" = reviewer ]
 [ "$DFL_AGENT_WRITES" = "$PWD/$DFL_AGENT_PROMPT" ]
 case "$DFL_AGENT_PROMPT" in
@@ -3627,26 +3624,83 @@ case "$DFL_AGENT_PROMPT" in
 $PWD/style" ] ;;
   *) exit 1 ;;
 esac
+# Finish step 2 first, whichever branch was scheduled first.
+if [ "$DFL_STEP" = 1 ]; then
+  n=0
+  until grep -q '"type":"step_end"' "$DFL_RUN_LOG"; do
+    n=$((n + 1)); [ "$n" -lt 500 ] || exit 9
+    sleep 0.01
+  done
+fi
 printf '%s' "$DFL_AGENT_PROMPT" > "$DFL_AGENT_WRITES"
+if [ "$1" = exec ]; then
+  while [ "$1" != --output-last-message ]; do shift; done
+  printf '%s' "$DFL_AGENT_PROMPT" > "$2"
+  printf '%s\n' '{"type":"thread.started","thread_id":"test"}' '{"type":"turn.started"}' '{"type":"turn.completed"}'
+  exit 0
+fi
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
 printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$DFL_AGENT_PROMPT"
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 "#,
     );
-    let output = cli_run(&program, &temp.path, None, &config)
-        .args(["--adapter", "pi", "--pi-command"])
-        .arg(stub)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        fs::read_to_string(temp.path.join("facts-style")).unwrap(),
-        "facts-style"
-    );
+}
+
+#[cfg(unix)]
+#[test]
+fn named_parallel_runs_keep_identity_and_separate_outputs() {
+    for adapter in ["pi", "codex"] {
+        let temp = TempDir::new("named-parallel");
+        named_parallel_fixture(&temp.path);
+        let mut command = cli_run(
+            &temp.path.join("task.dfl"),
+            &temp.path,
+            None,
+            &temp.path.join("init.dfl"),
+        );
+        command
+            .env("CODEX_HOME", temp.path.join("codex-home"))
+            .args(["--adapter", adapter, &format!("--{adapter}-command")])
+            .arg(temp.path.join("fake-agent"));
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{adapter}: {output:?}");
+        assert_eq!(
+            fs::read_to_string(temp.path.join("facts-style")).unwrap(),
+            "facts-style"
+        );
+        let plain = String::from_utf8_lossy(&output.stdout);
+        assert!(!plain.contains("◆ final"), "{adapter}: {plain}");
+        for text in ["facts", "style", "facts-style"] {
+            assert!(
+                plain.contains(&format!("  final:\n    {text}\n")),
+                "{adapter}: {plain}"
+            );
+        }
+
+        let output = command.args(["--output", "jsonl"]).output().unwrap();
+        assert!(output.status.success(), "{adapter}: {output:?}");
+        let events = parse_jsonl_stdout(&String::from_utf8_lossy(&output.stdout));
+        let finals = events_of(&events, "agent_final");
+        assert_eq!(finals.len(), 3, "{adapter}: {events:?}");
+        for (name, text) in [
+            ("check-facts", "facts"),
+            ("check-style", "style"),
+            ("reviewer", "facts-style"),
+        ] {
+            let answer = finals.iter().find(|e| e.str_field("text") == text).unwrap();
+            assert_eq!(answer.str_field("agent"), "reviewer");
+            for kind in ["step_start", "step_end", "trace"] {
+                let event = events_of(&events, kind)
+                    .into_iter()
+                    .find(|e| e.u64_field("step") == answer.u64_field("step"))
+                    .unwrap();
+                assert_eq!(event.str_field("agent"), "reviewer");
+                if kind != "trace" {
+                    assert_eq!(event.str_field("name"), name);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -8180,6 +8234,68 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     assert!(!raw.contains("x…"), "long input was truncated: {raw:?}");
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn final_response_in_pty(workspace: &Path, adapter: &str) -> String {
+    let command = format!(
+        r#"stty cols 80 rows 24; exec </dev/null "$DFL_BIN" run task.dfl --config init.dfl --adapter {adapter} --{adapter}-command ./fake-agent"#
+    );
+    let mut script = Command::new("script");
+    #[cfg(target_os = "linux")]
+    script.args(["-qefc", &command, "/dev/null"]);
+    #[cfg(target_os = "macos")]
+    script.args(["-q", "/dev/null", "/bin/sh", "-c", &command]);
+    let output = script
+        .current_dir(workspace)
+        .env("DFL_BIN", env!("CARGO_BIN_EXE_dfl"))
+        .env_remove("DFL_LOG_DIR")
+        .env("CODEX_HOME", workspace.join("codex-home"))
+        .env("TERM", "xterm-256color")
+        .env("SHELL", "/bin/sh")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{adapter}: {output:?}");
+    String::from_utf8_lossy(&output.stdout)
+        .replace("\r\n", "\n")
+        .replace('\r', "")
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn named_parallel_final_headers_follow_their_answers_in_pty() {
+    #[cfg(target_os = "linux")]
+    if Command::new("script").arg("--version").output().is_err() {
+        return;
+    }
+    for adapter in ["pi", "codex"] {
+        let temp = TempDir::new("named-parallel-final");
+        named_parallel_fixture(&temp.path);
+        let raw = final_response_in_pty(&temp.path, adapter);
+        let history = parse_jsonl_stdout(
+            &fs::read_to_string(only_run_dir(&temp.path).join("logs/run.jsonl")).unwrap(),
+        );
+        let starts = events_of(&history, "step_start");
+        let blocks: Vec<_> = raw.split("  ◆ final  step ").skip(1).collect();
+        assert_eq!(blocks.len(), 3, "{adapter}: {raw:?}");
+        for (step, block) in [2, 1, 3].into_iter().zip(blocks) {
+            let start = starts.iter().find(|e| e.u64_field("step") == step).unwrap();
+            assert_eq!(start.str_field("agent"), "reviewer");
+            let text = start.str_field("prompt");
+            let (name, label) = match text {
+                "facts" => ("check-facts", "check-facts (reviewer)"),
+                "style" => ("check-style", "check-style (reviewer)"),
+                "facts-style" => ("reviewer", "reviewer"),
+                _ => panic!("unexpected prompt: {text}"),
+            };
+            assert_eq!(start.str_field("name"), name);
+            assert!(
+                block.starts_with(&format!("{step}  {label}\n    {text}\n")),
+                "{adapter}: {raw:?}"
+            );
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn cli_final_response_wraps_words_in_pty() {
@@ -8196,7 +8312,7 @@ fn cli_final_response_wraps_words_in_pty() {
     )
     .unwrap();
     let final_text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four";
-    let stub = temp.path.join("fake-pi");
+    let stub = temp.path.join("fake-agent");
     let script = format!(
         r#"#!/bin/sh
 printf '%s\n' '{{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}}'
@@ -8205,27 +8321,7 @@ printf '%s\n' '{{"type":"agent_settled","aborted":false}}'
 "#
     );
     write_executable(&stub, &script);
-    let script_command =
-        "stty cols 80 rows 24; exec </dev/null \"$DFL_BIN\" run task.dfl --config init.dfl --pi-command ./fake-pi";
-    let output = Command::new("script")
-        .arg("-qefc")
-        .arg(script_command)
-        .arg("/dev/null")
-        .current_dir(&temp.path)
-        .env("DFL_BIN", env!("CARGO_BIN_EXE_dfl"))
-        .env("TERM", "xterm-256color")
-        .env("SHELL", "/bin/sh")
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let raw = String::from_utf8_lossy(&output.stdout)
-        .replace("\r\n", "\n")
-        .replace('\r', "");
+    let raw = final_response_in_pty(&temp.path, "pi");
     let header = "  ◆ final  step 1  w\n";
     let start = raw
         .find(header)

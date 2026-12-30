@@ -52,6 +52,8 @@ pub trait Backend: Send + Sync {
     // Progress and live view.
     fn live_active(&self) -> bool;
     fn live_activity(&self, text: &str);
+    /// A new iteration of the currently tracked `until` is about to start.
+    fn live_iteration(&self, _iteration: u32, _max: u32) {}
     fn live_answer(&self, text: Option<&str>);
     fn live_failed(&self);
     fn live_set_run_dir(&self, dir: &Path);
