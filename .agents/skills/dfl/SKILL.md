@@ -145,16 +145,18 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    just to validate it. For requested unattended runs, supply the file and
    `--output jsonl` to avoid terminal prompts. Noninteractive `resume` needs
    an unfinished run ID. See [interactive sessions](references/runtime.md#interactive-sessions)
-   for the session picker, run controls and completed results. Press `q` to
-   close the dashboard after execution. `3` opens Result without starting work.
+   for the session picker, run controls and completed results. Press `[q]` to
+   close the dashboard after execution. `[3]` opens Result without starting work.
    The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
-   Tab cycles forward and Shift+Tab backward. In [Changes](references/runtime.md#changes-tab),
-   select a file to preview its diff. Enter on a file opens it full screen.
-   In the other tabs, Enter opens Details. Press `l` to expand or collapse
-   the log. Esc closes Details. Ctrl+C
-   interrupts work. Press `r` to resume after interruption or retry after
-   failure. Ctrl+R opens the rerun menu in either case. After success, `r`
-   opens that menu. Confirm with Enter.
+   `[Tab]` cycles forward and `[Shift+Tab]` backward. In [Changes](references/runtime.md#changes-tab),
+   use `[↑/↓]` to preview a file and `[Enter]` to open its diff full screen.
+   In the other tabs, `[Enter]` opens Details. Press `[l]` to toggle the log.
+   `[Esc]` closes Details. `[Ctrl+C]` interrupts work. Press `[r]` to resume
+   after interruption or retry after failure. `[Ctrl+R]` opens the rerun menu
+   in either case. After success, `[r]` opens that menu. Confirm with `[Enter]`.
+   Letter commands accept either case on English and Russian layouts. Input
+   fields preserve typed text. Ctrl shortcuts depend on the terminal sending
+   the corresponding control code.
 5. Report changed paths, which checks ran, their outcomes and any remaining
    warnings or runtime assumptions. Distinguish static checks from previews
    and real runs.

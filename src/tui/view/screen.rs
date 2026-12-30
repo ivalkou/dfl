@@ -78,15 +78,41 @@ pub(super) fn details(node: &Node, w: usize) -> Vec<String> {
 }
 fn view_labels(graph: bool) -> (&'static str, &'static str) {
     if graph {
-        ("Graph", "Tab → Tree")
+        ("Graph", "[Tab] → Tree")
     } else {
-        ("Tree", "Tab → Graph")
+        ("Tree", "[Tab] → Graph")
+    }
+}
+fn shortcuts(tab: &str, action: &str, detail: bool, rows: usize, cols: usize) -> Vec<String> {
+    let hints = if detail {
+        format!("[Esc] back  {tab}  [↑/↓] scroll  [Enter] back")
+    } else {
+        format!("[Esc] quit  {tab}  {action}[Enter] details  [↑/↓] step  [←/→] pan  [j]/[k] scroll")
+    };
+    console::shortcut_rows(&hints, cols, rows.saturating_sub(2).min(3))
+}
+#[test]
+fn preview_preserves_bindings_in_both_modes() {
+    for cols in 25..=110 {
+        for detail in [false, true] {
+            let hints = shortcuts("[Tab] → Graph", "[Space] unfold  ", detail, 12, cols);
+            assert!(hints.len() <= 3 && hints.iter().all(|s| console::visible_width(s) <= cols));
+            let text = hints.join(" ");
+            for key in ["[Esc]", "[Tab]", "[↑/↓]", "[Enter]"] {
+                assert!(text.contains(key), "{cols}: {text}");
+            }
+            if !detail {
+                for key in ["[Space]", "[←/→]", "[j]/[k]"] {
+                    assert!(text.contains(key), "{cols}: {text}");
+                }
+            }
+        }
     }
 }
 #[test]
 fn tab_names_the_destination() {
-    assert_eq!(view_labels(true), ("Graph", "Tab → Tree"));
-    assert_eq!(view_labels(false), ("Tree", "Tab → Graph"));
+    assert_eq!(view_labels(true), ("Graph", "[Tab] → Tree"));
+    assert_eq!(view_labels(false), ("Tree", "[Tab] → Graph"));
 }
 pub(super) fn browse(tty: &mut Terminal, root: &Node) -> Result<()> {
     let mut graph = true;
@@ -108,12 +134,19 @@ pub(super) fn browse(tty: &mut Terminal, root: &Node) -> Result<()> {
         let mut offset = 0usize;
         loop {
             let (rows, cols) = console::terminal_size_for_fd(1).unwrap_or((24, 80));
-            let compact = cols < 80 && !detail && rows >= 6;
-            let h = rows.saturating_sub(if compact { 3 } else { 2 }).max(1);
             let w = cols.saturating_sub(2).max(1);
             let (y, x, node) = positions[i];
             selected = node.id();
             let (view, tab) = view_labels(graph);
+            let action = if folded.contains(&selected) {
+                "[Space] unfold  "
+            } else if node.foldable() {
+                "[Space] fold  "
+            } else {
+                ""
+            };
+            let hints = shortcuts(tab, action, detail, rows, cols);
+            let h = rows.saturating_sub(1 + hints.len()).max(1);
             let mode = if detail { "Details" } else { view };
             let mut lines = vec![node.kind.paint(
                 &format!("{mode}  {}/{}   {}", i + 1, positions.len(), node.title),
@@ -123,8 +156,6 @@ pub(super) fn browse(tty: &mut Terminal, root: &Node) -> Result<()> {
                 let content = details(node, w);
                 offset = offset.min(content.len().saturating_sub(h));
                 lines.extend(content.into_iter().skip(offset).take(h));
-                lines.resize(rows.saturating_sub(1), String::new());
-                lines.push(format!("Esc back  {tab}  ↑↓ scroll  Enter back"));
             } else {
                 let viewport = pan.get_or_insert_with(|| {
                     (
@@ -164,23 +195,9 @@ pub(super) fn browse(tty: &mut Terminal, root: &Node) -> Result<()> {
                     let content = layout.line(r, left, w - usize::from(cut), Some(selected));
                     lines.push(format!("{marker}{content}{}", if cut { "…" } else { "" }));
                 }
-                lines.resize(h + 1, String::new());
-                let action = if folded.contains(&selected) {
-                    "Space unfold  "
-                } else if node.foldable() {
-                    "Space fold  "
-                } else {
-                    ""
-                };
-                if compact {
-                    lines.push(format!("Esc quit  {tab}  {action}"));
-                    lines.push("↑↓ step  ←→ pan  j/k scroll  Enter details".into());
-                } else {
-                    lines.push(format!(
-                        "Esc quit  {tab}  {action}Enter details  ↑↓ step  ←→ pan  j/k scroll"
-                    ));
-                }
             }
+            lines.resize(h + 1, String::new());
+            lines.extend(hints);
             draw(&mut frame, &lines)?;
             match tty.view_key((rows, cols))?.shortcut() {
                 Key::Other => {

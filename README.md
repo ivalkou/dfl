@@ -104,11 +104,16 @@ results and verdicts always leads to the same retry decisions.
 | See what happened | Inspect the [execution graph, tool calls and results](docs/running.md#interrupt-resume-or-inspect-a-run). |
 | Review edits before applying them | Use [`dfl run --isolate --no-auto-apply`](docs/running.md#review-isolated-changes) in a Git project. Preview files by checkpoint in **[4] Changes**, then [apply, discard or fork](docs/runtime.md#changes-tab). |
 | Publish on success | Use `dfl run --auto-apply`. Inspect `dfl diff ID --applied` before a [safe rollback](docs/runtime.md#recover-or-publish-isolated-work) with `dfl rollback ID`. |
-| Retry after failure or resume after interruption | Press `r` in the dashboard or use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps. |
+| Retry after failure or resume after interruption | Press `[r]` in the dashboard or use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps. |
 | Version your process | Keep workflows alongside the code, review changes in pull requests and revert them with Git. |
 | Share workflows across tools | Run the same workflow with Pi or Codex using local model settings. Check [adapter differences](docs/runtime.md#agent-options-by-adapter) for tool restrictions. |
 | Integrate with CI/CD | Use [`dfl exec`](docs/runtime.md#dfl-exec) for return values and exit codes, or `dfl run FILE --output jsonl` for machine-readable events. |
 | Avoid extra infrastructure | DFL is a single local binary with no external Rust dependencies. It needs no orchestration server or database. |
+
+[Interactive shortcuts](docs/runtime.md#interactive-sessions) work in either case
+on English and Russian layouts. At a gate, use `[a]` to approve, `[c]` to request
+changes or `[r]` to reject. DFL leaves typed text unchanged. Shortcuts such as
+`[Ctrl+R]` depend on the terminal sending the corresponding control code.
 
 ## Philosophy
 
@@ -165,7 +170,7 @@ then run two tests for a [separate review loop](examples/feature.test.dfl).
 Neither command starts agents or runs shell steps.
 
 ```sh
-dfl view examples/fix.dfl       # Press Esc to close the preview
+dfl view examples/fix.dfl       # Press [Esc] to close the preview
 dfl test examples/feature.test.dfl
 ```
 

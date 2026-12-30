@@ -1,4 +1,4 @@
-use crate::tui::console;
+use crate::tui::{console, terminal::Key};
 use dfl::ast::{ParamSpec, Params, Program};
 use dfl::error::{Error, Result};
 use dfl::workflows::WorkflowCandidate;
@@ -147,7 +147,7 @@ pub fn select_workflow<R: BufRead, W: Write>(
         write_prompt(
             writer,
             &format!(
-                "{} Select workflow number [{}] (empty line or q to cancel): ",
+                "{} Select workflow number [{}] (empty line or [q] to cancel): ",
                 style.bold_cyan("?"),
                 choices
             ),
@@ -158,7 +158,9 @@ pub fn select_workflow<R: BufRead, W: Write>(
         };
         let trimmed = line.trim();
         if trimmed.is_empty()
-            || trimmed.eq_ignore_ascii_case("q")
+            || trimmed
+                .parse::<char>()
+                .is_ok_and(|ch| Key::Char(ch).shortcut() == Key::Char('q'))
             || trimmed.eq_ignore_ascii_case("quit")
         {
             return Ok(SelectionOutcome::Cancelled);
@@ -291,12 +293,15 @@ fn write_parameter_prompt<W: Write>(
         Some(default) => write_prompt(
             writer,
             &format!(
-                "{} (empty line uses default \"{}\", q to cancel): ",
+                "{} (empty line uses default \"{}\", [q] to cancel): ",
                 style.cyan("Value"),
                 escape_info_value(default)
             ),
         )?,
-        None => write_prompt(writer, &format!("{} (q to cancel): ", style.cyan("Value")))?,
+        None => write_prompt(
+            writer,
+            &format!("{} ([q] to cancel): ", style.cyan("Value")),
+        )?,
     }
     Ok(())
 }
@@ -408,7 +413,7 @@ mod tests {
     #[test]
     fn selection_can_be_cancelled_in_all_ways() {
         let item = candidate("one", "desc", "(dfl 1)\n(log \"x\")\n");
-        for input in ["\n", "q\n", "quit\n", ""] {
+        for input in ["\n", "q\n", "Q\n", "й\n", "Й\n", "quit\n", ""] {
             let (outcome, _) = run_dialog(std::slice::from_ref(&item), &Params::new(), input);
             assert_eq!(
                 outcome,
@@ -416,6 +421,21 @@ mod tests {
                 "input {input:?} should cancel"
             );
         }
+    }
+
+    #[test]
+    fn russian_quit_key_only_cancels_at_selection() {
+        let item = params_candidate();
+        let (outcome, output) = run_dialog(&[item], &Params::new(), "Й\n1\nx\n\nx\n");
+        assert_eq!(outcome, SelectionOutcome::Cancelled);
+        assert!(!output.contains("Invalid selection"));
+        let (outcome, _) = run_dialog(&[params_candidate()], &Params::new(), "1\nй\nЙ\nё\n");
+        let SelectionOutcome::Selected(selection) = outcome else {
+            panic!("expected literal input")
+        };
+        assert_eq!(selection.params["zeta"], "й");
+        assert_eq!(selection.params["alpha"], "Й");
+        assert_eq!(selection.params["middle"], "ё");
     }
 
     #[test]

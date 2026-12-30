@@ -363,15 +363,17 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   `--workspace`, `--verbose` and `--output`. In an interactive text
   session, `dfl resume` opens a picker and completed runs open read-only.
   The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
-  Press a number to select a tab. Tab cycles forward and Shift+Tab backward.
+  Press a number to select a tab. `[Tab]` cycles forward and `[Shift+Tab]` backward.
+  Letter commands accept either case on English and Russian layouts. Input
+  fields preserve typed text. Ctrl shortcuts depend on the terminal sending
+  the corresponding control code.
   A dot marks unread results. In [Changes](docs/runtime.md#changes-tab),
-  select a file to preview its diff. Enter on a file opens it full screen.
-  In the other tabs, Enter opens Details. Press `l` to expand or collapse the log.
-  Esc closes Details. Ctrl+C interrupts
-  work. Press `r` to resume after interruption or retry after failure.
-  Ctrl+R opens the rerun menu in either case. After success, `r` opens
-  that menu. Confirm with Enter.
-  Press `q` to close the dashboard.
+  select a file with `[↑/↓]` to preview its diff. `[Enter]` opens it full screen.
+  In the other tabs, `[Enter]` opens Details. Press `[l]` to toggle the log.
+  `[Esc]` closes Details. `[Ctrl+C]` interrupts work. Press `[r]` to resume
+  after interruption or retry after failure. `[Ctrl+R]` opens the rerun menu
+  in either case. After success, `[r]` opens that menu. Confirm with `[Enter]`.
+  Press `[q]` to close the dashboard.
   Use `--verbose` for streaming text or `--output jsonl`
   for machine-readable events. Noninteractive `resume` requires an unfinished run ID.
   `dfl exec <file.dfl>` prints only

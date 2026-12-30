@@ -9,6 +9,26 @@ fn sample(diff: &str) -> Observation {
     }
 }
 
+#[test]
+fn gate_fullscreen_keeps_navigation_keys_on_narrow_screens() {
+    let mut changes = screen();
+    changes.focus = Focus::Diff;
+    for width in 24..=90 {
+        let rows = changes.review_hints(width);
+        assert!(rows.len() <= 3 && rows.iter().all(|s| console::visible_width(s) <= width));
+        let text = rows.join(" ");
+        for key in [
+            "[4]/[Esc]",
+            "[↑/↓]",
+            "[Space]/[Backspace]",
+            "[←/→]",
+            "[Enter]",
+        ] {
+            assert!(text.contains(key), "{width}: {text}");
+        }
+    }
+}
+
 fn screen() -> Changes {
     let mut c = Changes {
         run: Some("test".into()),

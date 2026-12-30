@@ -22,7 +22,7 @@ goes to stdout, including checks that report errors.
 | `1` | Error, including an unhandled step timeout or failed automatic publication, or `fmt --check` found a formatting difference. |
 | `3` | Execution suspended at a [gate](#dfl-gate), waiting for a decision. |
 | `4` | The run ended in rejection. |
-| `130` | SIGINT or SIGTERM during execution, or Ctrl+C while running. |
+| `130` | SIGINT or SIGTERM during execution, or `[Ctrl+C]` while running. |
 
 ## Configuration (`init.dfl`)
 
@@ -485,25 +485,25 @@ cases give a nonzero exit status.
 
 Omit the file to select a workflow from the launch picker. The picker does
 not ask for parameter values. Interactive previews open in **Graph** view.
-The Tab hint names the destination: **Tab → Tree** or **Tab → Graph**.
+The `[Tab]` hint names the destination view, Tree or Graph.
 Without an interactive terminal, the default is a plain Unicode tree.
 An explicit `--output` requires a file and bypasses both the picker and
 interactive viewer. It prints a plain tree (`tree`), a flowchart (`graph`)
 or one JSON document (`json`) and exits, even in a terminal.
 
-- Press Tab to switch views. Both views use source order for Up and Down,
+- Press `[Tab]` to switch views. Both views use source order for `[↑/↓]`,
   including parallel branches and the condition after a loop body.
-- Arrows in the header point to content outside the viewport. Left and Right
-  pan horizontally. Press `j` or `k` to scroll vertically. Resizing the terminal
-  brings the selected step back into view.
-- Press Enter for details and Enter or Esc to go back. Press Esc to quit.
-- In either view, press Space to fold or unfold a group or a step with
+- Arrows in the header point to content outside the viewport. Use `[←/→]`
+  to pan horizontally and `[j]` or `[k]` to scroll vertically. Resizing the
+  terminal brings the selected step back into view.
+- Press `[Enter]` for details and `[Enter]` or `[Esc]` to go back. Press `[Esc]` to quit.
+- In either view, press `[Space]` to fold or unfold a group or a step with
   details. `[-]` marks an expanded item and `[+]` a folded item. Items without
   a marker cannot fold. Switching views preserves folds and selection.
   Plain output has no fold markers.
 
 Interactive graph cards show up to three lines of the task, command and
-workflow description. Press Enter for the full text, agent instructions,
+workflow description. Press `[Enter]` for the full text, agent instructions,
 restrictions and document rules. The details distinguish parallel branches,
 alternatives and failure handlers. Plain output does not shorten tasks.
 
@@ -849,37 +849,44 @@ The [workflow picker](#interactive-workflow-picker) for `dfl run` without a
 filename has separate terminal requirements. For review keys when a workflow
 suspends, see [`dfl gate`](#dfl-gate).
 
-With a Russian keyboard layout, use й, к, а, о, л and д for q, r, f, j, k and l,
-respectively. In the pickers, . or ё also starts a search. Search fields and
-the rerun editor keep the characters you type.
+**Shortcut notation.** Brackets name keys: `[Enter]` means press Enter,
+`[↑/↓]` means either arrow and `[Ctrl+R]` means hold Ctrl and press R.
+Letter commands in the dashboard, previews, pickers and gate review accept
+both cases on English and Russian layouts. Use the same physical key: for
+example, `[a]` accepts `a`, `A`, `ф` or `Ф`. At a gate, `[c]` also accepts `с`
+and `[r]` accepts `к`. In the pickers, press `/`, `?`, `.`, `,`, `ё` or `Ё`
+to start a search.
+DFL does not translate or change the case of text in search fields, gate
+comments or rerun inputs. Ctrl shortcuts work only if the terminal sends
+the corresponding control code for the active layout.
 
 The default live screen fits the terminal. Follow highlights the newest running
 step in Tree and Graph. With color disabled, look for the ▶ marker.
 In Tree, status colors and the selection background apply only to step labels.
 Connectors stay dim in the dashboard, run history and interactive previews.
 The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
-Press a number to select a tab. Tab cycles forward and Shift+Tab cycles
+Press a number to select a tab. `[Tab]` cycles forward and `[Shift+Tab]` cycles
 backward during execution, after execution and in read-only sessions.
 The ▶ marker identifies the active tab. Result shows available output while
-work continues. Use ↑/↓ to scroll Result or select a step, ←/→ to pan, Space
-to fold and Enter to inspect the selected step from Tree, Graph or Result.
-Finishing or interrupting a run preserves the view, selection,
-folds and scroll position. Esc closes Details and returns to the active tab.
-In Tree and Graph, press `f` to follow again. [Changes](#changes-tab) has
+work continues. Use `[↑/↓]` to scroll Result or select a step, `[←/→]` to pan,
+`[Space]` to fold and `[Enter]` to inspect the selected step from Tree, Graph
+or Result. Finishing or interrupting a run preserves the view, selection,
+folds and scroll position. `[Esc]` closes Details and returns to the active tab.
+In Tree and Graph, press `[f]` to follow again. [Changes](#changes-tab) has
 separate controls for browsing files and managing isolated runs.
 
 Result uses the full content area for output. It has no Activity panel.
-Like Details, it opens at the end and follows new output. Press ↑ to read
-earlier lines. Scroll back to the end with ↓ to resume following.
+Like Details, it opens at the end and follows new output. Press `[↑]` to read
+earlier lines. Scroll back to the end with `[↓]` to resume following.
 In Tree and Graph, Activity automatically shows the latest events for the
 selected step alongside a preview of its answer. It never takes focus.
 In Graph, Activity shrinks to keep the selected card visible. It disappears
 if fewer than two rows remain for its heading and an event.
-Press Enter to open Details at the end of the selected step's output.
-The log starts collapsed each time. Press `l` to expand it or press `l` again
+Press `[Enter]` to open Details at the end of the selected step's output.
+The log starts collapsed each time. Press `[l]` to expand it or press `[l]` again
 to collapse it. This works during execution, after execution and in read-only
-sessions. Press ↑ to read earlier lines without following new output. Scroll
-back to the end with ↓ to resume following. Activity shows the branch for
+sessions. Press `[↑]` to read earlier lines without following new output. Scroll
+back to the end with `[↓]` to resume following. Activity shows the branch for
 `if`, the iteration number, limit and condition result for `until`, and progress
 for sequences and parallel branches. Unvisited steps show `Not visited`.
 Details shows compact tool calls before the full answer, using the same
@@ -901,17 +908,17 @@ Children generated during execution may not appear in the preview.
 
 | State | Action |
 | --- | --- |
-| Running in any view, including Details | Ctrl+C stops active work and sets the status to Interrupted. SIGTERM exits without waiting for input. |
-| Interrupted | Press r to resume from the journal. DFL skips completed work and restarts the interrupted step. Press Ctrl+R to open the rerun menu instead. |
-| Failed | Press r to retry unfinished work in the same run, or Ctrl+R to start over from the rerun menu. Retry uses `dfl resume` semantics: completed steps, including successful `parallel` branches, are marked `restored`. Partial edits remain in place. Applying or discarding private changes disables Retry. |
-| Completed | Press r to open the rerun menu. |
-| Rerun menu | Review the previous inputs. Use ←/→ and Backspace to edit, Ctrl+U to clear, Enter to advance, ↑ to go back and Esc to cancel. Press Enter on the confirmation screen to start over with a new run ID. Without inputs, the menu opens directly on that screen. |
-| Completed, Failed or Interrupted | Scroll with ↑/↓. Press 1, 2, 3 or 4 to open Tree, Graph, Result or Changes. Tab cycles forward and Shift+Tab backward. Press q or Ctrl+C to exit. DFL may [warn about pending changes](#changes-tab) first. Exit codes are 0 for success, 1 for failure and 130 for interruption. |
-| Viewing a completed run | Tree opens first with recorded steps and Activity. Press 3 for Result. Only q appears as an exit shortcut. Both q and Ctrl+C close the view with code 0. Neither r nor Ctrl+R starts work. |
+| Running in any view, including Details | `[Ctrl+C]` stops active work and sets the status to Interrupted. SIGTERM exits without waiting for input. |
+| Interrupted | Press `[r]` to resume from the journal. DFL skips completed work and restarts the interrupted step. Press `[Ctrl+R]` to open the rerun menu instead. |
+| Failed | Press `[r]` to retry unfinished work in the same run, or `[Ctrl+R]` to start over from the rerun menu. Retry uses `dfl resume` semantics: completed steps, including successful `parallel` branches, are marked `restored`. Partial edits remain in place. Applying or discarding private changes disables Retry. |
+| Completed | Press `[r]` to open the rerun menu. |
+| Rerun menu | Review the previous inputs. Use `[←/→]` and `[Backspace]` to edit, `[Ctrl+U]` to clear, `[Enter]` to advance, `[↑]` to go back and `[Esc]` to cancel. Press `[Enter]` on the confirmation screen to start over with a new run ID. Without inputs, the menu opens directly on that screen. |
+| Completed, Failed or Interrupted | Scroll with `[↑/↓]`. Press `[1]`, `[2]`, `[3]` or `[4]` to open Tree, Graph, Result or Changes. `[Tab]` cycles forward and `[Shift+Tab]` backward. Press `[q]` or `[Ctrl+C]` to exit. DFL may [warn about pending changes](#changes-tab) first. Exit codes are 0 for success, 1 for failure and 130 for interruption. |
+| Viewing a completed run | Tree opens first with recorded steps and Activity. Press `[3]` for Result. Only `[q]` appears as an exit shortcut. Both `[q]` and `[Ctrl+C]` close the view with code 0. Neither `[r]` nor `[Ctrl+R]` starts work. |
 
 After completion, failure or interruption, a persistent status line replaces
 the running steps above the statistics. A green dot next to Result and a hint
-to press `3` appear until you view the final result. If Result is already open,
+to press `[3]` appear until you view the final result. If Result is already open,
 it updates without an unread marker. There is no sound or desktop notification.
 
 The new run uses the same workflow and settings. If the root source, its
@@ -933,7 +940,7 @@ After execution it shows duration and step counts, plus tokens, reported cost,
 tool calls and turns for built-in agents.
 Successful results omit failed attempts and tool diagnostics. Inspect Activity,
 step details or logs for diagnostics. Short terminals show the first statistics that fit. The normal terminal retains the summary after you close the screen.
-`--verbose` streams text and exits without a result screen. Ctrl+C during
+`--verbose` streams text and exits without a result screen. `[Ctrl+C]` during
 verbose execution exits with code 130.
 
 DFL waits for child processes to stop. Before you retry, check for partial
@@ -942,13 +949,13 @@ and restarting the step can repeat its side effects.
 
 #### Changes tab
 
-Press `4` to inspect [workspace edits](#inspect-changes) as they happen.
+Press `[4]` to inspect [workspace edits](#inspect-changes) as they happen.
 Browsing does not change the run or the workspace. Direct runs open in
 **FILES**. Isolated runs start in **CHECKPOINTS** above **FILES** on the left.
 **DIFF** on the right previews the selected file. Narrow terminals use a
 compact layout.
 
-- **CHECKPOINTS:** Use ↑/↓ to select a comparison. **All changes** compares
+- **CHECKPOINTS:** Use `[↑/↓]` to select a comparison. **All changes** compares
   the initial snapshot with the live workspace. **Live** shows edits since
   the latest checkpoint. **#0 Initial** is the starting state. Each later
   checkpoint shows the step label and lines added and removed since the
@@ -959,44 +966,44 @@ compact layout.
   changed without adding or removing text lines, as with binary edits or
   permission changes. Later edits can cancel out in **All changes** without
   changing earlier checkpoint counts.
-  Press → or Enter to move to **FILES**.
-- **FILES:** Use ↑/↓ to select a file and update the preview. Each row shows
+  Press `[→]` or `[Enter]` to move to **FILES**.
+- **FILES:** Use `[↑/↓]` to select a file and update the preview. Each row shows
   added (A), modified (M) or deleted (D) and the counts of added and removed
-  lines (`+N -N`). Press Enter for a full-screen diff. In isolated runs,
-  ← or Esc returns to **CHECKPOINTS**.
-- **Full-screen diff:** Scroll with ↑/↓, page down with Space or up with
-  Backspace, and switch files with ←/→. Press Esc to return to **FILES**.
+  lines (`+N -N`). Press `[Enter]` for a full-screen diff. In isolated runs,
+  `[←]` or `[Esc]` returns to **CHECKPOINTS**.
+- **Full-screen diff:** Scroll with `[↑/↓]`, page down with `[Space]` or up with
+  `[Backspace]`, and switch files with `[←/→]`. Press `[Esc]` to return to **FILES**.
 
 The dashboard shows publication status separately from execution status.
 After an isolated run stops, **Changes** offers only the actions available
 for that status. Read-only history and the full-screen diff have no actions.
 **Selecting a file never limits an action to that file.** Review the target
-and effect, then press Enter to confirm or Esc to cancel.
+and effect, then press `[Enter]` to confirm or `[Esc]` to cancel.
 
 When an isolated run stops with publication **Private**, the writable
 dashboard highlights **[p] Apply to workspace** on every tab except in the
-full-screen diff. Press `p` (з) to open the confirmation, then Enter to apply.
+full-screen diff. Press `[p]` to open the confirmation, then `[Enter]` to apply.
 
-In this state, pressing `q` or Ctrl+C to exit checks the whole workspace
+In this state, pressing `[q]` or `[Ctrl+C]` to exit checks the whole workspace
 against the initial snapshot, regardless of the selected checkpoint or file.
 If DFL finds changes or cannot determine whether the workspace changed,
 it shows a warning:
 
-- Press Esc to return to the dashboard.
-- Press `4` (**Review**) to open **Changes**.
-- Press `p` (з) to open the **Apply to workspace** confirmation.
-- Press `q` again to exit without applying. DFL keeps the run and its edits.
+- Press `[Esc]` to return to the dashboard.
+- Press `[4]` (**Review**) to open **Changes**.
+- Press `[p]` to open the **Apply to workspace** confirmation.
+- Press `[q]` again to exit without applying. DFL keeps the run and its edits.
 
 DFL skips this warning for an empty diff, direct runs, read-only history,
 other publication states and noninteractive sessions.
 
 | Key | Action | When available |
 | --- | --- | --- |
-| `p` (з) | **Apply to workspace** copies all private changes to the original directory. Applying partial edits disables resume. | Private |
-| `u` (г) | Roll back only the changes DFL published. | Applied |
-| `p` (з) | **Reapply to workspace** restores the saved publication, not later workspace edits. | Rolled back |
-| `x` (ч) | Discard the private workspace and snapshots. Published changes stay in place. Recovery ends. | Private, Applied or Rolled back |
-| `f` (а) | Fork a new run from the selected checkpoint and follow it on the dashboard. | Select a numbered checkpoint, including #0, before discard. |
+| `[p]` (з) | **Apply to workspace** copies all private changes to the original directory. Applying partial edits disables resume. | Private |
+| `[u]` (г) | Roll back only the changes DFL published. | Applied |
+| `[p]` (з) | **Reapply to workspace** restores the saved publication, not later workspace edits. | Rolled back |
+| `[x]` (ч) | Discard the private workspace and snapshots. Published changes stay in place. Recovery ends. | Private, Applied or Rolled back |
+| `[f]` (а) | Fork a new run from the selected checkpoint and follow it on the dashboard. | Select a numbered checkpoint, including #0, before discard. |
 
 **Discarded** runs have no actions. The same [publication and recovery
 checks](#recover-or-publish-isolated-work) apply as on the command line.
@@ -1018,8 +1025,8 @@ that resolves inside the program workspace. Isolated runs require the run
 directory to stay at its original path without redirection.
 
 **Pending gates inbox.** In a foreground terminal (TTY) with text output,
-`dfl gate` opens **Pending gates**. Use ↑/↓ to select a request, `/` to
-search and Enter to open the selected request. Press `Q` or Esc to close
+`dfl gate` opens **Pending gates**. Use `[↑/↓]` to select a request, `[/]` to
+search and `[Enter]` to open the selected request. Press `[q]` or `[Esc]` to close
 the inbox without answering.
 
 **Full-screen review.** To go straight to a run’s pending request, use
@@ -1030,32 +1037,32 @@ are **direct** (in the original workspace) or **isolated** (in a private
 copy). For isolated runs it also shows whether publication is **manual**
 or **automatic** on success. Review the private files, not the originals.
 A publication override on `dfl resume` is saved before review, even if you
-leave with `Q`. If another process changes the policy while you review,
+leave with `[q]`. If another process changes the policy while you review,
 reopen the gate before submitting a decision.
 
 | Key | Action |
 | --- | --- |
-| ↑/↓ | Scroll the selected document. |
-| ←/→ or Tab | Switch between review materials. |
-| `4` | Open **[4] Changes**, a read-only workspace diff. Use ↑/↓ to select a checkpoint or file, Enter to open it and ↑/↓ to scroll the full diff. Return to review with Esc or `4`. |
-| `D` | Toggle the full path and document contracts for the review. |
-| `E` | Edit the selected file if declared in `:writes`. DFL refreshes the request when the editor closes. |
-| `F` | Refresh the request after editing elsewhere. |
-| `C` | Request changes (`revise`). Requires `:on-revise` and a nonblank comment. |
-| `R` | Reject, optionally giving a reason. Rejection does not undo edits. |
-| `A` | Approve and continue the workflow if the checks pass. Approval does not itself publish changes. |
-| `Q` or Esc | Suspend without a decision. The request stays pending (exit `3`). |
+| `[↑/↓]` | Scroll the selected document. |
+| `[←/→]` or `[Tab]` | Switch between review materials. |
+| `[4]` | Open **[4] Changes**, a read-only workspace diff. Use `[↑/↓]` to select a checkpoint or file, `[Enter]` to open it and `[↑/↓]` to scroll the full diff. Return to review with `[Esc]` or `[4]`. |
+| `[d]` | Toggle the full path and document contracts for the review. |
+| `[e]` | Edit the selected file if declared in `:writes`. DFL refreshes the request when the editor closes. |
+| `[f]` | Refresh the request after editing elsewhere. |
+| `[c]` | Request changes (`revise`). Requires `:on-revise` and a nonblank comment. |
+| `[r]` | Reject, optionally giving a reason. Rejection does not undo edits. |
+| `[a]` | Approve and continue the workflow if the checks pass. Approval does not itself publish changes. |
+| `[q]` or `[Esc]` | Suspend without a decision. The request stays pending (exit `3`). |
 
 Gate review offers no apply, rollback or discard actions. To continue a
 waiting run, answer the request, not `dfl apply ID`: [publishing partial
 edits](#recover-or-publish-isolated-work) prevents resume.
 
-`C` and `R` open an inline comment field. Use ←/→ to move the cursor,
-Enter to submit the decision or Esc to cancel and return to review.
+`[c]` and `[r]` open an inline comment field. Use `[←/→]` to move the cursor,
+`[Enter]` to submit the decision or `[Esc]` to cancel and return to review.
 
-`E` uses `$VISUAL`, then `$EDITOR`, then `vi`. Choose an editor that waits
+`[e]` uses `$VISUAL`, then `$EDITOR`, then `vi`. Choose an editor that waits
 until you finish editing. DFL reacquires the run lock while the editor is
-open so another CLI cannot approve the file mid-edit. Use `F` after editing
+open so another CLI cannot approve the file mid-edit. Use `[f]` after editing
 outside DFL. The preview is bounded; inspect the full file before approval.
 
 The CLI submits the displayed request ID under the run lock. If someone
@@ -1125,17 +1132,17 @@ In an interactive session, omit the ID to browse runs in the current directory
 or the base workspace selected by `--workspace`. The picker includes runs found
 through locators. It shows the workflow filename, saved input parameters, run ID,
 start time (UTC), status and active duration. Sessions are sorted by latest
-recorded activity. Press `/` to search by filename, parameter name or value,
+recorded activity. Press `[/]` to search by filename, parameter name or value,
 or run ID. The picker searches even the text that does not fit on screen. Use
-the Up and Down arrows to select a run, Enter to open it and Esc to cancel.
+`[↑/↓]` to select a run, `[Enter]` to open it and `[Esc]` to cancel.
 
 Opening a completed run by ID or from the picker starts in the **read-only**
-Tree with recorded steps and Activity. Press `3` for the summary and saved
+Tree with recorded steps and Activity. Press `[3]` for the summary and saved
 outputs, not an exact terminal transcript. Tree and Graph show recorded steps
 and condition checks in journal order, including repeated
 visits. Saved checks show the Boolean result and, for loops, the iteration
 number. They do not reconstruct the loop limit, the current
-source or skipped branches. Enter opens a recorded step and its saved output.
+source or skipped branches. `[Enter]` opens a recorded step and its saved output.
 DFL renders Markdown
 and tables as it does for live responses. When consecutive outputs are
 identical (for example, an agent response followed by `return`), a reference
@@ -2339,7 +2346,7 @@ attempt logs and does not capture external stdout as an agent output.
 
 In text mode the external command's stdout and stderr are inherited (DFL adds
 only its step start/end lines). The live screen temporarily yields the terminal
-to external commands. Ctrl+C still interrupts the run. In `jsonl` mode the command's stdout is
+to external commands. `[Ctrl+C]` still interrupts the run. In `jsonl` mode the command's stdout is
 redirected to stderr so stdout remains a clean NDJSON event stream. `exec`
 also routes command stdout to stderr. Stderr stays on stderr in both modes.
 Dry-run does not execute the command and sets JSONL `dry_run.argv` to `null`.
@@ -2375,13 +2382,13 @@ standard terminal palette on an interactive stderr unless `NO_COLOR` is set or
 `TERM=dumb`.
 
 On supported foreground terminals, the picker opens on a temporary screen.
-Use ↑/↓ to select a workflow and Enter to confirm. The list shows the source
+Use `[↑/↓]` to select a workflow and `[Enter]` to confirm. The list shows the source
 (local or global), filename and author. The preview shows the description and
-parameter names (`?` marks optional parameters). Press `/` to filter by name,
+parameter names (`?` marks optional parameters). Press `[/]` to filter by name,
 description, source, filename, author or parameter name. Matching ignores case
-and includes text that does not fit on screen. Backspace edits the filter.
-Enter does nothing if there are no matches. Esc clears the search; outside
-search, Esc or `q` cancels. Ctrl+D cancels even during search. Ctrl+C
+and includes text that does not fit on screen. `[Backspace]` edits the filter.
+`[Enter]` does nothing if there are no matches. `[Esc]` clears the search; outside
+search, `[Esc]` or `[q]` cancels. `[Ctrl+D]` cancels even during search. `[Ctrl+C]`
 interrupts selection (exit 130). The picker
 restores normal line input before asking for parameters.
 
@@ -2398,7 +2405,7 @@ Available workflows (2):
       <full path>
 ```
 
-The selection prompt is `? Select workflow number [1-<N>] (empty line or q to
+The selection prompt is `? Select workflow number [1-<N>] (empty line or [q] to
 cancel): ` (for one candidate, `[1]`). The `?` marker, numbers, names,
 descriptions, paths, and prompts are styled with standard colors when
 available; descriptions and paths are dim, names/indexes are emphasized.
@@ -2406,11 +2413,12 @@ available; descriptions and paths are dim, names/indexes are emphasized.
 Selection reads lines from stdin (trailing LF and optional preceding CR are
 removed before processing):
 
-- Empty line, `q`, `quit` (case-insensitive after trimming), or EOF cancels.
+- EOF cancels. After trimming, an empty line, `q`, `Q`, `й`, `Й` or `quit`
+  (case-insensitive) also cancels.
 - The trimmed input must be a number from 1 to the candidate count; invalid
   input prints `Invalid selection '<escaped text>'.` and repeats the prompt.
 - Cancellation returns to main, prints `Cancelled.` to stderr, and exits `0`
-  without starting the interpreter or creating run directories/logs. `Ctrl-C`
+  without starting the interpreter or creating run directories/logs. `[Ctrl+C]`
   is left as normal SIGINT.
 
 After selecting a workflow, missing declared `:params` are asked in
@@ -2419,11 +2427,13 @@ Each parameter block is preceded by a blank line and starts with
 `Parameter <i>/<n>: <name> (required)` or
 `Parameter <i>/<n>: <name> (optional, default: "...")`; an optional
 description follows indented two spaces on its own line. The value prompt says
-`Value (q to cancel):` or `Value (empty line uses default "...", q to cancel):`.
+`Value ([q] to cancel):` or `Value (empty line uses default "...", [q] to cancel):`.
 Input handling:
 
-- EOF, exact `q`/`quit` (case-insensitive), or cancellation at any parameter
+- EOF or an exact match for `q` or `quit` (case-insensitive) at any parameter
   prompt cancels the entire selection with the same `Cancelled.` behavior.
+  Unlike numbered selection, parameter prompts treat Russian letters as literal
+  input.
 - An empty line uses `:default` if present; otherwise it prints
   `Parameter '<name>' is required.` and repeats that parameter.
 - Any other value is stored with all characters preserved except the trailing

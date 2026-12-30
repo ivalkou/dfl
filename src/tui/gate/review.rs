@@ -160,27 +160,33 @@ impl<'a> Review<'a> {
             } else {
                 console::bold_red("Rejection reason (optional):")
             };
-            return vec![
+            let mut rows = vec![
                 format!(" {label}"),
                 format!(
                     " {} {}",
                     console::cyan("❯"),
                     input_line(&self.comment, self.cursor, w.saturating_sub(3))
                 ),
-                console::dim(" Enter submit   Esc cancel   ←/→ move   Ctrl+U clear"),
             ];
+            let hints = console::shortcut_rows(
+                "[Enter] submit  [Esc] cancel  [←/→] move  [Ctrl+U] clear",
+                w.saturating_sub(1),
+                2,
+            );
+            rows.extend(hints.iter().map(|line| console::dim(&format!(" {line}"))));
+            return rows;
         }
-        let mut actions = vec![console::bold_green("[A] Approve step")];
+        let mut actions = vec![console::bold_green("[a] Approve step")];
         if self.request.allow_revise {
-            actions.push(console::bold_yellow("[C] Request changes"));
+            actions.push(console::bold_yellow("[c] Request changes"));
         }
-        actions.push(console::bold_red("[R] Reject"));
+        actions.push(console::bold_red("[r] Reject"));
         if self.writable().is_some() {
-            actions.push(console::cyan("[E] Edit"));
+            actions.push(console::cyan("[e] Edit"));
         }
-        actions.push(console::cyan("[F] Refresh"));
+        actions.push(console::cyan("[f] Refresh"));
         actions.push(console::cyan("[4] Changes"));
-        actions.push(console::dim("[Q] Suspend"));
+        actions.push(console::dim("[q] Suspend"));
         let mut rows = vec![];
         let mut row = String::new();
         for action in actions {
@@ -236,45 +242,43 @@ impl<'a> Review<'a> {
             self.body = self.content(w);
             self.width = w;
         }
-        let hints = usize::from(h >= 9);
-        let available = h.saturating_sub(lines.len() + footer.len() + 2 * hints);
+        let show_hints = h >= 9 && self.action.is_none();
+        let reserved = footer.len() + usize::from(h >= 9) + usize::from(show_hints);
+        let available = h.saturating_sub(lines.len() + reserved);
         let end = self.body.len().saturating_sub(available);
         self.top = self.top.min(end);
         lines.extend(self.body.iter().skip(self.top).take(available).cloned());
-        lines.resize(
-            lines.len().max(h.saturating_sub(footer.len() + 2 * hints)),
-            String::new(),
-        );
-        if hints > 0 {
+        lines.resize(lines.len().max(h.saturating_sub(reserved)), String::new());
+        if show_hints {
             let mut hints = vec![];
             if end > 0 {
                 hints.push(format!(
-                    "↑/↓ scroll  {}–{}/{}",
+                    "[↑/↓] scroll  {}–{}/{}",
                     self.top + 1,
                     self.top + available,
                     self.body.len()
                 ));
             }
-            if self.files.len() > 1 && self.action.is_none() {
-                hints.push("←/→ or Tab documents".to_owned());
+            if self.files.len() > 1 {
+                hints.push("[←/→] or [Tab] documents".to_owned());
             }
-            if self.action.is_none() {
-                hints.push(
-                    if self.details {
-                        "D hide details"
-                    } else if self
-                        .request
-                        .instructions
-                        .contains("\n\nDocument contracts:\n")
-                    {
-                        "D paths & contracts"
-                    } else {
-                        "D details"
-                    }
-                    .to_owned(),
-                );
-            }
+            hints.push(
+                if self.details {
+                    "[d] hide details"
+                } else if self
+                    .request
+                    .instructions
+                    .contains("\n\nDocument contracts:\n")
+                {
+                    "[d] paths & contracts"
+                } else {
+                    "[d] details"
+                }
+                .to_owned(),
+            );
             lines.push(console::dim(&format!(" {}", hints.join("   ·   "))));
+        }
+        if h >= 9 {
             lines.push(rule);
         }
         lines.extend(footer);

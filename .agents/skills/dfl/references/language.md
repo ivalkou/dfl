@@ -1364,14 +1364,15 @@ Real `dfl run` launches are resumable through an internal run journal (operation
 [dfl resume](runtime.md#dfl-resume)); `dfl exec` runs do not create a journal and are not
 resumable. In the interactive dashboard, the header shows tabs `[1] Tree`,
 `[2] Graph`, `[3] Result` and `[4] Changes`. Press a number to select a tab,
-or cycle with Tab and Shift+Tab. In Tree, Graph and Result, Enter opens step
-details at the end. Esc closes them without switching tabs. In
+or cycle with `[Tab]` and `[Shift+Tab]`. In Tree, Graph and Result, `[Enter]`
+opens step details at the end. `[Esc]` closes them without switching tabs. In
 [Changes](runtime.md#changes-tab), select a file to preview its diff or press
-Enter on the file for a full-screen view. Ctrl+C interrupts work. The
+`[Enter]` for a full-screen view. `[Ctrl+C]` interrupts work. The
 [current view](runtime.md#interactive-sessions) stays open after success,
-failure or interruption. Press `3` to see the result. Press `r` to resume after
-interruption or retry unfinished steps after failure. Both reuse the journal.
-Ctrl+R opens the rerun menu in either case. After success, `r` opens that menu. Confirm a new run with Enter. Press `q` to exit.
+failure or interruption. Press `[3]` to see the result. Press `[r]` to resume
+after interruption or retry unfinished steps after failure. Both reuse the
+journal. `[Ctrl+R]` opens the rerun menu in either case. After success, `[r]`
+opens that menu. Confirm a new run with `[Enter]`. Press `[q]` to exit.
 `dfl resume` lists sessions. A completed run
 opens read-only; noninteractive `resume` requires an ID and rejects completed
 runs. An isolated run must still have pending publication to resume execution.

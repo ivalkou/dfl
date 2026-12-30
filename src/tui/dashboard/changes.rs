@@ -404,12 +404,13 @@ impl Changes {
         }
     }
 
-    pub fn review_hints(&self) -> &'static str {
-        match self.focus() {
-            Focus::Files if self.isolated() => "↑↓ file  Enter full diff  ← checkpoints",
-            Focus::Diff => "↑↓ scroll  Space/Backspace page  ←→ file  Enter files",
+    pub fn review_hints(&self, width: usize) -> Vec<String> {
+        let hints = match self.focus() {
+            Focus::Files if self.isolated() => "[↑/↓] file  [Enter] full diff  [←] checkpoints",
+            Focus::Diff => "[↑/↓] scroll  [Space]/[Backspace] page  [←/→] file  [Enter] files",
             _ => self.hints(),
-        }
+        };
+        console::shortcut_rows(&format!("[4]/[Esc] review  {hints}"), width, 3)
     }
 
     pub fn hints(&self) -> &'static str {
@@ -417,10 +418,12 @@ impl Changes {
             return "";
         }
         match self.focus() {
-            Focus::Checkpoints => "↑↓ checkpoint  →/Enter files",
-            Focus::Files if self.isolated() => "↑↓ file  Enter full diff  ←/Esc checkpoints",
-            Focus::Files => "↑↓ file  Enter full diff",
-            Focus::Diff => "↑↓ scroll  Space/Backspace page  ←→ file  Esc back",
+            Focus::Checkpoints => "[↑/↓] checkpoint  [→]/[Enter] files",
+            Focus::Files if self.isolated() => {
+                "[↑/↓] file  [Enter] full diff  [←]/[Esc] checkpoints"
+            }
+            Focus::Files => "[↑/↓] file  [Enter] full diff",
+            Focus::Diff => "[↑/↓] scroll  [Space]/[Backspace] page  [←/→] file  [Esc] back",
         }
     }
 

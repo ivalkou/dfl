@@ -1,0 +1,114 @@
+;; A fresh child scope gives each gate revision its own automatic repair budget.
+(dfl 1
+  :hidden #t
+  :name "Complete a final repair cycle"
+  :description
+    "Address user feedback and review up to three automatic corrections."
+  :params ((feedback :default "" :description "Current user request")))
+
+(include
+  #"fix-agents.dfl"
+  #"fix-spec.dfl")
+
+(if
+  (not (equal? (param "feedback") ""))
+  (seq
+    (run-script revise
+      #"fix.py"
+      :interpreter "python3"
+      :args ("revise")
+      :env (("FEEDBACK" "{{feedback}}")))
+
+    (run user-fix engineer
+      """
+      Address the user's requested changes to the combined repairs. Inspect the
+      previous summary and actual sources. Preserve completed fixes. Do not
+      implement skipped, blocked or excluded findings. Add focused tests where
+      appropriate. Explain actual edits, limitations and any unmet requests.
+      Read user-feedback.json in chronological order. Preserve all earlier
+      requests unless explicitly superseded by a later request.
+      User feedback: {{feedback}}
+      """
+      :reads ((artifact "user-feedback.json")
+              (artifact "fix-result.md" :spec result)
+              (artifact "fix-plan.md" :spec fix-plan)
+              (artifact "progress.json" :spec progress)
+              (artifact "audit.md" :spec audit-report)
+              "AGENTS.md"))))
+
+(run-file initial
+  #"final-review.dfl"
+  :feedback "{{feedback}}"
+  :changes "{{output?:user-fix}}")
+
+(if
+  (or
+    (starts-with? (output "initial") "REVISE:")
+    (starts-with? (output "initial") "BUILD:"))
+  (until
+    (equal? (output "followup") "PASS")
+    :max 3
+    :on-limit
+      (seq
+        (run-script final-failure
+          #"fix.py"
+          :interpreter "python3"
+          :args ("failed")
+          :env (("FAILURE"
+                 """
+                 {{output:initial}}
+                 {{output:followup}}
+                 """)
+                ("CHANGES" "{{output?:final-fix}}")
+                ("FEEDBACK" "{{feedback}}")))
+
+        (fail
+          "Final repairs exhausted. Inspect fix-result.md and isolated changes."))
+
+    (run-script automatic-before
+      #"fix.py"
+      :interpreter "python3"
+      :args ("automatic"))
+
+    (run final-fix engineer
+      """
+      Correct only outstanding final review defects and verification failures.
+      Preserve completed repairs. Do not implement skipped, blocked or excluded
+      findings. Remove any partial edits from skipped tasks. Add focused tests
+      where appropriate. Summarize actual changes and remaining risks.
+      Read final-rounds.json if present. Address all earlier unresolved objections
+      even if the latest attempt failed verification before review.
+      Read user-feedback.json if present. Preserve all user requests unless
+      explicitly superseded by a later request.
+      User feedback: {{feedback}}
+      User-requested correction: {{output?:user-fix}}
+      Initial review: {{output:initial}}
+      Latest review or failed verification: {{output?:followup}}
+      Previous correction: {{output?:final-fix}}
+      """
+      :reads ((optional (artifact "user-feedback.json"))
+              (optional (artifact "final-rounds.json"))
+              (artifact "fix-plan.md" :spec fix-plan)
+              (artifact "progress.json" :spec progress)
+              (artifact "audit.md" :spec audit-report)
+              "AGENTS.md"))
+
+    (run-script final-guard
+      #"fix.py"
+      :interpreter "python3"
+      :args ("guard")
+      :env (("CORRECTION" "{{output?:final-fix}}")
+            ("PRIOR_ROUND" "{{output?:final-guard}}")
+            ("REASON" "{{output?:followup}}")
+            ("INITIAL" "{{output:initial}}")))
+
+    (run-file followup
+      #"final-review.dfl"
+      :feedback "{{feedback}}"
+      :revision "{{output:initial}}"
+      :changes "{{output?:final-fix}}"))
+  (if
+    (not (equal? (output "initial") "PASS"))
+    (fail "Final review did not pass.")))
+
+(validate receipts (artifact "repairs.pending"))

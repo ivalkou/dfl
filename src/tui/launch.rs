@@ -73,19 +73,27 @@ fn render(
             found.len()
         )));
     }
+    let width = cols.saturating_sub(1).max(1);
     let footer = match query {
-        Some(q) => format!("/ {q}▏"),
-        None if cols < 56 => "↑↓ select  / find  ↵ choose  Esc quit".into(),
-        None => "↑/↓ select    / search    Enter choose    Esc cancel".into(),
+        Some(q) => vec![format!("/ {q}▏")],
+        None => {
+            let full = "[↑/↓] select  [/] search  [Enter] choose  [Esc] cancel";
+            let compact = "[↑/↓]  [/] find  [Enter] choose  [Esc] quit";
+            let hints = if width >= console::visible_width(full) {
+                full
+            } else {
+                compact
+            };
+            console::shortcut_rows(hints, width, if rows >= 4 { 2 } else { 1 })
+        }
     };
-    let space = rows.saturating_sub(lines.len() + 1).max(1);
+    let space = rows.saturating_sub(lines.len() + footer.len()).max(1);
     if let Some(current) = found.get(selected) {
         let mut details = Vec::new();
         if space >= 4 {
             details.push(console::stderr_bold(&format!("  {}", current.name)));
         }
         if space >= 5 {
-            let width = cols.saturating_sub(1).max(1);
             let mut description =
                 console::wrap_visible_words(&format!("  {}", current.description), width);
             let limit = (space / 4).min(3);
@@ -110,22 +118,22 @@ fn render(
             };
             lines.push(format!("{label}   {}", console::stderr_dim(&item.source)));
         }
-        if lines.len() + details.len() + 1 < rows {
+        if lines.len() + details.len() + footer.len() < rows {
             lines.push(String::new());
         }
         lines.extend(details);
-        if lines.len() + 1 < rows {
+        if lines.len() + footer.len() < rows {
             lines.push(String::new());
         }
     } else {
         lines.push("No matching workflows.".into());
     }
     if rows > 1 {
-        lines.push(footer);
+        lines.extend(footer);
     }
     lines
         .iter()
-        .map(|line| console::truncate_visible(line, cols.saturating_sub(1).max(1), "…"))
+        .map(|line| console::truncate_visible(line, width, "…"))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -277,15 +285,21 @@ mod tests {
 
     #[test]
     fn russian_search_keeps_shortcut_letters_literal() {
-        let mut keys = ".йкаолё.".chars().map(Key::Char).chain([Key::Enter]);
-        let result = pick(
-            &[item("qrfjk"), item("йкаолё.")],
-            Path::new("local"),
-            || Ok(keys.next().unwrap()),
-            &mut Vec::new(),
-        )
-        .unwrap();
-        assert_eq!(result, Some(1));
+        let literal = "йЙкКаОлёЁ.,/Q?";
+        for search in "/?.,ёЁ".chars() {
+            let mut keys = std::iter::once(search)
+                .chain(literal.chars())
+                .map(Key::Char)
+                .chain([Key::Enter]);
+            let result = pick(
+                &[item("qrfjk"), item(literal)],
+                Path::new("local"),
+                || Ok(keys.next().unwrap()),
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!(result, Some(1));
+        }
     }
 
     #[test]
@@ -311,6 +325,17 @@ mod tests {
         let list = [&a, &a, &a, &a, &b];
         let full = render("Run workflow", &list, 4, None, 18, 80);
         assert!(full.contains("Parameters: task, mode?"));
+        assert!(full.contains("[↑/↓] select  [/] search  [Enter] choose  [Esc] cancel"));
+        for cols in 18..=55 {
+            let frame = render("Run workflow", &list, 4, None, 8, cols);
+            for key in ["[↑/↓]", "[/]", "[Enter]", "[Esc]"] {
+                assert!(frame.contains(key), "{cols}: {frame}");
+            }
+            assert!(
+                !frame.lines().last().unwrap().contains('…'),
+                "{cols}: {frame}"
+            );
+        }
         assert!(!full.contains("private"));
         assert!(!full.contains("\x1b]bad"));
         for rows in 1..16 {

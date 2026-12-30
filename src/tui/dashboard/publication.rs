@@ -72,7 +72,7 @@ pub(super) fn exit_prompt(
             let mut rows = vec![console::bold_yellow("Unapplied changes")];
             rows.extend(super::shortcut_rows(
                 &format!(
-                    "{}  4 Review  q Exit without applying  Esc Back",
+                    "{}  [4] Review  [q] Exit without applying  [Esc] Back",
                     Operation::Apply.hint()
                 ),
                 width,
@@ -161,7 +161,7 @@ impl Operation {
         let (key, verb) = self.binding();
         match self {
             Self::Apply | Self::Reapply => format!("[{key}] {verb} to workspace"),
-            _ => format!("{key} {verb}"),
+            _ => format!("[{key}] {verb}"),
         }
     }
 
@@ -262,11 +262,16 @@ impl Operation {
             let fits = lines.len() < rows && console::visible_width(&title) <= width;
             lines.truncate(rows - 1);
             let hint = if failed {
-                "Esc back".into()
+                "[Esc] back".into()
             } else if fits {
-                format!("Enter {verb}  ·  Esc cancel")
+                let full = format!("[Enter] {verb}  ·  [Esc] cancel");
+                if console::visible_width(&full) <= width {
+                    full
+                } else {
+                    console::shortcut_rows(&format!("[Enter] {verb}  [Esc]"), width, 1).join("")
+                }
             } else {
-                "Esc cancel  ·  Enlarge terminal to confirm".into()
+                "[Esc] cancel  ·  Enlarge terminal to confirm".into()
             };
             lines.push(console::bold_cyan(&hint));
             for line in &mut lines {

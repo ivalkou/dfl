@@ -24,33 +24,65 @@ pub enum Key {
 impl Key {
     // Translate Russian key positions only in command mode, never in text fields.
     pub fn shortcut(self) -> Self {
-        match self {
-            Self::Char('й' | 'Й') => Self::Char('q'),
-            Self::Char('к' | 'К') => Self::Char('r'),
-            Self::Char('а' | 'А') => Self::Char('f'),
-            Self::Char('ф' | 'Ф') => Self::Char('a'),
-            Self::Char('P' | 'з' | 'З') => Self::Char('p'),
-            Self::Char('г' | 'Г') => Self::Char('u'),
-            Self::Char('ч' | 'Ч') => Self::Char('x'),
-            Self::Char('о' | 'О') => Self::Char('j'),
-            Self::Char('л' | 'Л') => Self::Char('k'),
-            Self::Char('д' | 'Д') => Self::Char('l'),
-            Self::Char('.' | 'ё') => Self::Char('/'),
-            Self::Char('х' | 'Х') => Self::Char('['),
-            Self::Char('ъ' | 'Ъ') => Self::Char(']'),
-            other => other,
-        }
+        let Self::Char(ch) = self else { return self };
+        Self::Char(match ch {
+            'й' | 'Й' => 'q',
+            'у' | 'У' => 'e',
+            'к' | 'К' => 'r',
+            'г' | 'Г' => 'u',
+            'з' | 'З' => 'p',
+            'х' | 'Х' | '{' => '[',
+            'ъ' | 'Ъ' | '}' => ']',
+            'ф' | 'Ф' => 'a',
+            'в' | 'В' => 'd',
+            'а' | 'А' => 'f',
+            'о' | 'О' => 'j',
+            'л' | 'Л' => 'k',
+            'д' | 'Д' => 'l',
+            'ч' | 'Ч' => 'x',
+            'с' | 'С' => 'c',
+            '.' | ',' | 'ё' | 'Ё' | '?' => '/',
+            _ => ch.to_ascii_lowercase(),
+        })
     }
 }
 
 #[test]
 fn russian_shortcuts_preserve_control_keys_and_unrelated_text() {
-    for (input, expected) in "фзгчФЗГЧйкаолдхъЙКАОЛДХЪя\x12"
-        .chars()
-        .zip("apuxapuxqrfjkl[]qrfjkl[]я\x12".chars())
-    {
-        assert!(Key::Char(input).shortcut() == Key::Char(expected));
+    for (ru, en) in "йукгзфваолдчсхъё".chars().zip("qerupadfjklxc[]/".chars()) {
+        for input in [
+            ru,
+            en,
+            ru.to_uppercase().next().unwrap(),
+            en.to_ascii_uppercase(),
+        ] {
+            assert!(Key::Char(input).shortcut() == Key::Char(en), "{input}");
+        }
     }
+    for (input, expected) in ".,?{}1234я\t\x03\x12\x15"
+        .chars()
+        .zip("///[]1234я\t\x03\x12\x15".chars())
+    {
+        assert!(
+            Key::Char(input).shortcut() == Key::Char(expected),
+            "{input}"
+        );
+    }
+    assert!(Key::BackTab.shortcut() == Key::BackTab);
+}
+
+#[test]
+fn text_editing_keeps_command_characters_until_ctrl_u() {
+    let input = "qQйЙкКrRсСcCгГuUфФаА,.ёЁ/?";
+    let mut value = String::new();
+    let mut cursor = 0;
+    for ch in input.chars().chain(['\x12']) {
+        edit_line(&mut value, &mut cursor, &Key::Char(ch));
+    }
+    assert_eq!(value, input);
+    edit_line(&mut value, &mut cursor, &Key::Char('\x15'));
+    assert!(value.is_empty());
+    assert_eq!(cursor, 0);
 }
 
 /// Edit one field, keeping the byte cursor on a UTF-8 character boundary.

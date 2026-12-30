@@ -43,6 +43,71 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+// Each double-space separator is a safe break between complete shortcuts.
+pub(super) fn shortcut_rows(text: &str, width: usize, rows: usize) -> Vec<String> {
+    if rows == 0 || width == 0 {
+        return vec![];
+    }
+    let pack = |gap: &str, compact: bool, keys_only: bool| {
+        let mut lines = Vec::new();
+        let mut line = String::new();
+        let mut used = 0;
+        for hint in text.split("  ") {
+            let item = if keys_only {
+                hint.split_once(' ').map_or(hint, |(key, _)| key)
+            } else if compact {
+                match hint {
+                    "[Enter] details" => "[Enter] info",
+                    "[Ctrl+C] interrupt" => "[Ctrl+C] stop",
+                    "[↑] edit parameters" => "[↑] edit",
+                    "[Backspace] delete" => "[Backspace] del",
+                    _ => hint,
+                }
+            } else {
+                hint
+            };
+            let size = visible_width(item);
+            if size > width {
+                if keys_only {
+                    continue;
+                }
+                return None;
+            }
+            if used > 0 && used + gap.len() + size > width {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            if used > 0 {
+                line.push_str(gap);
+                used += gap.len();
+            }
+            line.push_str(item);
+            used += size;
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+        Some(lines)
+    };
+    for (gap, compact) in [("  ", false), (" ", false), (" ", true)] {
+        if let Some(lines) = pack(gap, compact, false).filter(|lines| lines.len() <= rows) {
+            if gap == "  " && lines.len() > 1 {
+                if let Some(tighter) =
+                    pack(" ", false, false).filter(|other| other.len() < lines.len())
+                {
+                    return tighter;
+                }
+            }
+            return lines;
+        }
+    }
+    pack(" ", false, true)
+        .unwrap_or_default()
+        .into_iter()
+        .take(rows)
+        .collect()
+}
+
 static STDERR_LOCK: Mutex<()> = Mutex::new(());
 
 static NEXT_ACTIVITY: AtomicU64 = AtomicU64::new(1);
@@ -515,7 +580,7 @@ fn render_spinner_line(state: &StdoutState) -> String {
 
 fn render_footer_line(footer: &StatusFooter) -> String {
     let separator = format!("  {}  ", dim("·"));
-    let mut line = dim("Ctrl+C interrupt");
+    let mut line = dim("[Ctrl+C] interrupt");
     let mut location = footer.workspace.clone();
     if let Some(branch) = footer.branch.as_deref().filter(|branch| !branch.is_empty()) {
         if !location.is_empty() {
@@ -1099,7 +1164,7 @@ mod tests {
         assert!(spinner.contains("writer"), "{spinner:?}");
         assert!(spinner.contains("deepseek-v4.1-flash"), "{spinner:?}");
         let footer = strip_sgr(&lines[1]);
-        assert!(footer.contains("Ctrl+C interrupt"), "{footer:?}");
+        assert!(footer.contains("[Ctrl+C] interrupt"), "{footer:?}");
         assert!(footer.contains("~/code/dfl  main"), "{footer:?}");
         assert!(footer.contains("2m14s"), "{footer:?}");
         assert!(footer.contains("12.3k tok"), "{footer:?}");
@@ -1138,7 +1203,7 @@ mod tests {
             usage: StatusUsage::default(),
         };
         let line = strip_sgr(&render_footer_line(&footer));
-        assert_eq!(line, "Ctrl+C interrupt  ·  ~/code/dfl  ·  0s");
+        assert_eq!(line, "[Ctrl+C] interrupt  ·  ~/code/dfl  ·  0s");
     }
 
     #[test]

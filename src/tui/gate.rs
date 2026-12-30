@@ -201,7 +201,7 @@ pub(crate) fn review(
             continue;
         }
         match key.shortcut() {
-            Key::Esc | Key::Char('q' | 'Q') => return Ok(None),
+            Key::Esc | Key::Char('q') => return Ok(None),
             Key::Up => view.top = view.top.saturating_sub(1),
             Key::Down => view.top += 1,
             Key::Left | Key::BackTab => view.select(-1, &workspace, &artifacts),
@@ -215,17 +215,15 @@ pub(crate) fn review(
                 super::dashboard::review_changes(tty, &mut screen.0, run, &pane, policy)?;
                 fresh = true;
             }
-            Key::Char('d' | 'D' | 'в' | 'В') => view.toggle_details(),
-            Key::Char('a' | 'A') => break ("approve", None),
-            Key::Char('f' | 'F') => {
+            Key::Char('d') => view.toggle_details(),
+            Key::Char('a') => break ("approve", None),
+            Key::Char('f') => {
                 refresh.screen = Some((screen, title));
                 break ("refresh", None);
             }
-            Key::Char('c' | 'C' | 'с' | 'С') if request.allow_revise => {
-                view.action = Some("revise")
-            }
-            Key::Char('r' | 'R') => view.action = Some("reject"),
-            Key::Char('e' | 'E' | 'у' | 'У') => {
+            Key::Char('c') if request.allow_revise => view.action = Some("revise"),
+            Key::Char('r') => view.action = Some("reject"),
+            Key::Char('e') => {
                 let Some(path) = view.writable() else {
                     continue;
                 };

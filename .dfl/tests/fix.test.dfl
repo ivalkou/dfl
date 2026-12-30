@@ -295,9 +295,13 @@
   (mock-run
     final-review
     :outputs ("REVISE: Нет проверки." "PASS:" "PASS: Проверено."))
+  (mock-script automatic-before :output "snapshot")
   (mock-run final-fix :outputs ("Added check" "Fixed test"))
   (mock-script final-guard :output "guard")
   (mock-shell final-checks :outputs ("Verification failed: test.rs" "PASS"))
+  (mock-script review-before :outputs ("initial" "corrected" "retry"))
+  (expect :args "run-script:review-before" ("fingerprint"))
+  (expect :env "run-script:result-status" "REVIEWED_WORKSPACE" "retry")
   (mock-script
     result-status
     :responses ((:output "REVISE")
@@ -339,7 +343,7 @@
   (expect
     :prompt-contains "run:final-review"
     "Previous format error: Expected Russian details")
-  (expect :calls "run-file:lib/final-review.dfl" 3)
+  (expect :calls "run-file:final-review.dfl" 3)
   (expect
     :prompt-contains "run:final-fix"
     "Initial review: REVISE: Нет проверки.")
@@ -379,16 +383,21 @@
             "run-script:queue"
             "shell"
             "run-script"
+            "run-script:review-before"
             analyst
             "run-script:result-status"
+            "run-script:automatic-before"
             engineer
             "run-script:final-guard"
             "shell:final-checks"
+            "run-script:automatic-before"
             engineer
             "run-script:final-guard"
             "shell:final-checks"
+            "run-script:review-before"
             analyst
             "run-script:result-status"
+            "run-script:review-before"
             analyst
             "run-script:result-status"
             "gate:finish"
@@ -399,7 +408,7 @@
     "[{\"issues\":{\"DFL-001\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"files\":{\"old.rs\":null}}]"))
 
 (test
-  "Rejecting the finished queue leaves evidence pending and skips blocked tasks"
+  "Reject after revision leaves evidence pending and skips blocked tasks"
   :workflow "fix.dfl"
   (fixture "AGENTS.md" "rules")
   (mock-script
@@ -464,7 +473,15 @@
   (mock-script queue :outputs ("TASK" "BLOCKED" "DONE"))
   (mock-file "lib/repair.dfl" :output "SKIPPED")
   (mock-shell :output "verified")
-  (mock-run final-review :output "PASS: Изменений нет.")
+  (mock-script review-before :output "snapshot")
+  (mock-run final-review :outputs ("PASS: Изменений нет." "PASS: Проверено."))
+  (mock-script
+    revise
+    :output "reset"
+    :writes (((artifact "user-feedback.json") "[\"Check for partial edits\"]")))
+  (expect :env "run-script:revise" "FEEDBACK" "Check for partial edits")
+  (mock-run user-fix :output "Checked scope")
+  (mock-shell final-checks :output "PASS")
   (mock-script
     result-status
     :output "PASS"
@@ -475,7 +492,18 @@
               Нет.
               """)
              ((artifact "repairs.pending") "[]")))
-  (mock-gate finish :decision reject :comment "Investigate skipped work")
+  (mock-gate
+    finish
+    :responses ((:decision revise :comment "Check for partial edits")
+                (:decision reject :comment "Investigate skipped work")))
+  (expect
+    :prompt-contains "run:user-fix"
+    "User feedback: Check for partial edits")
+  (expect
+    :prompt-contains "run:final-review"
+    "User feedback: Check for partial edits")
+  (expect :env "run-script:result-status" "CHANGES" "Checked scope")
+  (expect :env "run-script:result-status" "FEEDBACK" "Check for partial edits")
   (expect :status rejected)
   (expect
     :order ("run-script:intake"
@@ -487,7 +515,18 @@
             "run-script:queue"
             "shell"
             "run-script"
-            "run-file:lib/final-review.dfl"
+            "run-file:lib/final-cycle.dfl"
+            "run-file:final-review.dfl"
+            "run-script:review-before"
+            analyst
+            "run-script:result-status"
+            "gate:finish"
+            "run-file:lib/final-cycle.dfl"
+            "run-script:revise"
+            engineer
+            "run-file:final-review.dfl"
+            "shell:final-checks"
+            "run-script:review-before"
             analyst
             "run-script:result-status"
             "gate:finish"))
@@ -589,6 +628,7 @@
   (mock-script :outputs ("guard" "guard"))
   (mock-script queue :output "DONE")
   (mock-shell :output "verified")
+  (mock-script review-before :output "snapshot")
   (mock-run final-review :output "PASS:")
   (mock-script
     result-status
@@ -672,7 +712,10 @@
               "REVISE: CLI"
               "REVISE: Tests"
               "REVISE: Regression"))
+  (mock-script review-before :output "snapshot")
   (mock-script result-status :output "REVISE")
+  (mock-script automatic-before :output "snapshot")
+  (expect :calls "run-script:automatic-before" 3)
   (mock-run final-fix :outputs ("first" "second" "third"))
   (mock-script final-guard :output "guard")
   (mock-shell final-checks :output "PASS")

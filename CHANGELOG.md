@@ -6,8 +6,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
-- Press `r` after a workflow failure to retry unfinished work without leaving
-  the dashboard. Completed steps appear as `restored`. Use Ctrl+R instead
+- Press `[r]` after a workflow failure to retry unfinished work without leaving
+  the dashboard. Completed steps appear as `restored`. Use `[Ctrl+R]` instead
   to start a new run.
 - [JSON document contracts](docs/language.md#json-schemas) accept an inline
   `:schema` string or a local resource using a strict subset of JSON Schema Draft 2020-12.
@@ -21,6 +21,13 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - `dfl test --integration` includes cases marked `:integration #t` alongside
   ordinary tests. Only commands explicitly selected with `real-shell` or
   `real-script` can run. The temporary workspace is not a sandbox.
+
+### Changed
+
+- Interactive screens now use consistent shortcut hints such as `[a]`, `[Enter]`,
+  `[↑/↓]` and `[Ctrl+R]`. Letter commands accept either case on English and
+  Russian layouts. Input fields preserve typed text. Ctrl shortcuts depend on
+  the terminal sending the corresponding control code.
 
 ### Fixed
 
@@ -46,9 +53,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - Isolation excludes run data reached through nested `.dfl` symlinks.
 - History excludes stdout drained after interruption or timeout from token
   and cost totals.
-- Corrected the Neovim, VS Code and Emacs guides: Esc closes Details and
-  Ctrl+C interrupts active work. After a run, the interactive dashboard
-  stays open until you press `q` or Ctrl+C.
+- Corrected the Neovim, VS Code and Emacs guides: `[Esc]` closes Details and
+  `[Ctrl+C]` interrupts active work. After a run, the interactive dashboard
+  stays open until you press `[q]` or `[Ctrl+C]`.
 - Corrected the documentation for `dfl check --workspace`: plain `include`
   paths resolve from the program workspace, while resource paths resolve
   from the declaring file's directory.

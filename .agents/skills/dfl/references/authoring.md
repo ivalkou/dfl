@@ -217,19 +217,20 @@ Place a [gate](language.md#gate) before the work that requires approval:
   from a handler. Use `dfl run`, not `exec`. Dry runs do not suspend.
   In tests use `mock-gate`, never a real decision.
 - In foreground terminal text mode, `dfl gate` opens **Pending gates**.
-  Use ↑/↓ to select, `/` to search, Enter to open and `Q` or Esc to close.
+  Use `[↑/↓]` to select, `[/]` to search, `[Enter]` to open and `[q]` or `[Esc]`
+  to close.
   `dfl run`, `dfl resume` and `dfl gate ID` open full-screen review after
-  the engine releases the run lock. Scroll with ↑/↓ and switch materials
-  with ←/→ or Tab. `E` edits the selected declared write and refreshes
-  afterward. `F` refreshes directly. Review the new request.
+  the engine releases the run lock. Scroll with `[↑/↓]` and switch materials
+  with `[←/→]` or `[Tab]`. `[d]` toggles details. `[e]` edits the selected declared
+  write and refreshes afterward. `[f]` refreshes directly. Review the new request.
 - Check the header for direct or isolated execution and, if isolated, manual
   or automatic publication. **[4] Changes** opens a read-only workspace diff.
-  Scroll with ↑/↓; press Esc or `4` to return. Gate review has no apply,
+  Scroll with `[↑/↓]`; press `[Esc]` or `[4]` to return. Gate review has no apply,
   rollback or discard actions.
-- `A` approves and continues execution without directly publishing changes.
-  `C` requests changes with required feedback, `R` rejects
-  with an optional reason and `Q` suspends (exit `3`). In the inline field
-  for `C` or `R`, use ←/→ to move, Enter to submit and Esc to cancel.
+- `[a]` approves and continues execution without directly publishing changes.
+  `[c]` requests changes with required feedback, `[r]` rejects
+  with an optional reason and `[q]` suspends (exit `3`). In the inline field
+  for `[c]` or `[r]`, use `[←/→]` to move, `[Enter]` to submit and `[Esc]` to cancel.
 - For automation, use `--output jsonl` throughout. Explicit gate actions and
   non-TTY commands never prompt for decisions. On `gate_pending` (exit `3`),
   retain the workspace and run ID. Inspect
@@ -524,20 +525,22 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   and `fork` sessions are interactive when stdin
   and stdout are terminals and `TERM` is not `dumb`. The header shows
   `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
-  Press a number to select a tab. Tab cycles forward and Shift+Tab backward.
+  Press a number to select a tab. `[Tab]` cycles forward and `[Shift+Tab]` backward.
+  Letter commands accept either case on English and Russian layouts. In search,
+  comments and rerun inputs, DFL preserves typed text. Ctrl shortcuts depend
+  on the terminal sending the corresponding control code.
   In [Changes](runtime.md#changes-tab), select a comparison for an isolated
-  run and press → to browse files. Direct runs start in the file list.
-  Enter on a file opens its diff full screen. Esc returns to the list.
+  run and press `[→]` to browse files. Direct runs start in the file list.
+  `[Enter]` on a file opens its diff full screen. `[Esc]` returns to the list.
   After an isolated run stops, confirmed actions affect the run, not the
   selected file. History stays read-only.
-  In the other tabs, Enter opens Details at the end.
-  The log starts collapsed. Press `l` to expand or collapse it.
-  Scroll up to read older lines or back to the end to resume following. Esc
-  closes Details. A dot marks unread results. Ctrl+C interrupts work.
-  Press `r` to resume after interruption or retry after failure. To rerun,
-  press Ctrl+R in either case or `r` after success. Confirm a new run
-  with Enter. Press `q` to
-  exit the dashboard. Use `--verbose` for streaming text or `dfl resume` to
+  In the other tabs, `[Enter]` opens Details at the end.
+  The log starts collapsed. Press `[l]` to expand or collapse it.
+  Scroll up to read older lines or back to the end to resume following. `[Esc]`
+  closes Details. A dot marks unread results. `[Ctrl+C]` interrupts work.
+  Press `[r]` to resume after interruption or retry after failure. To rerun,
+  press `[Ctrl+R]` in either case or `[r]` after success. Confirm a new run
+  with `[Enter]`. Press `[q]` to exit the dashboard. Use `--verbose` for streaming text or `dfl resume` to
   retry failures without repeating completed steps.
   `dfl resume` opens a session picker; completed runs show a read-only summary
   and saved outputs. Otherwise `resume` requires an ID and rejects completed runs.
@@ -554,8 +557,8 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   fresh start). Forks default to manual publication. Resume remembers the
   policy, including explicit overrides. If automatic publication fails,
   execution is complete. Inspect the conflict before retrying `dfl apply ID`.
-- In the foreground dashboard or exit warning, `p` (з) opens **Apply to
-  workspace**. After rollback, `p` opens **Reapply to workspace**.
+- In the foreground dashboard or exit warning, `[p]` (з) opens **Apply to
+  workspace**. After rollback, `[p]` opens **Reapply to workspace**.
   Review `dfl diff ID --applied` before `dfl rollback ID`. Discard prevents
   later rollback. Only [publish, roll back or discard](runtime.md#recover-or-publish-isolated-work)
   on request.

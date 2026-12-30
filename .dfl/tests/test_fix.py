@@ -17,6 +17,14 @@ if 'mcp' in sys.argv:
     sys.exit()
 prompt = os.environ['DFL_AGENT_PROMPT']
 answer = 'PASS: Проверено на примере.'
+if 'User feedback: round-' in prompt:
+    artifacts = Path(os.environ['DFL_ARTIFACTS_DIR'])
+    request = prompt.split('User feedback: ')[1].splitlines()[0]
+    assert 'user-feedback.json' in prompt and 'explicitly superseded' in prompt
+    assert json.loads((artifacts / 'user-feedback.json').read_text()) == [
+        f'round-{i}' for i in range(1, int(request.split('-')[1]) + 1)]
+    with (artifacts / 'calls.log').open('a') as log:
+        print(os.environ['DFL_AGENT_NAME'], file=log)
 if os.environ['DFL_AGENT_NAME'] == 'reporter':
     answer = Path('fixture.json').read_text()
 elif 'Recheck history:' in prompt:
@@ -24,6 +32,23 @@ elif 'Recheck history:' in prompt:
     answer = json.dumps([dict(id=key, status='RESOLVED' if resolved else 'OPEN', location='source.txt:2',
                               evidence='Прочитаны обе строки.' if resolved else 'Цикл заканчивается после первого чтения.')
                          for key in ['DFL-001', 'DFL-002']])
+elif "Address the user's requested changes" in prompt:
+    assert os.environ['DFL_AGENT_NAME'] == 'engineer'
+    assert not Path(os.environ['DFL_ARTIFACTS_DIR'], 'repairs.pending').exists()
+    Path(request + '.txt').write_text('draft')
+    Path(request + '-user.txt').write_text('user only')
+    answer = 'Добавлен файл: ' + request
+elif 'User feedback: round-' in prompt:
+    path = Path(request + '.txt')
+    if 'Review the combined result' in prompt:
+        assert os.environ['DFL_AGENT_NAME'] == 'analyst'
+        answer = ('REVISE: Исправьте черновик.' if path.read_text() == 'draft'
+                  else 'PASS: Проверен файл ' + request)
+    else:
+        assert 'Correct only outstanding final review defects' in prompt
+        assert ('REVISE: Исправьте черновик.' in prompt or 'BUILD: Verification failed:' in prompt)
+        path.write_text('final')
+        answer = 'Исправлен файл ' + request
 elif 'Correct only outstanding final review defects' in prompt:
     Path('final.txt').write_text('corrected')
     answer = 'Исправлена итоговая ошибка.'
@@ -216,11 +241,57 @@ class FixTest(unittest.TestCase):
         artifacts = self.run_dir / 'artifacts'
         rounds = json.loads((artifacts / 'final-rounds.json').read_text())
         self.assertEqual(len(rounds), 1)
-        self.assertIn('final.txt', rounds[0]['files'])
+        self.assertEqual(list(rounds[0]['files']), ['final.txt'])
         self.assertIn('Исправлена итоговая ошибка.', (artifacts / 'fix-result.md').read_text())
         self.assertFalse((artifacts / 'repairs.json').exists())
         self.gate('approve', code=0)
         self.assertIn('final.txt', json.loads((artifacts / 'repairs.json').read_text())[0]['files'])
+
+    def test_four_user_revisions_get_fresh_reviews_and_cumulative_receipts(self):
+        self.prepare('pi')
+        self.cli(*self.start, '--isolate')
+        artifacts = self.run_dir / 'artifacts'
+        for number in range(1, 5):
+            previous = self.rid
+            request = f'round-{number}'
+            self.gate('revise', request)
+            self.assertNotEqual(self.rid, previous)
+            self.assertFalse((artifacts / 'repairs.json').exists())
+            summary = (artifacts / 'fix-result.md').read_text()
+            self.assertIn('Запрос пользователя: ' + request, summary)
+            self.assertIn('Исправлен файл ' + request, summary)
+            self.assertIn('Проверен файл ' + request, summary)
+            correction, = json.loads((artifacts / 'final-rounds.json').read_text())
+            self.assertEqual(correction['correction'], 'Исправлен файл ' + request)
+            self.assertEqual(list(correction['files']), [request + '.txt'])
+            self.assertEqual((artifacts / 'calls.log').read_text().splitlines(),
+                             ['engineer', 'analyst', 'engineer', 'analyst'] * number)
+        pending = (artifacts / 'repairs.pending').read_bytes()
+        self.gate('approve', code=0)
+        self.assertEqual((artifacts / 'repairs.json').read_bytes(), pending)
+        receipts = json.loads(pending)
+        self.assertEqual(len(receipts), 2)
+        for receipt in receipts:
+            for i in range(1, 5):
+                self.assertIn(f'round-{i}.txt', receipt['files'])
+                self.assertIn(f'round-{i}-user.txt', receipt['files'])
+        self.command('dfl', 'apply', self.run_dir.name)
+        self.cli(*self.start, '--isolate', code=0)
+
+    def test_revision_build_exhaustion_does_not_reopen_gate_or_stage_receipts(self):
+        self.prepare('pi')
+        (self.root / 'Makefile').write_text('verify:\n\t@test ! -f round-1.txt\n')
+        self.cli(*self.start, '--isolate')
+        artifacts = self.run_dir / 'artifacts'
+        self.gate('revise', 'round-1', code=1)
+        self.assertEqual((artifacts / 'calls.log').read_text().splitlines(), ['engineer'] * 4)
+        rounds = json.loads((artifacts / 'final-rounds.json').read_text())
+        self.assertEqual([list(r['files']) for r in rounds], [['round-1.txt'], [], []])
+        for entry in rounds:
+            self.assertIn('BUILD: Verification failed:', entry['reason'])
+        self.assertIn('BUILD: Verification failed:', (artifacts / 'fix-result.md').read_text())
+        self.assertFalse((artifacts / 'repairs.pending').exists())
+        self.assertFalse((artifacts / 'repairs.json').exists())
 
     def test_pi(self):
         self.exercise('pi')

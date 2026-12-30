@@ -140,11 +140,11 @@ Options:
                              JSON schema: schemas/view-v1.schema.json
 
 Interactive controls:
-  Tab        Switch between Graph and Tree
-  ↑ ↓        Select a step       ← →   Pan horizontally
-  Enter      Show details        j k   Scroll down or up
-  Space      Fold [-] or unfold [+]
-  Esc        Go back or quit
+  [Tab]      Switch between Graph and Tree
+  [↑/↓]      Select a step       [←/→]     Pan horizontally
+  [Enter]    Show details        [j]/[k]   Scroll down or up
+  [Space]    Fold [-] or unfold [+]
+  [Esc]      Go back or quit
 
 Examples:
   dfl view examples/parallel.dfl
@@ -164,23 +164,23 @@ Example: dfl info examples/feature-with-review.dfl"
 
 Run a workflow. Omit the file to choose from .dfl/workflows/ in the current
 directory and ~/.dfl/workflows/ (requires a terminal on stdin and stderr).
-Use / to search, arrows to select, Enter to confirm and Esc to clear or cancel.
+Use [/] to search, [↑/↓] to select, [Enter] to confirm and [Esc] to cancel.
 Simple terminals use a numbered prompt instead.
 The picker asks for declared parameters that you did not supply.
 
-Live: [1] Tree, [2] Graph, [3] Result, [4] Changes. Tab and Shift+Tab cycle.
-A dot marks an unread result. In Changes, select a checkpoint with Up/Down,
-then Right to browse files. Enter opens the full diff; Esc goes back.
-After an isolated run, press p on any tab outside the full diff, then Enter
-to apply. If you quit with pending edits, press 4 to review or q to leave
-without applying. In Changes: u rollback, p reapply, x discard, f fork
+Live: [1] Tree, [2] Graph, [3] Result, [4] Changes. [Tab] and [Shift+Tab] cycle.
+A dot marks an unread result. In Changes, select a checkpoint with [↑/↓],
+then [→] to browse files. [Enter] opens the full diff; [Esc] goes back.
+After an isolated run, press [p] on any tab outside the full diff, then [Enter]
+to apply. If you quit with pending edits, press [4] to review or [q] to leave
+without applying. In Changes: [u] rollback, [p] reapply, [x] discard, [f] fork
 from a checkpoint. History is read-only.
-In Tree and Graph: arrows select, Enter details, Space fold, f follow.
-Result and Details follow new output. Use the arrows to scroll.
-In Details, press l to expand or collapse the log.
-Esc closes Details. Ctrl+C interrupts. Press r to resume after interruption
-or retry after failure. Ctrl+R opens the rerun menu in either case.
-After success, r opens that menu. Confirm with Enter. Press q to exit.
+In Tree and Graph: [↑/↓] select, [Enter] details, [Space] fold, [f] follow.
+Result and Details follow new output. Use [↑/↓] to scroll.
+In Details, press [l] to expand or collapse the log.
+[Esc] closes Details. [Ctrl+C] interrupts. Press [r] to resume after interruption
+or retry after failure. [Ctrl+R] opens the rerun menu in either case.
+After success, [r] opens that menu. Confirm with [Enter]. Press [q] to exit.
 Use --verbose for streaming text.
 
   --isolate               Run in a private Git snapshot with step checkpoints.
@@ -257,10 +257,10 @@ Use --workspace to locate the run from its original base directory."
                 [--request <id>] [--file <path>] [--workspace <dir>] [--output text|jsonl]
 
 List pending gates, inspect one run, or answer and continue execution.
-In a terminal, use 'dfl gate' to search (/) and select a request (Enter).
-On the review screen, use arrows to scroll or switch documents, D for details,
-A to approve, C to request changes, R to reject, E to edit, F to refresh,
-or Q to suspend.
+In a terminal, use [/] to search and [Enter] to review a request.
+Use [↑/↓] to scroll, [←/→] to switch documents, [d] for details,
+[a] to approve, [c] to request changes, [r] to reject, [e] to edit,
+[f] to refresh or [q] to suspend.
 Use --output jsonl for noninteractive inspection. Explicit actions never prompt.
 Use --request to bind the action to the reviewed revision. Supply a comment
 inline or with --file. Revise requires a comment and a revision handler.
@@ -272,14 +272,14 @@ Refresh requests a new review after manual edits. Waiting exits 3; rejection exi
 Continue an interrupted or failed run with its saved settings and unchanged
 sources. DFL skips completed steps and retries interrupted steps. In an
 interactive text session, omit the ID to browse runs or open a completed run
-read-only in Tree with recorded steps and Activity. Press 3 for Result or
-4 for Changes. Resume keeps partial edits. Use fork for a saved checkpoint.
-Tab and Shift+Tab cycle through views. Use / to search. Enter opens step
-details. Result and Details follow new output. Use the arrows to scroll.
-In Details, press l to expand or collapse the log.
-Esc closes Details. Ctrl+C interrupts. Press r to resume after interruption
-or retry after failure. Ctrl+R opens the rerun menu in either case.
-After success, r opens that menu. Confirm with Enter. Press q to exit.
+read-only in Tree with recorded steps and Activity. Press [3] for Result or
+[4] for Changes. Resume keeps partial edits. Use fork for a saved checkpoint.
+[Tab] and [Shift+Tab] cycle through views. Use [/] to search the session list.
+[Enter] opens step details. Result and Details follow new output.
+Use [↑/↓] to scroll. In Details, press [l] to expand or collapse the log.
+[Esc] closes Details. [Ctrl+C] interrupts. Press [r] to resume after interruption
+or retry after failure. [Ctrl+R] opens the rerun menu in either case.
+After success, [r] opens that menu. Confirm with [Enter]. Press [q] to exit.
 Read-only sessions cannot rerun.
 Resume keeps the saved publication policy unless you override it.
 
@@ -296,6 +296,9 @@ Resume keeps the saved publication policy unless you override it.
         }
     };
     println!("{page}");
+    if matches!(command, "view" | "run" | "resume" | "gate") {
+        println!("\nLetter shortcuts accept either case on English and Russian layouts.\nUse the same physical key, e.g. [q] or [й]. Text fields keep what you type.");
+    }
     if matches!(command, "run" | "resume" | "fork") {
         println!("{OUTPUT}");
     }
@@ -307,7 +310,7 @@ Resume keeps the saved publication policy unless you override it.
             "Logs include run.jsonl, NNN-agent.jsonl, NNN-bash.* and NNN-script.*
 attempt logs.
 Use 'dfl resume' to browse saved runs. At a gate, review in the terminal or
-press Q to suspend. Use --output jsonl to run without interactive review.
+press [q] to suspend. Use --output jsonl to run without interactive review.
 
 Example: dfl run examples/hello.dfl --dry-run"
         ),

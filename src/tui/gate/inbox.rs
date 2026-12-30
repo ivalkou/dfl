@@ -60,7 +60,7 @@ pub(crate) fn pick(tty: &mut Terminal, items: &[Item]) -> dfl::Result<Option<usi
             Key::Backspace if searching => {
                 query.pop();
             }
-            Key::Char('q' | 'Q') => return Ok(None),
+            Key::Char('q') => return Ok(None),
             Key::Char('/') if !items.is_empty() => {
                 searching = true;
                 continue;
@@ -160,14 +160,19 @@ fn render(
                 "{} {}▏  {}",
                 console::cyan("/"),
                 console::diagnostic_text(query),
-                console::dim("Esc clear")
+                console::dim("[Esc] clear")
             )
         } else if items.is_empty() {
-            console::dim("Enter / q / Esc close")
-        } else if w < 50 {
-            console::dim("↑↓  Enter review  / search  q quit")
+            console::dim("[Enter]/[q]/[Esc] close")
+        } else if w < 60 {
+            let hints = if w < 40 {
+                "[↑/↓]  [Enter] review  [/]  [q] quit"
+            } else {
+                "[↑/↓]  [Enter] review  [/] search  [q] quit"
+            };
+            console::dim(&console::shortcut_rows(hints, w, 1).join(""))
         } else {
-            console::dim("↑/↓ select   Enter review   / search   q/Esc close")
+            console::dim("[↑/↓] select  [Enter] review  [/] search  [q]/[Esc] close")
         });
     }
     lines

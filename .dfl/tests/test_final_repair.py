@@ -16,6 +16,8 @@ with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'workf
 
 class FinalRepairTest(unittest.TestCase):
     def action(self, name, **env):
+        if name == 'result' and 'REVIEWED_WORKSPACE' not in env:
+            env['REVIEWED_WORKSPACE'] = self.action('fingerprint')
         output = StringIO()
         with patch.dict(os.environ, env, clear=True), redirect_stdout(output):
             fix.main(name)
@@ -50,6 +52,7 @@ class FinalRepairTest(unittest.TestCase):
         self.assertEqual(self.action('next'), 'TASK')
         self.action('skip', REASON='STOP:build')
         self.assertEqual(self.action('next'), 'DONE')
+        self.action('automatic')
         self.files['shared.rs'] = 'final'
         self.files['new.rs'] = 'added'
         del self.files['obsolete.rs']
@@ -111,14 +114,66 @@ class FinalRepairTest(unittest.TestCase):
                                INITIAL='REVISE: ошибка', CORRECTION='Исправлено')
         self.assertEqual(record('', ''), '1')
         self.assertEqual(record('', ''), '1')
+        self.files['verified.rs'] = 'formatting'
+        self.action('automatic')
         self.files['shared.rs'] = 'updated'
         self.assertEqual(record('1', 'REVISE: индекс'), '2')
+        self.action('automatic')
         self.assertEqual(record('2', 'BUILD: failed'), '3')
         rounds = json.loads((self.report.parent / 'final-rounds.json').read_text())
         self.assertEqual([r['reason'] for r in rounds],
                          ['REVISE: ошибка', 'REVISE: индекс', 'BUILD: failed'])
+        self.assertEqual(rounds[0]['files'], {'new.rs': 'added', 'obsolete.rs': None, 'shared.rs': 'final'})
         self.assertEqual(rounds[1]['files'], {'shared.rs': 'updated'})
         self.assertEqual(rounds[2]['files'], {})
+
+    def test_revision_invalidates_previous_pass_even_if_verification_fails(self):
+        self.action('result', FINAL='PASS: Проверено')
+        self.assertTrue(self.pending.exists())
+        self.action('revise', FEEDBACK='Check boundary inputs')
+        self.action('revise', FEEDBACK='Check boundary inputs')  # Replay before journaling.
+        self.assertEqual(json.loads((self.report.parent / 'user-feedback.json').read_text()),
+                         ['Check boundary inputs'])
+        self.action('failed', FEEDBACK='Check boundary inputs', FAILURE='BUILD: test failed')
+        self.assertIn('Check boundary inputs', self.report.read_text())
+        self.assertNotIn('Проверки пройдены.', self.report.read_text())
+        self.assertFalse(self.pending.exists())
+        with self.assertRaisesRegex(ValueError, 'repairs.pending'):
+            self.action('approved')
+        self.assertFalse(self.approved.exists())
+
+    def test_empty_receipts_still_require_the_exact_reviewed_workspace(self):
+        progress = self.report.parent / 'progress.json'
+        state = json.loads(progress.read_text())
+        state['completed'][0] = dict(ids=['DFL-001'], changed=[], skipped='Ошибка')
+        progress.write_text(json.dumps(state))
+        self.action('result', FINAL='PASS: Проверено')
+        self.assertEqual(json.loads(self.pending.read_text()), [])
+        self.files['unrelated.rs'] = 'unreviewed'
+        with self.assertRaisesRegex(ValueError, 'Files changed during review'):
+            self.action('approved')
+        self.assertFalse(self.approved.exists())
+        del self.files['unrelated.rs']
+        self.action('approved')
+        self.assertEqual(json.loads(self.approved.read_text()), [])
+
+    def test_no_tasks_with_final_edits_reports_changes(self):
+        plan = dict(tasks=[], excluded=[])
+        self.assertIn('Изменений нет.', fix.result_text(plan, [], [], 'Проверено'))
+        text = fix.result_text(plan, [], ['new.rs'], 'Проверено')
+        self.assertNotIn('Изменений нет.', text)
+        self.assertIn('Изменённые файлы: new.rs', text)
+
+    def test_resumed_result_rejects_edits_after_analyst_pass(self):
+        saved = dict(REVIEWED_WORKSPACE=self.action('fingerprint'), FINAL='PASS: Проверено')
+        self.files['unrelated.rs'] = 'edited while interrupted'
+        with self.assertRaisesRegex(ValueError, 'Files changed during review'):
+            self.action('result', **saved)
+        self.assertFalse(self.report.exists())
+        self.assertFalse(self.pending.exists())
+        self.assertFalse((self.report.parent / 'final-pass.json').exists())
+        del self.files['unrelated.rs']
+        self.assertEqual(self.action('result', **saved), 'PASS')
 
     def test_approval_rejects_drift_in_final_correction(self):
         self.assertEqual(self.action('result', FINAL='PASS: Проверено'), 'PASS')

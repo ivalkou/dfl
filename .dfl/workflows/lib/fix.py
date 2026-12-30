@@ -209,9 +209,11 @@ def result_text(plan, completed, final_paths, evidence, failed=False):
         cause, solution = record['review'][5:].strip().split(' | ')
         lines.extend([f"### {', '.join(record['ids'])} — {task['title']}", '',
                       f'- Причина: {cause}', f'- Решение: {solution}', ''])
-    if not completed:
+    if not completed and not final_paths:
         lines.append('Изменений нет.')
     lines.extend(['', '### Итоговая проверка', ''])
+    if feedback := os.environ.get('FEEDBACK', '').strip():
+        lines.extend(['Запрос пользователя: ' + ' '.join(feedback.split()), ''])
     if changes := os.environ.get('CHANGES', '').strip():
         lines.extend(['Последняя корректировка: ' + ' '.join(changes.split()), ''])
     if final_paths:
@@ -221,6 +223,9 @@ def result_text(plan, completed, final_paths, evidence, failed=False):
 
 
 def main(action):
+    if action == 'fingerprint':
+        print(audit.digest(sorted(workspace().items())))
+        return
     if action == 'retry':
         print(retry(os.environ['PREVIOUS'], os.environ['FAILURE']))
         return
@@ -298,6 +303,23 @@ def main(action):
 
     baseline = artifacts / 'final-before.json'
     history = artifacts / 'final-rounds.json'
+    automatic = artifacts / 'automatic-before.json'
+    passed = artifacts / 'final-pass.json'
+    feedback = artifacts / 'user-feedback.json'
+    if action == 'revise':
+        require(n == len(tasks), 'Unfinished repair tasks')
+        # Invalidate the previous pass before editing. Keep the original baseline
+        # so receipts cover the cumulative result across all user decisions.
+        (artifacts / 'repairs.pending').unlink(missing_ok=True)
+        # Replay from the last PASS, not the in-progress request list.
+        requests = json.loads(read(passed))['requests'] + [os.environ['FEEDBACK']]
+        write(feedback, json.dumps(requests, ensure_ascii=False, indent=2))
+        write(history, '[]')
+        return
+    if action == 'automatic':
+        require(n == len(tasks), 'Unfinished repair tasks')
+        write(automatic, json.dumps(workspace()))
+        return
     if action == 'guard' and 'CORRECTION' in os.environ:
         require(n == len(tasks), 'Unfinished repair tasks')
         # A resumed guard may have written its entry before the journal was updated.
@@ -305,9 +327,7 @@ def main(action):
         rounds = json.loads(read(history))[:index]
         require(len(rounds) == index < 3, 'Unexpected final repair round')
         after = workspace()
-        previous = json.loads(read(baseline))
-        for entry in rounds:
-            previous.update(entry['files'])
+        previous = json.loads(read(automatic))
         changes = {key: after.get(key) for key in changed_paths(previous, after)}
         rounds.append(dict(reason=os.environ['REASON'] or os.environ['INITIAL'],
                            correction=os.environ['CORRECTION'], files=changes))
@@ -386,15 +406,20 @@ def main(action):
             return
         expected = receipts(completed, findings, after, final_paths)
         pending_file = artifacts / 'repairs.pending'
+        fingerprint = audit.digest(sorted(after.items()))
         if action == 'approved':
-            require(read(pending_file) == expected, 'Files changed during review')
+            require(read(pending_file) == expected and json.loads(read(passed))['workspace'] == fingerprint,
+                    'Files changed during review')
             write(artifacts / 'repairs.json', expected)
         else:
+            require(os.environ.get('REVIEWED_WORKSPACE') == fingerprint, 'Files changed during review')
             write(result, result_text(plan, completed, final_paths, verdict(final)[5:].strip()))
+            requests = json.loads(read(feedback)) if os.environ.get('FEEDBACK') else []
+            write(passed, json.dumps(dict(workspace=fingerprint, requests=requests), ensure_ascii=False))
             write(pending_file, expected)
             print('PASS')
     elif action != 'guard':
-        raise ValueError('Expected init, plan, next, retry, skip, complete, result, failed, approved or guard')
+        raise ValueError('Expected init, plan, next, retry, skip, complete, revise, automatic, fingerprint, result, failed, approved or guard')
 
 
 if __name__ == '__main__':

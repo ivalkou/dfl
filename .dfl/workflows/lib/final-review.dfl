@@ -3,7 +3,8 @@
   :hidden #t
   :name "Review the combined repairs"
   :description "Verify final corrections and review the combined audit repairs."
-  :params ((changes :default "" :description "Latest final correction")
+  :params ((feedback :default "" :description "Current user request")
+           (changes :default "" :description "Latest final correction")
            (revision :default "" :description "Initial request for corrections")))
 
 (include
@@ -11,7 +12,7 @@
   #"fix-spec.dfl")
 
 (if
-  (not (equal? (param "revision") ""))
+  (or (not (equal? (param "revision") "")) (not (equal? (param "feedback") "")))
   (seq
     (shell final-checks
       """
@@ -42,9 +43,16 @@
         :args ("failed")
         :env (("FAILURE"
                "Invalid final review format: {{output?:final-review}}")
-              ("CHANGES" "{{changes}}")))
+              ("CHANGES" "{{changes}}")
+              ("FEEDBACK" "{{feedback}}")))
 
       (fail "Invalid final review format."))
+
+  ;; Journal the reviewed state so resume cannot pair a saved PASS with later edits.
+  (run-script review-before
+    #"fix.py"
+    :interpreter "python3"
+    :args ("fingerprint"))
 
   (run final-review analyst
     """
@@ -57,11 +65,16 @@
     concrete defects, locations and required corrections. Use Russian prose.
     Give a concise summary of evidence and remaining limitations.
     Read final-rounds.json if present and verify all prior objections were resolved.
+    Read user-feedback.json if present. Independently verify every user request
+    against the edits and tests unless explicitly superseded by a later request.
+    Require REVISE for unmet in-scope requests. Explain how feedback was addressed.
+    User feedback: {{feedback}}
     Verify the original objections were resolved: {{revision}}
     Latest correction notes: {{changes}}
     Previous format error: {{output?:result-status}}
     """
-    :reads ((optional (artifact "final-rounds.json"))
+    :reads ((optional (artifact "user-feedback.json"))
+            (optional (artifact "final-rounds.json"))
             (artifact "fix-plan.md" :spec fix-plan)
             (artifact "progress.json" :spec progress)
             (artifact "audit.md" :spec audit-report)
@@ -71,7 +84,10 @@
     #"fix.py"
     :interpreter "python3"
     :args ("result")
-    :env (("FINAL" "{{output?:final-review}}") ("CHANGES" "{{changes}}")))
+    :env (("REVIEWED_WORKSPACE" "{{output:review-before}}")
+          ("FINAL" "{{output?:final-review}}")
+          ("CHANGES" "{{changes}}")
+          ("FEEDBACK" "{{feedback}}")))
 
   (if
     (equal? (output "result-status") "REVISE")

@@ -7,7 +7,7 @@
 ## Ready-to-run developer workflows
 
 [Install the starter files](installation.md#install-starter-workflows-optional), then run `dfl run` in your project
-root. Select a workflow with ↑/↓, press Enter and answer the prompts.
+root. Select a workflow with `[↑/↓]`, press `[Enter]` and answer the prompts.
 Use `dfl run --adapter codex` if you want Codex instead of Pi.
 
 | Workflow | What to provide | What it does |
@@ -15,7 +15,7 @@ Use `dfl run --adapter codex` if you want Codex instead of Pi.
 | [Research a codebase](../examples/workflows/research.dfl) | A question, e.g. “Where does the CLI resolve model profiles?” | Trace the implementation and check tests and docs in parallel, then reconcile the evidence. |
 | [Implement a feature](../examples/workflows/implement-feature.dfl) | Acceptance criteria and a check command | Repeat the entire cycle up to three times: research → plan → implement → test → review. |
 | [Investigate and fix a bug](../examples/workflows/fix-bug.dfl) | Describe the symptoms and expected behavior. An extra check command is optional. | Establish the cause before editing, then fix and independently verify the behavior. |
-| [Review local changes](../examples/workflows/review-changes.dfl) | A review focus, or press Enter for the default | Inspect staged and unstaged diffs separately and check relevant new files. No changes are requested. |
+| [Review local changes](../examples/workflows/review-changes.dfl) | A review focus, or press `[Enter]` for the default | Inspect staged and unstaged diffs separately and check relevant new files. No changes are requested. |
 
 For a first run, try **Research a codebase**. The feature and bug workflows
 edit your working tree by default. Start on a clean branch or use
@@ -28,7 +28,7 @@ with your permissions on every attempt.
 
 For a bug, you can start with a report like “The cart loses its discount when
 I go back from checkout. It should keep the discount until I remove the code.”
-Press Enter at the check prompt if you have no command. The investigator can
+Press `[Enter]` at the check prompt if you have no command. The investigator can
 use code, logs, tests or UI steps. If the cause is unclear, the workflow stops
 before editing and records what is missing in `diagnosis.md`.
 
@@ -59,8 +59,8 @@ From the DFL checkout, run `dfl view examples/fix.dfl` to see the review loop:
 <img src="assets/fix-graph.png" width="416" alt="Graph of fix.dfl: approval returns the developer’s summary. Three rounds without approval end in failure.">
 
 Run `dfl view` to pick a workflow, or supply a file. The preview opens
-in **Graph** view. Press Tab for **Tree**, Enter for details, Space to fold
-or unfold a step, and Esc to quit. The preview shows
+in **Graph** view. Press `[Tab]` for **Tree**, `[Enter]` for details, `[Space]`
+to fold or unfold a step, and `[Esc]` to quit. The preview shows
 both branches of each condition without running commands or agents.
 
 Redirected output defaults to a tree. Use `--output tree`, `--output graph`
@@ -105,9 +105,9 @@ mv feature.dfl .dfl/workflows/
 dfl run
 ```
 
-Run `dfl run` **without a filename** from the project root. Press `/` to
-search by name, description, file, author or parameter. Use ↑/↓
-to select a workflow and Enter to confirm. Esc clears the search or closes
+Run `dfl run` **without a filename** from the project root. Press `[/]` to
+search by name, description, file, author or parameter. Use `[↑/↓]`
+to select a workflow and `[Enter]` to confirm. `[Esc]` clears the search or closes
 the picker. Simple terminals use a numbered list. DFL lists local workflows
 first, then personal ones. Add `:name` and `:description` to the workflow header to make
 it easy to recognize in the list.
@@ -121,21 +121,20 @@ and pass the path directly: `dfl run .dfl/workflows/feature.dfl`.
 
 Use `dfl run FILE --isolate --no-auto-apply` in a Git project.
 All steps work in one private copy of your current files, including
-uncommitted changes. Press **4** to open [Changes](runtime.md#changes-tab).
-Start with **All changes**, or use **↓** to see **Live** edits since the last
-checkpoint, **#0 Initial** and then each completed step. Press **→** to browse
-files. Use **↑/↓** to preview a file, **Enter** to read its diff full screen
-and **Esc** to go back.
+uncommitted changes. Press `[4]` to open [Changes](runtime.md#changes-tab).
+Start with **All changes**, or use `[↓]` to see **Live** edits since the last
+checkpoint, **#0 Initial** and then each completed step. Press `[→]` to browse
+files. Use `[↑/↓]` to preview a file, `[Enter]` to read its diff full screen
+and `[Esc]` to go back.
 
-After the run stops, press **p** (з) on the dashboard or in its exit warning
-for **Apply to workspace**. After rollback, **p** means **Reapply to workspace**.
-On the dashboard, press **u** to roll back, **x** to discard or **f** to fork
-from a numbered checkpoint. These actions
-affect the run, not just the selected file. Press **Enter** to confirm or
-**Esc** to cancel. Reopened history is read-only.
+After the run stops, press `[p]` (з) on the dashboard or in its exit warning
+for **Apply to workspace**. After rollback, `[p]` means **Reapply to workspace**.
+On the dashboard, press `[u]` to roll back, `[x]` to discard or `[f]` to fork
+from a numbered checkpoint. These actions affect the run, not just the selected
+file. Press `[Enter]` to confirm or `[Esc]` to cancel. Reopened history is read-only.
 
-At a [gate](runtime.md#dfl-gate), **4** opens a read-only workspace diff.
-Scroll with ↑/↓ and return with **Esc** or **4**. **A** continues the workflow;
+At a [gate](runtime.md#dfl-gate), `[4]` opens a read-only workspace diff.
+Scroll with `[↑/↓]` and return with `[Esc]` or `[4]`. `[a]` continues the workflow;
 it does not publish edits. If you quit with a gate pending, `dfl apply ID`
 publishes partial work and prevents resume without approving the request.
 
@@ -170,28 +169,33 @@ These controls work for foreground text `run`, `resume` and `fork` commands on m
 and Linux (64-bit x86 and Arm, glibc or musl on Linux). Both stdin and stdout
 must be terminals and `TERM` must not be `dumb`.
 
+Letter commands work in either case on English and Russian layouts. For
+example, `[r]` accepts `r`, `R`, `к` or `К`. DFL preserves text in search,
+comment and rerun fields. Ctrl shortcuts depend on the terminal sending the
+corresponding control code.
+
 - The header shows **[1] Tree**, **[2] Graph**, **[3] Result** and **[4] Changes**.
-  **▶** marks the active tab. Press a number to select a tab. **Tab** cycles forward and
-  **Shift+Tab** cycles backward. Result shows available output before the
-  workflow finishes. In Tree and Graph, use **↑/↓** to select a step, **Enter** for details,
-  **Space** to fold, and **f** to follow active work. Activity scrolls
+  **▶** marks the active tab. Press a number to select a tab. `[Tab]` cycles
+  forward and `[Shift+Tab]` backward. Result shows available output before the
+  workflow finishes. In Tree and Graph, use `[↑/↓]` to select a step, `[Enter]`
+  for details, `[Space]` to fold, and `[f]` to follow active work. Activity scrolls
   automatically. Result and Details open at the end and follow new output.
-  Press **↑** to read earlier lines, or scroll back to the end with **↓** to
-  resume following. **Esc** closes Details without switching tabs.
+  Press `[↑]` to read earlier lines, or scroll back to the end with `[↓]` to
+  resume following. `[Esc]` closes Details without switching tabs.
   Details shows compact tool calls, including in read-only sessions. Press
-  **l** to expand the log with arguments and results or to collapse it again.
-- **Ctrl+C** interrupts the run and keeps the current view open. Press **r**
+  `[l]` to expand the log with arguments and results or to collapse it again.
+- `[Ctrl+C]` interrupts the run and keeps the current view open. Press `[r]`
   to resume from the journal. DFL skips completed steps and restarts the
   interrupted step. Check for partial changes before you retry.
-- After failure, press **r** to retry unfinished work in the same run. DFL
+- After failure, press `[r]` to retry unfinished work in the same run. DFL
   marks completed steps as `restored`, including successful branches of a
   failed `parallel`. Partial edits remain in place. Retry is unavailable
   after you apply or discard private changes.
-- To start over, press **Ctrl+R** after interruption or failure, or **r**
-  after success. Review the inputs. **Ctrl+U** clears a field. Press **Enter** to
-  advance, then **Enter** on the confirmation screen to start a **new run**.
-  **Esc** cancels.
-- Press **q** to exit (code 0, 1 or 130 for success, failure or interruption).
+- To start over, press `[Ctrl+R]` after interruption or failure, or `[r]`
+  after success. Review the inputs. `[Ctrl+U]` clears a field. Press `[Enter]` to
+  advance, then `[Enter]` on the confirmation screen to start a **new run**.
+  `[Esc]` cancels.
+- Press `[q]` to exit (code 0, 1 or 130 for success, failure or interruption).
   The terminal keeps a `dfl resume` command to continue unfinished work or
   reopen a completed run read-only.
 - Use `--verbose` for streaming text without a result screen.
@@ -199,14 +203,14 @@ must be terminals and `TERM` must not be `dumb`.
 The terminal title shows the workflow filename without its extension, for example
 `dfl - research`. The dashboard adds `[completed]`, `[failed]` or
 `[interrupted]` to the title. A status line above the statistics shows the
-outcome. A green dot marks an unread Result. Press **3** to view it.
+outcome. A green dot marks an unread Result. Press `[3]` to view it.
 
-Run `dfl resume` in the same workspace to find a session. Press **/** to search
-by workflow filename, input name or value, or run ID. Select with **↑** or **↓**,
-press **Enter** to open, or **Esc** to cancel. If you know the ID, use
+Run `dfl resume` in the same workspace to find a session. Press `[/]` to search
+by workflow filename, input name or value, or run ID. Select with `[↑/↓]`,
+press `[Enter]` to open, or `[Esc]` to cancel. If you know the ID, use
 `dfl resume <run_id>`. Completed runs open read-only in **Tree** with recorded
-steps and Activity. **Enter** opens the selected step’s history. Press **3**
-for the summary and saved outputs, not a transcript. Press **q** or **Ctrl+C**
+steps and Activity. `[Enter]` opens the selected step’s history. Press `[3]`
+for the summary and saved outputs, not a transcript. Press `[q]` or `[Ctrl+C]`
 to close.
 
 For automation, use `--output jsonl`. Noninteractive [resume](runtime.md#dfl-resume)

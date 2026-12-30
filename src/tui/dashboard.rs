@@ -3,7 +3,7 @@ mod changes;
 mod publication;
 use publication::Operation;
 mod repeat;
-use crate::tui::console;
+use crate::tui::console::{self, shortcut_rows};
 use crate::tui::{
     terminal::{Frame, Key, Tail},
     view::Live,
@@ -133,7 +133,7 @@ pub(crate) fn review_changes(
             lines.push(format!(" {}", console::dim(policy)));
             lines.push(console::dim(&"─".repeat(w)));
         }
-        let hints = shortcut_rows(&format!("4/Esc review  {}", changes.review_hints()), w, 2);
+        let hints = changes.review_hints(w);
         let body = h.saturating_sub(lines.len() + hints.len());
         lines.extend(changes.lines(body, w, pane));
         lines.resize(h.saturating_sub(hints.len()), String::new());
@@ -150,7 +150,7 @@ pub(crate) fn review_changes(
             tty.view_key(size)?
         };
         match key.shortcut() {
-            Key::Exit | Key::Esc | Key::Char('4' | 'q' | 'Q') => return Ok(()),
+            Key::Exit | Key::Esc | Key::Char('4' | 'q') => return Ok(()),
             Key::Enter if changes.fullscreen() => changes.key(&Key::Esc),
             key => changes.key(&key),
         }
@@ -179,72 +179,6 @@ pub fn read_only(
         None,
     )?;
     Ok(())
-}
-
-// Each double-space separator is a safe break between complete shortcuts.
-fn shortcut_rows(text: &str, width: usize, rows: usize) -> Vec<String> {
-    if rows == 0 || width == 0 {
-        return vec![];
-    }
-    let pack = |gap: &str, compact: bool, keys_only: bool| {
-        let mut lines = Vec::new();
-        let mut line = String::new();
-        let mut used = 0;
-        for hint in text.split("  ") {
-            let item = if keys_only {
-                hint.split_once(' ').map_or(hint, |(key, _)| key)
-            } else if compact {
-                match hint {
-                    "Enter details" => "Enter info",
-                    "Ctrl+C interrupt" => "^C interrupt",
-                    "↑ edit parameters" => "↑ edit",
-                    "Backspace delete" => "Backspace del",
-                    "Ctrl+U clear" => "^U clear",
-                    _ => hint,
-                }
-            } else {
-                hint
-            };
-            let size = console::visible_width(item);
-            if size > width {
-                if keys_only {
-                    continue;
-                }
-                return None;
-            }
-            if used > 0 && used + gap.len() + size > width {
-                lines.push(std::mem::take(&mut line));
-                used = 0;
-            }
-            if used > 0 {
-                line.push_str(gap);
-                used += gap.len();
-            }
-            line.push_str(item);
-            used += size;
-        }
-        if !line.is_empty() {
-            lines.push(line);
-        }
-        Some(lines)
-    };
-    for (gap, compact) in [("  ", false), (" ", false), (" ", true)] {
-        if let Some(lines) = pack(gap, compact, false).filter(|lines| lines.len() <= rows) {
-            if gap == "  " && lines.len() > 1 {
-                if let Some(tighter) =
-                    pack(" ", false, false).filter(|other| other.len() < lines.len())
-                {
-                    return tighter;
-                }
-            }
-            return lines;
-        }
-    }
-    pack(" ", false, true)
-        .unwrap_or_default()
-        .into_iter()
-        .take(rows)
-        .collect()
 }
 
 fn view_header(left: &str, width: usize, active: View, unread: bool) -> String {
@@ -429,15 +363,15 @@ impl Dashboard {
                 actions.push_str("  ");
             }
             actions.push_str(if self.read_only {
-                "q exit"
+                "[q] exit"
             } else if resumable && interrupted {
-                "r resume  Ctrl+R rerun  q exit"
+                "[r] resume  [Ctrl+R] rerun  [q] exit"
             } else if resumable {
-                "r retry  Ctrl+R rerun  q exit"
+                "[r] retry  [Ctrl+R] rerun  [q] exit"
             } else if partial {
-                "Ctrl+R rerun  q exit"
+                "[Ctrl+R] rerun  [q] exit"
             } else {
-                "r rerun  q exit"
+                "[r] rerun  [q] exit"
             });
             let max_hints = h.saturating_sub(3 + notices).clamp(1, 3);
             let shortcuts = shortcut_rows(&self.hints(&actions), w, max_hints);
@@ -477,7 +411,7 @@ impl Dashboard {
                 lines.resize(1 + rows, String::new());
                 if let Some(message) = notice.as_ref().filter(|_| show_notice) {
                     let hint = if unread {
-                        "  ·  Press 3 to view result"
+                        "  ·  Press [3] to view result"
                     } else {
                         ""
                     };
@@ -571,11 +505,11 @@ impl Dashboard {
     fn hints(&self, actions: &str) -> String {
         let nav = match self.mode() {
             "Changes" => self.changes.hints(),
-            "Tree" => "↑↓ step  Enter details  Space fold",
-            "Graph" => "↑↓ step  Enter details  ←→ pan",
-            "Details" if self.pane.expanded() => "Esc back  l collapse  ↑↓ scroll",
-            "Details" => "Esc back  l expand  ↑↓ scroll",
-            _ => "↑↓ scroll  Enter details",
+            "Tree" => "[↑/↓] step  [Enter] details  [Space] fold",
+            "Graph" => "[↑/↓] step  [Enter] details  [←/→] pan",
+            "Details" if self.pane.expanded() => "[Esc] back  [l] collapse  [↑/↓] scroll",
+            "Details" => "[Esc] back  [l] expand  [↑/↓] scroll",
+            _ => "[↑/↓] scroll  [Enter] details",
         };
         if self.in_details() {
             format!("{nav}  {actions}")
@@ -689,9 +623,9 @@ impl Dashboard {
         }
         let status = if h >= 5 { console::live_status() } else { None };
         let actions = if self.in_details() || mode == "Changes" {
-            "Ctrl+C interrupt"
+            "[Ctrl+C] interrupt"
         } else {
-            "Ctrl+C interrupt  f follow"
+            "[Ctrl+C] interrupt  [f] follow"
         };
         let stats = usize::from(h >= 3);
         let max_hints = h
@@ -871,7 +805,7 @@ fn publication_failure_is_not_an_execution_failure() {
 
 #[test]
 fn shortcuts_wrap_without_splitting_bindings() {
-    let hints = "q exit  r rerun  ↑↓ step  Enter details  Space fold";
+    let hints = "[q] exit  [r] rerun  [↑/↓] step  [Enter] details  [Space] fold";
     for width in [35, 42, 55, 79, 119] {
         let rows = shortcut_rows(hints, width, 3);
         assert!(
@@ -912,6 +846,9 @@ fn test_dashboard() -> std::mem::ManuallyDrop<Dashboard> {
 fn publication_shortcuts_and_private_status_fit_standard_width() {
     assert_eq!(Operation::Apply.hint(), "[p] Apply to workspace");
     assert_eq!(Operation::Reapply.hint(), "[p] Reapply to workspace");
+    assert_eq!(Operation::Rollback.hint(), "[u] Rollback");
+    assert_eq!(Operation::Discard.hint(), "[x] Discard");
+    assert_eq!(Operation::Fork(0).hint(), "[f] Fork");
     for (auto, policy) in [(true, "on"), (false, "off")] {
         let label = publication_label("pending", Some(auto));
         assert_eq!(
@@ -993,13 +930,13 @@ fn activity_and_details_show_latest_events() {
             assert!(!lines.contains("[a]"));
         }
         screen.key(&Key::Enter);
-        assert!(screen.hints("").contains("l expand"));
+        assert!(screen.hints("").contains("[l] expand"));
         assert!(!screen
             .workflow(8, 80, &steps)
             .join("\n")
             .contains("event-19"));
         screen.key(&Key::Char('l'));
-        assert!(screen.hints("").contains("l collapse"));
+        assert!(screen.hints("").contains("[l] collapse"));
         assert!(screen
             .workflow(8, 80, &steps)
             .join("\n")
@@ -1168,7 +1105,12 @@ fn parallel_status_recounts_hidden_steps_on_resize_and_completion() {
             continue;
         }
         let text = lines.join("\n");
-        for part in ["No output yet", "stats", "Ctrl+C interrupt", "↑↓ scroll"] {
+        for part in [
+            "No output yet",
+            "stats",
+            "[Ctrl+C] interrupt",
+            "[↑/↓] scroll",
+        ] {
             assert!(text.contains(part), "{lines:?}");
         }
         let mut shown = 0;
@@ -1253,11 +1195,19 @@ fn long_running_stats_keep_hints_and_restore_usage_on_resize() {
         }
         let hints = lines[stats + 1..].join("\n");
         for hint in [
-            "Ctrl+C interrupt",
-            "f follow",
-            "↑↓ step",
-            "Enter details",
-            "Space fold",
+            if w == 24 {
+                "[Ctrl+C] stop"
+            } else {
+                "[Ctrl+C] interrupt"
+            },
+            "[f] follow",
+            "[↑/↓] step",
+            if w == 24 {
+                "[Enter] info"
+            } else {
+                "[Enter] details"
+            },
+            "[Space] fold",
         ] {
             assert!(hints.contains(hint), "{lines:?}");
         }

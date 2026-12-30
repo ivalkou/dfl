@@ -339,9 +339,13 @@ pub fn pick(base: &Path, terminal: &mut Terminal) -> Result<Option<String>> {
             Some(s) if s.status == "active" => "refresh",
             _ => "resume",
         };
-        let esc = if searching { "clear" } else { "cancel" };
+        let search = if searching {
+            "[Esc] clear"
+        } else {
+            "[/] search  [Esc] cancel"
+        };
         let mut screen = format!(
-            "\x1b[H\x1b[2JResume sessions ({})   ↑/↓ select   Enter {action}   / search   Esc {esc}\n",
+            "\x1b[H\x1b[2JResume sessions ({})  [↑/↓] select  [Enter] {action}  {search}\n",
             found.len()
         );
         let active = found.get(selected).is_some_and(|s| s.status == "active");
@@ -373,7 +377,7 @@ pub fn pick(base: &Path, terminal: &mut Terminal) -> Result<Option<String>> {
             screen.push_str("No matching sessions.\n");
         }
         if active {
-            screen.push_str("Session is active. Press Enter to refresh.\n");
+            screen.push_str("Session is active. Press [Enter] to refresh.\n");
         }
         if searching {
             let _ = writeln!(screen, "Search: {query}");

@@ -156,11 +156,11 @@ impl Editor {
             lines.push(console::dim(&"─".repeat(width)));
         }
         let hints = if !confirm {
-            "Enter next  Esc back  ↑↓ field  ←→ move  Ctrl+U clear  Backspace delete"
+            "[Enter] next  [Esc] back  [↑/↓] field  [←/→] move  [Ctrl+U] clear  [Backspace] delete"
         } else if count > 0 {
-            "Enter start  Esc back  ↑ edit parameters"
+            "[Enter] start  [Esc] back  [↑] edit parameters"
         } else {
-            "Enter start  Esc back"
+            "[Enter] start  [Esc] back"
         };
         let max_hints = height.saturating_sub(lines.len() + 1).min(3);
         let shortcuts = super::shortcut_rows(hints, width, max_hints);
