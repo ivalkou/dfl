@@ -21,6 +21,9 @@ For a first run, try **Research a codebase**. The feature and bug workflows
 edit your working tree by default. Start on a clean branch or use
 `dfl run --isolate --no-auto-apply` to [review changes before applying them](#review-isolated-changes).
 For **Review local changes**, use `--no-isolate` to inspect the original Git index.
+The workflow skips `.dfl/runs` and the current run's log directory. If you set
+`--log-dir` inside the working tree, other files under that log root remain
+in scope. With no changes to review, the workflow returns without calling an agent.
 
 Enter only **trusted shell commands** at the check prompt (for example,
 `cargo test`). DFL runs the command

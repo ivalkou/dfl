@@ -163,9 +163,11 @@ fn prefix(raw: &str, from: usize, parent: &Path, run: &Path) -> Result<String> {
             // Carry outcomes, never the parent's process or session identities.
             Some("meta" | "status" | "retry" | "retry_session" | "auto_apply") => continue,
             Some("source") => result.push_str(&rebase_source(&record, parent, run)?),
-            Some("leaf") => {
+            Some(kind @ ("leaf" | "gate_decision")) => {
+                // A gate's comment is its output during replay.
+                let key = if kind == "leaf" { "output" } else { "comment" };
                 // Match the entire line as a path. A later step may create the file.
-                let output = record.get("output").and_then(Json::as_str);
+                let output = record.get(key).and_then(Json::as_str);
                 let relative = output
                     .filter(|s| !s.contains(['\n', '\r']))
                     .and_then(|s| Path::new(s).strip_prefix(parent).ok())
@@ -177,7 +179,7 @@ fn prefix(raw: &str, from: usize, parent: &Path, run: &Path) -> Result<String> {
                                 .all(|c| matches!(c, std::path::Component::Normal(_)))
                     });
                 if let (Some(text), Some(path)) = (output, relative) {
-                    let field = |s: &str| format!(r#""output":{}"#, json_string(s));
+                    let field = |s: &str| format!(r#""{key}":{}"#, json_string(s));
                     result.push_str(&line.replacen(
                         &field(text),
                         &field(&run.join(path).to_string_lossy()),

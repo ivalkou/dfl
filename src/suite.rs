@@ -129,7 +129,7 @@ fn agent_key(name: &str) -> String {
         || name.starts_with("run-script:")
         || name.starts_with("agent:")
         || name.starts_with("gate:")
-        || name.starts_with("run:")
+        || name.strip_prefix("run:").is_some_and(is_valid_param_name)
         || name.starts_with("run-file:")
     {
         format!("agent:{name}")
@@ -565,7 +565,10 @@ struct Call {
 }
 impl Call {
     fn matches(&self, key: &str) -> bool {
-        self.key == key || self.alias.as_deref() == Some(key)
+        self.key == key
+            || self.alias.as_deref() == Some(key)
+            // Older suites escaped every run: agent, even without a valid alias.
+            || (self.key.starts_with("run:") && key.strip_prefix("agent:") == Some(self.key.as_str()))
     }
 }
 #[derive(Default)]

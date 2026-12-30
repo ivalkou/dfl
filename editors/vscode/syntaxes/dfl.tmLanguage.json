@@ -16,9 +16,6 @@
       "include": "#string"
     },
     {
-      "include": "#template"
-    },
-    {
       "include": "#test-value"
     },
     {
@@ -79,7 +76,7 @@
       "end": "^[ \\t]*\"\"\"(?=[\\s();]|$)",
       "patterns": [
         {
-          "include": "#template"
+          "include": "#block-template"
         }
       ]
     },
@@ -107,7 +104,13 @@
     },
     "template": {
       "name": "variable.parameter.template.dfl",
-      "match": "\\{\\{(?:output\\??:(?:[A-Za-z_][A-Za-z0-9_-]*\\.)*)?[A-Za-z_][A-Za-z0-9_-]*\\}\\}"
+      "comment": "Scan opening braces in pairs, keeping only the last pair. Split qualified outputs at the first dot. An escaped quote may occur inside either symbol but cannot start it.",
+      "match": "(?<!\\{)(?:\\{\\{)*\\K\\{\\{(?:(?:output\\??:)?(?!on-fail\\}\\})[A-Za-z_][A-Za-z0-9_-]*|output\\??:(?![#:'`]|\\\\\"|-?[0-9]+\\.)(?:\\\\[\\\\0\"]|(?!\\{\\{|\\}\\})[^[:space:]();\".\\\\])+\\.(?![#:'`]|\\\\\"|-?[0-9]+\\}\\})(?:\\\\[\\\\0\"]|(?!\\{\\{|\\}\\})[^[:space:]();\"\\\\])+)\\}\\}"
+    },
+    "block-template": {
+      "name": "variable.parameter.template.dfl",
+      "comment": "In raw blocks backslashes are ordinary symbol characters.",
+      "match": "(?<!\\{)(?:\\{\\{)*\\K\\{\\{(?:(?:output\\??:)?(?!on-fail\\}\\})[A-Za-z_][A-Za-z0-9_-]*|output\\??:(?![#:'`\"]|-?[0-9]+\\.)(?:(?!\\{\\{|\\}\\})[^[:space:]();.])+\\.(?![#:'`\"]|-?[0-9]+\\}\\})(?:(?!\\{\\{|\\}\\})[^[:space:]();])+)\\}\\}"
     },
     "test-value": {
       "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:(:decision)[ \\t]+(approve|reject|revise)|(:status)[ \\t]+(rejected))(?![A-Za-z0-9_?!+*/<>=.-])",

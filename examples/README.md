@@ -26,7 +26,7 @@ dfl exec examples/control-flow.dfl --workspace /path/to/js-project
 ```
 
 - [Git history](shell.dfl) returns the last five commits for a literal path, including paths with spaces. It does not interpret the path as shell code.
-- [Helper scripts](run-script.dfl) runs one script through a resource locator, a workspace locator and an artifact locator. It passes arguments through `:args`, environment values through `:env`, sets a timeout and demonstrates direct execution, `:interpreter` and `:on-fail`. No model or project code runs.
+- [Helper scripts](run-script.dfl) runs one script through a resource locator, a workspace locator and an artifact locator. It passes arguments through `:args`, environment values through `:env`, sets a timeout and demonstrates direct execution, `:interpreter` and `:on-fail`. The line counter returns zero for empty or whitespace-only files. A read error in the resource script triggers `:on-fail` instead of returning a count. No model or project code runs.
 - [Patch checks](param-fail.dfl) runs `git diff --check` on `staged` or `unstaged` lines. Try `scope=both` to see a validation failure.
 - [Lockfile selection](control-flow.dfl) recommends an install command for npm, pnpm or Yarn. It never runs the command. Multiple recognized lockfiles stop the workflow.
 

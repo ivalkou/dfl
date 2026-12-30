@@ -5,5 +5,9 @@ if [[ ! -f "$1" ]]; then
   printf 'Not a file: %s\n' "$1" >&2
   exit 1
 fi
-count=$(grep -c '[^[:space:]]' -- "$1" || true)
+count=$(grep -c '[^[:space:]]' -- "$1") || {
+  status=$?
+  # grep -c prints zero and exits with status 1 when no lines match.
+  (( status == 1 )) || exit "$status"
+}
 printf '%s: %s nonblank lines\n' "${LABEL:-file}" "$count"

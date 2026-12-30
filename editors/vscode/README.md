@@ -24,8 +24,14 @@ This creates a `dfl.dfl-<version>` symlink to `editors/vscode`. Make checks
 that `editors/vscode/package.json` matches the release version in `Cargo.toml`.
 After an upgrade, rerun the command. It removes obsolete version links to
 this checkout only after the new link is in place. It refuses to overwrite
-a conflicting file, directory or link. The default
-location is `~/.vscode/extensions`, or `~/.vscode-oss/extensions` when
+a conflicting file, directory or link. With Python 3 available, it also updates
+existing `extensions.json` entries whose `location.path` names a versioned
+link to this checkout in the selected directory. The installer resolves
+symlinks in the directory path but matches the link name exactly. If
+`relativeLocation` is present, it must agree with that name. Other entries
+are left unchanged.
+
+The default location is `~/.vscode/extensions`, or `~/.vscode-oss/extensions` when
 `~/.vscode-oss` exists. Reload VS Code (`Developer: Reload Window`) and open
 any `.dfl` file.
 
@@ -95,3 +101,13 @@ functions, forms (`shell`, `run-script`, `mock-shell` and others), symbols, and
 parentheses. It does not provide an LSP, diagnostics, or a Tree-sitter grammar.
 In a named call such as `(run draft writer "Write a summary.")`, the grammar
 distinguishes the result `draft` from the agent `writer`.
+
+Only ordinary strings and raw blocks highlight templates such as
+`{{output:qa.review}}` and `{{output?:qa.review}}`. In `(agent {{output:q{a.x}})`,
+the agent name is a symbol. Qualified names can contain single braces, as in
+`{{output:q{a.x}}`. Opening braces are read in pairs, so `{{{output:q{a.x}}`
+stays literal. In `{{output:q.a\nb}}`, `\n` is part of the name only in a raw
+block. In an ordinary string it becomes a newline, which invalidates the name.
+Neither part of a qualified name may start with a quote or contain Unicode
+whitespace. An internal quote is valid: write `{{output:q.a\"b}}` in an
+ordinary string or `{{output:q.a"b}}` in a raw block.

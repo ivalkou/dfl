@@ -165,6 +165,7 @@ pub(crate) fn parse_unit(
             version: version as u32,
             library,
             hidden,
+            source_root: None,
             dependencies: Vec::new(),
             workspace,
             log_dir,

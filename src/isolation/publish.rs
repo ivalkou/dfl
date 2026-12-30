@@ -391,16 +391,6 @@ fn prepare_next(run: &Path, root: &Path, number: usize) -> Result<Plan> {
     let paths = plan.paths();
     let next_guard = guard::capture(root, &initial_guard(run)?, &paths)?;
     guard::verify(root, &record.guard, &paths)?;
-    if number % 2 == 1 {
-        // A user may already have undone part of the publication. Still
-        // guard these paths and retain them in the frozen publication.
-        for change in &mut plan.changes {
-            parents(root, &change.name).map_err(|_| conflict(&change.name))?;
-            let dest = root.join(&change.name);
-            change.skip = verify(&dest, &change.name, change.new.as_ref(), &plan.data).is_ok()
-                && (change.new.is_none() || permissions(&dest)? == change.new_mode);
-        }
-    }
     plan.preflight(root)?;
     record.number += 1;
     record.guard = next_guard;
@@ -500,21 +490,11 @@ impl Plan {
         for c in &self.changes {
             parents(root, &c.name).map_err(|_| conflict(&c.name))?;
             let dest = root.join(&c.name);
-            if c.skip {
-                self.verify_restored(c, &dest)?;
-            } else if c.old.is_some() {
+            if c.old.is_some() {
                 self.verify_backup(c, &dest)?;
             } else {
                 verify(&dest, &c.name, None, &self.data)?;
             }
-        }
-        Ok(())
-    }
-
-    fn verify_restored(&self, c: &Change, dest: &Path) -> Result<()> {
-        verify(dest, &c.name, c.new.as_ref(), &self.data)?;
-        if c.new.is_some() && permissions(dest)? != c.new_mode {
-            return Err(conflict(&c.name));
         }
         Ok(())
     }
@@ -706,9 +686,6 @@ fn publish(run: &Path, reverse: bool) -> Result<()> {
             let dest = root.join(&c.name);
             let backup = stage.join(format!("old{i}"));
             parents(root, &c.name)?;
-            if c.skip {
-                continue;
-            }
             if c.old.is_some() {
                 fs::rename(&dest, &backup).map_err(error)?;
                 sync_dir(&stage)?;
@@ -725,10 +702,6 @@ fn publish(run: &Path, reverse: bool) -> Result<()> {
         for (i, c) in plan.changes.iter().enumerate() {
             parents(root, &c.name)?;
             let dest = root.join(&c.name);
-            if c.skip {
-                plan.verify_restored(c, &dest)?;
-                continue;
-            }
             if c.new.is_some() {
                 plan.verify_new(c, &dest, &stage.join(format!("new{i}")))?;
             } else {
@@ -803,16 +776,27 @@ mod tests {
     }
 
     #[test]
-    fn rollback_leaves_already_restored_files_in_place() {
+    fn manually_restoring_one_published_file_blocks_the_entire_rollback() {
         let (p, run, work) = fixture();
         fs::write(work.join("extra"), "created").unwrap();
         apply(&run).unwrap();
         let path = p.0.join("file");
+        let extra = p.0.join("extra");
+        assert_eq!(fs::read(&path).unwrap(), b"published");
         fs::write(&path, "original").unwrap();
         let ino = fs::metadata(&path).unwrap().ino();
-        rollback(&run).unwrap();
+        let extra_ino = fs::metadata(&extra).unwrap().ino();
+
+        assert!(rollback(&run).unwrap_err().message.contains("conflict"));
         assert_eq!(fs::metadata(&path).unwrap().ino(), ino);
-        assert!(!p.0.join("extra").exists());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::metadata(&extra).unwrap().ino(), extra_ino);
+        assert_eq!(fs::read(&extra).unwrap(), b"created");
+        assert_eq!(publication_status(&run), "applied");
+
+        fs::write(&path, "published").unwrap();
+        rollback(&run).unwrap();
+        assert!(!extra.exists());
         apply(&run).unwrap();
         assert_eq!(fs::read(path).unwrap(), b"published");
     }

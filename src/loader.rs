@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use crate::ast::{Dependency, LocatorKind, Program, Stmt, StmtKind};
+use crate::interp::{checked_path, MissingPath};
 use crate::parser::parse_unit;
 use crate::sexp::Span;
 use crate::validate::{has_parent_component, validate_with_origins};
@@ -164,7 +165,7 @@ struct Loader<'a> {
     libraries: HashMap<(PathBuf, usize, PathBuf, PathBuf), Unit>,
     stack: Vec<PathBuf>,
     active_run_files: Vec<PathBuf>,
-    // Propagate parallel context through statically loaded run-file resources.
+    // Inherit the caller's parallel context through nested run-file resources.
     in_parallel: bool,
     codex: Option<bool>,
 }
@@ -217,11 +218,13 @@ pub(crate) fn load_tracked_in(
     path: &Path,
     program_base: &Path,
     source_root: &Path,
-    codex: Option<bool>,
+    in_parallel: bool,
+    codex: bool,
     journal: Option<&crate::journal::Journal>,
 ) -> Result<Program> {
     let mut loader = Loader {
-        codex,
+        in_parallel,
+        codex: Some(codex),
         ..Loader::default()
     };
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -342,13 +345,17 @@ impl Loader<'_> {
             .parent()
             .ok_or_else(|| error("source has no parent directory"))?;
         let path = base.join(relative);
-        let canonical = path.canonicalize().map_err(|e| error(&e.to_string()))?;
         let root = source_root
             .canonicalize()
             .map_err(|e| error(&format!("cannot resolve source root: {e}")))?;
-        if !canonical.starts_with(&root) {
-            return Err(error("canonical path is outside the source root"));
-        }
+        let canonical = checked_path(
+            base,
+            &path,
+            &root,
+            MissingPath::Reject,
+            "source root",
+            error,
+        )?;
         if !canonical.is_file() {
             return Err(error("expected a regular file"));
         }
@@ -414,10 +421,14 @@ impl Loader<'_> {
             .canonicalize()
             .map_err(|e| error(&format!("cannot resolve program workspace: {e}")))?;
         let path = program_workspace.join(relative);
-        let canonical = path.canonicalize().map_err(|e| error(&e.to_string()))?;
-        if !canonical.starts_with(&base) {
-            return Err(error("canonical path is outside the program workspace"));
-        }
+        let canonical = checked_path(
+            program_workspace,
+            &path,
+            &base,
+            MissingPath::Reject,
+            "program workspace",
+            error,
+        )?;
         if !canonical.is_file() {
             return Err(error("expected a regular file"));
         }
@@ -536,7 +547,8 @@ impl Loader<'_> {
                 on_reject,
                 ..
             } => {
-                if self.in_parallel && (self.preview || run_depth > 0) {
+                // Only parse-only roots defer this check. A runtime child also starts at depth 0.
+                if self.in_parallel && (self.codex.is_some() || run_depth > 0) {
                     return Err(Error::validate(
                         "parallel: gate is not allowed inside parallel",
                         Some(stmt.span),
@@ -635,12 +647,32 @@ impl Loader<'_> {
             )?;
             Ok(self.dependencies[&path].text.clone())
         })?;
+        program.source_root = file.map(|_| root_owned);
         let program_workspace = match program.workspace.as_deref() {
             Some(rel) => {
-                if let Some(span) = file.map(|_| program.span) {
+                let path = program_base.join(rel);
+                if file.is_some() || !includes.is_empty() {
+                    let span = program.span;
                     crate::validate::validate_workspace_path(rel, "dfl :workspace", span)?;
+                    // Check the header before using it as an import base, but
+                    // let workspace imports require the directory to exist.
+                    if let Ok(root) = program_base.canonicalize() {
+                        checked_path(
+                            program_base,
+                            &path,
+                            &root,
+                            MissingPath::Preserve,
+                            "base workspace",
+                            |message| {
+                                Error::validate(
+                                    format!("dfl :workspace '{rel}' {message}"),
+                                    Some(span),
+                                )
+                            },
+                        )?;
+                    }
                 }
-                program_base.join(rel)
+                path
             }
             None => program_base.to_path_buf(),
         };
@@ -1102,6 +1134,42 @@ mod tests {
             .contains("outside the source root"));
         let _ = fs::remove_file(outside);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn includes_reject_intermediate_escapes_even_when_the_path_returns_inside() {
+        use std::os::unix::fs::symlink;
+
+        let f = Fixture::new();
+        let root = f.0.join("root");
+        fs::create_dir_all(root.join("lib")).unwrap();
+        f.write("root/lib/a.dfl", "(dfl 1 :type library) (agent a)");
+        symlink("lib", root.join("internal")).unwrap();
+        symlink("..", root.join("up")).unwrap();
+        symlink("root/lib/a.dfl", f.0.join("back.dfl")).unwrap();
+        symlink("../back.dfl", root.join("chain.dfl")).unwrap();
+        let check = |source: &str| {
+            crate::check_source_at_workspace(source, &root.join("main.dfl"), &root, false)
+        };
+        check(r#"(dfl 1) (include "internal/a.dfl" #"internal/a.dfl") (run a "x")"#).unwrap();
+
+        for (prefix, boundary) in [("", "program workspace"), ("#", "source root")] {
+            for path in ["up/root/lib/a.dfl", "up/root/lib/missing.dfl", "chain.dfl"] {
+                let source = format!(r#"(dfl 1) (include {prefix}"{path}") (return)"#);
+                let err = check(&source).unwrap_err();
+                assert!(
+                    err.message.contains(&format!("outside the {boundary}")),
+                    "{source}: {err}"
+                );
+            }
+        }
+        let err = check(r#"(dfl 1) (include #"../root/lib/a.dfl") (return)"#).unwrap_err();
+        assert!(err.message.contains("outside the source root"), "{err}");
+        let err =
+            check(r#"(dfl 1 :workspace "up/root") (include "lib/a.dfl") (return)"#).unwrap_err();
+        assert!(err.message.contains("outside the base workspace"), "{err}");
+    }
+
     #[test]
     fn workspace_and_resource_includes_follow_source_roots() {
         let f = Fixture::new();
@@ -1209,6 +1277,8 @@ mod tests {
             .any(|d| d.path == f.0.join("scripts/run.sh")));
 
         f.write("child.dfl", "(dfl 1)\n(return \"ok\")\n");
+        f.check(r#"(dfl 1) (run-file #"scripts/../child.dfl")"#)
+            .unwrap();
         let p = f
             .check(r#"(dfl 1) (run-file result #"child.dfl") (return (output "result"))"#)
             .unwrap();

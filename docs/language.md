@@ -232,7 +232,7 @@ are invalid here. Conversely, resource locators are not runtime expressions.
 
 Resolve each resource locator from the directory of the file containing it,
 confined to that source's [source root](#locators), even after re-export.
-`..` is allowed while the canonical target remains inside the source root.
+`..` is allowed if every component stays inside the source root.
 Targets must be existing regular files inside the source root after
 canonicalization; source symlinks are checked canonically. DFL does not search
 or expand globs, `~`, absolute paths or templates. Libraries require `.dfl`;
@@ -845,9 +845,17 @@ again except for files also declared as writes: a reviewer may have transformed
 a draft into a different output format. Bind a write spec to check that format
 on approval. Invalid writes leave the request open.
 
+A parent `run-file :on-fail` can catch template, path and input contract
+errors while a child prepares the first request for a gate. Once the gate
+opens, a failed approval, refresh or revision cannot trigger that fallback.
+
 Gates can occur in sequences, branches, loops and child workflows, but not
-in `parallel`, even through a child. Real decisions require resumable execution,
-not `dfl exec`. A dry run previews the gate without opening a request, choosing
+in `parallel`, even through a child. When a parallel branch loads a workflow
+from the workspace or artifacts, DFL checks it and its nested resource workflows
+for gates before the child's first step, including branches that never run.
+
+Real decisions require resumable execution, not `dfl exec`.
+A dry run previews the gate without opening a request, choosing
 a decision or executing handlers. [Tests](#mock-calls) use `mock-gate`.
 
 ### shell
@@ -1149,6 +1157,9 @@ execution. There is no implicit conversion between strings and booleans.
 Only `exists?` and `read-file` accept computed paths. For example,
 `(read-file (concat (artifact "reports") "/final.md"))` reads a file in this
 run. DFL checks confinement when the function uses the resulting path.
+`artifact` also checks confinement when evaluated, even in `return` or
+`concat`. All three functions reject absolute artifact paths if the
+artifacts directory no longer resolves to its original target.
 
 ## Step outputs
 
@@ -1218,7 +1229,7 @@ under [Paths and workspaces](#paths-and-workspaces).
 | Locator | Base | Rules |
 | --- | --- | --- |
 | `"path"` | Current program workspace | Nonempty relative path; no absolute path, `~` or `..`; confined canonically to the program workspace. |
-| `#"path"` | Declaring DFL file, confined to its source root | `#` immediately followed by an ordinary double-quoted string. Block strings, `~`, absolute paths and template syntax are not accepted. Nonempty relative path; `..` is allowed while the canonical target remains inside the source root. Target must be an existing regular UTF-8 file. In agent text, `#"..."` means the file's content; in file-target positions it means the bundled file's path. |
+| `#"path"` | Declaring DFL file, confined to its source root | `#` immediately followed by an ordinary double-quoted string. Block strings, `~`, absolute paths and template syntax are not accepted. Nonempty relative path; `..` is allowed if every component stays inside the source root. Target must be an existing regular UTF-8 file. In agent text, `#"..."` means the file's content; in file-target positions it means the bundled file's path. |
 | `(artifact "path")` | Current run's `artifacts/` root | Relative path; no absolute path, `~` or `..`; confined to the artifacts directory; resolved at runtime. Accepted by `run-file` and `run-script`, not by `include` or agent text. |
 
 Each loaded DFL source has a **source root** for its resource locators:
@@ -1235,10 +1246,13 @@ Each loaded DFL source has a **source root** for its resource locators:
 Resource locators are resolved at program load: during `check` for the root
 workflow and statically loaded sources, and at runtime when a dynamically
 loaded child is opened. DFL requires an existing regular UTF-8 file and checks
-the canonical target for confinement inside the source root; a symlink that
-escapes the source root or a dangling symlink is an error. The canonical target
-and content fingerprint become load and journal dependencies, so `resume`
-rejects a changed or moved resource. Workspace and artifact locators in
+each component against the source root. A `..` or symlink that leaves the
+root is an error even if the path returns inside. Dangling symlinks are also
+errors. Before opening a resource, `run-file` and `run-script` check the
+loaded path again against the original source root. The canonical target and
+content fingerprint become load and journal dependencies, so `resume` rejects
+a changed or moved resource.
+Workspace and artifact locators in
 `run-file` and `run-script` resolve at runtime; workspace-located `include`
 targets load and check with the declaring program. `#"..."` is not accepted by
 `:reads`, `:writes`, `validate`, `exists?` or `read-file`; those keep the
@@ -1260,7 +1274,8 @@ not to the agent's directory. The workspaces and required input must exist.
 
 Path strings in `:reads`, `:writes`, `:skills`, artifacts, and the header
 `(dfl 1 :workspace ...)`/`:log-dir` are validated as non-empty relative paths:
-no leading `/`, `\`, or `~`, and no `..` component using either `/` or `\`.
+no leading `/`, `\`, or `~`, and no `..` component. This check treats both
+`/` and `\` as separators, even in the same path. Names such as `a..b` are valid.
 In `:skills`, an entry beginning with `skill:` is a skill name reference, not
 a path. See [Skills](#skills).
 `(artifact "name")` refers to a path inside the current run's artifacts
@@ -1307,7 +1322,7 @@ Three workspace levels are distinguished:
 | Agent text `#"path"` | Declaring file/source root | Existing regular UTF-8 file; `..` allowed within source root; content read at load/check; fingerprint dependency. |
 | Agent `:skills` paths | Agent workspace | Relative, no `..`/`~`/absolute; must exist; confined to agent workspace. |
 | Agent `:skills` `"skill:<name>"` | Standard Agent Skills roots | Lowercase ASCII name (`[a-z0-9-]`, up to 64 chars, no leading/trailing or consecutive `-`); resolved from `<agent_workspace>/.agents/skills/**/SKILL.md` first, then `~/.agents/skills/**/SKILL.md`. |
-| `(artifact "p")` in an expression | Current run's `artifacts/` directory | Returns an absolute path; no existence check. |
+| `(artifact "p")` in an expression | Current run's `artifacts/` directory | Checks existing components and returns the original absolute path. The file need not exist. |
 
 Every path DFL resolves is checked canonically: existing path components and
 the final target, including symlinks, must stay inside the allowed base
@@ -1541,6 +1556,11 @@ name that collides with a special key with `agent:`. For example,
 `(mock shell :output "ok")` matches the agent, and
 `(expect :calls "agent:shell" 1)` checks its call count. `bash` is only a Pi
 tool name, not a DFL statement or a test call key.
+
+Only `run:` followed by a valid run name reserves a key for a named run.
+Use `"agent:run:draft"` for the agent `run:draft` and `"run:draft"` for the
+run named `draft`. Since `1` is not a valid run name, both `run:1` and
+`"agent:run:1"` match the agent `run:1`.
 
 `:args`, `:env` and `:prompt-contains` each need **at least one** matching
 call, not necessarily the last one. Separate expectations may match different

@@ -31,6 +31,52 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Fixed
 
+- VS Code and Neovim now highlight qualified output references such as
+  `{{output:q{a.x}}` and `{{output?:q{a.x}}` in ordinary and block strings.
+  They skip overlapping opening braces, allow internal quotes and reject
+  Unicode whitespace in names. The escapes `\n`, `\t` and `\r` count as
+  whitespace in ordinary strings only. VS Code no longer highlights templates
+  in unquoted symbols.
+- The [line counter](examples/scripts/count-lines.sh) now preserves `grep`'s
+  exit status on read errors so `:on-fail` runs instead of reporting a count.
+- The [development guide](docs/development.md) now selects the integration
+  tests for both patch starters and lists Git as a requirement for the fork test.
+- `dfl resume` now rejects fractional journal versions such as `1.5` instead
+  of truncating them to `1`.
+- The **Review local changes** starter skips the current run's data even when
+  `.dfl` or `.dfl/runs` is an internal symlink. It also skips the current
+  run's logs in a custom directory without hiding neighboring files.
+- `make install-vscode` now updates only registry entries that clearly match
+  this checkout's versioned links, leaving other DFL installations untouched.
+- `dfl rollback` now reports a conflict if you manually undo a published
+  change. It leaves all files untouched and the run's publication status
+  `applied`.
+- DFL now rejects paths that leave the allowed directory, even within a
+  chain of symlinks that leads back inside or when the final file does not
+  exist. This also applies to imports and resources.
+- Workflow tests again count agents such as `run:1` by their literal names
+  in `:calls` and `:order`. The escaped key `agent:run:1` still works.
+- A parent `run-file :on-fail` now catches template and input errors before
+  a child `gate` opens its first request. Failed approval or refresh still
+  leaves the request open without running the fallback.
+- Inside `parallel`, `run-file` now rejects workspace and artifact workflows
+  before their first step if they contain a `gate`, even in an unreachable
+  branch or a nested resource workflow.
+- If logging `step_end` fails during an interruption, `run`, `shell` and
+  `run-script` now skip `:on-fail` and exit with code `130`. Resume retries
+  the interrupted step, preserving the correction session and retry budget.
+- `dfl fork` now redirects inherited `gate` comments that consist of a single
+  absolute path under the parent's `workspace/`, `artifacts/` or `tmp/` to the
+  new run, just like other step outputs.
+- Named `shell` and `run-script` steps now reject replaced stdout logs instead
+  of publishing the replacement's contents or saving them in the resume journal.
+- DFL now detects forbidden `..` components in literal and computed paths
+  even when `/` and `\` appear on opposite sides of `..`.
+- `exists?` and `read-file` now reject absolute artifact paths if the run's
+  artifacts directory has been redirected, even for computed paths.
+- `artifact` expressions now reject redirected artifact directories and
+  dangling or escaping symlinks even in `return` and `concat`. Paths to
+  files that have not yet been created remain valid.
 - For named Pi and Codex calls, the decorated `final` header now shows the
   result name and agent name, for example `check-facts (reviewer)`.
 - Tree connectors stay dim instead of taking on the step's status color or
@@ -51,6 +97,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - Resume reserves distinct attempt log paths even after log cleanup, preventing
   patch workflows from accepting an earlier review as a fresh approval.
 - Isolation excludes run data reached through nested `.dfl` symlinks.
+- `run-script` and `run-file` now reject resources redirected outside their
+  source root after loading, in both direct and isolated runs. The Rust API
+  stores this root in `Program::source_root` so `run_program` uses the same
+  boundary even when the execution workspace differs.
 - History excludes stdout drained after interruption or timeout from token
   and cost totals.
 - Corrected the Neovim, VS Code and Emacs guides: `[Esc]` closes Details and
@@ -105,6 +155,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   artifact scripts, even when the new target has identical contents.
 - The v1 schema and reference for `dfl view FILE --output json` now cover
   `gate` steps and their revision and rejection handlers.
+- `dfl run --dry-run` now rejects directories and other non-regular files
+  in `gate` inputs, including optional inputs that are present.
 
 ## 0.10.0 — 2026-12-28
 

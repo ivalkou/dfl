@@ -676,9 +676,7 @@ fn validate_agent(agent: &AgentSpec, codex: bool) -> Result<()> {
 
 /// Returns true if a relative path contains a `..` component.
 pub(crate) fn has_parent_component(path: &str) -> bool {
-    path.split('/')
-        .chain(path.split('\\'))
-        .any(|part| part == "..")
+    path.split(['/', '\\']).any(|part| part == "..")
 }
 
 pub(crate) fn validate_workspace_path(path: &str, what: &str, span: Span) -> Result<()> {
@@ -1879,6 +1877,16 @@ mod tests {
         "#;
         let err = validate_source(source).unwrap_err();
         assert!(err.message.contains("boolean"));
+    }
+
+    #[test]
+    fn parent_components_require_exact_matches_between_mixed_separators() {
+        for path in [r"dir/..\file", r"dir\../file"] {
+            assert!(has_parent_component(path), "{path}");
+        }
+        for path in [r"dir/..hidden\file", r"dir\name../file", r"dir/a..b\file"] {
+            assert!(!has_parent_component(path), "{path}");
+        }
     }
 
     #[test]

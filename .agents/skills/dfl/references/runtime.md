@@ -660,6 +660,9 @@ step would create. For `run-script`, dry-run resolves and checks that the
 target is an existing regular file and previews the interpreter, arguments,
 environment and timeout without spawning the script.
 
+Before previewing a `gate`, DFL checks that all required inputs and any
+present optional inputs are regular files. It does not open a request.
+
 Reached [contracted inputs and `validate`](#document-contracts) use real files,
 even after a skipped producer. DFL previews output rules, checks adapter
 support for corrections and shows the retry budget without opening a session.
@@ -779,8 +782,9 @@ after publication or after rollback, but not after discard.
   start from the original snapshot. The fork keeps the original diff baseline
   and records the parent ID and checkpoint in `fork-origin`. If the entire
   saved output is a single-line absolute path under the parent's `workspace/`,
-  `artifacts/` or `tmp/`, it points into the new run instead. Spaces are part
-  of the path even if the file does not yet exist. DFL does not search prose
+  `artifacts/` or `tmp/`, it points into the new run instead. This rule also
+  applies to saved `gate` comments. Spaces are part of the path even if the
+  file does not yet exist. DFL does not search prose
   or file contents for paths. Fork accepts `--verbose` and `--output text|jsonl`.
   Forks default to manual publication regardless of the parent or config.
   Use `--auto-apply` to opt in or `--no-auto-apply` to select manual publication.
@@ -809,8 +813,10 @@ when safe. Do not resume or rerun the workflow to retry publication.
   DFL saves the old and new contents and permissions for paths it actually
   changed. The status becomes `applied`.
 - **Rollback:** `dfl rollback ID` reverses only those saved changes, including
-  additions and deletions. It never restores skipped files. The status becomes
-  `rolled_back`. Both manual and automatic publication support rollback.
+  additions and deletions. It never restores skipped files. Manually undoing
+  even one published change blocks the entire rollback and leaves the status
+  `applied`. A successful rollback sets the status to `rolled_back`. Both
+  manual and automatic publication support rollback.
 - **Reapply:** After rollback, `dfl apply ID` restores the saved publication,
   not later edits to the private workspace. Check `dfl diff ID --applied` first.
 - **Discard:** `dfl discard ID` removes the private workspace and snapshots,
@@ -1220,9 +1226,12 @@ Execution semantics:
 
 Logs continue in the same per-run log directory:
 
-- `run.jsonl` is appended with a `run_resume` event; an interrupted step has
-  its `step_end` with `ok:false` and an error naming the interruption, and its
-  partial `NNN-agent.jsonl` log is preserved for inspection.
+- DFL appends `run_resume` to `run.jsonl`. For an interrupted step, DFL logs
+  `step_end` with `ok:false` and an error naming the interruption. It preserves
+  the partial `NNN-agent.jsonl` log for inspection. If writing `step_end` fails
+  during interruption, DFL warns on stderr and skips `:on-fail`. With a writable
+  resume journal, the step remains unfinished and `resume` retries it. Without
+  an interruption, a `step_end` write error still fails the step.
 - A retried agent, shell or script step keeps its original number in `DFL_STEP`,
   console output and JSONL events, even if the process succeeded but a required
   output was missing. DFL matches the unfinished operation by execution address,
@@ -1286,8 +1295,19 @@ loaded and validated with the declaring program; resource-located `run-file`
 children are also validated and fingerprinted by `check`. Workspace- and
 artifact-located `run-file` children and workspace/artifact `run-script`
 targets are resolved at runtime.
+
+Before opening a resource, `run-file` and `run-script` recheck its canonical
+path against the original source root. In isolated runs, DFL first maps paths
+inside the workspace to their private copies. Resources outside the workspace
+remain available within their source root.
+
 `:reads`, `:writes`, `validate`, `exists?` and `read-file` keep the path
 grammar from the language reference; they do not accept `#"..."`.
+`(artifact "path")` checks each existing path component against the
+artifacts directory, even if the file does not yet exist. Like `exists?`
+and `read-file` on absolute artifact paths, it verifies that the directory
+still resolves to the canonical target saved at startup. An internal `.dfl`
+symlink does not change the returned path string.
 
 | Item | Resolution | Confinement / absolute paths |
 | --- | --- | --- |
@@ -1442,9 +1462,11 @@ shell or script attempt writes `step_start` then `step_end`; a retried step
 keeps its logical step number across resumes, while its attempt logs receive a
 new `NNN` sequence number. `step_end` records the agent, shell or script
 process itself; for agents, declared `:writes` verification happens after the
-runner returns. For named shell and script steps, the runner captures stdout
-and rejects invalid UTF-8 before logging `step_end`, while trailing
-line-ending trimming and empty-output handling happen in the interpreter.
+runner returns. For named `shell` and `run-script` steps, the runner reads
+stdout from the file it created for that attempt. If the log path no longer
+points directly to that file or stdout is not valid UTF-8, `step_end` reports
+failure even with exit code 0. No output is published or saved in the journal
+for that attempt. The interpreter trims trailing CR/LF and handles empty output.
 `log`, `until`, `run-file`, and `return` events are not written to `run.jsonl`.
 
 ### `journal.jsonl` schema
@@ -1454,6 +1476,9 @@ directory (never in an overridden log directory). It is a versioned JSONL
 file, not part of the public `--output` event stream. Each line is one JSON
 object with a string `type`; records are appended under a lock and synced, and
 a trailing incomplete line after a hard crash is ignored on load.
+
+The first record's `version` must be the JSON integer `1`. DFL rejects
+other representations such as `1.0`, `1e0` and `"1"`.
 
 | `type` | Fields / meaning |
 | --- | --- |

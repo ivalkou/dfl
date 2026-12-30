@@ -188,8 +188,8 @@ pub trait AgentRunner: Send + Sync {
     }
 }
 
-/// Runs a program without a known source file; root-file cycle detection is
-/// only complete when called through [`run_program_from_file`].
+/// Runs a program using the resource root preserved by the loader. For complete
+/// root-file cycle detection, use [`run_program_from_file`].
 pub fn run_program(
     program: &Program,
     workspace: &Path,
@@ -544,13 +544,6 @@ fn run_program_with_source(
             })
         })
         .transpose()?;
-    let source_root = canonical_source
-        .as_ref()
-        .and_then(|source| source.parent())
-        .map(|parent| fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()))
-        .unwrap_or_else(|| {
-            fs::canonicalize(&program_workspace).unwrap_or_else(|_| program_workspace.clone())
-        });
     let mut execution_workspace = program_workspace.clone();
     let fresh = matches!(checkpoint, CheckpointMode::Fresh(_));
     let (mut journal, _run_lock): (Option<Journal>, Option<RunLock>) = match checkpoint {
@@ -719,7 +712,6 @@ fn run_program_with_source(
     let flow_result = exec_program(
         program,
         &execution_workspace,
-        &source_root,
         runner,
         &effective_params,
         &run_dirs,
@@ -816,7 +808,7 @@ enum Flow {
     Return(Option<String>),
     Waiting,
     Rejected,
-    // A child run-file's :on-fail must not swallow a gate or handler failure.
+    // A parent fallback must not bypass an open gate or a decision handler.
     GateError(Error),
 }
 
@@ -824,7 +816,6 @@ enum Flow {
 fn exec_program(
     program: &Program,
     program_workspace: &Path,
-    source_root: &Path,
     runner: &dyn AgentRunner,
     params: &Params,
     run_dirs: &RunDirs,
@@ -849,7 +840,7 @@ fn exec_program(
         agents: &program.agents,
         specs: &program.specs,
         workspace: program_workspace,
-        source_root,
+        source_root: program.source_root.as_deref(),
         run_dirs,
         canonical_artifacts,
         params,
@@ -872,7 +863,7 @@ struct ExecCtx<'a> {
     agents: &'a [AgentSpec],
     specs: &'a [crate::ast::DocumentSpec],
     workspace: &'a Path,
-    source_root: &'a Path,
+    source_root: Option<&'a Path>,
     run_dirs: &'a RunDirs,
     canonical_artifacts: &'a Path,
     params: &'a Params,
@@ -1069,7 +1060,11 @@ fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
 
 fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
     match &stmt.kind {
-        StmtKind::Gate { .. } => Ok(gate::execute(stmt, addr, ctx).unwrap_or_else(Flow::GateError)),
+        StmtKind::Gate { .. } => match gate::execute(stmt, addr, ctx) {
+            Ok(flow) => Ok(flow),
+            Err(gate::Failure::Preparation(err)) => Err(err),
+            Err(gate::Failure::Protected(err)) => Ok(Flow::GateError(err)),
+        },
         StmtKind::Run { on_fail, .. } | StmtKind::Validate { on_fail, .. } => {
             let journal = ctx.journal;
             let result = match journal.and_then(|j| j.leaf(addr)) {
@@ -1364,14 +1359,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             }
             let output = match value {
                 Some(expr) => {
-                    let text = eval_str(
-                        expr,
-                        ctx.workspace,
-                        &ctx.run_dirs.artifacts_dir,
-                        &ctx.outputs,
-                        ctx.params,
-                        ctx.runner.is_dry_run(),
-                    )?;
+                    let text = eval_str(expr, ctx)?;
                     if text.trim().is_empty() {
                         None
                     } else {
@@ -1525,14 +1513,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             let condition = match decision {
                 Some(value) => value,
                 None => {
-                    let value = eval_bool(
-                        cond,
-                        ctx.workspace,
-                        &ctx.run_dirs.artifacts_dir,
-                        &ctx.outputs,
-                        ctx.params,
-                        ctx.runner.is_dry_run(),
-                    )?;
+                    let value = eval_bool(cond, ctx)?;
                     if let Some(journal) = ctx.journal {
                         journal.record_decision(addr, value)?;
                     }
@@ -1605,14 +1586,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                 let condition = match decision {
                     Some(value) => value,
                     None => {
-                        let value = eval_bool(
-                            cond,
-                            ctx.workspace,
-                            &ctx.run_dirs.artifacts_dir,
-                            &ctx.outputs,
-                            ctx.params,
-                            ctx.runner.is_dry_run(),
-                        )?;
+                        let value = eval_bool(cond, ctx)?;
                         if let Some(journal) = ctx.journal {
                             journal.record_decision(&cond_key, value)?;
                         }
@@ -1963,6 +1937,35 @@ fn exec_shell(
     }
 }
 
+fn resolve_resource_target(
+    target: &Locator,
+    ctx: &ExecCtx<'_>,
+    form: &str,
+    span: Span,
+) -> Result<(PathBuf, PathBuf)> {
+    let label = target.path();
+    let error =
+        |message: &str| Error::runtime(format!("{form}: resource '{label}' {message}"), Some(span));
+    let (resolved, source_root) = target
+        .resolved
+        .as_deref()
+        .zip(ctx.source_root)
+        .ok_or_else(|| error("was not resolved at load time"))?;
+    let path = rebase_isolated_path(ctx, resolved);
+    // Keep the loaded root as the boundary even if an earlier step replaced it.
+    let root = rebase_isolated_path(ctx, source_root);
+    checked_path(
+        &root,
+        &path,
+        &root,
+        MissingPath::Reject,
+        "source root",
+        error,
+    )?;
+    // Keep the loaded path as the journal key even for an in-root redirect.
+    Ok((path, root))
+}
+
 fn resolve_script_target(
     target: &Locator,
     ctx: &ExecCtx<'_>,
@@ -1971,14 +1974,8 @@ fn resolve_script_target(
     let label = target.path();
     let (path, declared) = match &target.kind {
         LocatorKind::Resource(_) => {
-            let resolved = target.resolved.as_ref().ok_or_else(|| {
-                Error::runtime(
-                    format!("run-script: resource '{label}' was not resolved at load time"),
-                    Some(span),
-                )
-            })?;
-            // The loader already tracks the declared resource path.
-            (rebase_isolated_path(ctx, resolved), None)
+            let (path, _) = resolve_resource_target(target, ctx, "run-script", span)?;
+            (path, None)
         }
         LocatorKind::Workspace(_) => (
             resolve_in_workspace(ctx.workspace, label, Some(span))?,
@@ -2161,17 +2158,7 @@ fn exec_run_file(
             let full = resolve_in_workspace(&ctx.run_dirs.artifacts_dir, label, Some(span))?;
             (full, ctx.canonical_artifacts.to_path_buf())
         }
-        LocatorKind::Resource(_) => {
-            let resolved = target.resolved.as_ref().ok_or_else(|| {
-                Error::runtime(
-                    format!("run-file: resource '{label}' was not resolved at load time"),
-                    Some(span),
-                )
-            })?;
-            let full = rebase_isolated_path(ctx, resolved);
-            let root = rebase_isolated_path(ctx, ctx.source_root);
-            (full, root)
-        }
+        LocatorKind::Resource(_) => resolve_resource_target(target, ctx, "run-file", span)?,
     };
     let full = source_key;
     let meta = fs::metadata(&full).map_err(|err| {
@@ -2207,7 +2194,8 @@ fn exec_run_file(
         &full,
         ctx.workspace,
         &child_source_root,
-        Some(ctx.runner.uses_codex()),
+        ctx.in_parallel,
+        ctx.runner.uses_codex(),
         ctx.journal,
     )
     .map_err(|mut err| {
@@ -2264,7 +2252,6 @@ fn exec_run_file(
     exec_program(
         &child,
         &child_workspace,
-        &child_source_root,
         ctx.runner,
         &child_params,
         ctx.run_dirs,
@@ -2287,15 +2274,8 @@ enum Value {
     Str(String),
 }
 
-fn eval_bool(
-    expr: &Expr,
-    workspace: &Path,
-    artifacts_dir: &Path,
-    outputs: &HashMap<String, String>,
-    params: &Params,
-    dry_run: bool,
-) -> Result<bool> {
-    match eval_expr(expr, workspace, artifacts_dir, outputs, params, dry_run)? {
+fn eval_bool(expr: &Expr, ctx: &ExecCtx<'_>) -> Result<bool> {
+    match eval_expr(expr, ctx)? {
         Value::Bool(b) => Ok(b),
         Value::Str(_) => Err(Error::runtime(
             "expected boolean expression, got string",
@@ -2304,15 +2284,8 @@ fn eval_bool(
     }
 }
 
-fn eval_str(
-    expr: &Expr,
-    workspace: &Path,
-    artifacts_dir: &Path,
-    outputs: &HashMap<String, String>,
-    params: &Params,
-    dry_run: bool,
-) -> Result<String> {
-    match eval_expr(expr, workspace, artifacts_dir, outputs, params, dry_run)? {
+fn eval_str(expr: &Expr, ctx: &ExecCtx<'_>) -> Result<String> {
+    match eval_expr(expr, ctx)? {
         Value::Str(s) => Ok(s),
         Value::Bool(_) => Err(Error::runtime(
             "expected string, got boolean expression",
@@ -2321,29 +2294,24 @@ fn eval_str(
     }
 }
 
-fn eval_expr(
-    expr: &Expr,
-    workspace: &Path,
-    artifacts_dir: &Path,
-    outputs: &HashMap<String, String>,
-    params: &Params,
-    dry_run: bool,
-) -> Result<Value> {
+fn eval_expr(expr: &Expr, ctx: &ExecCtx<'_>) -> Result<Value> {
     match &expr.kind {
         ExprKind::Bool(b) => Ok(Value::Bool(*b)),
         ExprKind::Str(s) => Ok(Value::Str(s.clone())),
-        ExprKind::Artifact(path) => Ok(Value::Str(
-            artifacts_dir.join(path).to_string_lossy().into_owned(),
-        )),
-        ExprKind::Output(name) => match outputs.get(name) {
+        ExprKind::Artifact(path) => {
+            let full = ctx.run_dirs.artifacts_dir.join(path);
+            checked_artifact_path(ctx, &full, expr.span)?;
+            Ok(Value::Str(full.to_string_lossy().into_owned()))
+        }
+        ExprKind::Output(name) => match ctx.outputs.get(name) {
             Some(text) => Ok(Value::Str(text.clone())),
-            None if dry_run => Ok(Value::Str(format!("<output:{name}>"))),
+            None if ctx.runner.is_dry_run() => Ok(Value::Str(format!("<output:{name}>"))),
             None => Err(Error::runtime(
                 format!("output: '{name}' has not produced output"),
                 Some(expr.span),
             )),
         },
-        ExprKind::Param(name) => match params.get(name) {
+        ExprKind::Param(name) => match ctx.params.get(name) {
             Some(value) => Ok(Value::Str(value.clone())),
             None if name == "prompt" => Err(Error::runtime(
                 "param: parameter 'prompt' was not provided (use --prompt, --param prompt=..., or run-file)",
@@ -2357,17 +2325,10 @@ fn eval_expr(
             )),
         },
         ExprKind::Call { name, args } => match name.as_str() {
-            "not" => Ok(Value::Bool(!eval_bool(
-                &args[0],
-                workspace,
-                artifacts_dir,
-                outputs,
-                params,
-                dry_run,
-            )?)),
+            "not" => Ok(Value::Bool(!eval_bool(&args[0], ctx)?)),
             "and" => {
                 for arg in args {
-                    if !eval_bool(arg, workspace, artifacts_dir, outputs, params, dry_run)? {
+                    if !eval_bool(arg, ctx)? {
                         return Ok(Value::Bool(false));
                     }
                 }
@@ -2375,7 +2336,7 @@ fn eval_expr(
             }
             "or" => {
                 for arg in args {
-                    if eval_bool(arg, workspace, artifacts_dir, outputs, params, dry_run)? {
+                    if eval_bool(arg, ctx)? {
                         return Ok(Value::Bool(true));
                     }
                 }
@@ -2384,18 +2345,18 @@ fn eval_expr(
             "concat" => {
                 let mut out = String::new();
                 for arg in args {
-                    out.push_str(&eval_str(arg, workspace, artifacts_dir, outputs, params, dry_run)?);
+                    out.push_str(&eval_str(arg, ctx)?);
                 }
                 Ok(Value::Str(out))
             }
             "exists?" => {
-                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, params, dry_run)?;
-                let full = resolve_predicate_path(workspace, artifacts_dir, &path, expr.span)?;
+                let path = eval_str(&args[0], ctx)?;
+                let full = resolve_predicate_path(ctx, &path, expr.span)?;
                 Ok(Value::Bool(full.exists()))
             }
             "read-file" => {
-                let path = eval_str(&args[0], workspace, artifacts_dir, outputs, params, dry_run)?;
-                let full = resolve_predicate_path(workspace, artifacts_dir, &path, expr.span)?;
+                let path = eval_str(&args[0], ctx)?;
+                let full = resolve_predicate_path(ctx, &path, expr.span)?;
                 let content = fs::read_to_string(&full).map_err(|err| {
                     Error::runtime(
                         format!("read-file: failed to read '{path}': {err}"),
@@ -2405,8 +2366,8 @@ fn eval_expr(
                 Ok(Value::Str(content))
             }
             "equal?" => {
-                let left = eval_expr(&args[0], workspace, artifacts_dir, outputs, params, dry_run)?;
-                let right = eval_expr(&args[1], workspace, artifacts_dir, outputs, params, dry_run)?;
+                let left = eval_expr(&args[0], ctx)?;
+                let right = eval_expr(&args[1], ctx)?;
                 match (&left, &right) {
                     (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(a == b)),
                     (Value::Str(a), Value::Str(b)) => Ok(Value::Bool(a == b)),
@@ -2417,13 +2378,13 @@ fn eval_expr(
                 }
             }
             "starts-with?" => {
-                let text = eval_str(&args[0], workspace, artifacts_dir, outputs, params, dry_run)?;
-                let prefix = eval_str(&args[1], workspace, artifacts_dir, outputs, params, dry_run)?;
+                let text = eval_str(&args[0], ctx)?;
+                let prefix = eval_str(&args[1], ctx)?;
                 Ok(Value::Bool(text.starts_with(&prefix)))
             }
             "contains?" => {
-                let text = eval_str(&args[0], workspace, artifacts_dir, outputs, params, dry_run)?;
-                let needle = eval_str(&args[1], workspace, artifacts_dir, outputs, params, dry_run)?;
+                let text = eval_str(&args[0], ctx)?;
+                let needle = eval_str(&args[1], ctx)?;
                 Ok(Value::Bool(text.contains(&needle)))
             }
             other => Err(Error::runtime(
@@ -2478,67 +2439,100 @@ fn confined_path(
             span,
         )
     })?;
-    let mut probe = candidate.to_path_buf();
-    let resolved = loop {
+    let missing = if compare_aliases {
+        MissingPath::CompareAliases
+    } else {
+        MissingPath::Preserve
+    };
+    checked_path(
+        base,
+        candidate,
+        &canonical_base,
+        missing,
+        "allowed directory",
+        |message| Error::runtime(format!("{what}: path '{rel}' {message}"), span),
+    )
+}
+
+pub(crate) enum MissingPath {
+    Reject,
+    Preserve,
+    CompareAliases,
+}
+
+/// Check each component, including those introduced by symlinks. The lexical
+/// starting directory may be an alias or a resource directory below the root.
+pub(crate) fn checked_path(
+    base: &Path,
+    candidate: &Path,
+    root: &Path,
+    missing: MissingPath,
+    boundary: &str,
+    error: impl Fn(&str) -> Error,
+) -> Result<PathBuf> {
+    let outside = || error(&format!("resolves outside the {boundary}"));
+    let start = if candidate.starts_with(base) {
+        base
+    } else {
+        root
+    };
+    let relative = candidate.strip_prefix(start).map_err(|_| outside())?;
+    let resolve = |path: &Path| {
+        let canonical =
+            fs::canonicalize(path).map_err(|err| error(&format!("cannot be resolved: {err}")))?;
+        if !canonical.starts_with(root) {
+            return Err(outside());
+        }
+        Ok(canonical)
+    };
+    let mut canonical = resolve(start)?;
+    let mut parts = relative.iter();
+    let mut targets: Vec<std::ffi::OsString> = Vec::new();
+    // Bound cycles explicitly since each read_link follows only one hop.
+    let mut links_left = 40;
+    loop {
+        let suffix = parts.as_path();
+        // Finish each link target before resuming the possibly missing suffix.
+        let link_part = targets.pop();
+        let Some(part) = link_part.as_deref().or_else(|| parts.next()) else {
+            // Preserve the OS checks for trailing directory syntax.
+            return resolve(candidate);
+        };
+        let probe = canonical.join(part);
         match fs::symlink_metadata(&probe) {
-            Ok(_) => {
-                let canonical_probe = fs::canonicalize(&probe).map_err(|err| {
-                    Error::runtime(format!("{what}: cannot resolve path '{rel}': {err}"), span)
-                })?;
-                if !canonical_probe.starts_with(&canonical_base) {
-                    return Err(Error::runtime(
-                        format!("{what}: path '{rel}' resolves outside the allowed directory"),
-                        span,
-                    ));
+            Ok(meta) if meta.is_symlink() => {
+                if links_left == 0 {
+                    return Err(error("cannot be resolved: too many symbolic links"));
                 }
-                // Canonicalize the existing prefix for alias comparisons.
-                // Preserve the declared path for adapter variables otherwise.
-                break if compare_aliases {
-                    canonical_probe.join(candidate.strip_prefix(&probe).unwrap())
+                links_left -= 1;
+                let target = fs::read_link(&probe)
+                    .map_err(|err| error(&format!("cannot be resolved: {err}")))?;
+                let rest = if let Ok(rest) = target.strip_prefix(root) {
+                    canonical = root.to_path_buf();
+                    rest
+                } else if target.is_absolute() {
+                    // An absolute target may use the trusted lexical base alias.
+                    let rest = target.strip_prefix(start).map_err(|_| outside())?;
+                    canonical = resolve(start)?;
+                    rest
                 } else {
-                    candidate.to_path_buf()
+                    target.as_path()
                 };
+                targets.extend(rest.iter().rev().map(ToOwned::to_owned));
+            }
+            Ok(_) => canonical = resolve(&probe)?,
+            Err(err) if link_part.is_some() => {
+                return Err(error(&format!("cannot be resolved: {err}")));
             }
             Err(err) if err.kind() == ErrorKind::NotFound => {
-                if !probe.pop() {
-                    return Err(Error::runtime(
-                        format!("{what}: path '{rel}' has no existing parent directory"),
-                        span,
-                    ));
-                }
+                return match missing {
+                    MissingPath::Reject => Err(error(&format!("cannot be resolved: {err}"))),
+                    MissingPath::Preserve => Ok(candidate.to_path_buf()),
+                    MissingPath::CompareAliases => Ok(canonical.join(suffix)),
+                };
             }
-            Err(err) => {
-                return Err(Error::runtime(
-                    format!("{what}: cannot inspect path '{rel}': {err}"),
-                    span,
-                ))
-            }
+            Err(err) => return Err(error(&format!("cannot be inspected: {err}"))),
         }
-    };
-    match fs::symlink_metadata(candidate) {
-        Ok(_) => {
-            if !candidate.exists() {
-                return Err(Error::runtime(
-                    format!("{what}: path '{rel}' is a dangling symlink"),
-                    span,
-                ));
-            }
-            let canonical = fs::canonicalize(candidate).map_err(|err| {
-                Error::runtime(format!("{what}: cannot resolve path '{rel}': {err}"), span)
-            })?;
-            if !canonical.starts_with(&canonical_base) {
-                return Err(Error::runtime(
-                    format!("{what}: path '{rel}' resolves outside the allowed directory"),
-                    span,
-                ));
-            }
-            Ok(canonical)
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(resolved),
-        Err(err) => Err(Error::runtime(
-            format!("{what}: cannot inspect path '{rel}': {err}"),
-            span,
-        )),
     }
 }
 
@@ -2620,7 +2614,7 @@ impl PinnedDir {
         Ok(())
     }
 
-    pub(crate) fn check_file(&self, path: &Path) -> Result<()> {
+    pub(crate) fn check_file(&self, path: &Path) -> Result<fs::Metadata> {
         self.check_parent(path)?;
         let metadata = fs::symlink_metadata(path).map_err(|err| {
             Error::runtime(
@@ -2649,16 +2643,11 @@ impl PinnedDir {
                 None,
             ));
         }
-        Ok(())
+        Ok(metadata)
     }
 }
 
-fn resolve_predicate_path(
-    workspace: &Path,
-    artifacts_dir: &Path,
-    rel: &str,
-    span: Span,
-) -> Result<PathBuf> {
+fn resolve_predicate_path(ctx: &ExecCtx<'_>, rel: &str, span: Span) -> Result<PathBuf> {
     if has_parent_component(rel) {
         return Err(Error::runtime(
             format!("path '{rel}' must not contain '..'"),
@@ -2667,15 +2656,36 @@ fn resolve_predicate_path(
     }
     let path = Path::new(rel);
     if path.is_absolute() {
-        if path.starts_with(artifacts_dir) {
-            return ensure_confined(artifacts_dir, path, rel, Some(span), "path");
-        }
+        return checked_artifact_path(ctx, path, span);
+    }
+    resolve_in_workspace(ctx.workspace, rel, Some(span))
+}
+
+fn checked_artifact_path(ctx: &ExecCtx<'_>, path: &Path, span: Span) -> Result<PathBuf> {
+    let artifacts_dir = &ctx.run_dirs.artifacts_dir;
+    if !path.starts_with(artifacts_dir) {
         return Err(Error::runtime(
-            format!("path '{rel}' must be relative"),
+            format!("path '{}' must be relative", path.display()),
             Some(span),
         ));
     }
-    resolve_in_workspace(workspace, rel, Some(span))
+    if fs::canonicalize(artifacts_dir).ok().as_deref() != Some(ctx.canonical_artifacts) {
+        return Err(Error::runtime(
+            format!(
+                "artifacts directory '{}' changed or cannot be resolved",
+                artifacts_dir.display()
+            ),
+            Some(span),
+        ));
+    }
+    checked_path(
+        artifacts_dir,
+        path,
+        ctx.canonical_artifacts,
+        MissingPath::Preserve,
+        "allowed directory",
+        |message| Error::runtime(format!("path '{}' {message}", path.display()), Some(span)),
+    )
 }
 
 pub(crate) fn resolve_agent_path(

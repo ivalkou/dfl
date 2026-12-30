@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, Write};
+use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -479,6 +480,67 @@ struct RunnerState {
     started: Option<Instant>,
 }
 
+struct CommandStdout {
+    path: PathBuf,
+    file: fs::File,
+}
+
+impl CommandStdout {
+    fn check(&self, dir: &PinnedDir) -> Result<()> {
+        let current = dir.check_file(&self.path)?;
+        let original = self.file.metadata().map_err(|err| {
+            Error::runtime(
+                format!(
+                    "failed to inspect stdout log '{}': {err}",
+                    self.path.display()
+                ),
+                None,
+            )
+        })?;
+        if (current.dev(), current.ino()) != (original.dev(), original.ino()) {
+            return Err(Error::runtime(
+                format!("stdout log '{}' was replaced", self.path.display()),
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    fn writer(&self, dir: &PinnedDir) -> Result<Stdio> {
+        self.check(dir)?;
+        self.file.try_clone().map(Stdio::from).map_err(|err| {
+            Error::runtime(
+                format!(
+                    "failed to clone stdout log '{}': {err}",
+                    self.path.display()
+                ),
+                None,
+            )
+        })
+    }
+
+    fn capture(&mut self, dir: &PinnedDir, what: &str) -> Result<Vec<u8>> {
+        // The child's descriptor shares the offset of the original attempt file.
+        let mut bytes = Vec::new();
+        self.file
+            .rewind()
+            .and_then(|()| self.file.read_to_end(&mut bytes))
+            .map_err(|err| {
+                Error::runtime(
+                    format!(
+                        "{what}: failed to read stdout log '{}': {err}",
+                        self.path.display()
+                    ),
+                    None,
+                )
+            })?;
+        self.check(dir)?;
+        std::str::from_utf8(&bytes)
+            .map_err(|_| Error::runtime(format!("{what}: stdout is not valid UTF-8"), None))?;
+        Ok(bytes)
+    }
+}
+
 pub struct SubprocessRunner {
     command: Option<RunnerCommand>,
     pub log_dir: Option<PathBuf>,
@@ -913,15 +975,17 @@ impl SubprocessRunner {
         &self,
         addr: &str,
         kind: &str,
-    ) -> Result<(usize, PathBuf, PathBuf, PathBuf)> {
+        capture: bool,
+    ) -> Result<(usize, PathBuf, CommandStdout, PathBuf)> {
         self.prepare_run()?;
         let dir = self.run_dir()?;
         let (step, log_step) = self.step_numbers(addr)?;
         let run_log = dir.join("run.jsonl");
-        let stdout_log = dir.join(format!("{log_step:03}-{kind}.stdout.log"));
+        let path = dir.join(format!("{log_step:03}-{kind}.stdout.log"));
         let stderr_log = dir.join(format!("{log_step:03}-{kind}.stderr.log"));
-        self.create_log_file(&stdout_log)?;
-        self.create_log_file(&stderr_log)?;
+        let file = self.create_log_file(&path, capture)?;
+        let stdout_log = CommandStdout { path, file };
+        self.create_log_file(&stderr_log, false)?;
         Ok((step, run_log, stdout_log, stderr_log))
     }
 
@@ -934,13 +998,13 @@ impl SubprocessRunner {
             .expect("prepare_run initialized the log directory")
     }
 
-    fn create_log_file(&self, path: &Path) -> Result<()> {
+    fn create_log_file(&self, path: &Path, capture: bool) -> Result<fs::File> {
         self.pinned_log_dir().check_parent(path)?;
         OpenOptions::new()
             .create_new(true)
-            .write(true)
+            .append(true)
+            .read(capture)
             .open(path)
-            .map(|_| ())
             .map_err(|err| {
                 Error::runtime(
                     format!("failed to create log '{}': {err}", path.display()),
@@ -951,8 +1015,9 @@ impl SubprocessRunner {
 
     fn create_step_logs(&self, step_log: &Path) -> Result<()> {
         let stderr_log = Self::stderr_log_path(step_log);
-        self.create_log_file(step_log)?;
-        self.create_log_file(&stderr_log)
+        self.create_log_file(step_log, false)?;
+        self.create_log_file(&stderr_log, false)?;
+        Ok(())
     }
 
     fn open_append(dir: &PinnedDir, path: &Path) -> Result<fs::File> {
@@ -1225,6 +1290,18 @@ impl SubprocessRunner {
             error
         );
         self.append_line(run_log, &line)
+    }
+}
+
+fn step_result<T>(result: Result<T>, log_result: Result<()>) -> Result<T> {
+    match (result, log_result) {
+        (result, Ok(())) => result,
+        (Err(err), Err(log_err)) if err.is_interrupted() => {
+            let message = report::diagnostic_text(&log_err.message);
+            report::stderr_line(&report::stderr_warning_line(&message));
+            Err(err)
+        }
+        (_, Err(log_err)) => Err(log_err),
     }
 }
 
@@ -1586,9 +1663,9 @@ impl AgentRunner for SubprocessRunner {
             )
         })?;
         let log_dir = self.run_dir()?;
-        let (step, run_log, stdout_log, stderr_log) =
-            self.prepare_command_step(bash.step_addr, "bash")?;
-        let mut envs = self.log_environment(&log_dir, &run_log, step, &stdout_log);
+        let (step, run_log, mut stdout_log, stderr_log) =
+            self.prepare_command_step(bash.step_addr, "bash", bash.name.is_some())?;
+        let mut envs = self.log_environment(&log_dir, &run_log, step, &stdout_log.path);
         envs.extend([
             ("DFL_WORKSPACE".into(), bash.workspace.display().to_string()),
             ("DFL_RUN_DIR".into(), run_dirs.run_dir.display().to_string()),
@@ -1604,7 +1681,7 @@ impl AgentRunner for SubprocessRunner {
             .map(|(name, value)| format!("{}:{}", json_string(name), json_string(value)))
             .collect::<Vec<_>>()
             .join(",");
-        let step_log_text = stdout_log.display().to_string();
+        let step_log_text = stdout_log.path.display().to_string();
         let start_line = format!(
             "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"step_id\":{},\"step_addr\":{},\"kind\":\"bash\",\"name\":{},\"command\":{},\"workspace\":{},\"timeout_secs\":{},\"env\":{{{}}},\"step_log\":{}}}",
             unix_millis(),
@@ -1652,14 +1729,13 @@ impl AgentRunner for SubprocessRunner {
             let _activity =
                 progress::active().then(|| progress::register_activity(step, &label, None));
             let dir = self.pinned_log_dir();
-            let stdout_file = Self::open_append(&dir, &stdout_log)?;
             let stderr_file = Self::open_append(&dir, &stderr_log)?;
             let mut cmd = step_command("bash", bash.workspace, bash.run_dirs);
             cmd.arg("-c")
                 .arg(bash.command)
                 .current_dir(bash.workspace)
                 .stdin(Stdio::null())
-                .stdout(Stdio::from(stdout_file))
+                .stdout(stdout_log.writer(&dir)?)
                 .stderr(Stdio::from(stderr_file));
             for (key, value) in &envs {
                 cmd.env(key, value);
@@ -1675,19 +1751,7 @@ impl AgentRunner for SubprocessRunner {
                 ));
             }
             if bash.name.is_some() {
-                let bytes = fs::read(&stdout_log).map_err(|err| {
-                    Error::runtime(
-                        format!(
-                            "{what}: failed to read stdout log '{}': {err}",
-                            stdout_log.display()
-                        ),
-                        None,
-                    )
-                })?;
-                std::str::from_utf8(&bytes).map_err(|_| {
-                    Error::runtime(format!("{what}: stdout is not valid UTF-8"), None)
-                })?;
-                Ok(Some(bytes))
+                stdout_log.capture(&dir, &what).map(Some)
             } else {
                 Ok(None)
             }
@@ -1708,7 +1772,7 @@ impl AgentRunner for SubprocessRunner {
             &run_log,
             &self.run_id,
             step,
-            &stdout_log,
+            &stdout_log.path,
             duration_ms,
             exit_code,
             &result,
@@ -1750,8 +1814,7 @@ impl AgentRunner for SubprocessRunner {
             );
             self.failure_log(step, &stderr_log);
         }
-        log_result?;
-        result
+        step_result(result, log_result)
     }
 
     fn run_script(&self, script: &ScriptRequest<'_>) -> Result<Option<Vec<u8>>> {
@@ -1776,9 +1839,9 @@ impl AgentRunner for SubprocessRunner {
             )
         })?;
         let log_dir = self.run_dir()?;
-        let (step, run_log, stdout_log, stderr_log) =
-            self.prepare_command_step(script.step_addr, "script")?;
-        let mut envs = self.log_environment(&log_dir, &run_log, step, &stdout_log);
+        let (step, run_log, mut stdout_log, stderr_log) =
+            self.prepare_command_step(script.step_addr, "script", script.name.is_some())?;
+        let mut envs = self.log_environment(&log_dir, &run_log, step, &stdout_log.path);
         envs.extend([
             (
                 "DFL_WORKSPACE".into(),
@@ -1803,7 +1866,7 @@ impl AgentRunner for SubprocessRunner {
             .map(|arg| json_string(arg))
             .collect::<Vec<_>>()
             .join(",");
-        let step_log_text = stdout_log.display().to_string();
+        let step_log_text = stdout_log.path.display().to_string();
         let script_text = script.script.display().to_string();
         let start_line = format!(
             "{{\"type\":\"step_start\",\"ts\":{},\"run_id\":{},\"step\":{},\"step_id\":{},\"step_addr\":{},\"kind\":\"script\",\"name\":{},\"script\":{},\"interpreter\":{},\"args\":[{}],\"workspace\":{},\"timeout_secs\":{},\"env\":{{{}}},\"step_log\":{}}}",
@@ -1856,7 +1919,6 @@ impl AgentRunner for SubprocessRunner {
             let _activity =
                 progress::active().then(|| progress::register_activity(step, &label, None));
             let dir = self.pinned_log_dir();
-            let stdout_file = Self::open_append(&dir, &stdout_log)?;
             let stderr_file = Self::open_append(&dir, &stderr_log)?;
             let mut cmd = match script.interpreter {
                 Some(interpreter) => {
@@ -1869,7 +1931,7 @@ impl AgentRunner for SubprocessRunner {
             cmd.args(script.args)
                 .current_dir(script.workspace)
                 .stdin(Stdio::null())
-                .stdout(Stdio::from(stdout_file))
+                .stdout(stdout_log.writer(&dir)?)
                 .stderr(Stdio::from(stderr_file));
             for (key, value) in &envs {
                 cmd.env(key, value);
@@ -1885,19 +1947,7 @@ impl AgentRunner for SubprocessRunner {
                 ));
             }
             if script.name.is_some() {
-                let bytes = fs::read(&stdout_log).map_err(|err| {
-                    Error::runtime(
-                        format!(
-                            "{what}: failed to read stdout log '{}': {err}",
-                            stdout_log.display()
-                        ),
-                        None,
-                    )
-                })?;
-                std::str::from_utf8(&bytes).map_err(|_| {
-                    Error::runtime(format!("{what}: stdout is not valid UTF-8"), None)
-                })?;
-                Ok(Some(bytes))
+                stdout_log.capture(&dir, &what).map(Some)
             } else {
                 Ok(None)
             }
@@ -1918,7 +1968,7 @@ impl AgentRunner for SubprocessRunner {
             &run_log,
             &self.run_id,
             step,
-            &stdout_log,
+            &stdout_log.path,
             duration_ms,
             exit_code,
             &result,
@@ -1960,8 +2010,7 @@ impl AgentRunner for SubprocessRunner {
             );
             self.failure_log(step, &stderr_log);
         }
-        log_result?;
-        result
+        step_result(result, log_result)
     }
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
@@ -2294,8 +2343,7 @@ impl AgentRunner for SubprocessRunner {
             self.failure_log(step, &step_log);
             self.failure_log(step, &Self::stderr_log_path(&step_log));
         }
-        log_result?;
-        result
+        step_result(result, log_result)
     }
 }
 

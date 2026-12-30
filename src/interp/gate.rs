@@ -44,7 +44,23 @@ fn revision(reads: &[String], span: Span) -> Result<String> {
     Ok(fingerprint_bytes(snapshot.as_bytes()))
 }
 
-pub(super) fn execute(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
+pub(super) enum Failure {
+    Preparation(Error),
+    Protected(Error),
+}
+
+// Only preparation before the first request can trigger a parent fallback.
+impl From<Error> for Failure {
+    fn from(err: Error) -> Self {
+        Self::Protected(err)
+    }
+}
+
+pub(super) fn execute(
+    stmt: &Stmt,
+    addr: &str,
+    ctx: &mut ExecCtx<'_>,
+) -> std::result::Result<Flow, Failure> {
     let StmtKind::Gate {
         name,
         instructions,
@@ -58,15 +74,51 @@ pub(super) fn execute(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<
     };
     let span = stmt.span;
     if ctx.in_parallel {
-        return Err(Error::runtime(
-            "gate is not allowed inside parallel",
-            Some(span),
-        ));
+        return Err(Error::runtime("gate is not allowed inside parallel", Some(span)).into());
     }
     let dry = ctx.runner.is_dry_run();
     if !dry && ctx.journal.is_none() && !ctx.runner.is_mock() {
-        return Err(Error::runtime("gate requires a resumable run", Some(span)));
+        return Err(Error::runtime("gate requires a resumable run", Some(span)).into());
     }
+    let prepare = |ctx: &ExecCtx<'_>, key: &str, round| -> Result<Option<GateRequest>> {
+        let mut text = expand_template(instructions, ctx.params, &ctx.outputs, dry, span)?;
+        if text.trim().is_empty() {
+            return Err(Error::runtime(
+                "gate instructions must not be blank",
+                Some(span),
+            ));
+        }
+        text.push_str(&checks(ctx, ctx.workspace, span, name).before(reads, writes)?);
+        let reads = materials(reads, ctx, span)?;
+        let write_paths = materials(writes, ctx, span)?;
+        let input_revision = revision(&reads, span)?;
+        if dry {
+            report::emit_line(
+                ctx.runner.output_format(),
+                &format!("gate {name}: {text}"),
+                || {
+                    format!(
+                        "{{\"type\":\"gate\",\"run_id\":{},\"name\":{},\"instructions\":{}}}",
+                        json_string(ctx.run_id),
+                        json_string(name),
+                        json_string(&text)
+                    )
+                },
+            );
+            return Ok(None);
+        }
+        Ok(Some(GateRequest {
+            addr: key.to_owned(),
+            request_id: new_run_id(),
+            name: name.clone(),
+            round,
+            instructions: text,
+            revision: input_revision,
+            reads,
+            writes: write_paths,
+            allow_revise: on_revise.is_some(),
+        }))
+    };
     let validate_approval = |request: &GateRequest, ctx: &ExecCtx<'_>| -> Result<()> {
         let current = materials(reads, ctx, span)?;
         if current != request.reads
@@ -129,39 +181,11 @@ pub(super) fn execute(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<
                 reply
             }
             None => {
-                let mut text = expand_template(instructions, ctx.params, &ctx.outputs, dry, span)?;
-                if text.trim().is_empty() {
-                    return Err(Error::runtime(
-                        "gate instructions must not be blank",
-                        Some(span),
-                    ));
-                }
-                text.push_str(&checks(ctx, ctx.workspace, span, name).before(reads, writes)?);
-                let reads = materials(reads, ctx, span)?;
-                let write_paths = materials(writes, ctx, span)?;
-                if dry {
-                    report::emit_line(
-                        ctx.runner.output_format(),
-                        &format!("gate {name}: {text}"),
-                        || {
-                            format!(
-                                "{{\"type\":\"gate\",\"run_id\":{},\"name\":{},\"instructions\":{}}}",
-                                json_string(ctx.run_id), json_string(name), json_string(&text)
-                            )
-                        },
-                    );
-                    return Ok(Flow::Continue);
-                }
-                let request = GateRequest {
-                    addr: key.clone(),
-                    request_id: new_run_id(),
-                    name: name.clone(),
-                    round,
-                    instructions: text,
-                    revision: revision(&reads, span)?,
-                    reads,
-                    writes: write_paths,
-                    allow_revise: on_revise.is_some(),
+                let request = match prepare(ctx, &key, round) {
+                    Ok(Some(request)) => request,
+                    Ok(None) => return Ok(Flow::Continue),
+                    Err(err) if round == 1 => return Err(Failure::Preparation(err)),
+                    Err(err) => return Err(err.into()),
                 };
                 if let Some(journal) = ctx.journal {
                     journal.record_gate(&request)?;
@@ -180,7 +204,7 @@ pub(super) fn execute(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<
             "approve" => return Ok(Flow::Continue),
             "revise" => on_revise,
             "reject" => on_reject,
-            _ => return Err(Error::runtime("invalid gate decision", Some(span))),
+            _ => return Err(Error::runtime("invalid gate decision", Some(span)).into()),
         };
         if let Some(handler) = handler {
             let handler_addr = extend_addr(&key, &format!("on-{}", decision.action));
@@ -190,7 +214,8 @@ pub(super) fn execute(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<
                     return Err(Error::runtime(
                         "return is not allowed in a gate handler",
                         Some(handler.span),
-                    ))
+                    )
+                    .into())
                 }
                 stop => return Ok(stop),
             }

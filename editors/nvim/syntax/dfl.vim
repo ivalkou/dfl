@@ -15,10 +15,22 @@ syntax keyword dflStatus rejected contained
 syntax match dflBoolean /#[tf]\>/
 syntax match dflNumber /\<-\=\d\+\>/
 syntax match dflComment /;.*/
-syntax match dflTemplate /{{[^{}]\+}}/ contained
 syntax region dflResource start=/#"/ skip=/\\./ end=/"/
-syntax region dflString start=/"/ skip=/\\./ end=/"/ contains=dflTemplate
-syntax region dflBlock start=/"""$/ end=/^[ \t]*"""\ze\%([[:space:]();]\|$\)/ contains=dflTemplate
+syntax region dflString start=/"/ skip=/\\./ end=/"/
+syntax region dflBlock start=/"""$/ end=/^[ \t]*"""\ze\%([[:space:]();]\|$\)/
+" Scan opening braces in pairs. Only the last pair can start a template.
+syntax match dflTemplate /{\@<!\%({{\)*\zs{{\%(output?\=:\)\=\%(on-fail}}\)\@![A-Za-z_][A-Za-z0-9_-]*}}/ contained containedin=dflString,dflBlock
+" Include the non-ASCII whitespace recognized by Rust's char::is_whitespace.
+let s:boundaries = "[:space:]\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000();"
+" Split at the first dot. A quote cannot start either symbol, and only
+" ordinary strings decode escapes.
+let s:output = 'syntax match dflTemplate /{\@<!\%({{\)*\zs{{output?\=:'
+let s:prefix = '\%([#:''`]\|\\"\|-\=\d\+\.\)\@!\%(\\[\\0"]\|\%({{\|}}\)\@![^' . s:boundaries . '".\\]\)\+\.'
+let s:agent = '\%([#:''`]\|\\"\|-\=\d\+}}\)\@!\%(\\[\\0"]\|\%({{\|}}\)\@![^' . s:boundaries . '"\\]\)\+'
+execute s:output . s:prefix . s:agent . '}}/ contained containedin=dflString'
+let s:prefix = '\%([#:''`"]\|-\=\d\+\.\)\@!\%(\%({{\|}}\)\@![^' . s:boundaries . '.]\)\+\.'
+let s:agent = '\%([#:''`"]\|-\=\d\+}}\)\@!\%(\%({{\|}}\)\@![^' . s:boundaries . ']\)\+'
+execute s:output . s:prefix . s:agent . '}}/ contained containedin=dflBlock'
 
 highlight default link dflForm Keyword
 highlight default link dflBuiltin Function

@@ -12,6 +12,15 @@ syntax highlighting treats raw `"""` blocks and resource locators `#"..."` as
 strings, including embedded quotes and semicolons. You do not need a Scheme
 parser or a plugin manager.
 
+Ordinary strings and raw blocks highlight both `{{output:qa.review}}` and
+`{{output?:qa.review}}`. Qualified names can contain single braces, as in
+`{{output:q{a.x}}`. Opening braces are read in pairs, so `{{{output:q{a.x}}`
+stays literal. In `{{output:q.a\nb}}`, `\n` is part of the name only in a raw
+block. In an ordinary string it becomes a newline, which invalidates the name.
+Neither part of a qualified name may start with a quote or contain Unicode
+whitespace. An internal quote is valid: write `{{output:q.a\"b}}` in an
+ordinary string or `{{output:q.a"b}}` in a raw block.
+
 ## Format a buffer
 
 Run `:!dfl version` to check which CLI release Neovim finds.

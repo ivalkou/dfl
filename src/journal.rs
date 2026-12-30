@@ -1638,11 +1638,10 @@ fn optional_path(
 }
 
 fn parse_meta(value: &Json) -> std::result::Result<JournalMeta, String> {
-    let version = value
-        .get("version")
-        .and_then(Json::as_u64)
-        .ok_or_else(|| "meta has no numeric version".to_string())?;
-    if version != u64::from(JOURNAL_VERSION) {
+    let Some(Json::UInt(version)) = value.get("version") else {
+        return Err("meta.version must be an unsigned integer".into());
+    };
+    if *version != u64::from(JOURNAL_VERSION) {
         return Err(format!(
             "unsupported journal version {version} (expected {JOURNAL_VERSION})"
         ));
@@ -1935,6 +1934,28 @@ mod tests {
             agent_vars: AgentVars::default(),
             agent_timeout: DEFAULT_AGENT_TIMEOUT,
             bash_timeout: DEFAULT_BASH_TIMEOUT,
+        }
+    }
+
+    #[test]
+    fn parse_meta_requires_the_supported_integer_version() {
+        let base = meta_json(&meta_for(Path::new("/tmp")));
+        let parse = |line: &str| parse_meta(&parse_json_line(line).unwrap());
+        assert_eq!(parse(&base).unwrap().run_id, "run-1");
+
+        for field in [
+            r#""version":1.5,"#,
+            r#""version":1.0,"#,
+            r#""version":1e0,"#,
+            r#""version":1.0000000000000001,"#,
+            r#""version":-1,"#,
+            r#""version":"1","#,
+            "",
+            r#""version":2,"#,
+        ] {
+            let line = base.replacen(r#""version":1,"#, field, 1);
+            let err = parse(&line).unwrap_err();
+            assert!(err.contains("version"), "{field:?}: {err}");
         }
     }
 

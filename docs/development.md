@@ -29,21 +29,25 @@ After editing the language or runtime reference in `docs/`, run `make sync-docs`
 before verification. It overwrites the two bundled skill copies. See [AGENTS.md](../AGENTS.md#development-rules)
 for installation overrides and the equivalent Cargo commands.
 
-### Test the starter workflow with real shell steps
+### Test the starter workflows with real shell steps
 
-The [Implement a feature starter](../examples/workflows/implement-feature.dfl)
-is different from the [review loop](../examples/feature-with-review.dfl) in the
-[workflow testing guide](writing.md#test-workflows-without-agents). Run its Rust integration tests from the repository root:
+To test [Implement a feature](../examples/workflows/implement-feature.dfl) and
+[Investigate and fix a bug](../examples/workflows/fix-bug.dfl), run this command
+from the repository root on Unix with Cargo, Bash, `sh` and Git installed:
 
 ```sh
-cargo test feature_workflow
+cargo test --test program patch_workflows_
 ```
 
-These [tests](../tests/program.rs) run `dfl exec` in a temporary workspace.
-A local script stands in for agents via `--agent-command`. Bash runs the
-workflow's shell steps, including a check with a preset exit status.
-You need Cargo and Bash, but no model credentials.
+These [integration tests](../tests/program.rs) use temporary workspaces and
+local scripts via `--agent-command`. No model credentials are needed. The
+starters are separate from the [review loop](../examples/feature-with-review.dfl)
+in the [workflow testing guide](writing.md#test-workflows-without-agents).
 
-The tests verify that the check passes and the reviewer approves **on the
-same attempt**. They also cover the retry limit and blocked, invalid or
-missing reviews.
+Two tests run `dfl exec` with a preset check exit status for each attempt.
+They verify that the check passes and the reviewer approves **on the same
+attempt**. They also cover the retry limit and blocked, invalid or missing
+reviews.
+
+A third test uses a temporary Git repository to verify that `dfl fork` can
+continue from a completed review in an isolated run without rerunning steps.

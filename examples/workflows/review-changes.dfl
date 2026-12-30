@@ -35,6 +35,20 @@
   set -e
   dir="$DFL_ARTIFACTS_DIR"
   paths=(. ':!.dfl/runs')
+  # A redirected runs or log root can contain unrelated user files.
+  dirs=("$DFL_RUN_DIR" "$DFL_RUN_LOGS_DIR")
+  # Keep excluding earlier runs under a linked .dfl directory.
+  if [[ -L .dfl && -d .dfl/runs && ! -L .dfl/runs ]]; then
+    dirs+=(./.dfl/runs)
+  fi
+  cd -P .
+  prefix="${PWD%/}/"
+  for path in "${dirs[@]}"; do
+    physical=$(cd -P -- "$path" && pwd -P)
+    if [[ $physical == "$prefix"* ]]; then
+      paths+=(":(exclude,literal)${physical#"$prefix"}")
+    fi
+  done
   git diff --cached --no-ext-diff --no-textconv -- "${paths[@]}" \
     > "$dir/staged.diff"
   git diff --no-ext-diff --no-textconv -- "${paths[@]}" > "$dir/unstaged.diff"
@@ -59,7 +73,8 @@
 
 (run reviewer
   """
-  Review local changes under the current directory, excluding .dfl/runs.
+  Review local changes under the current directory, excluding .dfl/runs
+  and the current run's log directory ($DFL_RUN_LOGS_DIR).
   Focus: {{focus}}
   Read staged.diff, unstaged.diff and new-files.txt in $DFL_ARTIFACTS_DIR.
   Compare HEAD to the index and the index to the working tree. If there is
