@@ -32,7 +32,7 @@
   (expect :calls "run-script" 0))
 
 (test
-  "No new findings still publishes validated reports after one format retry"
+  "A manual resolution reaches verification and survives a format retry"
   :workflow "audit.dfl"
   (fixture "src/main.rs" "source")
   (fixture "tests/program.rs" "tests")
@@ -44,8 +44,13 @@
   (mock-script
     baseline
     :output "digest"
-    :writes (((artifact "known-audit.md") "history")))
+    :writes (((artifact "known-audit.md") "### DFL-001 — Известная проблема")))
   (mock reviewer :output "NONE")
+  (mock-run
+    recheck
+    :output
+      "[{\"id\":\"DFL-001\",\"status\":\"RESOLVED\",\"location\":\"src/main.rs:1\",\"evidence\":\"Цикл \
+       читает обе строки.\"}]")
   (mock reporter :outputs ("invalid" "[]"))
   (mock-script
     status
@@ -89,7 +94,8 @@
                            ## P0 — Критические
                            Нет.
                            ## P1 — Высокие
-                           DFL-001 — Известная проблема.
+                           ### DFL-001 — Известная проблема
+                           - Статус: RESOLVED
                            ## P2 — Средние
                            Нет.
                            ## P3 — Низкие
@@ -104,10 +110,45 @@
     "Previous format error, if any: Invalid JSON")
   (expect :env "run-script:status" "FINDINGS" "invalid")
   (expect :env "run-script:status" "FINDINGS" "[]")
-  (expect :calls reviewer 5)
+  (expect :calls reviewer 6)
+  (expect :calls "run:recheck" 1)
+  (expect :prompt-contains "run:verified" "\"status\":\"RESOLVED\"")
+  (expect
+    :env "run-script:status"
+    "RECHECKS"
+    "[{\"id\":\"DFL-001\",\"status\":\"RESOLVED\",\"location\":\"src/main.rs:1\",\"evidence\":\"Цикл \
+     читает обе строки.\"}]")
   (expect :calls reporter 2)
   (expect :calls "run-script:status" 2)
   (expect :calls "run-script" 1))
+
+(test
+  "An incomplete recheck of a resolved issue prevents verification and \
+   publication"
+  :workflow "audit.dfl"
+  (fixture "src/main.rs" "source")
+  (fixture "tests/program.rs" "tests")
+  (fixture "docs/language.md" "language")
+  (fixture "docs/runtime.md" "runtime")
+  (fixture "editors/example" "editor")
+  (fixture "examples/example" "example")
+  (fixture "AGENTS.md" "rules")
+  (mock-script
+    baseline
+    :output "digest"
+    :writes (((artifact "known-audit.md")
+              """
+              ### DFL-007 — Ошибка
+              - Статус: RESOLVED
+              """)))
+  (mock reviewer :output "NONE")
+  (mock-run recheck :output "INCOMPLETE")
+  (expect :error "Recheck incomplete")
+  (expect :calls "run:recheck" 1)
+  (expect :calls "run:verified" 0)
+  (expect :calls reporter 0)
+  (expect :calls "run-script:status" 0)
+  (expect :calls "run-script" 0))
 
 (test
   "Incomplete verification stops before translation and rendering"
@@ -254,6 +295,8 @@
   (expect :prompt-contains reporter "Verified findings: P2 resume defect")
   (expect :args "run-script:baseline" ("snapshot"))
   (expect :args "run-script:status" ("render"))
+  (expect :calls "run:recheck" 0)
+  (expect :env "run-script:status" "RECHECKS" "")
   (expect :env "run-script:status" "BASELINE" "digest")
   (expect :env "run-script:status" "VERIFIED" "P2 resume defect")
   (expect
@@ -299,6 +342,9 @@
   (expect :prompt-contains reporter "Verified findings: P2 resume defect")
   (expect :env "run-script:status" "VERIFIED" "P2 resume defect")
   (expect :artifact "known-audit.md" "No known findings.\n")
+  (expect :calls "run:recheck" 0)
+  (expect :file-contains ".dfl/reports/audit-history.md" "- Статус: OPEN")
+  (expect :file-contains ".dfl/reports/audit.md" "- Повторных открытий: 0")
   (expect :calls "run-script:status" 1)
   (expect
     :file-contains ".dfl/reports/audit.md"

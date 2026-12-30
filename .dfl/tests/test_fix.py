@@ -19,6 +19,11 @@ prompt = os.environ['DFL_AGENT_PROMPT']
 answer = 'PASS: Проверено на примере.'
 if os.environ['DFL_AGENT_NAME'] == 'reporter':
     answer = Path('fixture.json').read_text()
+elif 'Recheck history:' in prompt:
+    resolved = 'manual fix' in Path('source.txt').read_text()
+    answer = json.dumps([dict(id=key, status='RESOLVED' if resolved else 'OPEN', location='source.txt:2',
+                              evidence='Прочитаны обе строки.' if resolved else 'Цикл заканчивается после первого чтения.')
+                         for key in ['DFL-001', 'DFL-002']])
 elif 'Correct only outstanding final review defects' in prompt:
     Path('final.txt').write_text('corrected')
     answer = 'Исправлена итоговая ошибка.'
@@ -121,11 +126,88 @@ class FixTest(unittest.TestCase):
             original = self.run_dir.name
             self.cli(*self.audit, code=0)
             self.assertIn('Всего проблем: 0', self.report.read_text())
+            self.assertEqual(self.history.read_text().count('- Статус: OPEN'), 2)
             self.command('dfl', 'apply', original)
-            self.cli(*self.start, '--isolate', code=0)
+            # The intervening OPEN recheck supersedes the original receipts
+            # even after publication makes their file hashes match.
+            self.cli(*self.start, '--isolate')
+            self.assertEqual((self.run_dir / 'artifacts/audit.md').read_bytes(), self.history.read_bytes())
+            self.gate('reject', code=4)
             self.command('dfl', 'rollback', original)
             self.cli(*self.start, '--isolate')
+            self.assertEqual((self.run_dir / 'artifacts/audit.md').read_bytes(), self.history.read_bytes())
             self.gate('reject', code=4)
+
+    def test_manual_resolution_and_reopening_with_matching_published_files(self):
+        self.prepare('pi')
+        source = self.root / 'source.txt'
+        original = source.read_bytes()
+        start = [*self.start, '--isolate']
+        self.cli(*start)
+        self.gate('approve', code=0)
+        self.command('dfl', 'apply', self.run_dir.name)
+        self.cli(*start, code=0)
+
+        # Changing a cited file invalidates the receipts. Only the audit's
+        # resolution should keep these findings out of the repair queue.
+        source.write_text('first\nmanual fix\n')
+        self.cli(*self.audit, code=0)
+        self.assertEqual(self.history.read_text().count('- Статус: RESOLVED'), 2)
+        self.cli(*start, code=0)
+
+        # Restore the exact post-image covered by the original receipts.
+        source.write_bytes(original)
+        self.cli(*self.audit, code=0)
+        self.cli(*start)
+        snapshot = (self.run_dir / 'artifacts/audit.md').read_text()
+        self.assertEqual(snapshot.count('- Статус: REOPENED'), 2)
+        self.assertEqual(snapshot.count('- Повторных открытий: 1'), 2)
+        self.gate('reject', code=4)
+
+    def test_prompt_selects_report_through_approval_and_publication(self):
+        self.prepare('pi')
+        selected = self.report.with_name('tui-audit.md')
+        text = self.report.read_text().replace(audit.FINDING['title'], 'Ошибка интерфейса')
+        selected.write_text(text)
+        self.assertNotEqual(text, self.history.read_text())
+        self.assertNotEqual(text, self.report.read_text())
+        reports = {path: path.read_bytes() for path in (selected, self.history, self.report)}
+        start = [*self.start, '--isolate', '--prompt', selected.name]
+        self.cli(*start)
+        artifacts = self.run_dir / 'artifacts'
+        self.assertEqual((artifacts / 'audit.md').read_text(), text)
+        self.assertIn('Выполнено задач: 2', (artifacts / 'fix-result.md').read_text())
+        self.gate('approve', code=0)
+        self.command('dfl', 'apply', self.run_dir.name)
+        self.cli(*start, code=0)
+        for path, original in reports.items():
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_changed_selected_report_blocks_approval(self):
+        self.prepare('pi')
+        selected = self.report.with_name('tui-audit.md')
+        selected.write_bytes(self.report.read_bytes())
+        self.cli(*self.start, '--isolate', '--prompt', selected.name)
+        selected.write_text(selected.read_text().replace(audit.FINDING['title'], 'Ошибка интерфейса'))
+        self.gate('approve', code=1)
+        self.assertFalse((self.run_dir / 'artifacts/repairs.json').exists())
+
+    def test_prompt_rejects_invalid_reports_without_falling_back(self):
+        self.prepare('pi')
+        reports = self.report.parent
+        valid = self.report.read_bytes()
+        (reports.parent / 'outside.md').write_bytes(valid)
+        (reports / 'sub').mkdir()
+        (reports / 'sub/nested.md').write_bytes(valid)
+        (reports / 'link.md').symlink_to(self.report.name)
+        (reports / 'folder.md').mkdir()
+        (reports / 'wrong.txt').write_bytes(valid)
+        (reports / 'malformed.md').write_text('# Not a standard audit\n')
+        (reports / 'invalid.md').write_bytes(b'\xff')
+        for name in ('../outside.md', 'sub/nested.md', str(self.report), 'link.md',
+                     'folder.md', 'wrong.txt', 'missing.md', 'malformed.md', 'invalid.md'):
+            with self.subTest(name=name):
+                self.cli(*self.start, '--isolate', '--prompt', name, code=1)
 
     def test_final_correction_reaches_gate_and_receipts(self):
         self.prepare('pi')
@@ -177,7 +259,9 @@ class FixTest(unittest.TestCase):
     def test_direct_refused_and_rejection_does_not_publish(self):
         self.prepare('pi')
         self.cli(*self.start, '--no-isolate', code=1)
+        self.history.unlink()
         self.cli(*self.start, '--isolate')
+        self.assertEqual((self.run_dir / 'artifacts/audit.md').read_bytes(), self.report.read_bytes())
         self.gate('reject', code=4)
         self.assertFalse((self.root / 'changes.txt').exists())
 

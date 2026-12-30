@@ -1,4 +1,6 @@
 ;; dfl run .dfl/workflows/fix.dfl --isolate --no-auto-apply
+;; Add --prompt 'tui-audit.md' to select a report in .dfl/reports instead of
+;; audit-history.md (or audit.md when history is absent).
 ;; Requires the local audit report, Python 3, Git, Make and Rust.
 ;; The selected adapter must permit editing the isolated workspace.
 ;; Work proceeds automatically until the final review. Inspect Changes there.
@@ -6,13 +8,17 @@
   :name "Fix audit findings"
   :description
     "Process the local audit in isolation and request one final review."
-  :params ())
+  :params ((prompt :default "" :description "Markdown filename in .dfl/reports")))
 
 (include
   #"lib/fix-agents.dfl"
   #"lib/fix-spec.dfl")
 
-(run-script intake #"lib/fix.py" :interpreter "python3" :args ("init"))
+(run-script intake
+  #"lib/fix.py"
+  :interpreter "python3"
+  :args ("init")
+  :env (("FIX_REPORT" "{{prompt}}")))
 
 (validate audit-report (artifact "audit.md"))
 

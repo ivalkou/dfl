@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import deque
 from datetime import date
 from pathlib import Path
 
@@ -19,44 +20,55 @@ FIELDS = {
 }
 
 
+def unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('Duplicate JSON field')
+    return obj
+
+
+def validate_item(item, keys, i):
+    if not isinstance(item, dict) or item.keys() != keys:
+        raise ValueError(f'Item {i}: incorrect field names')
+    for key, value in item.items():
+        if not isinstance(value, str) or not value.isprintable() or not value.strip():
+            raise ValueError(f'Item {i}: missing or multiline {key}')
+        if key not in ('location', 'severity', 'id', 'status') and (
+            not re.search('[А-Яа-яЁё]', value) or
+            re.search(r'\b(TODO|TBD|FIXME)\b|\{\{|^\s*(нет данных|заглушка)\s*$', value, re.I)
+        ):
+            raise ValueError(f'Item {i}: expected Russian text without placeholders in {key}')
+    name, _, line = item['location'].rpartition(':')
+    path = Path(name)
+    if (not re.fullmatch('[1-9][0-9]*', line) or path.is_absolute()
+            or '..' in path.parts or Path.cwd() not in path.resolve().parents
+            or not path.is_file()):
+        raise ValueError(f'Item {i}: expected an existing project file:line')
+    with path.open('rb') as source:
+        if not any(n == int(line) for n, _ in enumerate(source, 1)):
+            raise ValueError(f'Item {i}: line outside file')
+
+
 def parse(raw, empty):
-    items = json.loads(raw)
+    items = json.loads(raw, object_pairs_hook=unique_fields)
     if not isinstance(items, list) or (not items) != empty:
         raise ValueError('Expected an array, empty only for NONE')
     groups = [[] for _ in LEVELS]
     keys = {'severity', 'location', 'title', 'category', *FIELDS}
     for i, item in enumerate(items, 1):
-        if not isinstance(item, dict) or item.keys() != keys:
-            raise ValueError(f'Item {i}: incorrect field names')
-        for key, value in item.items():
-            if not isinstance(value, str) or not value.isprintable() or not value.strip():
-                raise ValueError(f'Item {i}: missing or multiline {key}')
-            if key not in ('location', 'severity') and (
-                not re.search('[А-Яа-яЁё]', value) or
-                re.search(r'\b(TODO|TBD|FIXME)\b|\{\{|^\s*(нет данных|заглушка)\s*$', value, re.I)
-            ):
-                raise ValueError(f'Item {i}: expected Russian text without placeholders in {key}')
+        validate_item(item, keys, i)
         if not re.fullmatch('P[0-4]', item['severity']):
             raise ValueError(f'Item {i}: invalid severity')
-        name, _, line = item['location'].rpartition(':')
-        path = Path(name)
-        if (not re.fullmatch('[1-9][0-9]*', line) or path.is_absolute()
-                or '..' in path.parts or Path.cwd() not in path.resolve().parents
-                or not path.is_file()):
-            raise ValueError(f'Item {i}: expected an existing project file:line')
-        with path.open('rb') as source:
-            if not any(n == int(line) for n, _ in enumerate(source, 1)):
-                raise ValueError(f'Item {i}: line outside file')
         groups[int(item['severity'][1])].append(item)
     return groups
 
 
 def records(text):
     """Parse an audit without requiring historical source locations to still exist."""
-    lines = iter(line for line in text.splitlines() if line)
+    lines = deque(line for line in text.splitlines() if line)
 
     def take(pattern):
-        match = re.fullmatch(pattern, next(lines, ''))
+        match = re.fullmatch(pattern, lines.popleft() if lines else '')
         if not match:
             raise ValueError(f'Malformed audit: expected {pattern}')
         return match
@@ -82,16 +94,28 @@ def records(text):
             take(f'- Критичность: P{i}')
             category = take(r'- Категория: (.*\S.*)')[1]
             location = take(r'- Файл: `(.+:[1-9][0-9]*)`')[1]
-            path = Path(location.rsplit(':', 1)[0])
-            if path.is_absolute() or '..' in path.parts or not path.parts:
-                raise ValueError(f'Invalid historical location: {location}')
             item = dict(id=key, severity=f'P{i}', title=header[2], category=category,
-                        location=location)
+                        location=location, status='OPEN', reopens=0)
+            # Legacy reports go directly from the location to the description.
+            if lines and lines[0].startswith('- Статус:'):
+                status = take(r'- Статус: (OPEN|RESOLVED|REOPENED)')[1]
+                count = int(take(r'- Повторных открытий: (0|[1-9][0-9]*)')[1])
+                if (status == 'OPEN' and count) or (status == 'REOPENED' and not count):
+                    raise ValueError(f'Invalid reopen count: {key}')
+                item.update(status=status, reopens=count)
+                if status != 'OPEN' or (lines and lines[0].startswith('- Проверка:')):
+                    check = take(r'- Проверка: ([1-9][0-9]*) — `(.+?:[1-9][0-9]*)` — (.*\S.*)')
+                    item.update(checks=int(check[1]), check_location=check[2], check_evidence=check[3])
+            for field in ('location', 'check_location'):
+                if field in item:
+                    path = Path(item[field].rsplit(':', 1)[0])
+                    if path.is_absolute() or '..' in path.parts or not path.parts:
+                        raise ValueError(f'Invalid historical location: {item[field]}')
             for field, label in FIELDS.items():
                 take(re.escape(f'**{label}**'))
                 item[field] = take(r'(?!### DFL-).*\S.*')[0]
             result[key] = item
-    if next(lines, None) is not None:
+    if lines:
         raise ValueError('Unexpected trailing audit content')
     return result
 
@@ -115,7 +139,11 @@ def render(groups):
                 key = f'DFL-{number:03}'
             lines.extend([f"### {key} — {item['title']}", '',
                           f'- Критичность: P{i}', f"- Категория: {item['category']}",
-                          f"- Файл: `{item['location']}`"])
+                          f"- Файл: `{item['location']}`",
+                          f"- Статус: {item['status']}",
+                          f"- Повторных открытий: {item['reopens']}"])
+            if 'check_location' in item:
+                lines.append(f"- Проверка: {item['checks']} — `{item['check_location']}` — {item['check_evidence']}")
             for key, label in FIELDS.items():
                 lines.extend(['', f'**{label}**', '', item[key]])
             lines.append('')
@@ -159,13 +187,42 @@ def identity(item):
     return path, normalized('title'), normalized('evidence')
 
 
-def incremental(previous, groups):
+def recheck(previous, raw):
+    checks = json.loads(raw or '[]', object_pairs_hook=unique_fields)
+    if not isinstance(checks, list):
+        raise ValueError('Expected an array of rechecks')
+    remaining = set(previous)
+    reopened = set()
+    for i, check in enumerate(checks, 1):
+        validate_item(check, {'id', 'status', 'location', 'evidence'}, i)
+        key = check['id']
+        if key not in remaining or check['status'] not in ('OPEN', 'RESOLVED'):
+            raise ValueError(f'Unknown or repeated ID or invalid verdict: {key}')
+        remaining.remove(key)
+        item = previous[key]
+        if check['status'] == 'RESOLVED':
+            item['status'] = 'RESOLVED'
+        elif item['status'] == 'RESOLVED':
+            item['status'] = 'REOPENED'
+            item['reopens'] += 1
+            reopened.add(key)
+        item.update(checks=item.get('checks', 0) + 1, check_location=check['location'],
+                    check_evidence=check['evidence'])
+    if remaining:
+        raise ValueError('Missing rechecks: ' + ', '.join(sorted(remaining)))
+    return reopened
+
+
+def incremental(previous, groups, reopened):
     history = [[] for _ in LEVELS]
     fresh = [[] for _ in LEVELS]
     seen = set()
     number = max((int(key[4:]) for key in previous), default=0)
     for item in previous.values():
-        history[int(item['severity'][1])].append(item)
+        i = int(item['severity'][1])
+        history[i].append(item)
+        if item['id'] in reopened:
+            fresh[i].append(item)
         seen.add(identity(item))
     for i, group in enumerate(groups):
         for item in group:
@@ -174,7 +231,7 @@ def incremental(previous, groups):
                 continue
             seen.add(key)
             number += 1
-            new = dict(item, id=f'DFL-{number:03}')
+            new = dict(item, id=f'DFL-{number:03}', status='OPEN', reopens=0)
             fresh[i].append(new)
             history[i].append(new)
     return render(history), render(fresh)
@@ -214,12 +271,13 @@ def main():
     elif sys.argv[1] == 'render':
         if os.environ.get('BASELINE', version) != version:
             raise ValueError('Audit changed during review; rerun the audit')
+        reopened = recheck(previous, os.environ.get('RECHECKS', ''))
         try:
             groups = parse(os.environ['FINDINGS'], os.environ['VERIFIED'].strip() == 'NONE')
         except ValueError as error:
             print(error)
             return
-        history, latest = incremental(previous, groups)
+        history, latest = incremental(previous, groups, reopened)
         records(history)
         records(latest)
         write(artifacts / HISTORY, history)

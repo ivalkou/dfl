@@ -23,6 +23,12 @@ FINDING = {
 }
 
 
+def verdict(key='DFL-001', status='OPEN'):
+    evidence = ('Цикл читает обе строки.' if status == 'RESOLVED'
+                else 'После первой строки цикл завершается.')
+    return dict(id=key, status=status, location='source.txt:1', evidence=evidence)
+
+
 class AuditTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -37,18 +43,21 @@ class AuditTest(unittest.TestCase):
                     if not k.startswith(('DFL_', 'GIT_'))}
         self.env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                         DFL_ARTIFACTS_DIR=str(self.draft.parent))
+        for name in ('BASELINE', 'RECHECKS'):
+            self.env.pop(name, None)
         (self.root / 'source.txt').write_text('first\nsecond\n', encoding='utf-8')
-        self.command('git', 'init', '-q')
-        self.command('git', 'add', 'source.txt')
-        self.command('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
-                     'commit', '-qm', 'Fixture')
+        # Only git rev-parse HEAD is needed, as in the DFL integration fixture.
+        git = self.root / '.git'
+        (git / 'objects').mkdir(parents=True)
+        (git / 'refs').mkdir()
+        (git / 'HEAD').write_text('1234567890' * 4 + '\n')
 
     def command(self, *args, check=True, **env):
         return subprocess.run(args, cwd=self.root, env={**self.env, **env},
                               capture_output=True, text=True, check=check)
 
-    def render(self, items, verified='confirmed'):
-        return self.command(sys.executable, LIB / 'audit.py', 'render',
+    def render(self, items, verified='confirmed', checks=()):
+        return self.command(sys.executable, LIB / 'audit.py', 'render', RECHECKS=json.dumps(checks),
                             FINDINGS=json.dumps(items), VERIFIED=verified).stdout.strip()
 
     def validate(self, valid=True):
@@ -90,7 +99,11 @@ class AuditTest(unittest.TestCase):
     def test_migration_dedup_and_stable_ids(self):
         self.assertEqual(self.render([FINDING]), 'OK')
         self.report.parent.mkdir(parents=True)
-        legacy = self.draft.read_text().replace('DFL-001', 'DFL-012')
+        legacy = self.draft.read_text().replace('DFL-001', 'DFL-012').replace(
+            '- Статус: OPEN\n- Повторных открытий: 0\n', '')
+        self.assertNotIn('- Статус:', legacy)
+        original = dict(FINDING, id='DFL-012', status='OPEN', reopens=0)
+        self.assertEqual(records(legacy), {'DFL-012': original})
         self.report.write_text(legacy)
         snapshot = self.command(sys.executable, LIB / 'audit.py', 'snapshot')
         self.assertEqual((self.draft.parent / 'known-audit.md').read_text(), legacy)
@@ -98,21 +111,98 @@ class AuditTest(unittest.TestCase):
         duplicate = dict(FINDING, severity='P0', location='./source.txt:1',
                          title='  ПРОПУЩЕНА   строка!')
         distinct = dict(FINDING, severity='P1', title='Повреждение файла')
-        self.assertEqual(self.render([duplicate, distinct, distinct]), 'OK')
-        self.assertEqual(records(self.draft.read_text()), {'DFL-013': dict(distinct, id='DFL-013')})
+        check = verdict('DFL-012')
+        self.assertEqual(self.render([duplicate, distinct, distinct], checks=[check]), 'OK')
+        new = dict(distinct, id='DFL-013', status='OPEN', reopens=0)
+        self.assertEqual(records(self.draft.read_text()), {'DFL-013': new})
         history = records(self.staged.read_text())
         self.assertEqual(list(history), ['DFL-013', 'DFL-012'])
-        self.assertEqual(history['DFL-012'], dict(FINDING, id='DFL-012'))
+        self.assertEqual(history['DFL-013'], new)
+        self.assertEqual(history['DFL-012'], dict(original, checks=1, check_location=check['location'],
+                                                 check_evidence=check['evidence']))
         self.validate()
         self.command(sys.executable, LIB / 'audit.py', 'publish')
         del self.env['BASELINE']
+        checks = [check, verdict('DFL-013')]
+        history['DFL-013'].update(check_location=checks[1]['location'],
+                                  check_evidence=checks[1]['evidence'])
         for items, verified in [([duplicate], 'confirmed'), ([], 'NONE')]:
-            self.assertEqual(self.render(items, verified), 'OK')
+            self.assertEqual(self.render(items, verified, checks), 'OK')
             self.command(sys.executable, LIB / 'audit.py', 'publish')
             self.assertEqual(records(self.report.read_text()), {})
+            for item in history.values():
+                item['checks'] = item.get('checks', 0) + 1
             self.assertEqual(records(self.history.read_text()), history)
-        self.assertEqual(self.render([dict(FINDING, title='Сбой записи')]), 'OK')
+        self.assertEqual(self.render([dict(FINDING, title='Сбой записи')], checks=checks), 'OK')
         self.assertEqual(list(records(self.draft.read_text())), ['DFL-014'])
+
+    def test_old_history_takes_precedence_over_empty_latest(self):
+        self.assertEqual(self.render([FINDING]), 'OK')
+        legacy = self.staged.read_text().replace('- Статус: OPEN\n- Повторных открытий: 0\n', '')
+        self.assertEqual(self.render([], 'NONE'), 'OK')
+        self.command(sys.executable, LIB / 'audit.py', 'publish')
+        self.history.write_text(legacy)
+        self.command(sys.executable, LIB / 'audit.py', 'snapshot')
+        self.assertEqual((self.draft.parent / 'known-audit.md').read_text(), legacy)
+        result = self.command(sys.executable, LIB / 'audit.py', 'render', check=False,
+                              FINDINGS='[]', VERIFIED='NONE')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Missing rechecks: DFL-001', result.stderr)
+        self.assertEqual(self.render([], 'NONE', [verdict(status='RESOLVED')]), 'OK')
+        item = records(self.staged.read_text())['DFL-001']
+        self.assertEqual(item['status'], 'RESOLVED')
+        self.assertIs(type(item['checks']), int)
+        self.assertEqual(item['checks'], 1)
+        self.assertEqual(records(self.draft.read_text()), {})
+
+    def test_manual_resolution_and_recurring_regression(self):
+        self.assertEqual(self.render([FINDING]), 'OK')
+        self.command(sys.executable, LIB / 'audit.py', 'publish')
+        # No fix workflow or receipt. The original source line no longer exists.
+        (self.root / 'source.txt').write_text('first and second\n')
+        for checks, (status, expected, count, fresh) in enumerate([
+            ('RESOLVED', 'RESOLVED', 0, False),
+            ('RESOLVED', 'RESOLVED', 0, False),
+            ('OPEN', 'REOPENED', 1, True),
+            ('OPEN', 'REOPENED', 1, False),
+            ('RESOLVED', 'RESOLVED', 1, False),
+            ('OPEN', 'REOPENED', 2, True),
+        ], start=1):
+            with self.subTest(status=status, count=count, fresh=fresh, checks=checks):
+                check = verdict(status=status)
+                self.assertEqual(self.render([], 'NONE', [check]), 'OK')
+                self.validate()
+                self.command(sys.executable, LIB / 'audit.py', 'publish')
+                item = dict(FINDING, id='DFL-001', status=expected, reopens=count, checks=checks,
+                            check_location='source.txt:1', check_evidence=check['evidence'])
+                self.assertEqual(records(self.history.read_text()), {'DFL-001': item})
+                self.assertEqual(records(self.report.read_text()), {'DFL-001': item} if fresh else {})
+
+    def test_missing_or_invalid_rechecks_abort_without_staging(self):
+        self.assertEqual(self.render([FINDING, dict(FINDING, title='Другая ошибка')]), 'OK')
+        self.command(sys.executable, LIB / 'audit.py', 'publish')
+        before = self.history.read_bytes()
+        first, second = verdict(), verdict('DFL-002')
+        for checks, error in [
+            ([], 'Missing rechecks: DFL-001, DFL-002'),
+            ([first], 'Missing rechecks: DFL-002'),
+            ({}, 'Expected an array'),
+            ([first, first], 'repeated ID'),
+            ([first, verdict('DFL-003')], 'Unknown'),
+            ([first, dict(second, status='REOPENED')], 'invalid verdict'),
+            ([first, dict(second, location='source.txt:3')], 'line outside file'),
+            ([first, dict(second, evidence='TODO')], 'expected Russian'),
+            ([first, dict(second, reopens='1')], 'incorrect field names'),
+        ]:
+            with self.subTest(checks=checks):
+                result = self.command(sys.executable, LIB / 'audit.py', 'render', check=False,
+                                      FINDINGS='[]', VERIFIED='NONE', RECHECKS=json.dumps(checks))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(self.history.read_bytes(), before)
+                self.assertEqual(self.report.read_bytes(), before)
+                for path in (self.draft, self.staged, self.draft.parent / 'audit-stage'):
+                    self.assertFalse(path.exists())
 
     def test_same_title_different_cause(self):
         other = dict(FINDING, location='source.txt:1', evidence='Заголовок пропускается дважды.')
@@ -126,7 +216,10 @@ class AuditTest(unittest.TestCase):
         self.history.parent.mkdir(parents=True)
         for bad in [text.replace('DFL-002', 'DFL-001'), text.replace('DFL-001', 'DFL-000'),
                     text.replace('проблем: 2', 'проблем: 1'), text.replace('- P2: 2', '- P2: 3'),
-                    text.replace('Критичность: P2', 'Критичность: P4'), text + 'extra', '']:
+                    text.replace('Критичность: P2', 'Критичность: P4'),
+                    text.replace('OPEN', 'CLOSED'), text.replace('OPEN', 'REOPENED'),
+                    text.replace('OPEN', 'RESOLVED'),  # Missing check evidence.
+                    text.replace('открытий: 0', 'открытий: 1'), text + 'extra', '']:
             with self.assertRaises(ValueError):
                 records(bad)
             self.history.write_text(bad)
@@ -155,11 +248,11 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(self.render([FINDING]), 'OK')
         self.command(sys.executable, script, 'publish')
         before = self.history.read_bytes()
-        self.assertEqual(self.render([], 'NONE'), 'OK')
+        self.assertEqual(self.render([], 'NONE', [verdict()]), 'OK')
         self.staged.write_text('broken')
         self.validate(valid=False)
         self.assertNotEqual(self.command(sys.executable, script, 'publish', check=False).returncode, 0)
-        self.assertEqual(self.render([], 'NONE'), 'OK')
+        self.assertEqual(self.render([], 'NONE', [verdict()]), 'OK')
         for path in (self.staged, self.draft, self.history, self.report):
             backup = path.with_suffix('.backup')
             path.rename(backup)

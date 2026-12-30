@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 import audit
-from audit import write
+from audit import unique_fields, write
 STATUSES = {'RESOLVED': 'Уже исправлено', 'DUPLICATE': 'Дубликат',
             'INVALID': 'Не подтверждено', 'DEFERRED': 'Отложено'}
 
@@ -29,8 +29,12 @@ def paths():
     for directory in (run.parent.parent, run.parent, run, artifacts, run / 'workspace', reports):
         require(not directory.is_symlink() and directory.is_dir(), f'Expected directory: {directory}')
     require(Path.cwd() == (run / 'workspace').resolve(), 'Run this workflow with --isolate')
+    return reports, artifacts
+
+
+def default_report(reports):
     history = reports / audit.HISTORY
-    return history if history.exists() or history.is_symlink() else reports / audit.LATEST, artifacts
+    return audit.HISTORY if history.exists() or history.is_symlink() else audit.LATEST
 
 
 def read(path):
@@ -52,11 +56,20 @@ def workspace():
     return result
 
 
+def issue_digest(item):
+    # Preserve pre-lifecycle receipts until the first recheck. Every new
+    # verdict supersedes earlier repairs, even if it confirms the same defect.
+    ignored = {'check_evidence', 'check_location'} if 'checks' in item else {'status', 'reopens'}
+    return audit.digest({k: v for k, v in item.items() if k not in ignored})
+
+
 def pending(artifacts, findings):
     # Approval is not publication. A receipt only matches if its post-image is
     # present in this checkout, including any deletions. Recheck on drift.
+    remaining = {k: item for k, item in findings.items() if item['status'] != 'RESOLVED'}
+    if not remaining:
+        return remaining
     actual = workspace()
-    remaining = findings.copy()
     for run in artifacts.parent.parent.iterdir():
         folder = run / 'artifacts'
         receipt = folder / 'repairs.json'
@@ -66,7 +79,7 @@ def pending(artifacts, findings):
             files = entry['files']
             if files and all(actual.get(name) == value for name, value in files.items()):
                 for key, fingerprint in entry['issues'].items():
-                    if key in remaining and audit.digest(remaining[key]) == fingerprint:
+                    if key in remaining and issue_digest(remaining[key]) == fingerprint:
                         del remaining[key]
     return remaining
 
@@ -84,7 +97,9 @@ def receipts(completed, findings, after, final_paths):
         # Combined corrections can affect any completed repair, never a skipped one.
         names.update(final_paths)
         names.update(findings[key]['location'].rsplit(':', 1)[0] for key in record['ids'])
-        entries.append({'issues': {key: audit.digest(findings[key]) for key in record['ids']},
+        names.update(findings[key]['check_location'].rsplit(':', 1)[0] for key in record['ids']
+                     if 'check_location' in findings[key])
+        entries.append({'issues': {key: issue_digest(findings[key]) for key in record['ids']},
                         'files': {name: after.get(name) for name in sorted(names)}})
     return json.dumps(entries, sort_keys=True)
 
@@ -92,12 +107,6 @@ def receipts(completed, findings, after, final_paths):
 def russian(value, field):
     require(isinstance(value, str) and value.isprintable() and re.search('[А-Яа-яЁё]', value),
             f'Expected single-line Russian text in {field}')
-
-
-def unique_fields(pairs):
-    obj = dict(pairs)
-    require(len(obj) == len(pairs), 'Duplicate JSON field')
-    return obj
 
 
 def retry(previous, failure):
@@ -215,24 +224,40 @@ def main(action):
     if action == 'retry':
         print(retry(os.environ['PREVIOUS'], os.environ['FAILURE']))
         return
-    original, artifacts = paths()
+    reports, artifacts = paths()
     snapshot = artifacts / 'audit.md'
-    report = read(original)
-    findings = audit.records(report)
     source = artifacts / 'audit-source.sha256'
-    if action == 'init':
+    prompt = os.environ.get('FIX_REPORT', '') if action == 'init' else ''
+    initialize = action == 'init' and not (source.exists() or source.is_symlink())
+    if initialize:
+        name = prompt or default_report(reports)
+    else:
+        # Old runs stored a bare digest and used the default report lookup.
+        expected, separator, name = read(source).partition('  ')
+        if not separator:
+            name = default_report(reports)
+        require(not prompt or prompt == name, 'Audit selection changed since initialization')
+    require(re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.md', name) and '..' not in name,
+            'Expected a plain .md filename in .dfl/reports')
+    report = read(reports / name)
+    findings = audit.records(report)
+    if initialize:
         todo = pending(artifacts, findings)
         groups = [[] for _ in audit.LEVELS]
         for item in todo.values():
             groups[int(item['severity'][1])].append(item)
         text = report if todo == findings else audit.render(groups)
         write(snapshot, text)
-        write(source, audit.digest(report, text))
+        write(source, f'{audit.digest(name, report, text)}  {name}')
         print('READY' if todo else 'EMPTY')
         return
     text = read(snapshot)
-    require(read(source) == audit.digest(report, text), 'Audit changed since initialization')
+    fingerprint = audit.digest(name, report, text) if separator else audit.digest(report, text)
+    require(expected == fingerprint, 'Audit changed since initialization')
     ids = set(audit.records(text))
+    if action == 'init':  # Replay after the checksum was saved but before journaling.
+        print('READY' if ids else 'EMPTY')
+        return
     digest = hashlib.sha256(text.encode()).hexdigest()
     draft = artifacts / 'fix-plan.md'
     progress = artifacts / 'progress.json'
