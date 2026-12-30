@@ -6,13 +6,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
-- The project audit repair workflow (`.dfl/workflows/fix.dfl`) now allows up
-  to three correction rounds after a final `REVISE:` verdict. It records
-  corrections in `final-rounds.json` and requires a passing review before approval.
 - Press `r` after a workflow failure to retry unfinished work without leaving
   the dashboard. Completed steps appear as `restored`. Use Ctrl+R instead
   to start a new run.
-
 - [JSON document contracts](docs/language.md#json-schemas) accept an inline
   `:schema` string or a local resource using a strict subset of JSON Schema Draft 2020-12.
   Agents receive the literal schema. DFL rejects duplicate object keys and
@@ -46,13 +42,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   DFL keeps the last valid totals and any original execution error.
   Read-only history excludes rejected usage, including its cost, and hides
   totals it cannot reconstruct safely from older logs.
-- Repository checks now run suites under `.dfl/tests/` even when only the
-  `(dfl 1 :type test)` header identifies them. Each suite runs once.
-  `dfl test` discovery skips nested `.dfl/runs/` directories so repository
-  checks ignore files from previous runs.
-- `make check-workflows` and `make check-repo` now work with the Bash 3.2
-  shipped with macOS, including when there are no test suites. They stop
-  before formatting if `find` or `sort` fails.
+- `dfl test` skips nested `.dfl/runs/` directories so it no longer runs
+  test suites left over from previous runs.
 - `dfl view` now reports missing, invalid, recursive or unsafe resource
   `run-file` children at the affected call instead of losing the entire
   preview. `dfl check` and execution still reject invalid static children.
