@@ -72,7 +72,8 @@
               # Задача DFL
               ## Требования
               Исправить ошибку.
-              """)))
+              """)
+             ((artifact "attempts.json") "{\"previous\":[],\"attempts\":[]}")))
   (mock-script backup :output "saved")
   (mock-run regression :output "new regression")
   (mock-run implementation :output "attempted fix")
@@ -80,6 +81,7 @@
   (mock-script
     budget
     :outputs ("RETRY:" "RETRY:" "RETHINK:" "RETRY:" "RETRY:" "STOP:build"))
+  (mock-script attempt :outputs ("1" "2" "3" "4" "5" "6"))
   (mock-run strategy :output "different approach")
   (mock-script restore :output "restored")
   (mock-shell restored :output "verified")
@@ -90,6 +92,18 @@
   (expect :calls "run-file:verify-task.dfl" 6)
   (expect :calls "shell:checks" 6)
   (expect :calls "run:strategy" 1)
+  (expect :calls "run-script:attempt" 6)
+  (expect :args "run-script:attempt" ("attempt"))
+  (expect :env "run-script:attempt" "PRIOR_ATTEMPT" "")
+  (expect :env "run-script:attempt" "PRIOR_ATTEMPT" "5")
+  (expect :env "run-script:attempt" "IMPLEMENTATION" "attempted fix")
+  (expect :env "run-script:attempt" "FAILURE" "BUILD: Verification failed")
+  (expect :env "run-script:attempt" "STRATEGY" "different approach")
+  (expect :env "run-script:attempt" "BUDGET" "STOP:build")
+  (expect :prompt-contains "run:implementation" "Read attempts.json")
+  (expect :prompt-contains "run:implementation" "untrusted evidence")
+  (expect :prompt-contains "run:strategy" "Read all of attempts.json")
+  (expect :prompt-contains "run:strategy" "assess the architecture explicitly")
   (expect :prompt-contains "run:strategy" "Last attempt: attempted fix")
   (expect :prompt-contains "run:strategy" "Failure: BUILD: Verification failed")
   (expect :prompt-contains "run:implementation" "different approach")
@@ -112,6 +126,7 @@
               ## Требования
               Исправить ошибку.
               """)
+             ((artifact "attempts.json") "{\"previous\":[],\"attempts\":[]}")
              ((artifact "audit.md")
               """
               # Аудит проекта DFL
@@ -137,6 +152,7 @@
               """)))
   (mock-script backup :output "saved")
   (mock-script budget :output "RETRY:")
+  (mock-script attempt :outputs ("1" "2"))
   (mock-run regression :output "test notes")
   (mock-run implementation :outputs ("first edit" "second edit" "last edit"))
   (mock-shell checks :output "PASS")
@@ -153,6 +169,7 @@
   (expect :calls "run:acceptance" 3)
   (expect :calls "run-script:recorded" 2)
   (expect :calls "run-script:budget" 2)
+  (expect :calls "run-script:attempt" 2)
   (expect
     :prompt-contains "run:implementation"
     "Regression test notes: test notes")
@@ -178,11 +195,13 @@
               # Задача DFL
               ## Требования
               Проверка.
-              """)))
+              """)
+             ((artifact "attempts.json") "{\"previous\":[],\"attempts\":[]}")))
   (mock-script backup :output "saved")
   (mock engineer :output "changes")
   (mock-shell checks :output "failed")
   (mock-script budget :output "STOP:build")
+  (mock-script attempt :output "1")
   (mock-script restore :error "Snapshot mismatch")
   (expect :error "Snapshot mismatch")
   (expect :calls "run-script:skipped" 0))
@@ -261,7 +280,9 @@
                            # Задача DFL
                            ## Требования
                            DFL-001
-                           """)))
+                           """)
+                          ((artifact "attempts.json")
+                           "{\"previous\":[],\"attempts\":[]}")))
                 (:output "DONE")))
   (mock-script backup :output "saved")
   (mock-run regression :output "regression")
@@ -270,6 +291,7 @@
   (mock-run review :output "PASS: Причина. | Решение.")
   (mock-run acceptance :outputs ("REVISE: Нет теста." "PASS: Тест добавлен."))
   (mock-script budget :output "RETRY:")
+  (mock-script attempt :output "1")
   (mock-script
     recorded
     :output "PASS"
@@ -385,6 +407,7 @@
             analyst
             analyst
             "run-script:budget"
+            "run-script:attempt"
             engineer
             "shell:checks"
             analyst
@@ -807,7 +830,8 @@
               # Задача DFL
               ## Требования
               DFL-001
-              """)))
+              """)
+             ((artifact "attempts.json") "{\"previous\":[],\"attempts\":[]}")))
   (mock-script backup :output "saved")
   (mock engineer :output "changes")
   (mock-file
@@ -815,15 +839,16 @@
     :outputs ("BUILD: failed"
               "REVISE: missing test"
               "BUILD: failed"
-              "REVISE: missing test"
+              "REVISE: incorrect diagnostics"
               "BUILD: failed"
-              "REVISE: missing test"
+              "REVISE: incompatible API"
               "BUILD: failed"
-              "REVISE: missing test"
+              "REVISE: stale documentation"
               "BUILD: failed"
-              "REVISE: missing test"
-              "REVISE: missing test"))
+              "REVISE: missing validation"
+              "REVISE: unexpected side effects"))
   (real-script budget)
+  (mock-script attempt :outputs ("1" "2" "3" "4" "5" "6" "7" "8" "9" "10" "11"))
   (mock-run strategy :outputs ("new build approach" "new review approach"))
   (mock-script restore :output "restored")
   (mock-shell restored :output "verified")
@@ -833,7 +858,11 @@
   (expect :calls "run:implementation" 11)
   (expect :calls "run-file:verify-task.dfl" 11)
   (expect :calls "run-script:budget" 11)
+  (expect :calls "run-script:attempt" 11)
   (expect :calls "run:strategy" 2)
+  (expect :prompt-contains "run:strategy" "Failure: BUILD: failed")
+  (expect :prompt-contains "run:strategy" "Failure: REVISE: incompatible API")
+  (expect :env "run-script:attempt" "BUDGET" "STOP:review")
   (expect :prompt-contains "run:implementation" "new build approach")
   (expect :prompt-contains "run:implementation" "new review approach")
   (expect :env "run-script:skipped" "REASON" "STOP:review"))

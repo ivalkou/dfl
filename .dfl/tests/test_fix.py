@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 import test_audit as audit
 import decisions
@@ -77,15 +78,28 @@ elif '"tasks":[' in prompt:
     if 'Previous validation error: Missing IDs' not in prompt:
         tasks.pop()
     answer = json.dumps(dict(tasks=tasks, excluded=[]))
+elif 'Three reviews failed' in prompt:
+    assert os.environ['DFL_AGENT_NAME'] == 'analyst'
+    assert 'attempts.json' in prompt and 'architecture' in prompt
+    assert len(json.loads((artifacts / 'attempts.json').read_text())['attempts']) == 3
+    answer = 'Измените подход.'
 elif 'Implement only' in prompt:
+    if Path('case-skip').exists():
+        assert 'attempts.json' in prompt
+        log = json.loads((artifacts / 'attempts.json').read_text())
+        if 'DFL-001' in log['issues']:
+            if not log['attempts']:
+                (artifacts / 'first-attempt.json').write_text(json.dumps(log))
+            answer = 'Попытка ' + str(len(log['attempts']) + 1)
     with open('changes.txt', 'a') as out:
         print('edit', file=out)
 elif 'Review the current implementation' in prompt:
     answer = 'PASS: Цикл завершался после первой строки. | Чтение продолжается до конца файла.'
     if Path('case-skip').exists():
-        task = Path(os.environ['DFL_ARTIFACTS_DIR'], 'current-task.md').read_text()
-        if 'DFL-001' in task:
-            answer = 'REVISE: Исправьте ошибку.'
+        log = json.loads((artifacts / 'attempts.json').read_text())
+        if 'DFL-001' in log['issues'] and (not log['previous'] or not log['attempts']):
+            errors = ['Чтение', 'Запись', 'Закрытие', 'Поиск', 'Сортировка', 'Удаление']
+            answer = 'REVISE: ' + errors[len(log['attempts'])]
     elif Path('changes.txt').read_text().count('edit') == 1:
         answer = 'REVISE: Исправьте ошибку.'
 if '--output-last-message' in sys.argv:
@@ -413,6 +427,67 @@ class FixTest(unittest.TestCase):
             self.assertEqual(self.command(sys.executable, audit.LIB / 'fix.py', 'retry',
                                           PREVIOUS=previous, FAILURE=error).stdout.strip(), 'STOP:' + kind)
 
+    def test_distinct_builds_do_not_trigger_review_rethink(self):
+        previous = ''
+        for index, name in enumerate(('read', 'write', 'close', 'seek', 'open'), 1):
+            previous = fix.retry(previous, f'BUILD: failed\ntest {name} ... FAILED')
+            self.assertTrue(previous.startswith('RETRY:'))
+            previous = fix.retry(previous, f'Review: REVISE: {name}')
+            self.assertTrue(previous.startswith('RETHINK:' if index == 3 else 'RETRY:'))
+        self.assertEqual(fix.retry(previous, 'BUILD: another'), 'STOP:build')
+        self.assertEqual(fix.retry(previous, 'Review: REVISE: another'), 'STOP:review')
+
+    def test_build_attempt_replay_and_invalid_history(self):
+        run = self.root / '.dfl/runs/first'
+        artifacts = run / 'artifacts'
+        artifacts.mkdir(parents=True)
+        (run / 'workspace').mkdir()
+        self.assertEqual(audit.AuditTest.render(self, [audit.FINDING]), 'OK')
+        self.report.parent.mkdir(exist_ok=True)
+        self.report.write_bytes(self.draft.read_bytes())
+
+        def action(name, **env):
+            return self.command(sys.executable, audit.LIB / 'fix.py', name, DFL_RUN_DIR=str(run),
+                                DFL_ARTIFACTS_DIR=str(artifacts), **env).stdout.strip()
+
+        task = dict(ids=['DFL-001'], depends=[], title='Ошибка', cause='Причина',
+                    solution='Решение', acceptance='Условие')
+        with patch.object(self, 'root', run / 'workspace'):
+            self.command('git', 'init', '-q')
+            self.assertEqual(action('init'), 'READY')
+            self.assertEqual(action('plan', PLAN=json.dumps(dict(tasks=[task], excluded=[]))), 'OK')
+            self.assertEqual(action('next'), 'TASK')
+            budget = ''
+            for i, error in enumerate(('read', 'write', 'close', 'seek', 'open', 'flush')):
+                failure = f'BUILD: failed\ntest {error} ... FAILED'
+                budget = fix.retry(budget, failure)
+                env = dict(PRIOR_ATTEMPT=str(i) if i else '', IMPLEMENTATION=error,
+                           FAILURE=failure, STRATEGY='', BUDGET=budget)
+                for _ in range(2):
+                    self.assertEqual(action('attempt', **env), str(i + 1))
+        archive, = artifacts.glob('repair-history-*.json')
+        data = json.loads(archive.read_text())
+        self.assertEqual(data['reason'], 'STOP:build')
+        self.assertEqual(len(data['attempts']), 6)
+        report, issues = data['report'], data['issues']
+        other = run.parent / 'second/artifacts'
+        other.mkdir(parents=True)
+        self.assertIsNone(fix.previous_history(artifacts, report, issues))
+        self.assertEqual(fix.previous_history(other, report, issues)['attempts'], data['attempts'])
+        archive.write_text('{')
+        self.assertIsNone(fix.previous_history(other, report, issues))
+        del data['digest']
+        for change in (dict(report='other.md'), dict(issues={'DFL-001': 'stale'}),
+                       dict(run_id='other'), dict(reason='STOP:review'), dict(checkpoint=-1),
+                       dict(checkpoint=999), dict(attempts=data['attempts'][:-1]),
+                       dict(reason='STOP:review', attempts=[dict(a, verdict='PASS') for a in data['attempts']]),
+                       dict(digest='damaged')):
+            with self.subTest(change=change):
+                invalid = dict(data, **change)
+                invalid.setdefault('digest', fix.audit.digest(invalid))
+                archive.write_text(json.dumps(invalid))
+                self.assertIsNone(fix.previous_history(other, report, issues))
+
     def test_exhaustion_restores_then_skips_dependents(self):
         self.prepare('pi')
         (self.root / 'case-skip').touch()
@@ -429,6 +504,35 @@ class FixTest(unittest.TestCase):
         self.gate('approve', code=0)
         entries = json.loads((artifacts / 'repairs.json').read_text())
         self.assertEqual([list(entry['issues']) for entry in entries], [['DFL-003']])
+
+        archive, = artifacts.glob('repair-history-*.json')
+        data = json.loads(archive.read_text())
+        self.assertEqual(data.pop('digest'), fix.audit.digest(data))
+        self.assertEqual(data['run_id'], self.run_dir.name)
+        self.assertEqual(data['reason'], 'STOP:review')
+        self.assertEqual(list(data['issues']), ['DFL-001'])
+        attempts = data['attempts']
+        self.assertEqual([a['implementation'] for a in attempts], [f'Попытка {i}' for i in range(1, 7)])
+        self.assertEqual(len({a['verdict'] for a in attempts}), 6)
+        self.assertEqual([a['strategy'] for a in attempts], [''] * 3 + ['Измените подход.'] * 3)
+        journal = (self.run_dir / 'journal.jsonl').read_text().splitlines()
+        checkpoints = {e['checkpoint']: e for e in map(json.loads, journal) if 'checkpoint' in e}
+        checkpoint = data['checkpoint']
+        self.assertIn(f'контрольная точка {checkpoint} до отката', report)
+        self.assertIn(archive.name, report)
+        self.assertEqual(checkpoints[checkpoint]['output'], 'STOP:review')
+        self.assertEqual(checkpoints[checkpoint + 1]['output'], '6')
+        self.assertEqual(checkpoints[checkpoint]['workspace_tree'], checkpoints[checkpoint + 1]['workspace_tree'])
+        self.assertNotEqual(checkpoints[checkpoint]['workspace_tree'], checkpoints[checkpoint + 2]['workspace_tree'])
+
+        self.cli(*self.start, '--isolate')
+        artifacts = self.run_dir / 'artifacts'
+        first = json.loads((artifacts / 'first-attempt.json').read_text())
+        self.assertEqual(first, dict(issues=data['issues'], previous=data, attempts=[]))
+        self.assertEqual((self.run_dir / 'workspace/changes.txt').read_text(), 'edit\n' * 4)
+        self.assertIsNone(json.loads((artifacts / 'attempts.json').read_text())['previous'])
+        self.assertFalse(list(artifacts.glob('repair-history-*.json')))
+        self.gate('reject', code=4)
 
     def test_codex(self):
         self.exercise('codex')

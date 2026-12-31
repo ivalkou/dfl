@@ -133,7 +133,85 @@ def retry(previous, failure):
     key = audit.digest(kind, normalized)
     count = state['errors'].get(key, 0) + 1
     state['errors'][key] = count
-    return ('RETHINK:' if count == 3 else 'RETRY:') + json.dumps(state)
+    rethink = count == 3 or (kind == 'review' and state['review'] == 3)
+    return ('RETHINK:' if rethink else 'RETRY:') + json.dumps(state)
+
+
+def budget_checkpoint(run, reason, expected=None):
+    # This checkpoint contains the failed workspace. Forking it replays the
+    # final history write before restoration, not the failed repair.
+    journal = run / 'journal.jsonl'
+    if not journal.exists():
+        return None
+    require(not journal.is_symlink() and journal.is_file(), 'Unsafe run journal')
+    checkpoint = None
+    with journal.open(encoding='utf-8') as stream:
+        for line in stream:
+            record = json.loads(line)
+            if (isinstance(record, dict) and record.get('type') == 'leaf'
+                    and record.get('output') == reason and record.get('ok') is True
+                    and type(record.get('checkpoint')) is int):
+                checkpoint = record['checkpoint']
+                if checkpoint == expected:
+                    return checkpoint
+    return checkpoint
+
+
+def history_path(artifacts, report, issues):
+    key = audit.digest(report, sorted(issues.items()))
+    return artifacts / f'repair-history-{key}.json'
+
+
+def exhausted(data, run_id, report, issues):
+    if not isinstance(data, dict):
+        return False
+    checksum = data.pop('digest', None)
+    if (data.keys() != {'report', 'issues', 'run_id', 'checkpoint', 'attempts', 'reason'}
+            or data['report'] != report or data['issues'] != issues or data['run_id'] != run_id
+            or not re.fullmatch(r'[A-Za-z0-9_-]+', run_id) or checksum != audit.digest(data)
+            or not isinstance(data['attempts'], list) or not 6 <= len(data['attempts']) <= 11):
+        return False
+    checkpoint = data['checkpoint']
+    if checkpoint is not None and (type(checkpoint) is not int or checkpoint < 0):
+        return False
+    budget = ''
+    for attempt in data['attempts']:
+        if (not isinstance(attempt, dict) or attempt.keys() != {'implementation', 'verdict', 'strategy'}
+                or not all(isinstance(v, str) for v in attempt.values()) or budget.startswith('STOP:')):
+            return False
+        failure = attempt['verdict'].strip()
+        if not failure or failure == 'PASS' or failure.startswith('PASS:'):
+            return False
+        budget = retry(budget, failure)
+    return budget.startswith('STOP:') and budget == data['reason']
+
+
+def previous_history(artifacts, report, issues):
+    # Import one matching exhausted task, never its inherited history or budget.
+    latest, result = -1, None
+    filename = history_path(artifacts, report, issues).name
+    for run in artifacts.parent.parent.iterdir():
+        folder = run / 'artifacts'
+        if run == artifacts.parent or run.is_symlink() or folder.is_symlink():
+            continue
+        path = folder / filename
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            info = path.stat()
+            if info.st_nlink != 1 or info.st_size > 4 * 1024 * 1024 or info.st_mtime_ns <= latest:
+                continue
+            data = json.loads(read(path), object_pairs_hook=unique_fields)
+            if not exhausted(data, run.name, report, issues):
+                continue
+            checkpoint = data['checkpoint']
+            if checkpoint is not None and budget_checkpoint(run, data['reason'], checkpoint) != checkpoint:
+                continue
+            latest, result = info.st_mtime_ns, data
+        except (OSError, ValueError, RecursionError):
+            # Unrelated, corrupt or inaccessible run artifacts must not block a repair.
+            continue
+    return result
 
 
 def validate(plan, ids):
@@ -433,6 +511,9 @@ def main(action):
         write(history, json.dumps(rounds, ensure_ascii=False, indent=2))
         print(len(rounds))
         return
+    attempts = artifacts / 'attempts.json'
+    if n < len(tasks):
+        issues = {key: issue_digest(findings[key]) for key in tasks[n]['ids']}
     if action == 'next':
         if n == len(tasks):
             write(baseline, json.dumps(workspace()))
@@ -448,6 +529,9 @@ def main(action):
                 print('BLOCKED')
             else:
                 write(artifacts / 'before.json', json.dumps(workspace()))
+                prior = previous_history(artifacts, name, issues)
+                write(attempts, json.dumps(dict(issues=issues, previous=prior, attempts=[]),
+                                           ensure_ascii=False, indent=2))
                 print('TASK')
         return
 
@@ -459,12 +543,37 @@ def main(action):
         require((previous and (action in ('complete', 'skip') or n == len(tasks)))
                 or (n < len(tasks) and text == current(n, tasks[n])),
                 'Current task does not match progress')
-    if action == 'skip':
+    if action == 'attempt':
+        require(n < len(tasks), 'No active repair task')
+        log = json.loads(read(attempts), object_pairs_hook=unique_fields)
+        # The journal supplies the last committed index, even on a replay after either write.
+        index = int(os.environ['PRIOR_ATTEMPT'] or 0)
+        entries = log['attempts']
+        require(log['issues'] == issues and 0 <= index < 11 and len(entries) in (index, index + 1),
+                'Unexpected repair attempt')
+        entries[index:] = [dict(implementation=os.environ['IMPLEMENTATION'],
+                                verdict=os.environ['FAILURE'], strategy=os.environ['STRATEGY'])]
+        write(attempts, json.dumps(log, ensure_ascii=False, indent=2))
+        budget = os.environ['BUDGET']
+        if budget.startswith('STOP:'):
+            run = artifacts.parent
+            data = dict(report=name, issues=issues, run_id=run.name, checkpoint=budget_checkpoint(run, budget),
+                        attempts=entries, reason=budget)
+            data['digest'] = audit.digest(data)
+            write(history_path(artifacts, name, issues), json.dumps(data, ensure_ascii=False, indent=2))
+        print(len(entries))
+    elif action == 'skip':
         if not previous:
             require(workspace() == json.loads(read(artifacts / 'before.json')),
                     'Verification changed the restored workspace')
             reason = {'STOP:build': 'Исчерпаны попытки исправить сборку или тесты.',
                       'STOP:review': 'Исчерпаны попытки пройти ревью.'}[os.environ['REASON']]
+            archive = history_path(artifacts, name, issues)
+            if archive.exists():
+                saved = json.loads(read(archive), object_pairs_hook=unique_fields)
+                reason += f' История: {archive.name}.'
+                if saved['checkpoint'] is not None:
+                    reason += f" Запуск {saved['run_id']}, контрольная точка {saved['checkpoint']} до отката."
             completed.append({'ids': tasks[n]['ids'], 'changed': [], 'skipped': reason})
             save(state)
     elif action == 'complete':
@@ -528,7 +637,7 @@ def main(action):
             write(pending_file, expected)
             print('PASS')
     elif action != 'guard':
-        raise ValueError('Expected init, plan, next, retry, skip, complete, decide, feedback, revise, automatic, fingerprint, result, failed, approved or guard')
+        raise ValueError('Expected init, plan, next, retry, attempt, skip, complete, decide, feedback, revise, automatic, fingerprint, result, failed, approved or guard')
 
 
 if __name__ == '__main__':
