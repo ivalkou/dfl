@@ -124,6 +124,26 @@ fn marker(run: &Path) -> Result<String> {
     fs::read_to_string(path).map_err(error)
 }
 
+pub(crate) fn saved_branch(run: &Path) -> Option<String> {
+    use std::io::Read;
+    const LIMIT: u64 = 64 * 1024;
+    let path = run.join("isolated");
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut text = String::new();
+    let size = File::open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if size as u64 > LIMIT {
+        return None;
+    }
+    guard::saved_branch(text.split_once('\n')?.1)
+}
+
 fn initial_guard(run: &Path) -> Result<String> {
     let marker = marker(run)?;
     match marker.split_once('\n') {

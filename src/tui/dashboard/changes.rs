@@ -116,6 +116,7 @@ enum Request {
 #[derive(Default)]
 pub(super) struct Changes {
     pub run: Option<PathBuf>,
+    pub location: String,
     pub auto_apply: Option<bool>,
     publication: Option<&'static str>,
     range: Range,
@@ -137,12 +138,22 @@ pub(super) struct Changes {
 
 impl Changes {
     pub fn attach_live(&mut self, run: PathBuf) {
-        if isolation::isolated(&run) {
+        let isolated = isolation::isolated(&run);
+        if isolated {
             self.auto_apply = journal::Journal::inspect_snapshot(&run.join(journal::JOURNAL_FILE))
                 .ok()
                 .map(|(journal, _)| journal.auto_apply());
-            self.publication = Some(isolation::publication_status(&run));
         }
+        self.attach(run, isolated, true);
+    }
+
+    pub fn attach(&mut self, run: PathBuf, isolated: bool, live: bool) {
+        self.publication = isolated.then(|| isolation::publication_status(&run));
+        let (mut location, branch) = dfl::runner::run_location(&run, isolated, live);
+        if let Some(branch) = branch {
+            location.push_str(&format!("  ·  {branch}"));
+        }
+        self.location = console::diagnostic_text(&location);
         self.run = Some(run);
     }
 

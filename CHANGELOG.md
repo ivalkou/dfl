@@ -24,6 +24,11 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
+- The dashboard now shows `Run: <id>` first in the metadata row on every tab,
+  including Changes, during execution and after completion.
+- For isolated runs, the dashboard shows the original project workspace and
+  Git branch recorded at run creation instead of the private repository’s
+  path and branch. Runs without isolation are labeled `direct`.
 - Interactive screens now use consistent shortcut hints such as `[a]`, `[Enter]`,
   `[↑/↓]` and `[Ctrl+R]`. Letter commands accept either case on English and
   Russian layouts. Input fields preserve typed text. Ctrl shortcuts depend on

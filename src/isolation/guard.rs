@@ -72,6 +72,27 @@ pub(super) fn initial(root: &Path) -> Result<String> {
     Ok(format!("v1:{repo}:{worktree}:{}:{branch}", hex(&prefix)))
 }
 
+// Display only: never substitute the current checkout for missing historical data.
+pub(super) fn saved_branch(initial: &str) -> Option<String> {
+    let (identity, encoded) = initial.strip_prefix("v1:")?.rsplit_once(':')?;
+    if identity.split(':').count() != 5 {
+        return None;
+    }
+    if encoded == "detached" {
+        return Some("detached".into());
+    }
+    if encoded.len() % 2 != 0 || !encoded.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes = (0..encoded.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let reference = bytes.strip_suffix(b"\n")?.strip_prefix(b"refs/heads/")?;
+    let branch = String::from_utf8_lossy(reference);
+    (!branch.is_empty() && !branch.contains(char::is_control)).then(|| branch.into_owned())
+}
+
 fn head(root: &Path) -> Result<String> {
     let out = query(root, &["rev-parse", "--verify", "-q", "HEAD"], &[])?;
     if !out.status.success() {
@@ -290,6 +311,49 @@ mod tests {
     }
 
     #[test]
+    fn saved_branch_rejects_malformed_guards() {
+        let prefix = "v1:1:2:3:4:0a:";
+        for malformed in [
+            "v2:1:2:3:4:0a:detached",
+            "v1:detached",
+            "v1:1:2:3:4:0a:abc",
+            "v1:1:2:3:4:0a:zz",
+        ] {
+            assert_eq!(saved_branch(malformed), None);
+        }
+        for reference in [
+            "refs/tags/x\n",
+            "refs/heads/\n",
+            "refs/heads/x",
+            "refs/heads/x\ny\n",
+        ] {
+            assert_eq!(
+                saved_branch(&format!("{prefix}{}", hex(reference.as_bytes()))),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn saved_branch_ignores_legacy_oversized_and_symlink_markers() {
+        repository(|root| {
+            let path = root.join("isolated");
+            let lookup = || super::super::saved_branch(root);
+            fs::write(&path, "legacy identity").unwrap();
+            assert_eq!(lookup(), None);
+            let guard = initial(root).unwrap();
+            fs::write(&path, format!("{}\n{guard}", "x".repeat(65536))).unwrap();
+            assert_eq!(lookup(), None);
+            fs::write(&path, format!("identity\n{guard}")).unwrap();
+            assert_eq!(lookup().as_deref(), Some("trunk"));
+            let target = root.join("target");
+            fs::rename(&path, &target).unwrap();
+            symlink(target, path).unwrap();
+            assert_eq!(lookup(), None);
+        });
+    }
+
+    #[test]
     fn branch_detached_and_rewritten_history() {
         repository(|root| {
             let paths = ["file".to_owned()];
@@ -297,11 +361,16 @@ mod tests {
             let start = initial(root).unwrap();
             let saved = capture(root, &start, &paths).unwrap();
             run(root, &["checkout", "-qb", "other"]);
+            assert_eq!(
+                saved_branch(&initial(root).unwrap()).as_deref(),
+                Some("other")
+            );
             assert!(capture(root, &start, &paths).is_err());
             assert!(verify(root, &saved, &paths).is_err());
             run(root, &["checkout", "-q", "--detach"]);
             assert!(verify(root, &saved, &paths).is_err());
             let detached = initial(root).unwrap();
+            assert_eq!(saved_branch(&detached).as_deref(), Some("detached"));
             let first = capture(root, &detached, &paths).unwrap();
             commit(root, "unrelated", "second");
             verify(root, &first, &paths).unwrap();

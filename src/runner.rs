@@ -2350,6 +2350,21 @@ impl AgentRunner for SubprocessRunner {
 const WORKSPACE_STATUS_MAX_CHARS: usize = 24;
 const BRANCH_STATUS_MAX_CHARS: usize = 20;
 
+/// Compact dashboard location, independent of the runner's execution directory.
+pub fn run_location(run: &Path, isolated: bool, live: bool) -> (String, Option<String>) {
+    let Some(root) = run.ancestors().nth(3) else {
+        return Default::default();
+    };
+    let branch = if isolated {
+        crate::isolation::saved_branch(run)
+    } else if live {
+        git_branch(root)
+    } else {
+        None
+    };
+    (shorten_workspace(root), branch.map(|b| shorten_branch(&b)))
+}
+
 fn shorten_workspace(path: &Path) -> String {
     let home = env::var_os("HOME").map(PathBuf::from);
     shorten_workspace_with_home(path, home.as_deref())
@@ -2426,6 +2441,21 @@ fn git_branch(workspace: &Path) -> Option<String> {
     read_git_head(&git_dir)
 }
 
+fn read_git_metadata(path: &Path) -> Option<String> {
+    const LIMIT: u64 = 8192;
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return None;
+    }
+    let mut content = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_string(&mut content)
+        .ok()?;
+    (content.len() as u64 <= LIMIT).then_some(content)
+}
+
 fn find_git_dir(start: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     while let Some(dir) = current {
@@ -2435,7 +2465,7 @@ fn find_git_dir(start: &Path) -> Option<PathBuf> {
                 return Some(dot_git);
             }
             if metadata.is_file() {
-                let content = fs::read_to_string(&dot_git).ok()?;
+                let content = read_git_metadata(&dot_git)?;
                 let line = content.lines().next()?.trim();
                 let raw = line.strip_prefix("gitdir:")?.trim();
                 if raw.is_empty() {
@@ -2455,7 +2485,7 @@ fn find_git_dir(start: &Path) -> Option<PathBuf> {
 }
 
 fn read_git_head(git_dir: &Path) -> Option<String> {
-    let content = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let content = read_git_metadata(&git_dir.join("HEAD"))?;
     let line = content.trim();
     if let Some(reference) = line.strip_prefix("ref:") {
         let reference = reference.trim();
@@ -3094,6 +3124,22 @@ esac
         .unwrap();
         assert_eq!(git_branch(&root).as_deref(), Some("0123456"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ignores_oversized_git_metadata() {
+        let root = status_test_dir("git-large");
+        fs::create_dir(root.join("actual-git")).unwrap();
+        let head = root.join("actual-git/HEAD");
+        let pointer = root.join(".git");
+        let padding = " ".repeat(65536);
+        fs::write(&head, "ref: refs/heads/main\n").unwrap();
+        fs::write(&pointer, format!("gitdir: actual-git\n{padding}")).unwrap();
+        assert_eq!(git_branch(&root), None);
+        fs::write(&pointer, "gitdir: actual-git\n").unwrap();
+        fs::write(&head, format!("ref: refs/heads/main\n{padding}")).unwrap();
+        assert_eq!(git_branch(&root), None);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

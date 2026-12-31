@@ -167,7 +167,9 @@ pub fn read_only(
     stats: Vec<String>,
 ) -> dfl::Result<()> {
     let mut screen = Dashboard::new(Live::recorded(&steps), title, true);
-    screen.changes.run = Some(dir.to_owned());
+    screen
+        .changes
+        .attach(dir.to_owned(), auto_apply.is_some(), false);
     screen.changes.auto_apply = auto_apply;
     let saved = steps.into_iter().map(|(id, _, step)| (id, step)).collect();
     screen.browse(
@@ -322,22 +324,10 @@ impl Dashboard {
             let show_notice = (!changes || publication_failed) && notice.is_some() && h >= 5;
             let pending = !self.read_only && self.changes.publication() == Some("pending");
             let offer_apply = pending && !(changes && self.changes.fullscreen());
-            let publication = self
-                .changes
-                .publication_label()
-                .filter(|_| h >= 6)
-                .map(|label| {
-                    if offer_apply {
-                        let review = if changes { "" } else { "  [4] Review" };
-                        format!(
-                            "{}{review}  ·  {label}",
-                            console::bold_yellow(&Operation::Apply.hint())
-                        )
-                    } else {
-                        label
-                    }
-                });
-            let notices = usize::from(show_notice) + usize::from(publication.is_some());
+            let publication = h >= 6 && self.changes.publication().is_some();
+            let apply_hint = offer_apply && publication;
+            let metadata = self.metadata(h, w);
+            let notices = usize::from(show_notice) + metadata.len() + usize::from(apply_hint);
             if partial
                 && !hide_resume
                 && !matches!(self.changes.publication(), None | Some("pending"))
@@ -356,7 +346,7 @@ impl Dashboard {
             };
             let mut actions = String::new();
             for op in &operations {
-                if matches!(op, Operation::Apply) && publication.is_some() {
+                if matches!(op, Operation::Apply) && apply_hint {
                     continue;
                 }
                 actions.push_str(&op.hint());
@@ -373,8 +363,7 @@ impl Dashboard {
             } else {
                 "[r] rerun  [q] exit"
             });
-            let max_hints = h.saturating_sub(3 + notices).clamp(1, 3);
-            let shortcuts = shortcut_rows(&self.hints(&actions), w, max_hints);
+            let shortcuts = self.browse_shortcuts(&actions, h, w, notices);
             let reserved = 1 + shortcuts.len() + notices;
             let footer: Vec<_> = stats
                 .lines()
@@ -392,6 +381,8 @@ impl Dashboard {
             }
             let header = format!(" {status}  ·  {mode}  ·  {}", self.title);
             let mut lines = vec![view_header(&header, w, self.view, unread)];
+            lines.extend(metadata);
+            let body_end = lines.len() + rows;
             if mode == "Result" {
                 if w != report_width {
                     report_width = w;
@@ -408,7 +399,7 @@ impl Dashboard {
                 lines.extend(self.workflow(rows, w, steps));
             }
             if h >= 2 {
-                lines.resize(1 + rows, String::new());
+                lines.resize(body_end, String::new());
                 if let Some(message) = notice.as_ref().filter(|_| show_notice) {
                     let hint = if unread {
                         "  ·  Press [3] to view result"
@@ -417,8 +408,12 @@ impl Dashboard {
                     };
                     lines.push(format!(" {message}{hint}"));
                 }
-                if let Some(label) = &publication {
-                    lines.push(format!(" {label}"));
+                if apply_hint {
+                    let review = if changes { "" } else { "  [4] Review" };
+                    lines.push(format!(
+                        " {}{review}",
+                        console::bold_yellow(&Operation::Apply.hint())
+                    ));
                 }
                 lines.extend(footer);
                 lines.extend(shortcuts.iter().map(|line| console::bold_cyan(line)));
@@ -432,7 +427,7 @@ impl Dashboard {
             let key = if matches!(self.view, View::Graph | View::Changes) && self.changes.waiting()
             {
                 tty.tick_key()?
-            } else if publication.is_some() {
+            } else if publication {
                 loop {
                     let key = tty.tick_key()?;
                     if key != Key::Other
@@ -501,6 +496,12 @@ impl Dashboard {
             View::Result if !self.in_details() => "Result",
             _ => self.pane.mode(),
         }
+    }
+    fn browse_shortcuts(&self, actions: &str, h: usize, w: usize, notices: usize) -> Vec<String> {
+        // Keep the header, notices (including Apply) and one body row before shortcuts.
+        let spare = h.saturating_sub(2 + notices);
+        let max_hints = spare.saturating_sub(1).clamp(1, 3).min(spare);
+        shortcut_rows(&self.hints(actions), w, max_hints)
     }
     fn hints(&self, actions: &str) -> String {
         let nav = match self.mode() {
@@ -572,8 +573,12 @@ impl Dashboard {
         });
     }
     fn attach_run(&mut self) {
-        if !self.read_only && self.changes.run.is_none() {
-            if let Some(run) = console::live_run_dir() {
+        if self.read_only {
+            return;
+        }
+        if let Some(run) = console::live_run_dir() {
+            if self.changes.run.as_ref() != Some(&run) {
+                self.changes = Changes::default();
                 self.changes.attach_live(run);
             }
         }
@@ -587,11 +592,56 @@ impl Dashboard {
             _ => {}
         }
     }
+    fn metadata(&self, h: usize, w: usize) -> Vec<String> {
+        if h < 6 {
+            return vec![];
+        }
+        let run = self.changes.run.as_deref();
+        let mut line = run
+            .and_then(Path::file_name)
+            .map_or_else(String::new, |id| {
+                format!("Run: {}", console::diagnostic_text(&id.to_string_lossy()))
+            });
+        let mut lines = Vec::new();
+        if let Some(label) = self
+            .changes
+            .publication_label()
+            .or_else(|| run.map(|_| "direct".into()))
+        {
+            if !line.is_empty()
+                && console::visible_width(&line) + 5 + console::visible_width(&label) > w
+            {
+                lines.push(console::dim(&line));
+                line = label;
+            } else if line.is_empty() {
+                line = label;
+            } else {
+                line.push_str(&format!("  ·  {label}"));
+            }
+        }
+        let path = &self.changes.location;
+        if h >= 12 && !path.is_empty() {
+            if !line.is_empty()
+                && console::visible_width(&line) + 5 + console::visible_width(path) > w
+            {
+                lines.push(console::dim(&line));
+                line.clear();
+            }
+            if !line.is_empty() {
+                line.push_str("  ·  ");
+            }
+            line.push_str(path);
+        }
+        if !line.is_empty() {
+            lines.push(console::dim(&console::truncate_visible(&line, w, "…")));
+        }
+        lines
+    }
     fn lines(&mut self, h: usize, w: usize) -> Vec<String> {
         self.observe(w, true);
         let mode = self.mode();
         let mut lines = Vec::new();
-        let (path, usage) = console::live_metrics();
+        let usage = console::live_usage();
         if h >= 4 {
             let tick = if mode == "Result" {
                 "Partial"
@@ -608,18 +658,9 @@ impl Dashboard {
             let header = format!("{}  {}", console::bold(&title), console::bold_cyan(tick));
             lines.push(view_header(&header, w, self.view, false));
         }
+        lines.extend(self.metadata(h, w));
         if h >= 12 && mode != "Changes" {
-            let prefix = self
-                .changes
-                .publication_label()
-                .map_or_else(String::new, |label| format!("{label}  ·  "));
-            lines.push(console::dim(&format!(" {prefix}{path}")));
             lines.push(console::dim(&"─".repeat(w)));
-        }
-        if h >= 6 && (mode == "Changes" || h < 12) {
-            if let Some(label) = self.changes.publication_label() {
-                lines.push(format!(" {label}"));
-            }
         }
         let status = if h >= 5 { console::live_status() } else { None };
         let actions = if self.in_details() || mode == "Changes" {
@@ -840,6 +881,140 @@ fn test_dashboard() -> std::mem::ManuallyDrop<Dashboard> {
         partial_width: 0,
         seen: 0,
     })
+}
+
+#[test]
+fn run_metadata_follows_live_attempts_but_not_in_history() {
+    console::with_live_test(|| {
+        let mut screen = test_dashboard();
+        let dir = Path::new("/repo/.dfl/runs/1700000000000-12345-0");
+        assert!(screen.metadata(24, 79).is_empty());
+        console::live_set_run_dir(dir);
+        for tab in ['1', '2', '3', '4'] {
+            screen.key(&Key::Char(tab));
+            let lines = screen.lines(24, 79);
+            assert!(
+                lines[1].contains("Run: 1700000000000-12345-0  ·  direct  ·  /repo"),
+                "{lines:?}"
+            );
+        }
+        console::live_start();
+        // Retry keeps the same run while the runner reattaches.
+        assert!(screen.lines(24, 79)[1].contains("1700000000000-12345-0"));
+        let mut rerun = test_dashboard();
+        assert!(!rerun.lines(24, 79).join("\n").contains("Run: "));
+        console::live_set_run_dir(Path::new("/other/.dfl/runs/second"));
+        assert!(rerun.lines(24, 79)[1].contains("Run: second  ·  direct  ·  /other"));
+        screen.read_only = true;
+        screen.attach_run();
+        assert!(
+            screen.metadata(24, 79)[0].contains("Run: 1700000000000-12345-0  ·  direct  ·  /repo")
+        );
+    });
+}
+
+#[test]
+fn run_metadata_uses_saved_branch_across_resume_and_history() {
+    use std::{fs, process::Command};
+    let root = std::env::temp_dir().join(format!("dfl-meta-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["symbolic-ref", "HEAD", "refs/heads/feature/dev"]);
+    let run = root.join(".dfl/runs/example");
+    fs::create_dir_all(&run).unwrap();
+    dfl::isolation::start(&run, &root, true).unwrap();
+    git(&["symbolic-ref", "HEAD", "refs/heads/other"]);
+    let check = |text: String| {
+        assert!(
+            text.contains("dfl-meta-") && text.contains("feature/dev"),
+            "{text}"
+        );
+        assert!(text.contains("Isolated") && text.contains("Auto-apply"));
+        assert!(!text.contains("workspace") && !text.contains("master") && !text.contains("other"));
+    };
+    console::with_live_test(|| {
+        let mut screen = test_dashboard();
+        console::live_set_run_dir(&run);
+        console::set_status_footer(
+            "private/workspace".into(),
+            Some("master".into()),
+            screen.started,
+            Default::default(),
+        );
+        check(screen.lines(24, 79).join("\n"));
+        console::clear_status_footer();
+        check(screen.metadata(24, 79).join("\n"));
+    });
+    let mut history = test_dashboard();
+    history.read_only = true;
+    history.changes.attach(run.clone(), true, false);
+    history.changes.auto_apply = Some(false);
+    check(history.metadata(24, 79).join("\n"));
+    fs::write(run.join("isolated"), "legacy").unwrap();
+    assert_eq!(dfl::runner::run_location(&run, true, true).1, None);
+    let mut direct = test_dashboard();
+    let direct_run = root.join(".dfl/runs/direct-id");
+    direct.changes.attach_live(direct_run.clone());
+    let text = direct.metadata(24, 79).join("\n");
+    assert!(
+        text.contains("  ·  direct  ·  ") && text.contains("dfl-meta-") && text.contains("other")
+    );
+    let mut history = test_dashboard();
+    history.read_only = true;
+    history.changes.attach(direct_run, false, false);
+    let text = history.metadata(24, 79).join("\n");
+    assert!(text.contains("direct-id  ·  direct  ·  ") && text.contains("dfl-meta-"));
+    assert!(!text.contains("other"), "{text}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn run_metadata_drops_path_before_publication_or_id() {
+    let mut screen = test_dashboard();
+    screen.changes.run = Some("/repo/.dfl/runs/1700000000000-12345-0".into());
+    screen.changes.auto_apply = Some(false);
+    screen.changes.publication_changed();
+    let prefix = "Run: 1700000000000-12345-0";
+    let label = screen.changes.publication_label().unwrap();
+    screen.changes.location = "界".repeat(80);
+    let wide = screen.metadata(24, 79);
+    assert_eq!(wide.len(), 2);
+    assert!(wide[0].contains(&format!("{prefix}  ·  {label}")));
+    assert!(wide[1].contains('…') && console::visible_width(&wide[1]) <= 79);
+    let compact = screen.metadata(8, 42);
+    assert!(compact[0].contains(prefix));
+    assert!(compact[1].contains(&label));
+}
+
+#[test]
+fn wrapped_pending_metadata_leaves_room_for_completed_and_live_results() {
+    console::with_live_test(|| {
+        let mut screen = test_dashboard();
+        screen.view = View::Result;
+        screen.changes.run = Some("/repo/.dfl/runs/1700000000000-12345-0".into());
+        screen.changes.auto_apply = Some(false);
+        screen.changes.publication_changed();
+        assert_eq!(screen.changes.publication(), Some("pending"));
+        for h in 6..=8 {
+            let metadata = screen.metadata(h, 42);
+            assert_eq!(metadata.len(), 2);
+            let notices = metadata.len() + 2; // Completion and Apply.
+            let shortcuts = screen.browse_shortcuts("[r] rerun  [q] exit", h, 42, notices);
+            assert!(1 + notices + shortcuts.len() < h);
+            let live = screen.lines(h, 42);
+            assert_eq!(live.len(), h);
+            assert!(live[3].contains("No output yet"), "{live:?}");
+        }
+    });
 }
 
 #[test]

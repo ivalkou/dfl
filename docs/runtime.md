@@ -882,6 +882,11 @@ step in Tree and Graph. With color disabled, look for the ▶ marker.
 In Tree, status colors and the selection background apply only to step labels.
 Connectors stay dim in the dashboard, run history and interactive previews.
 The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
+The metadata row starts with `Run: <id>` on every tab, including Changes,
+both while the workflow runs and after it finishes.
+For isolated runs, the dashboard shows the original project workspace and
+Git branch recorded when DFL created the run, not the private workspace or
+its branch. The dashboard labels runs without isolation as `direct`.
 Press a number to select a tab. `[Tab]` cycles forward and `[Shift+Tab]` cycles
 backward during execution, after execution and in read-only sessions.
 The ▶ marker identifies the active tab. Result shows available output while

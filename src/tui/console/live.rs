@@ -384,15 +384,11 @@ pub fn live_status() -> Option<String> {
     Some(status)
 }
 
-pub fn live_metrics() -> (String, String) {
+pub fn live_usage() -> String {
     let stdout = super::lock_stdout_state();
     let Some(footer) = &stdout.footer else {
-        return Default::default();
+        return String::new();
     };
-    let mut path = plain(&footer.workspace);
-    if let Some(branch) = &footer.branch {
-        path.push_str(&format!("  ·  {}", plain(branch)));
-    }
     let mut usage = String::new();
     if footer.usage.total_tokens > 0 {
         usage = format!("{} tok", format_count(footer.usage.total_tokens));
@@ -400,7 +396,7 @@ pub fn live_metrics() -> (String, String) {
     if footer.usage.cost_reported {
         usage.push_str(&format!("  {}", format_cost(footer.usage.cost_total)));
     }
-    (path, usage)
+    usage
 }
 
 pub fn live_steps() -> HashMap<String, LiveStep> {
