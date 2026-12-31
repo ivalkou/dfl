@@ -145,8 +145,18 @@ fn rebase_source(value: &Json, parent: &Path, run: &Path) -> Result<String> {
         .and_then(Json::as_str)
         .map(rebase)
         .unwrap_or_else(|| "null".into());
+    let copy = match value.get("copy").and_then(Json::as_u64) {
+        None => String::new(),
+        Some(id) => {
+            let executable = value
+                .get("executable")
+                .and_then(Json::as_bool)
+                .ok_or_else(|| Error::runtime("invalid snapshot permissions", None))?;
+            format!(r#","copy":{id},"executable":{executable}"#)
+        }
+    };
     Ok(format!(
-        r#"{{"type":"source","path":{},"target":{},"fingerprint":{}}}"#,
+        r#"{{"type":"source","path":{},"target":{},"fingerprint":{}{copy}}}"#,
         rebase(field("path")?),
         target,
         json_string(field("fingerprint")?)
@@ -248,9 +258,10 @@ pub fn fork(parent: &Path, from: usize) -> Result<String> {
             .and_then(|mut file| std::io::Write::write_all(&mut file, origin.as_bytes()))
             .map_err(|e| Error::runtime(format!("failed to record fork origin: {e}"), None))?;
         let staging = run.join("journal.pending");
-        Journal::create_run(&staging, meta, true)?.append_line(&records)?;
+        Journal::create_run(&staging, meta, true, source.has_snapshots())?.append_line(&records)?;
         let forked = Journal::load(&staging)?;
         execution_workspace(&run, &forked)?;
+        forked.inherit_snapshots(&source)?;
         forked.verify_sources()?;
         fs::rename(&staging, run.join(JOURNAL_FILE))
             .map_err(|e| Error::runtime(format!("failed to publish fork '{id}': {e}"), None))?;

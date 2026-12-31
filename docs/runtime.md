@@ -978,9 +978,10 @@ the running steps above the statistics. A green dot next to Result and a hint
 to press `[2]` appear until you view the final result. If Result is already open,
 it updates without an unread marker. There is no sound or desktop notification.
 
-The new run uses the same workflow and settings. If the root source, its
-libraries, resource locators or resource-located children changed, launch the
-workflow again from the CLI.
+Rerun uses the same workflow path and settings but takes a fresh
+[source snapshot](#source-snapshots). Use Retry to keep the previous sources.
+If the workflow's `:log-dir` changed after a resume, launch with `dfl run`
+instead: the journal saves the effective log directory, not its precedence.
 To resume after exiting, use `dfl resume <run_id>`. Statistics stay above the
 keyboard hints while you scroll or switch views. Above the statistics, each
 running agent, shell or script has its own row with the elapsed time followed
@@ -1266,15 +1267,8 @@ workspace, and DFL writes a locator file
 that locator. A missing journal, invalid run ID or journal version mismatch
 is an error. A `done` journal is for interactive viewing only.
 
-Before executing, `resume` verifies that every source file recorded in the
-journal still exists and matches its recorded fingerprint. This includes the
-root workflow, loaded `run-file` children, all loaded libraries and static
-resources, and executed or resource-located `run-script` files. For every
-loaded source and resource, a changed canonical target also stops resume, even
-when the new content is identical. For workspace and artifact scripts, DFL
-checks the path declared in `run-script`. Older records that saved only the
-resolved script path still verify that file but cannot detect changes to the
-original symlink. Older journals without source records need no new records.
+`resume` uses the run's [source snapshot](#source-snapshots), not the current
+workflow files. Older journals without snapshots retain their original checks.
 
 An exclusive
 advisory lock on `<run_dir>/.lock` rejects concurrent resume while another
@@ -1378,15 +1372,15 @@ through a workspace locator uses the program workspace as its source root; a
 source loaded through an artifact locator uses the run's artifacts root.
 Resource locators are resolved at program load: at check time for the root and
 statically loaded sources, and at runtime when a dynamically loaded child is
-opened. Their canonical targets and fingerprints are journal dependencies, so
-resume rejects a changed or moved resource. Static `include` targets are
+opened. Resumable runs save these resources in the
+[source snapshot](#source-snapshots). Static `include` targets are
 loaded and validated with the declaring program; resource-located `run-file`
 children are also validated and fingerprinted by `check`. Workspace- and
 artifact-located `run-file` children and workspace/artifact `run-script`
 targets are resolved at runtime.
 
-Before opening a resource, `run-file` and `run-script` recheck its canonical
-path against the original source root. In isolated runs, DFL first maps paths
+DFL checks resource paths against the source root when loading them.
+In isolated runs, DFL first maps paths
 inside the workspace to their private copies. Resources outside the workspace
 remain available within their source root.
 
@@ -1419,6 +1413,36 @@ that resolves outside the allowed base is an error, as is a dangling symlink.
 DFL checks paths before opening files but is not a sandbox and does not prevent
 filesystem races.
 
+### Source snapshots
+
+Every resumable `dfl run`, direct or isolated, saves workflow sources under
+`<run_dir>/sources/`. The files have opaque names. `journal.jsonl` maps source
+paths to saved files. Keep both together and private: resources can include
+prompts, scripts and other sensitive text.
+
+- **At startup**, DFL saves the root workflow and its static dependencies
+  recursively: included libraries, agent text and schema resources,
+  `run-script #"…"` scripts and `run-file #"…"` workflows. These are saved
+  even if execution never reaches the corresponding step.
+- **On first load**, DFL saves each workspace or artifact `run-file` child
+  and its own static dependencies. A step can therefore generate a child
+  before its first call. Later calls use the saved version.
+
+`dfl resume`, `dfl gate`, dashboard Retry and `dfl fork` reuse saved sources
+without requiring the originals to remain unchanged or available. Rerun and
+new `dfl run` invocations read current sources. This snapshot is independent
+of Git isolation: it does not freeze ordinary workspace or artifact data.
+
+Resource scripts execute from their saved paths, so `$0` or `__file__` points
+inside `sources/`. Use the working directory for live project files, not paths
+relative to the saved script.
+
+Workspace and artifact `run-script` files remain live. Resume checks recorded
+scripts against the declared path, canonical target and content fingerprint.
+For journals created before source snapshots, the original checks still apply
+to all recorded sources. Older records with only a resolved script path cannot
+detect a change to the original symlink.
+
 ### Logs and run directories
 
 Each run creates a unique run directory under the original program workspace.
@@ -1427,6 +1451,7 @@ Git runs can also store a baseline and private snapshot data here:
 ```text
 <program_workspace>/.dfl/runs/<run_id>/
   artifacts/     # per-run handoff directory, initially empty
+  sources/       # journal-indexed source snapshot (resumable `run` only)
   workspace/     # execution directory for isolated runs only
   tmp/           # scratch files, not validated
   logs/          # default log directory for this run
@@ -1458,7 +1483,7 @@ For an explicit root from 1, 2, 3, or 4, logs are written to
 CLI, environment, and config log roots may be absolute, use `~`, contain
 `..`, or point outside the workspace, and are not confinement-checked; the
 workflow header `:log-dir` is confined to the base workspace. `artifacts/`,
-`tmp/`, and (for resumable `run`) `journal.jsonl` and `.lock` remain under
+`tmp/`, and (for resumable `run`) `sources/`, `journal.jsonl` and `.lock` remain under
 `<program_workspace>/.dfl/runs/<run_id>/` even when the log root is overridden.
 
 The per-run directory under an external log root must resolve inside that root.
@@ -1483,7 +1508,7 @@ filesystem races.
 
 | Command | Run directory contents with default logging | Resumable? |
 | --- | --- | --- |
-| `run` | `artifacts/`, `tmp/`, `logs/`, `journal.jsonl`, `.lock`, optional snapshot data and isolated `workspace/` | Only if unfinished and, for isolated runs, still pending |
+| `run` | `artifacts/`, `tmp/`, `logs/`, `sources/`, `journal.jsonl`, `.lock`, optional snapshot data and isolated `workspace/` | Only if unfinished and, for isolated runs, still pending |
 | `exec` | `artifacts/`, `tmp/`, `logs/` | No |
 | `run --dry-run` | `artifacts/`, `tmp/` only | No |
 
@@ -1571,10 +1596,11 @@ other representations such as `1.0`, `1e0` and `"1"`.
 
 | `type` | Fields / meaning |
 | --- | --- |
-| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, optional `journal_dir_target` (canonical journal directory), `log_root_target` (canonical external log root) and `log_dir_target` (canonical per-run log directory), adapter launch data for Pi, Codex or the external command, `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`, covering shell and script steps). Isolated runs add `isolate: true`. Written once at run creation. |
+| `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, optional `journal_dir_target` (canonical journal directory), `log_root_target` (canonical external log root) and `log_dir_target` (canonical per-run log directory), adapter launch data for Pi, Codex or the external command, `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`, covering shell and script steps). Isolated runs add `isolate: true`. New runs set `snapshots: true` to require a saved root even after an interrupted launch. Written once at run creation. |
 | `auto_apply` | Saved automatic publication policy. A resume override updates the policy; forks do not inherit it. |
 | `checkpoint` | Initial state or completed parallel block: `ts`, `stmt`, `checkpoint` (zero-based), `workspace_tree`, `artifacts_tree`. |
-| `source` | A loaded source (root workflow, child workflow, library, resource or executed script): lexical `path`, canonical `target` and content `fingerprint` (FNV-1a). Repeated paths must match. Resume verifies both the fingerprint and canonical target. Older records can omit `target`. |
+| `source` | A loaded source (root workflow, child workflow, library, resource or executed script): lexical `path`, canonical `target` and content `fingerprint` (FNV-1a). For [snapshotted sources](#source-snapshots), `copy` identifies the saved file under `sources/` and `executable` records execute permission. Live scripts and older journals retain the original fingerprint and target checks. Older records can omit `target`. |
+| `sources_ready` | `count` is the cumulative number of saved source records after loading a workflow and its dependencies. A mismatch blocks replay. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
 | `retry` | `ts`, `stmt`, `session_dir`, `identity`, `workspace`, `remaining` (additional turns), `feedback` (correction prompt or `null` for the initial turn). |
 | `retry_session` | `ts`, `stmt`, `native_id`. Pins the native session ID independently of the session directory. |
@@ -1604,8 +1630,9 @@ A [document contract](language.md#document-contracts) checks the structure
 of a Markdown or JSON file, not its meaning. `dfl check` and normal loading
 validate [JSON schemas](language.md#json-schemas) from inline strings or static resources. An
 invalid schema is a load error, not a document failure eligible for correction.
-Resume checks inline schemas with the declaring source, and external schemas
-by contents and canonical target like other loaded resources. Both formats follow the same rules for bindings, gates, dry runs,
+The [source snapshot](#source-snapshots) includes inline schemas in their
+declaring source and external schemas as resources. Both formats follow the
+same rules for bindings, gates, dry runs,
 `validate` and corrections. DFL checks paths under the usual
 [confinement rules](language.md#paths-and-workspaces) on each access.
 

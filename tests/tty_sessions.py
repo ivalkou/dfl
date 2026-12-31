@@ -508,13 +508,46 @@ with Session("run", "again.dfl", "--config", "init.dfl") as tty:
     assert b"missing required" in tty.output and b"[r] rerun" not in tty.output
 with Session("run", "again.dfl", "--config", "init.dfl", "--param", "task=last") as tty:
     tty.expect("Completed", "[r] rerun")
-    Path("again.dfl").write_text('(dfl 1) (log "changed")')
+    previous = set(Path(".dfl/runs").iterdir())
+    Path("again.dfl").write_text('(dfl 1 :log-dir "fresh-logs") (log "changed")')
     tty.send(b"r\r")
     tty.expect("Start a new run?")
     tty.send(b"\r")
-    tty.finish(1)
-    assert b"workflow or dependencies changed" in tty.output
+    tty.expect("Completed", "changed", "[r] rerun")
+    tty.close_result()
+    fresh, = set(Path(".dfl/runs").iterdir()) - previous
+    assert (Path("fresh-logs") / fresh.name / "run.jsonl").is_file()
 assert Path("attempts").read_text().splitlines() == ["first", "second", "last"]
+
+# Rerun retains the launch-time override or fallback when a header changes.
+Path("log-config.dfl").write_text('(dfl 1) (set :log-dir "fallback-logs")')
+for extra, expected in [((), "fallback-logs"), (("--log-dir", "cli-logs"), "cli-logs")]:
+    Path("logs.dfl").write_text('(dfl 1 :log-dir "old-logs") (log "before")')
+    with Session("run", "logs.dfl", "--config", "log-config.dfl", *extra) as tty:
+        tty.expect("Completed", "[r] rerun")
+        previous = set(Path(".dfl/runs").iterdir())
+        header = ':log-dir "overridden-logs"' if extra else ''
+        Path("logs.dfl").write_text(f'(dfl 1 {header}) (log "after")')
+        tty.send(b"r")
+        tty.expect("Start a new run?")
+        tty.send(b"\r")
+        tty.expect("Completed", "after", "[r] rerun")
+        tty.close_result()
+        fresh, = set(Path(".dfl/runs").iterdir()) - previous
+        assert (Path(expected) / fresh.name / "run.jsonl").is_file()
+
+# A new header cannot silently switch the confirmed execution mode.
+Path("mode.dfl").write_text('(dfl 1) (log "direct")')
+with Session("run", "mode.dfl", "--config", "init.dfl") as tty:
+    tty.expect("Completed", "[r] rerun")
+    previous = set(Path(".dfl/runs").iterdir())
+    Path("mode.dfl").write_text('(dfl 1 :isolate #t) (log "private")')
+    tty.send(b"r")
+    tty.expect("Start a new run?")
+    tty.send(b"\r")
+    tty.finish(1)
+    assert b"requires isolated execution" in tty.output
+    assert set(Path(".dfl/runs").iterdir()) == previous
 
 # A completed selection cannot become permission to restart unfinished work.
 with Session("resume") as tty:
@@ -528,8 +561,7 @@ with Session("resume") as tty:
     tty.expect("Search: findme", "history.dfl", "done", run.name)
     journal = run / "journal.jsonl"
     original = journal.read_bytes()
-    meta = original.splitlines()[0]
-    journal.write_bytes(meta + b'\n{"type":"status","status":"interrupted"}\n')
+    journal.write_bytes(original + b'{"type":"status","status":"interrupted"}\n')
     before = snapshot()
     tty.send(b"\r")
     tty.expect("completed session changed")

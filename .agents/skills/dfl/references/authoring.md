@@ -62,8 +62,9 @@ and Codex capture the final answer.
   resource-loaded sources inherit their parent source root; workspace-loaded
   sources use the program workspace; artifact-loaded sources use the run's
   artifacts root. Targets must be existing regular UTF-8 files, canonically
-  confined, with no `~` or templates. Keep files and canonical targets
-  unchanged for resume; resource locators are fingerprinted dependencies.
+  confined, with no `~` or templates. Use `run-script #"task.sh"` to save a
+  bundled script with the workflow. Workspace and artifact scripts remain
+  live and must pass the original content and canonical target checks on resume.
 
 ## Separate the role from the assignment
 
@@ -591,8 +592,12 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   `.dfl/runs/<run_id>/journal.jsonl` without taking workflow or parameter
   flags; completed statements (including branches, loop iterations, and
   `run-file`, `shell` and `run-script` steps) are skipped and the interrupted
-  step runs again. Resume verifies fingerprints and canonical targets of
-  loaded sources and resource locators. Steps should tolerate being re-run
+  step runs again. Direct and isolated runs save the root workflow and all
+  static dependencies recursively at startup, including resource scripts and
+  children. Workspace and artifact `run-file` children and their dependencies
+  are saved on first load. Resume, gate, Retry and fork reuse the
+  [saved sources](runtime.md#source-snapshots); Rerun reads current sources.
+  Older journals still check the originals. Steps should tolerate being re-run
   because workspace/artifacts files are not rolled back. Dry-runs are not
   resumable. Full CLI/journal details are in
   [the runtime reference](runtime.md#dfl-resume).

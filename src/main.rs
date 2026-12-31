@@ -547,35 +547,15 @@ fn run_cli() -> Result<()> {
                     &config_agent_vars,
                 )
             } else {
-                let (effective_log_dir, effective_log_base) = if let Some(path) = cli_or_env_log_dir
-                {
-                    (
-                        Some(if path.is_absolute() {
-                            path
-                        } else {
-                            launch_dir.join(path)
-                        }),
-                        None,
-                    )
-                } else if let Some(rel) = program.log_dir.as_deref() {
-                    let root = interp::resolve_in_workspace(&effective_workspace, rel, None)
-                        .map_err(|mut err| {
-                            err.message = format!("dfl :log-dir: {}", err.message);
-                            err
-                        })?;
-                    (Some(root), Some(effective_workspace.clone()))
+                let log_policy = if let Some(path) = cli_or_env_log_dir {
+                    LogPolicy::Override(launch_dir.join(path))
                 } else {
-                    (
-                        config_log_dir.map(|path| {
-                            if path.is_absolute() {
-                                path
-                            } else {
-                                effective_workspace.join(path)
-                            }
-                        }),
-                        None,
+                    LogPolicy::HeaderOrDefault(
+                        config_log_dir.map(|path| effective_workspace.join(path)),
                     )
                 };
+                let (effective_log_dir, effective_log_base) =
+                    log_policy.resolve(&program, &effective_workspace)?;
                 let setup = journal::JournalSetup {
                     isolate,
                     auto_apply,
@@ -595,6 +575,7 @@ fn run_cli() -> Result<()> {
                     params: run_params,
                     models: config_models,
                     vars: config_agent_vars,
+                    log_policy: Some(log_policy),
                     setup,
                     output: if is_exec {
                         OutputFormat::Exec
@@ -807,6 +788,33 @@ fn exit_gate(terminal: Option<Terminal>, status: &str) -> ! {
     std::process::exit(if status == "waiting" { 3 } else { 4 });
 }
 
+enum LogPolicy {
+    Override(PathBuf),
+    HeaderOrDefault(Option<PathBuf>),
+}
+
+impl LogPolicy {
+    fn resolve(
+        &self,
+        program: &Program,
+        base: &Path,
+    ) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+        match self {
+            Self::Override(path) => Ok((Some(path.clone()), None)),
+            Self::HeaderOrDefault(fallback) => {
+                let Some(rel) = program.log_dir.as_deref() else {
+                    return Ok((fallback.clone(), None));
+                };
+                let root = interp::resolve_in_workspace(base, rel, None).map_err(|mut err| {
+                    err.message = format!("dfl :log-dir: {}", err.message);
+                    err
+                })?;
+                Ok((Some(root), Some(base.to_owned())))
+            }
+        }
+    }
+}
+
 struct Launch {
     file: PathBuf,
     base: PathBuf,
@@ -815,6 +823,8 @@ struct Launch {
     models: ModelProfiles,
     vars: dfl::ast::AgentVars,
     setup: journal::JournalSetup,
+    // Resumed journals retain the effective paths but not their precedence.
+    log_policy: Option<LogPolicy>,
     output: OutputFormat,
     verbose: bool,
 }
@@ -848,7 +858,6 @@ impl Launch {
     ) -> Result<LaunchResult> {
         let enabled = console::title_enabled(self.output.is_text());
         let title = console::workflow_title(&self.file);
-        let original = self.file.canonicalize().ok();
         loop {
             let _running = console::begin_run_title(enabled, &title);
             let mut runner = self.runner()?;
@@ -961,21 +970,23 @@ impl Launch {
                                 None,
                             )
                         })?;
-                        if original != self.file.canonicalize().ok()
-                            || journal::fingerprint_bytes(source.as_bytes())
-                                != self.setup.root_fingerprint
-                            || dfl::check_source_at_workspace(
-                                &source,
-                                &self.file,
-                                &self.base,
-                                self.setup.codex_tokens.is_some(),
-                            )? != self.program
-                        {
+                        let program = dfl::check_source_at_workspace(
+                            &source,
+                            &self.file,
+                            &self.base,
+                            self.setup.codex_tokens.is_some(),
+                        )?;
+                        if let Some(policy) = &self.log_policy {
+                            (self.setup.log_root, self.setup.log_base) =
+                                policy.resolve(&program, &self.base)?;
+                        } else if program.log_dir != self.program.log_dir {
                             return Err(Error::runtime(
-                                "workflow or dependencies changed; launch the workflow again",
+                                "workflow :log-dir changed since this run; relaunch with 'dfl run' to resolve log settings",
                                 None,
                             ));
                         }
+                        self.program = program;
+                        self.setup.root_fingerprint = journal::fingerprint_bytes(source.as_bytes());
                         self.params = params;
                         continue;
                     }
@@ -1032,18 +1043,7 @@ fn run_resume(
             return Err(Error::parse("--auto-apply requires an isolated run", None));
         }
         journal.verify_sources()?;
-        let source = fs::read_to_string(&meta.root).map_err(|err| {
-            Error::runtime(
-                format!("failed to read '{}': {err}", meta.root.display()),
-                None,
-            )
-        })?;
-        let program = dfl::check_source_at_workspace(
-            &source,
-            &meta.root,
-            &meta.base_workspace,
-            meta.codex_tokens.is_some(),
-        )?;
+        let program = journal.restore_program()?;
         // Show the effective policy, including a resume-time override, before approval.
         let mut journal = journal.with_auto_apply_override(auto_apply.take());
         let setup = journal::JournalSetup {
@@ -1122,6 +1122,7 @@ fn run_resume(
             params: meta.params,
             models: meta.models,
             vars: meta.agent_vars,
+            log_policy: None,
             output: if refreshing {
                 OutputFormat::Exec
             } else {

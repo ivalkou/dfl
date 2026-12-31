@@ -7018,7 +7018,7 @@ fn include_picker_and_execution_targets() {
 
 #[cfg(unix)]
 #[test]
-fn failed_child_validation_still_journals_imported_sources() {
+fn failed_child_validation_keeps_the_first_loaded_import() {
     let temp = TempDir::new("invalid-child-import");
     let root = &temp.path;
     let config = root.join("init.dfl");
@@ -7046,15 +7046,14 @@ fn failed_child_validation_still_journals_imported_sources() {
         .output()
         .unwrap();
     assert!(
-        !result.status.success()
-            && String::from_utf8_lossy(&result.stderr).contains("changed since the run started"),
+        !result.status.success() && String::from_utf8_lossy(&result.stderr).contains("missing"),
         "{result:?}"
     );
 }
 
 #[cfg(unix)]
 #[test]
-fn include_resources_follow_declarations_and_are_checked_on_resume() {
+fn include_resources_follow_declarations_and_survive_deletion_on_resume() {
     let temp = TempDir::new("include-resume");
     let root = &temp.path;
     let config = root.join("init.dfl");
@@ -7095,18 +7094,8 @@ printf '%s:%s\n' "$DFL_AGENT_NAME" "$DFL_AGENT_INSTRUCTIONS" >> calls
     let run_dir = only_run_dir(root);
     let id = run_dir.file_name().unwrap().to_str().unwrap();
     fs::write(root.join("allow"), "").unwrap();
-    for (path, original) in [(&rules, "rules"), (&quality, source)] {
-        fs::write(path, "changed").unwrap();
-        let result = cli_resume(id, root).output().unwrap();
-        assert!(
-            !result.status.success()
-                && String::from_utf8_lossy(&result.stderr)
-                    .contains("changed since the run started"),
-            "{result:?}"
-        );
-        assert_eq!(calls(), expected);
-        fs::write(path, original).unwrap();
-    }
+    fs::remove_dir_all(&lib).unwrap();
+    fs::remove_file(root.join("child.dfl")).unwrap();
     let result = cli_resume(id, root).output().unwrap();
     assert!(result.status.success(), "{result:?}");
     assert_eq!(calls(), expected.repeat(2));
@@ -12490,18 +12479,20 @@ fn cli_resource_locators_work_outside_workspace_and_reject_escapes() {
             let base = &temp.path;
             let flows = base.join("flows");
             fs::create_dir(&flows).unwrap();
-            // Identical bytes, but the replacement is outside the source root.
+            // The replacement is valid but must not run, even before a restart.
             fs::copy(src.join(file), flows.join(file)).unwrap();
-            fs::copy(src.join(file), base.join(file)).unwrap();
+            if form == "run-script" {
+                write_executable(&flows.join("other"), "#!/bin/sh\ntouch replaced\n");
+            } else {
+                fs::write(flows.join("other"), r#"(dfl 1) (shell "touch replaced")"#).unwrap();
+            }
             let program = flows.join("main.dfl");
-            // Keep the swap and call in one branch so no isolation checkpoint
-            // rejects the parent-relative symlink before the resource check.
             fs::write(
                 &program,
                 format!(
                     r#"(dfl 1)
 (parallel (seq
-  (shell "ln -sf ../{file} flows/{file}")
+  (shell "ln -sf other flows/{file}")
   ({form} #"{file}")))
 "#
                 ),
@@ -12515,7 +12506,7 @@ fn cli_resource_locators_work_outside_workspace_and_reject_escapes() {
                 (output, only_run_dir(base).join("workspace"))
             } else {
                 (
-                    cli_exec(&program, base, &config).output().unwrap(),
+                    cli_run(&program, base, None, &config).output().unwrap(),
                     base.clone(),
                 )
             };
@@ -12524,10 +12515,9 @@ fn cli_resource_locators_work_outside_workspace_and_reject_escapes() {
                 execution.join("flows").join(file).is_symlink(),
                 "{case}: {output:?}"
             );
-            assert!(!execution.join(marker).exists(), "{case}: resource ran");
-            assert!(!output.status.success(), "{case}: {output:?}");
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(stderr.contains("outside"), "{case}: {stderr}");
+            assert!(output.status.success(), "{case}: {output:?}");
+            assert!(execution.join(marker).exists(), "{case}: {output:?}");
+            assert!(!execution.join("replaced").exists(), "{case}");
         }
     }
 }
@@ -13863,7 +13853,7 @@ esac
 
 #[cfg(unix)]
 #[test]
-fn cli_resume_uses_header_workspace_locator_and_rejects_changed_source() {
+fn cli_resume_uses_header_workspace_locator_and_original_root_snapshot() {
     let temp = TempDir::new("resume-locator");
     let config = temp.path.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
@@ -13897,15 +13887,7 @@ if [ -f allow ]; then printf ok > out.txt; else exit 7; fi
         .join(format!(".dfl/runs/{run_id}.locator"))
         .is_file());
 
-    fs::write(&program, format!("{source}; changed\n")).unwrap();
-    let changed = cli_resume(&run_id, &temp.path).output().unwrap();
-    assert!(!changed.status.success());
-    assert!(
-        String::from_utf8_lossy(&changed.stderr).contains("changed since the run started"),
-        "stderr: {}",
-        String::from_utf8_lossy(&changed.stderr)
-    );
-    fs::write(&program, source).unwrap();
+    fs::write(&program, "(dfl 1) (return)").unwrap();
     fs::write(workspace.join("allow"), "").unwrap();
     let resumed = cli_resume(&run_id, &temp.path).output().unwrap();
     assert!(
@@ -15297,7 +15279,12 @@ mod run_isolation {
         workflow_with_header(root, config, "", steps)
     }
 
-    fn workflow_with_header(root: &Path, config: &str, header: &str, steps: &str) -> Command {
+    pub(super) fn workflow_with_header(
+        root: &Path,
+        config: &str,
+        header: &str,
+        steps: &str,
+    ) -> Command {
         let init = root.join("init.dfl");
         let task = root.join("task.dfl");
         fs::write(&init, format!("(dfl 1)\n{config}\n")).unwrap();
@@ -16181,7 +16168,7 @@ esac"#;
 
 #[cfg(unix)]
 mod gates {
-    use super::run_isolation::{action, jsonl, read, repo, workflow};
+    use super::run_isolation::{action, jsonl, read, repo, workflow, workflow_with_header};
     use super::*;
 
     fn gate(root: &Path, args: &[&str]) -> Command {
@@ -16207,6 +16194,335 @@ mod gates {
                 request.str_field("request_id"),
             ],
         )
+    }
+
+    #[test]
+    fn gate_uses_static_source_snapshots_but_resolves_plain_scripts_at_execution() {
+        for mode in ["--no-isolate", "--isolate"] {
+            let temp = repo("static-sources");
+            let root = &temp.path;
+            fs::write(
+                root.join("library.dfl"),
+                r#"(dfl 1 :type library) (agent writer :instructions #"rules")"#,
+            )
+            .unwrap();
+            fs::write(root.join("rules"), "original").unwrap();
+            fs::write(root.join("child.dfl"), r#"(dfl 1) (run-script #"step.sh")"#).unwrap();
+            write_executable(
+                &root.join("step.sh"),
+                "#!/bin/sh\nprintf bundled >> calls\n",
+            );
+            fs::write(root.join("live.sh"), "exit 1").unwrap();
+            let mut cmd = workflow(
+                root,
+                "",
+                r#"(include "library.dfl")
+(gate review "Continue?")
+(run writer "Record instructions.")
+(run-file #"child.dfl")
+(run-script "live.sh" :interpreter "/bin/sh")
+(run-script (artifact "live.sh") :interpreter "/bin/sh")"#,
+            );
+            let events = jsonl(
+                cmd.args([
+                    mode,
+                    "--agent-command",
+                    r#"printf '%s' "$DFL_AGENT_INSTRUCTIONS" > calls"#,
+                ]),
+                3,
+            );
+            let run = only_run_dir(root);
+            let work = if mode == "--isolate" {
+                run.join("workspace")
+            } else {
+                root.clone()
+            };
+            for name in ["task.dfl", "library.dfl", "rules", "child.dfl", "step.sh"] {
+                fs::remove_file(work.join(name)).unwrap();
+                if work != *root {
+                    fs::remove_file(root.join(name)).unwrap();
+                }
+            }
+            fs::write(work.join("live.sh"), "printf workspace >> calls").unwrap();
+            fs::write(run.join("artifacts/live.sh"), "printf artifact >> calls").unwrap();
+            jsonl(&mut decide(root, pending(&events), "approve"), 0);
+            assert_eq!(read(work.join("calls")), "originalbundledworkspaceartifact");
+        }
+    }
+
+    #[test]
+    fn dynamic_children_and_dependencies_are_frozen_at_first_load() {
+        for mode in ["--no-isolate", "--isolate"] {
+            for locator in [r#""child.dfl""#, r#"(artifact "child.dfl")"#] {
+                let temp = repo("dynamic-sources");
+                let root = &temp.path;
+                let mut cmd = workflow(
+                    root,
+                    "",
+                    &format!(
+                        r#"(gate start "Provide the child.")
+(run-file {locator})
+(run-file {locator})"#
+                    ),
+                );
+                let events = jsonl(cmd.arg(mode), 3);
+                let run = only_run_dir(root);
+                let work = if mode == "--isolate" {
+                    run.join("workspace")
+                } else {
+                    root.clone()
+                };
+                let base = if locator.starts_with('(') {
+                    run.join("artifacts")
+                } else {
+                    work.clone()
+                };
+                fs::write(
+                    base.join("child.dfl"),
+                    r#"(dfl 1)
+(include #"lib.dfl")
+(shell "test -f ready")
+(run-script #"nested.sh" :interpreter "/bin/sh")"#,
+                )
+                .unwrap();
+                fs::write(base.join("lib.dfl"), "(dfl 1 :type library) (agent a)").unwrap();
+                fs::write(base.join("nested.sh"), "printf original >> calls").unwrap();
+                jsonl(&mut decide(root, pending(&events), "approve"), 1);
+                fs::write(base.join("child.dfl"), "(dfl 1) (return)").unwrap();
+                fs::remove_file(base.join("lib.dfl")).unwrap();
+                fs::write(base.join("nested.sh"), "printf changed >> calls").unwrap();
+                fs::write(work.join("ready"), "").unwrap();
+                jsonl(&mut action(&run, "resume"), 0);
+                assert_eq!(
+                    read(work.join("calls")),
+                    "originaloriginal",
+                    "{mode} {locator}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_snapshot_cannot_be_mistaken_for_a_legacy_run() {
+        let temp = TempDir::new("incomplete-root-snapshot");
+        let root = &temp.path;
+        jsonl(&mut workflow(root, "", r#"(shell "touch unexpected")"#), 0);
+        let run = only_run_dir(root);
+        let journal = run.join("journal.jsonl");
+        let records = read(&journal);
+        fs::write(&journal, format!("{}\n", records.lines().next().unwrap())).unwrap();
+        fs::remove_file(root.join("unexpected")).unwrap();
+        jsonl(&mut action(&run, "resume"), 1);
+        assert!(!root.join("unexpected").exists());
+    }
+
+    #[test]
+    fn dynamic_child_alias_reuses_the_original_target_bytes() {
+        let temp = TempDir::new("dynamic-alias");
+        let root = &temp.path;
+        fs::write(
+            root.join("child.dfl"),
+            r#"(dfl 1) (shell "printf original >> calls")"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("child.dfl", root.join("alias.dfl")).unwrap();
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(run-file "child.dfl")
+(shell "echo changed > child.dfl")
+(run-file "alias.dfl")"#,
+        );
+        jsonl(&mut cmd, 0);
+        assert_eq!(read(root.join("calls")), "originaloriginal");
+    }
+
+    #[test]
+    fn missing_source_record_blocks_resume_even_when_original_exists() {
+        for dynamic in [false, true] {
+            let temp = TempDir::new("missing-static-source");
+            let root = &temp.path;
+            let script = root.join("step.sh");
+            fs::write(&script, "printf original > calls").unwrap();
+            let body = r#"(shell "test -f ready")
+(run-script #"step.sh" :interpreter "/bin/sh")"#;
+            fs::write(root.join("child.dfl"), format!("(dfl 1) {body}")).unwrap();
+            let mut cmd = workflow(
+                root,
+                "",
+                if dynamic {
+                    r#"(run-file "child.dfl")"#
+                } else {
+                    body
+                },
+            );
+            jsonl(&mut cmd, 1);
+            let run = only_run_dir(root);
+            let journal = run.join("journal.jsonl");
+            let records = read(&journal);
+            let mut lines: Vec<_> = records.split_inclusive('\n').collect();
+            let before = lines.len();
+            lines.retain(|line| {
+                !(line.contains(r#""type":"source""#) && line.contains("/step.sh\""))
+            });
+            assert_eq!(lines.len(), before - 1);
+            fs::write(journal, lines.concat()).unwrap();
+            fs::write(script, "printf changed > calls").unwrap();
+            fs::write(root.join("ready"), "").unwrap();
+            jsonl(&mut action(&run, "resume"), 1);
+            assert!(!root.join("calls").exists());
+        }
+    }
+
+    #[test]
+    fn symlinked_header_workspace_resumes_with_saved_workspace_include() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TempDir::new("workspace-link-source");
+        let root = &temp.path;
+        let work = root.join("real");
+        fs::create_dir(&work).unwrap();
+        symlink("real", root.join("alias")).unwrap();
+        let library = work.join("library.dfl");
+        symlink("original.dfl", &library).unwrap();
+        fs::write(
+            &library,
+            r#"(dfl 1 :type library) (agent writer :instructions "original")"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("child.dfl"),
+            r#"(dfl 1) (include "library.dfl") (run writer "Record instructions.")"#,
+        )
+        .unwrap();
+        let mut cmd = workflow_with_header(
+            root,
+            "",
+            r#" :workspace "alias""#,
+            r#"(shell "test -f ready")
+(run-file #"child.dfl")"#,
+        );
+        jsonl(
+            cmd.args([
+                "--agent-command",
+                r#"printf '%s' "$DFL_AGENT_INSTRUCTIONS" > calls"#,
+            ]),
+            1,
+        );
+        let run = only_run_dir(&work);
+        fs::remove_file(library).unwrap();
+        fs::write(
+            work.join("library.dfl"),
+            r#"(dfl 1 :type library) (agent writer :instructions "changed")"#,
+        )
+        .unwrap();
+        fs::write(work.join("ready"), "").unwrap();
+        jsonl(
+            &mut cli_resume(run.file_name().unwrap().to_str().unwrap(), root),
+            0,
+        );
+        assert_eq!(read(work.join("calls")), "original");
+    }
+
+    #[test]
+    fn dynamic_child_reuses_original_script_bytes_through_second_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TempDir::new("script-source-alias");
+        let root = &temp.path;
+        let script = root.join("step.sh");
+        fs::write(&script, "printf original >> calls").unwrap();
+        symlink("step.sh", root.join("first.sh")).unwrap();
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(shell "test -f ready")
+(run-script #"first.sh" :interpreter "/bin/sh")
+(run-file "child.dfl")"#,
+        );
+        jsonl(&mut cmd, 1);
+        let run = only_run_dir(root);
+        fs::write(script, "printf changed >> calls").unwrap();
+        symlink("step.sh", root.join("second.sh")).unwrap();
+        fs::write(
+            root.join("child.dfl"),
+            r#"(dfl 1) (run-script #"second.sh" :interpreter "/bin/sh")"#,
+        )
+        .unwrap();
+        fs::write(root.join("ready"), "").unwrap();
+        jsonl(&mut action(&run, "resume"), 0);
+        assert_eq!(read(root.join("calls")), "originaloriginal");
+    }
+
+    #[test]
+    fn symlinked_sources_directory_blocks_resume_even_with_intact_copies() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TempDir::new("sources-directory-link");
+        let root = &temp.path;
+        let mut cmd = workflow(root, "", r#"(shell "test -f ready && touch continued")"#);
+        jsonl(&mut cmd, 1);
+        let run = only_run_dir(root);
+        let sources = run.join("sources");
+        let moved = root.join("moved-sources");
+        fs::rename(&sources, &moved).unwrap();
+        symlink(moved, sources).unwrap();
+        fs::write(root.join("ready"), "").unwrap();
+        jsonl(&mut action(&run, "resume"), 1);
+        assert!(!root.join("continued").exists());
+    }
+
+    #[test]
+    fn corrupt_source_snapshot_blocks_resume_without_falling_back_to_original() {
+        let temp = TempDir::new("corrupt-source");
+        let root = &temp.path;
+        let mut cmd = workflow(root, "", r#"(shell "test -f ready && touch continued")"#);
+        jsonl(&mut cmd, 1);
+        let run = only_run_dir(root);
+        let original = read(root.join("task.dfl"));
+        let snapshot = fs::read_dir(run.join("sources"))
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| entry.file_type().unwrap().is_file() && read(entry.path()) == original)
+            .unwrap()
+            .path();
+        fs::remove_file(&snapshot).unwrap();
+        fs::write(&snapshot, r#"(dfl 1) (shell "touch corrupted")"#).unwrap();
+        fs::write(root.join("ready"), "").unwrap();
+        jsonl(&mut action(&run, "resume"), 1);
+        assert!(!root.join("continued").exists());
+        assert!(!root.join("corrupted").exists());
+    }
+
+    #[test]
+    fn fork_owns_its_source_snapshots_even_when_checkpoint_lacks_originals() {
+        let temp = repo("fork-sources");
+        let root = &temp.path;
+        fs::write(
+            root.join("child.dfl"),
+            r#"(dfl 1) (shell "touch continued")"#,
+        )
+        .unwrap();
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(shell "rm task.dfl child.dfl")
+(gate review "Continue?")
+(run-file #"child.dfl")"#,
+        );
+        let events = jsonl(cmd.arg("--isolate"), 3);
+        let parent = only_run_dir(root);
+        jsonl(&mut decide(root, pending(&events), "approve"), 0);
+        fs::remove_file(root.join("task.dfl")).unwrap();
+        fs::remove_file(root.join("child.dfl")).unwrap();
+        let events = jsonl(action(&parent, "fork").args(["--from", "1"]), 3);
+        let request = pending(&events);
+        let fork = root.join(".dfl/runs").join(request.str_field("run_id"));
+        assert_ne!(fork, parent);
+        assert!(!fork.join("workspace/continued").exists());
+        fs::remove_dir_all(parent.join("sources")).unwrap();
+        jsonl(&mut decide(root, request, "approve"), 0);
+        assert!(fork.join("workspace/continued").is_file());
     }
 
     #[test]
@@ -16669,13 +16985,13 @@ mod gates {
     }
 
     #[test]
-    fn retargeting_review_materials_or_child_source_cannot_bypass_a_gate() {
+    fn gate_rechecks_live_review_materials_but_uses_the_original_child_snapshot() {
         use std::os::unix::fs::symlink;
         let temp = TempDir::new("gate-retarget");
         let root = &temp.path;
         fs::write(
             root.join("review.dfl"),
-            r#"(dfl 1) (gate review "Check." :writes ("out"))"#,
+            r#"(dfl 1) (gate review "Check." :writes ("out")) (shell "touch reviewed")"#,
         )
         .unwrap();
         fs::write(root.join("skip.dfl"), r#"(dfl 1) (shell "touch skipped")"#).unwrap();
@@ -16688,13 +17004,19 @@ mod gates {
         );
         let events = jsonl(&mut cmd, 3);
         let request = pending(&events);
-        for path in ["out", "child.dfl"] {
-            fs::remove_file(root.join(path)).unwrap();
-            symlink("skip.dfl", root.join(path)).unwrap();
-            jsonl(&mut decide(root, request, "approve"), 1);
-        }
-        assert!(!root.join("skipped").exists());
+        fs::remove_file(root.join("out")).unwrap();
+        symlink("skip.dfl", root.join("out")).unwrap();
+        jsonl(&mut decide(root, request, "approve"), 1);
         assert!(!root.join("continued").exists());
+        fs::remove_file(root.join("out")).unwrap();
+        symlink("review.dfl", root.join("out")).unwrap();
+        fs::remove_file(root.join("child.dfl")).unwrap();
+        symlink("skip.dfl", root.join("child.dfl")).unwrap();
+        fs::remove_file(root.join("task.dfl")).unwrap();
+        jsonl(&mut decide(root, request, "approve"), 0);
+        assert!(!root.join("skipped").exists());
+        assert!(root.join("reviewed").exists());
+        assert!(root.join("continued").exists());
     }
 
     #[test]
@@ -16954,7 +17276,7 @@ mod document_contracts {
     }
 
     #[test]
-    fn json_contract_resource_is_library_relative_literal_and_checked_on_resume() {
+    fn json_contract_resource_is_library_relative_literal_and_frozen_on_resume() {
         let temp = TempDir::new("json-contract-import");
         let root = &temp.path;
         let lib = root.join("lib");
@@ -17009,15 +17331,7 @@ mod document_contracts {
         let run = only_run_dir(root);
         let id = run.file_name().unwrap().to_str().unwrap();
         fs::write(root.join("final.json"), "false").unwrap();
-        fs::write(&path, "{}").unwrap();
-        let changed = cli_resume(id, root).output().unwrap();
-        assert!(
-            !changed.status.success()
-                && String::from_utf8_lossy(&changed.stderr)
-                    .contains("changed since the run started"),
-            "{changed:?}"
-        );
-        fs::write(&path, schema).unwrap();
+        fs::write(&path, r#"{"type":"string"}"#).unwrap();
         success(&mut cli_resume(id, root));
     }
 

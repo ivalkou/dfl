@@ -267,11 +267,17 @@ Each file starts with `(dfl 1)`. The header can include options:
   advisory `flock` file with the PID for diagnostics). The OS releases the
   lock when the process exits. The agent receives `DFL_RUN_DIR`,
   `DFL_ARTIFACTS_DIR`, and `DFL_TMP_DIR`.
+- For resumable direct and isolated runs, keep opaque source files in
+  `<run_dir>/sources/` indexed by `journal.jsonl`. Snapshot the root and all
+  transitive static dependencies at startup, including `run-script #"…"` and
+  `run-file #"…"`. Snapshot workspace and artifact `run-file` children and
+  their static dependencies on first load. Resume, gate, Retry and fork reuse
+  saved sources; Rerun loads fresh sources. Keep live checks for workspace and
+  artifact scripts and preserve the original checks for older journals.
 - `dfl resume <run_id> [--workspace <dir>] [--output ...] [--auto-apply|--no-auto-apply]` restores the
   parameters, workspace, log directory, models, and adapter settings saved in
   `journal.jsonl`. It does not reread the configuration or environment. It
-  checks the root and loaded children, including the contents and canonical
-  targets of all loaded libraries and resources. It skips completed steps
+  skips completed steps
   and retries the interrupted step. On SIGINT or
   SIGTERM, DFL sets a cancellation flag, sends SIGTERM/SIGKILL to the child
   process group, records status `interrupted`, and exits with code 130.

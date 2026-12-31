@@ -223,5 +223,7 @@ to close.
 
 For automation, use `--output jsonl`. Noninteractive [resume](runtime.md#dfl-resume)
 requires an ID and rejects completed runs. Dry runs and `dfl exec` do not
-create resumable sessions. Keep loaded libraries and resources unchanged:
-`resume` checks their contents and canonical paths before restarting work.
+create resumable sessions. Resume and Retry use [saved workflow sources](runtime.md#source-snapshots).
+To pick up source edits, start a new run or choose Rerun. Keep workspace and
+artifact scripts unchanged for resume, and preserve original sources for older
+runs without snapshots.

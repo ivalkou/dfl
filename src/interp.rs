@@ -553,6 +553,9 @@ fn run_program_with_source(
     )?;
     let canonical_source = source_file
         .map(|source| {
+            if matches!(&checkpoint, CheckpointMode::Resume(journal) if journal.has_snapshots()) {
+                return Ok(source.to_owned());
+            }
             fs::canonicalize(source).map_err(|err| {
                 Error::runtime(
                     format!(
@@ -592,7 +595,7 @@ fn run_program_with_source(
                 bash_timeout: setup.bash_timeout,
             };
             let mut journal =
-                Journal::create_run(&run_dir.join(JOURNAL_FILE), meta, setup.isolate)?
+                Journal::create_run(&run_dir.join(JOURNAL_FILE), meta, setup.isolate, true)?
                     .with_auto_apply_override(Some(setup.auto_apply));
             journal.save_policy()?;
             if let Some(source) = source_file {
@@ -1976,6 +1979,11 @@ fn resolve_resource_target(
         .as_deref()
         .zip(ctx.source_root)
         .ok_or_else(|| error("was not resolved at load time"))?;
+    if ctx.journal.is_some_and(Journal::has_snapshots) {
+        // A resource root can straddle the checkout boundary. Keep both paths
+        // in the loader's namespace, not the private execution workspace.
+        return Ok((resolved.to_owned(), source_root.to_owned()));
+    }
     let path = rebase_isolated_path(ctx, resolved);
     // Keep the loaded root as the boundary even if an earlier step replaced it.
     let root = rebase_isolated_path(ctx, source_root);
@@ -2000,6 +2008,9 @@ fn resolve_script_target(
     let (path, declared) = match &target.kind {
         LocatorKind::Resource(_) => {
             let (path, _) = resolve_resource_target(target, ctx, "run-script", span)?;
+            if let Some(journal) = ctx.journal.filter(|j| j.has_snapshots()) {
+                return Ok((journal.snapshot_script(&path)?, None));
+            }
             (path, None)
         }
         LocatorKind::Workspace(_) => (
@@ -2069,7 +2080,10 @@ fn exec_script(
         None => ctx.runner.bash_timeout(),
     };
     if !dry_run {
-        if let Some(journal) = ctx.journal {
+        if let Some(journal) = ctx
+            .journal
+            .filter(|j| declared.is_some() || !j.has_snapshots())
+        {
             let bytes = fs::read(&script).map_err(|err| {
                 Error::runtime(
                     format!("run-script: failed to read '{}': {err}", target.path()),
@@ -2144,6 +2158,105 @@ fn child_address_path(ctx: &ExecCtx<'_>, source_key: &Path) -> PathBuf {
     source_key.to_path_buf()
 }
 
+fn load_child_source(
+    target: &Locator,
+    ctx: &ExecCtx<'_>,
+    span: Span,
+) -> Result<(PathBuf, PathBuf, String)> {
+    let label = target.path();
+    let (declared, root) = match &target.kind {
+        LocatorKind::Workspace(_) => {
+            let root = if ctx.journal.is_some_and(Journal::has_snapshots) {
+                ctx.workspace.to_owned()
+            } else {
+                fs::canonicalize(ctx.workspace).unwrap_or_else(|_| ctx.workspace.to_owned())
+            };
+            (ctx.workspace.join(label), root)
+        }
+        LocatorKind::Artifact(_) => (
+            ctx.run_dirs.artifacts_dir.join(label),
+            ctx.canonical_artifacts.to_owned(),
+        ),
+        LocatorKind::Resource(_) => resolve_resource_target(target, ctx, "run-file", span)?,
+    };
+    if let Some(journal) = ctx.journal.filter(|j| j.has_snapshots()) {
+        if let Some((full, bytes)) = journal.snapshot_source(&declared)? {
+            if !full.starts_with(&root)
+                || full
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+            {
+                return Err(Error::runtime(
+                    format!("run-file: '{label}' resolves outside the source root"),
+                    Some(span),
+                ));
+            }
+            let source = String::from_utf8(bytes).map_err(|err| {
+                Error::runtime(
+                    format!("run-file: failed to read '{label}': {err}"),
+                    Some(span),
+                )
+            })?;
+            return Ok((full, root, source));
+        }
+        if matches!(target.kind, LocatorKind::Resource(_)) {
+            return Err(Error::runtime(
+                format!("run-file: missing source snapshot for '{label}'"),
+                Some(span),
+            ));
+        }
+    }
+    let full = match &target.kind {
+        LocatorKind::Workspace(_) => resolve_in_workspace(ctx.workspace, label, Some(span))?,
+        LocatorKind::Artifact(_) => {
+            resolve_in_workspace(&ctx.run_dirs.artifacts_dir, label, Some(span))?
+        }
+        LocatorKind::Resource(_) => declared.clone(),
+    };
+    let read_error = |err| {
+        Error::runtime(
+            format!("run-file: failed to read '{label}': {err}"),
+            Some(span),
+        )
+    };
+    if !fs::metadata(&full).map_err(read_error)?.is_file() {
+        return Err(Error::runtime(
+            format!("run-file: '{label}' must be a regular .dfl file"),
+            Some(span),
+        ));
+    }
+    // A previously unseen symlink may name a child already loaded under
+    // another locator. Bind the new locator to the same frozen bytes.
+    let saved = match ctx.journal {
+        Some(journal) if declared != full => journal.snapshot_source(&full)?,
+        _ => None,
+    };
+    let source = match saved {
+        Some((target, bytes)) if target == full => String::from_utf8(bytes).map_err(|err| {
+            Error::runtime(
+                format!("run-file: invalid snapshot for '{label}': {err}"),
+                Some(span),
+            )
+        })?,
+        Some(_) => {
+            return Err(Error::runtime(
+                format!("run-file: snapshot target changed for '{label}'"),
+                Some(span),
+            ))
+        }
+        None => fs::read_to_string(&full).map_err(read_error)?,
+    };
+    if let Some(journal) = ctx.journal {
+        // Bind the lexical locator before parsing, even if the child fails validation.
+        if journal.has_snapshots() {
+            journal.freeze_source(&declared, &full, source.as_bytes())?;
+        } else {
+            journal.ensure_source(&declared, &source)?;
+        }
+    }
+    Ok((full, root, source))
+}
+
 fn exec_run_file(
     name: Option<&str>,
     target: &Locator,
@@ -2172,48 +2285,7 @@ fn exec_run_file(
     if let Some(output) = ctx.runner.mock_file(label, ctx.workspace)? {
         return Ok(Flow::Return(Some(output)));
     }
-    let (source_key, child_source_root) = match &target.kind {
-        LocatorKind::Workspace(_) => {
-            let full = resolve_in_workspace(ctx.workspace, label, Some(span))?;
-            let root =
-                fs::canonicalize(ctx.workspace).unwrap_or_else(|_| ctx.workspace.to_path_buf());
-            (full, root)
-        }
-        LocatorKind::Artifact(_) => {
-            let full = resolve_in_workspace(&ctx.run_dirs.artifacts_dir, label, Some(span))?;
-            (full, ctx.canonical_artifacts.to_path_buf())
-        }
-        LocatorKind::Resource(_) => resolve_resource_target(target, ctx, "run-file", span)?,
-    };
-    let full = source_key;
-    let meta = fs::metadata(&full).map_err(|err| {
-        Error::runtime(
-            format!("run-file: failed to read '{label}': {err}"),
-            Some(span),
-        )
-    })?;
-    if !meta.is_file() {
-        return Err(Error::runtime(
-            format!("run-file: '{label}' must be a regular .dfl file"),
-            Some(span),
-        ));
-    }
-    let source = fs::read_to_string(&full).map_err(|err| {
-        Error::runtime(
-            format!("run-file: failed to read '{label}': {err}"),
-            Some(span),
-        )
-    })?;
-    if let Some(journal) = ctx.journal {
-        // Track the declared locator too: replay must not follow a retargeted
-        // symlink into a different program while a child gate is suspended.
-        let declared = match target.kind {
-            LocatorKind::Workspace(_) => ctx.workspace.join(label),
-            LocatorKind::Artifact(_) => ctx.run_dirs.artifacts_dir.join(label),
-            LocatorKind::Resource(_) => full.clone(),
-        };
-        journal.ensure_source(&declared, &source)?;
-    }
+    let (full, child_source_root, source) = load_child_source(target, ctx, span)?;
     let child = crate::loader::load_tracked_in(
         &source,
         &full,
@@ -2248,7 +2320,11 @@ fn exec_run_file(
         err.message = format!("run-file '{label}': {}", err.message);
         err
     })?;
-    let canonical = full.canonicalize().unwrap_or_else(|_| full.clone());
+    let canonical = if ctx.journal.is_some_and(Journal::has_snapshots) {
+        rebase_isolated_path(ctx, &full)
+    } else {
+        full.canonicalize().unwrap_or_else(|_| full.clone())
+    };
     if ctx.stack.contains(&canonical) {
         return Err(Error::runtime(
             format!("run-file: recursive inclusion of '{label}'"),

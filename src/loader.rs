@@ -123,7 +123,7 @@ pub fn load_preview_at(
         in_parallel,
         ..Loader::default()
     };
-    load_root(source, Some(file), base, source_root, loader, None)
+    load_root(source, Some(file), base, source_root, loader)
 }
 
 pub fn resolve_preview_resource(
@@ -132,8 +132,11 @@ pub fn resolve_preview_resource(
     raw: &str,
     span: Span,
 ) -> Result<PathBuf> {
-    let (_, canonical) = Loader::input(file, source_root, raw, true, "run-file", span)?;
-    Ok(canonical)
+    let (base, path) = Loader::resource_path(file, raw, true, "run-file", span)?;
+    let (target, _) = resolve_input(base, &path, source_root, "source root", |message| {
+        Error::validate(format!("run-file '{raw}': {message}"), Some(span))
+    })?;
+    Ok(target)
 }
 
 type ChildCheck<'a> = dyn FnMut(&Path, &Program) -> Result<()> + 'a;
@@ -152,11 +155,13 @@ pub fn check_source_with_children(
         check_child: Some(&mut check_child),
         ..Loader::default()
     };
-    Ok(load_root(source, Some(path), Some(workspace), None, loader, None)?.program)
+    Ok(load_root(source, Some(path), Some(workspace), None, loader)?.program)
 }
 
 #[derive(Default)]
 struct Loader<'a> {
+    journal: Option<&'a crate::journal::Journal>,
+    snapshots_only: bool,
     preview: bool,
     check_child: Option<&'a mut ChildCheck<'a>>,
     dependencies: BTreeMap<PathBuf, Dependency>,
@@ -206,9 +211,11 @@ pub(crate) fn load_tracked(
 ) -> Result<Program> {
     let loader = Loader {
         codex,
+        journal,
+        snapshots_only: journal.is_some_and(|j| j.has_snapshots()),
         ..Loader::default()
     };
-    Ok(load_root(source, path, base_workspace, None, loader, journal)?.program)
+    Ok(load_root(source, path, base_workspace, None, loader)?.program)
 }
 
 /// Loads a child source with an explicit program workspace base and source
@@ -223,11 +230,17 @@ pub(crate) fn load_tracked_in(
     journal: Option<&crate::journal::Journal>,
 ) -> Result<Program> {
     let mut loader = Loader {
+        journal,
         in_parallel,
         codex: Some(codex),
         ..Loader::default()
     };
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    // The interpreter already resolved the child, possibly from a snapshot.
+    let canonical = if journal.is_some_and(|j| j.has_snapshots()) {
+        path.to_owned()
+    } else {
+        canonical_dir_or_self(path)
+    };
     let result = loader
         .unit(source, Some(&canonical), program_base, source_root, true, 0)
         .map_err(|error| at(path, error));
@@ -246,22 +259,22 @@ fn load_root(
     base_workspace: Option<&Path>,
     source_root_override: Option<&Path>,
     mut loader: Loader<'_>,
-    journal: Option<&crate::journal::Journal>,
 ) -> Result<Unit> {
-    let cwd = env::current_dir()
-        .map_err(|e| Error::validate(format!("cannot resolve source path: {e}"), None))?;
-    let base = match base_workspace {
-        Some(base) => absolute(base)?,
-        None => cwd.clone(),
-    };
-    let base = canonical_dir_or_self(&base);
-    let display_file = match path {
-        Some(file) => Some(absolute(file)?),
-        None => None,
+    let display_file = path.map(absolute).transpose()?;
+    let base = absolute(base_workspace.unwrap_or(Path::new(".")))?;
+    let base = if loader.snapshots_only {
+        base
+    } else {
+        canonical_dir_or_self(&base)
     };
     let (file, source_root) = match &display_file {
+        // Restoration supplies the saved text and canonical logical root.
+        Some(file) if loader.snapshots_only => {
+            let root = file.parent().unwrap_or(&base).to_owned();
+            (Some(file.clone()), root)
+        }
         Some(file) => {
-            let canonical = file.canonicalize().unwrap_or_else(|_| file.clone());
+            let canonical = canonical_dir_or_self(file);
             let root = match source_root_override {
                 Some(root) => canonical_dir_or_self(root),
                 None => canonical
@@ -279,9 +292,8 @@ fn load_root(
             Some(file) => at(file, error),
             None => error,
         });
-    // Even a failed child may already have read sources that constrain a retry.
     let dependencies: Vec<_> = loader.dependencies.into_values().collect();
-    if let Some(journal) = journal {
+    if let Some(journal) = loader.journal.filter(|_| !loader.snapshots_only) {
         journal.ensure_dependencies(&dependencies)?;
     }
     let mut unit = result?;
@@ -299,29 +311,104 @@ fn at(file: &Path, mut error: Error) -> Error {
     error
 }
 
-fn insert_dependency(
-    dependencies: &mut BTreeMap<PathBuf, Dependency>,
-    path: PathBuf,
-    target: PathBuf,
+fn resolve_input(
+    base: &Path,
+    path: &Path,
+    root: &Path,
+    boundary: &str,
     error: impl Fn(&str) -> Error,
-) -> Result<()> {
-    if !dependencies.contains_key(&path) {
-        let text = fs::read_to_string(&target)
-            .map_err(|e| error(&format!("cannot read UTF-8 file: {e}")))?;
-        dependencies.insert(path.clone(), Dependency { path, target, text });
+) -> Result<(PathBuf, PathBuf)> {
+    let root = root
+        .canonicalize()
+        .map_err(|e| error(&format!("cannot resolve {boundary}: {e}")))?;
+    let target = checked_path(base, path, &root, MissingPath::Reject, boundary, &error)?;
+    if !target.is_file() {
+        return Err(error("expected a regular file"));
     }
-    Ok(())
+    Ok((target, root))
 }
 
 impl Loader<'_> {
-    fn input(
-        file: &Path,
-        source_root: &Path,
+    fn snapshot(&self, path: &Path) -> Result<Option<Dependency>> {
+        let Some(journal) = self.journal else {
+            return Ok(None);
+        };
+        let Some((target, bytes)) = journal.snapshot_source(path)? else {
+            return Ok(None);
+        };
+        let text = String::from_utf8(bytes).map_err(|e| {
+            Error::validate(
+                format!("cannot read UTF-8 snapshot '{}': {e}", path.display()),
+                None,
+            )
+        })?;
+        Ok(Some(Dependency {
+            path: path.to_owned(),
+            target,
+            text,
+        }))
+    }
+
+    fn dependency(
+        &mut self,
+        base: &Path,
+        path: &Path,
+        root: &Path,
+        boundary: &str,
+        error: impl Fn(&str) -> Error,
+    ) -> Result<(PathBuf, PathBuf)> {
+        // A lexical key can be used under different source roots. Check the
+        // recorded target in this context, never against a live symlink.
+        if let Some(input) = self.snapshot(path)? {
+            if !input.target.starts_with(root)
+                || input
+                    .target
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+            {
+                return Err(error(&format!("resolves outside the {boundary}")));
+            }
+            let target = input.target.clone();
+            self.dependencies.insert(input.path.clone(), input);
+            return Ok((target, root.to_owned()));
+        }
+        if self.snapshots_only {
+            return Err(error("missing source snapshot"));
+        }
+        let (target, root) = resolve_input(base, path, root, boundary, &error)?;
+        if !self.dependencies.contains_key(path) {
+            // A new child can introduce a different spelling of a frozen input.
+            // Register the lexical key without reading a newer version of it.
+            let saved = if target != path {
+                self.snapshot(&target)?
+            } else {
+                None
+            };
+            let text = match saved {
+                Some(input) if input.target == target => input.text,
+                Some(_) => return Err(error("source snapshot target changed")),
+                None => fs::read_to_string(&target)
+                    .map_err(|e| error(&format!("cannot read UTF-8 file: {e}")))?,
+            };
+            self.dependencies.insert(
+                path.to_owned(),
+                Dependency {
+                    path: path.to_owned(),
+                    target: target.clone(),
+                    text,
+                },
+            );
+        }
+        Ok((target, root))
+    }
+
+    fn resource_path<'a>(
+        file: &'a Path,
         raw: &str,
         require_dfl: bool,
         label: &str,
         span: Span,
-    ) -> Result<(PathBuf, PathBuf)> {
+    ) -> Result<(&'a Path, PathBuf)> {
         let error =
             |message: &str| Error::validate(format!("{label} '{raw}': {message}"), Some(span));
         let relative = Path::new(raw);
@@ -344,22 +431,7 @@ impl Loader<'_> {
         let base = file
             .parent()
             .ok_or_else(|| error("source has no parent directory"))?;
-        let path = base.join(relative);
-        let root = source_root
-            .canonicalize()
-            .map_err(|e| error(&format!("cannot resolve source root: {e}")))?;
-        let canonical = checked_path(
-            base,
-            &path,
-            &root,
-            MissingPath::Reject,
-            "source root",
-            error,
-        )?;
-        if !canonical.is_file() {
-            return Err(error("expected a regular file"));
-        }
-        Ok((path, canonical))
+        Ok((base, base.join(relative)))
     }
 
     fn resource_input(
@@ -379,13 +451,11 @@ impl Loader<'_> {
                 Some(span),
             ));
         };
-        let (path, canonical) = Self::input(file, source_root, raw, require_dfl, label, span)?;
-        insert_dependency(
-            &mut self.dependencies,
-            path.clone(),
-            canonical.clone(),
-            |message| Error::validate(format!("{label} '{raw}': {message}"), Some(span)),
-        )?;
+        let (base, path) = Self::resource_path(file, raw, require_dfl, label, span)?;
+        let (canonical, _) =
+            self.dependency(base, &path, source_root, "source root", |message| {
+                Error::validate(format!("{label} '{raw}': {message}"), Some(span))
+            })?;
         Ok((path, canonical))
     }
 
@@ -417,27 +487,11 @@ impl Loader<'_> {
         if require_dfl && relative.extension() != Some(OsStr::new("dfl")) {
             return Err(error("expected a .dfl file"));
         }
-        let base = program_workspace
-            .canonicalize()
-            .map_err(|e| error(&format!("cannot resolve program workspace: {e}")))?;
-        let path = program_workspace.join(relative);
-        let canonical = checked_path(
-            program_workspace,
-            &path,
-            &base,
-            MissingPath::Reject,
-            "program workspace",
-            error,
-        )?;
-        if !canonical.is_file() {
-            return Err(error("expected a regular file"));
-        }
-        insert_dependency(
-            &mut self.dependencies,
-            path.clone(),
-            canonical.clone(),
-            error,
-        )?;
+        // Runtime children inherit the resolved workspace. Use that same
+        // base at launch, preserving aliases inside it (including the file).
+        let root = canonical_dir_or_self(program_workspace);
+        let path = root.join(relative);
+        let (canonical, base) = self.dependency(&root, &path, &root, "program workspace", error)?;
         Ok((path, canonical, base))
     }
 
@@ -911,6 +965,26 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn restored_resource_child_cannot_import_live_files() {
+        let f = Fixture::new();
+        f.write("lib.dfl", "(dfl 1 :type library) (agent a)");
+        for prefix in ["", "#"] {
+            let mut loader = Loader {
+                snapshots_only: true,
+                ..Loader::default()
+            };
+            let source = format!(r#"(dfl 1) (include {prefix}"lib.dfl") (return)"#);
+            let result = loader.unit(&source, Some(&f.0.join("child.dfl")), &f.0, &f.0, true, 1);
+            assert!(result
+                .err()
+                .unwrap()
+                .message
+                .contains("missing source snapshot"));
+            assert!(loader.dependencies.is_empty());
         }
     }
 

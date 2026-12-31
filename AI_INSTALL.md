@@ -86,8 +86,14 @@ Use `dfl view FILE --output json` for noninteractive inspection. Do not share
 exports that contain sensitive source data. This does not replace `dfl check`.
 Use `dfl info FILE` to distinguish a library (`:type library`, not runnable)
 from a workflow. The picker skips both libraries and workflows with
-`:hidden #t`. You can still run a hidden workflow by path. Do not replace
-inputs of unfinished runs: changes can prevent resume.
+`:hidden #t`. You can still run a hidden workflow by path.
+
+When updating workflows, preserve each unfinished run's `sources/` directory
+and `journal.jsonl`. Direct and isolated runs [save workflow sources](docs/runtime.md#source-snapshots)
+at startup, except workspace and artifact `run-file` children and their
+dependencies, which are saved on first load. Keep not-yet-loaded children and
+live workspace or artifact scripts intact. Older runs without snapshots still
+check original sources on resume.
 
 For [document contracts](docs/language.md#document-contracts), copy libraries
 that declare `spec` even if they contain no agents. For [JSON specs](docs/language.md#json-schemas),

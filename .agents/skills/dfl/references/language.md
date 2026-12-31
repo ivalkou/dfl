@@ -1296,10 +1296,8 @@ workflow and statically loaded sources, and at runtime when a dynamically
 loaded child is opened. DFL requires an existing regular UTF-8 file and checks
 each component against the source root. A `..` or symlink that leaves the
 root is an error even if the path returns inside. Dangling symlinks are also
-errors. Before opening a resource, `run-file` and `run-script` check the
-loaded path again against the original source root. The canonical target and
-content fingerprint become load and journal dependencies, so `resume` rejects
-a changed or moved resource.
+errors. Resumable runs use [saved copies](runtime.md#source-snapshots) of
+resources, including `run-file #"child.dfl"` and `run-script #"task.sh"` targets.
 Workspace and artifact locators in
 `run-file` and `run-script` resolve at runtime; workspace-located `include`
 targets load and check with the declaring program. `#"..."` is not accepted by
@@ -1456,9 +1454,14 @@ stopped. `fail` is not a journaled step, so resuming a run that stopped at an
 explicit `fail` reaches the same `fail` again. Recovery is at-least-once:
 filesystem changes are not rolled back, and an interrupted turn can run again. A pending
 correction needs its original session. Completed validations are skipped. Completed agent outputs are restored from the
-journal for replay. Resume checks the contents and canonical targets of
-loaded sources, libraries, resources and resource-located children, including
-those from child workflows.
+journal for replay.
+
+Direct and isolated runs save the root workflow and all transitive static
+dependencies at startup. A workspace or artifact `run-file` child and its
+static dependencies are saved on first load. Resume, gate decisions, Retry
+and fork reuse these [source snapshots](runtime.md#source-snapshots). Rerun
+reads current sources. Workspace and artifact `run-script` files remain live
+and subject to resume checks. Older journals retain their original checks.
 
 ## Example: review loop
 

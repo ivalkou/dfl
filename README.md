@@ -106,7 +106,7 @@ results and verdicts always leads to the same retry decisions.
 | Review edits before applying them | Use [`dfl run --isolate --no-auto-apply`](docs/running.md#review-isolated-changes) in a Git project. Preview files by checkpoint in **[3] Changes**, then [apply, discard or fork](docs/runtime.md#changes-tab). |
 | Require an execution mode | Use [`(dfl 1 :isolate #t)`](examples/isolated.dfl) for a private Git snapshot or `:isolate #f` to work in place. Omit the key to allow either. [Conflicting mode choices](docs/runtime.md#run-isolation-and-checkpoints) stop execution. |
 | Publish on success | Use `dfl run --auto-apply`. Inspect `dfl diff ID --applied` before a [safe rollback](docs/runtime.md#recover-or-publish-isolated-work) with `dfl rollback ID`. |
-| Retry after failure or resume after interruption | Press `[r]` in the dashboard or use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps. |
+| Retry after failure or resume after interruption | Press `[r]` in the dashboard or use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps and reuse [saved workflow sources](docs/runtime.md#source-snapshots). Choose Rerun to pick up source edits. |
 | Version your process | Keep workflows alongside the code, review changes in pull requests and revert them with Git. |
 | Share workflows across tools | Run the same workflow with Pi or Codex using local model settings. Check [adapter differences](docs/runtime.md#agent-options-by-adapter) for tool restrictions. |
 | Integrate with CI/CD | Use [`dfl exec`](docs/runtime.md#dfl-exec) for return values and exit codes, or `dfl run FILE --output jsonl` for machine-readable events. |

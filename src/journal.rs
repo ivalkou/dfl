@@ -14,6 +14,9 @@ use crate::interp::PinnedDir;
 use crate::json::{parse_json_line, Json};
 use crate::report::{json_optional_list, json_optional_string, json_string, json_string_array};
 
+mod snapshots;
+use snapshots::Snapshot;
+
 pub const JOURNAL_FILE: &str = "journal.jsonl";
 pub const JOURNAL_VERSION: u32 = 1;
 
@@ -288,6 +291,8 @@ struct JournalInner {
     decisions: HashMap<String, bool>,
     leaves: HashMap<String, LeafOutcome>,
     sources: BTreeMap<String, SourceRecord>,
+    snapshots: BTreeMap<PathBuf, Snapshot>,
+    sealed_sources: usize,
     status: String,
 }
 
@@ -308,10 +313,15 @@ pub struct Journal {
 impl Journal {
     /// Creates a new journal file and writes the `meta` record.
     pub fn create(path: &Path, meta: JournalMeta) -> Result<Self> {
-        Self::create_run(path, meta, false)
+        Self::create_run(path, meta, false, false)
     }
 
-    pub(crate) fn create_run(path: &Path, meta: JournalMeta, isolated: bool) -> Result<Self> {
+    pub(crate) fn create_run(
+        path: &Path,
+        meta: JournalMeta,
+        isolated: bool,
+        snapshots: bool,
+    ) -> Result<Self> {
         let run_dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -327,6 +337,9 @@ impl Journal {
         })?;
         let dir = PinnedDir::for_file(path, "run journal")?;
         let mut line = meta_json(&meta);
+        if snapshots {
+            line.insert_str(line.len() - 1, r#","snapshots":true"#);
+        }
         // Keep the configured path for the runner, but remember where an
         // unrestricted CLI, environment or config root originally resolved.
         let log_root_target = if let (Some(root), None) = (&meta.log_root, &meta.log_base) {
@@ -383,10 +396,12 @@ impl Journal {
                 )
             })?;
         let mut sources = BTreeMap::new();
-        sources.insert(
-            meta.root.to_string_lossy().into_owned(),
-            SourceRecord::root(&meta),
-        );
+        if !snapshots {
+            sources.insert(
+                meta.root.to_string_lossy().into_owned(),
+                SourceRecord::root(&meta),
+            );
+        }
         Ok(Self {
             isolated,
             auto_apply: false,
@@ -405,6 +420,8 @@ impl Journal {
                 decisions: HashMap::new(),
                 leaves: HashMap::new(),
                 sources,
+                snapshots: BTreeMap::new(),
+                sealed_sources: 0,
                 status: "running".to_string(),
             }),
         })
@@ -453,6 +470,7 @@ impl Journal {
         let mut log_root_target = None;
         let mut log_dir_target = None;
         let mut saw_meta = false;
+        let mut snapshots = false;
         let mut isolated = false;
         let mut auto_apply = false;
         let mut inner = JournalInner {
@@ -462,6 +480,8 @@ impl Journal {
             decisions: HashMap::new(),
             leaves: HashMap::new(),
             sources: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
+            sealed_sources: 0,
             status: "running".to_string(),
         };
         for (index, line) in content.split('\n').enumerate() {
@@ -514,6 +534,11 @@ impl Journal {
                         .as_bool()
                         .ok_or_else(|| journal_error(path, index, "invalid isolation flag"))?,
                 };
+                if let Some(flag) = value.get("snapshots") {
+                    snapshots = flag
+                        .as_bool()
+                        .ok_or_else(|| journal_error(path, index, "invalid snapshots flag"))?;
+                }
                 saw_meta = true;
                 continue;
             }
@@ -541,6 +566,14 @@ impl Journal {
             }
             match kind {
                 "checkpoint" => {}
+                "sources_ready" => {
+                    if value.get("count").and_then(Json::as_u64)
+                        != Some(inner.snapshots.len() as u64)
+                    {
+                        return Err(journal_error(path, index, "incomplete source snapshot"));
+                    }
+                    inner.sealed_sources = inner.snapshots.len();
+                }
                 "auto_apply" if isolated => {
                     auto_apply = value
                         .get("enabled")
@@ -559,6 +592,18 @@ impl Journal {
                         .map_err(|message| journal_error(path, index, &message))?;
                     let target = optional_path(value.get("target"), "target")
                         .map_err(|message| journal_error(path, index, &message))?;
+                    if value.get("copy").is_some() {
+                        let snapshot = Snapshot::parse(&value, target, fingerprint)
+                            .map_err(|message| journal_error(path, index, message))?;
+                        if inner
+                            .snapshots
+                            .insert(source_path.into(), snapshot)
+                            .is_some()
+                        {
+                            return Err(journal_error(path, index, "duplicate source snapshot"));
+                        }
+                        continue;
+                    }
                     let record = SourceRecord {
                         fingerprint,
                         target,
@@ -725,11 +770,20 @@ impl Journal {
                 None,
             )
         })?;
-        if let std::collections::btree_map::Entry::Vacant(entry) = inner
-            .sources
-            .entry(meta.root.to_string_lossy().into_owned())
+        if !snapshots && inner.snapshots.is_empty() {
+            inner
+                .sources
+                .entry(meta.root.to_string_lossy().into_owned())
+                .or_insert_with(|| SourceRecord::root(&meta));
+        } else if !inner
+            .snapshots
+            .get(&meta.root)
+            .is_some_and(|s| s.target == meta.root && s.fingerprint == meta.root_fingerprint)
         {
-            entry.insert(SourceRecord::root(&meta));
+            return Err(Error::runtime(
+                "missing or inconsistent root source snapshot",
+                None,
+            ));
         }
         if repair && partial {
             dir.check_file(path)?;
@@ -1243,6 +1297,9 @@ impl Journal {
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for snapshot in inner.snapshots.values() {
+                snapshot.read(self.dir.canonical())?;
+            }
             inner.sources.clone()
         };
         for (path, expected) in sources {
@@ -1269,26 +1326,39 @@ impl Journal {
         Ok(())
     }
 
-    /// Keep the invocation path as well as the canonical root in meta.
     pub(crate) fn ensure_root_path(&self, path: &Path) -> Result<()> {
-        let absolute = if path.is_absolute() {
-            path.to_owned()
-        } else {
-            std::env::current_dir()
-                .map_err(|err| {
-                    Error::runtime(format!("failed to resolve current directory: {err}"), None)
-                })?
-                .join(path)
-        };
-        self.ensure_fingerprint(&absolute, self.meta.root_fingerprint.clone())
+        let root = &self.meta.root;
+        let bytes = fs::read(path).map_err(|e| {
+            Error::runtime(format!("cannot snapshot '{}': {e}", path.display()), None)
+        })?;
+        if source_target(path)? != *root || fingerprint_bytes(&bytes) != self.meta.root_fingerprint
+        {
+            return Err(Error::runtime("workflow changed during launch", None));
+        }
+        self.freeze_source(root, root, &bytes)
     }
 
     pub(crate) fn ensure_dependencies(
         &self,
         dependencies: &[crate::ast::Dependency],
     ) -> Result<()> {
+        let snapshots = self.has_snapshots();
         for input in dependencies {
-            self.ensure_loaded_source(&input.path, &input.target, input.text.as_bytes())?;
+            if snapshots {
+                self.freeze_source(&input.path, &input.target, input.text.as_bytes())?;
+            } else {
+                self.ensure_loaded_source(&input.path, &input.target, input.text.as_bytes())?;
+            }
+        }
+        // Missing records must not turn a previously loaded child's inputs
+        // into new live dependencies on replay. Seal each expanded set once.
+        if snapshots {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let count = inner.snapshots.len();
+            if inner.sealed_sources != count {
+                self.append_line(&format!(r#"{{"type":"sources_ready","count":{count}}}"#))?;
+                inner.sealed_sources = count;
+            }
         }
         Ok(())
     }
@@ -2155,7 +2225,7 @@ mod tests {
     fn isolation_checkpoint_and_leaf_are_one_replay_boundary() {
         let temp = temp_dir("isolation-journal");
         let path = temp.join(JOURNAL_FILE);
-        let journal = Journal::create_run(&path, meta_for(&temp), true).unwrap();
+        let journal = Journal::create_run(&path, meta_for(&temp), true, false).unwrap();
         journal.append_line(r#"{"type":"checkpoint","stmt":"root","checkpoint":0,"workspace_tree":"a","artifacts_tree":"b"}"#).unwrap();
         let leaf = r#"{"type":"leaf","stmt":"child","ok":true,"output":"done","checkpoint":1,"workspace_tree":"c","artifacts_tree":"d"}"#;
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
