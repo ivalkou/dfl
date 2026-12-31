@@ -1,10 +1,12 @@
-;; dfl run .dfl/workflows/fix.dfl --isolate --no-auto-apply
+;; dfl run .dfl/workflows/fix.dfl --no-auto-apply
+;; Add --isolate if init.dfl explicitly selects direct execution.
 ;; Add --prompt 'tui-audit.md' to select a report in .dfl/reports instead of
 ;; audit-history.md (or audit.md when history is absent).
 ;; Requires the local audit report, Python 3, Git, Make and Rust.
 ;; The selected adapter must permit editing the isolated workspace.
 ;; Work proceeds automatically until the final review. Inspect Changes there.
 (dfl 1
+  :isolate #t
   :name "Fix audit findings"
   :description
     "Process the local audit in isolation and review or revise the result."

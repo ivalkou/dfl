@@ -3,10 +3,10 @@
 (dfl 1 :type test)
 
 (test
-  "Direct mode cannot reach planning"
+  "Unexpected workspace root cannot reach planning"
   :workflow "fix.dfl"
-  (mock-script intake :error "Run this workflow with --isolate")
-  (expect :error "--isolate")
+  (mock-script intake :error "Expected the isolated workspace root")
+  (expect :error "workspace root")
   (expect :calls analyst 0)
   (expect :calls engineer 0))
 

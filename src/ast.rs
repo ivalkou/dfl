@@ -15,6 +15,8 @@ pub struct Program {
     pub version: u32,
     pub library: bool,
     pub hidden: bool,
+    /// Workflow isolation preference; `None` inherits the configured default.
+    pub isolate: Option<bool>,
     /// Canonical resource boundary captured when loading a source file.
     pub source_root: Option<std::path::PathBuf>,
     /// Absolute, non-canonical paths and exact UTF-8 inputs used by the loader.

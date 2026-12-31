@@ -30,7 +30,9 @@ logs, adapter behavior and recovery. No repository checkout is required.
   `(artifact "path")` resolves in the current run's artifacts. Use `shell` for
   inline `bash -c` commands, `run-script` to execute a script file (with
   optional `:interpreter` and `:args`), and `:hidden #t` only to omit a
-  workflow from the launch picker.
+  workflow from the launch picker. Omit `:isolate` unless the workflow
+  requires a private Git snapshot (`#t`) or direct execution (`#f`). Child
+  workflows must accept the inherited mode. `exec` is direct only.
 - **Test a workflow:** Write a separate [test suite](references/language.md#test-suites).
   Use `dfl test` for project suites, `--scope user` for user suites or
   `--scope all` for both. No suites is not an error.
@@ -43,9 +45,11 @@ logs, adapter behavior and recovery. No repository checkout is required.
   settings and comments. Use `(set :adapter "pi")` or `(set :adapter "codex")`
   to select a built-in adapter. Put commands, flags and model profiles in
   config-only `adapter` sections. Do not invent model IDs.
-  [Run isolation](references/runtime.md#run-isolation-and-checkpoints) is an
-  operator choice: `dfl run --isolate` or `(set :isolate #t)` in `init.dfl`,
-  never a workflow option. For manual review, add `--no-auto-apply`.
+  Select [run isolation](references/runtime.md#run-isolation-and-checkpoints)
+  with `dfl run --isolate` or `(set :isolate #t)` in `init.dfl`. CLI mode
+  overrides config; without either, `run` follows the workflow requirement.
+  A conflict fails before execution. For manual review, add `--no-auto-apply`.
+  Publication is operator-only; never put `:auto-apply` in a workflow.
   `--auto-apply` or `(set :auto-apply #t)` enables isolation and publishes
   after success. Use `dfl diff ID` to inspect edits or `dfl diff ID --applied`
   to review a publication. Ask before enabling automatic publication, applying,

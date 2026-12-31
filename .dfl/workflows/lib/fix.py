@@ -29,7 +29,7 @@ def paths():
     reports = run.parent.parent / 'reports'
     for directory in (run.parent.parent, run.parent, run, artifacts, run / 'workspace', reports):
         require(not directory.is_symlink() and directory.is_dir(), f'Expected directory: {directory}')
-    require(Path.cwd() == (run / 'workspace').resolve(), 'Run this workflow with --isolate')
+    require(Path.cwd() == (run / 'workspace').resolve(), 'Expected the isolated workspace root')
     return reports, artifacts
 
 

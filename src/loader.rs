@@ -164,7 +164,7 @@ struct Loader<'a> {
     // libraries cannot leak a different resolution context.
     libraries: HashMap<(PathBuf, usize, PathBuf, PathBuf), Unit>,
     stack: Vec<PathBuf>,
-    active_run_files: Vec<PathBuf>,
+    active_run_files: Vec<(PathBuf, Option<bool>)>,
     // Inherit the caller's parallel context through nested run-file resources.
     in_parallel: bool,
     codex: Option<bool>,
@@ -468,7 +468,11 @@ impl Loader<'_> {
                             Some(span),
                         ));
                     }
-                    if self.active_run_files.contains(&canonical) {
+                    if self
+                        .active_run_files
+                        .iter()
+                        .any(|(path, _)| path == &canonical)
+                    {
                         return Err(Error::validate(
                             format!("run-file: recursive inclusion of '{raw}'"),
                             Some(span),
@@ -678,7 +682,21 @@ impl Loader<'_> {
         };
         let pushed_run_file = if !program.library {
             if let Some(file) = file {
-                self.active_run_files.push(file.to_path_buf());
+                // A resource child shares the entire call chain's execution mode.
+                let inherited = self.active_run_files.last().and_then(|(_, mode)| *mode);
+                if let (Some(parent), Some(child)) = (inherited, program.isolate) {
+                    if parent != child {
+                        let (required, caller) = if child { ("#t", "#f") } else { ("#f", "#t") };
+                        return Err(Error::validate(
+                            format!(
+                                ":isolate {required} conflicts with caller's :isolate {caller}"
+                            ),
+                            Some(program.span),
+                        ));
+                    }
+                }
+                self.active_run_files
+                    .push((file.to_path_buf(), inherited.or(program.isolate)));
                 true
             } else {
                 false
@@ -1248,6 +1266,23 @@ mod tests {
             err.message.contains("gate is not allowed inside parallel"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn resource_children_inherit_isolation_through_unspecified_headers() {
+        let fixture = Fixture::new();
+        fixture.write("middle.dfl", r#"(dfl 1) (run-file #"leaf.dfl")"#);
+        fixture.write("leaf.dfl", "(dfl 1 :isolate #t) (return)");
+        for header in ["", ":isolate #t", ":isolate #f"] {
+            let result = fixture.check(&format!(r#"(dfl 1 {header}) (run-file #"middle.dfl")"#));
+            if header == ":isolate #f" {
+                let error = result.unwrap_err();
+                assert!(error.message.contains("leaf.dfl"));
+                assert!(error.message.contains(":isolate #t conflicts"));
+            } else {
+                result.unwrap();
+            }
+        }
     }
 
     #[test]

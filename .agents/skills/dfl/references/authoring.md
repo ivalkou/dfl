@@ -544,11 +544,19 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   retry failures without repeating completed steps.
   `dfl resume` opens a session picker; completed runs show a read-only summary
   and saved outputs. Otherwise `resume` requires an ID and rejects completed runs.
+- Only workflows can require a mode in the header: `(dfl 1 :isolate #t)`
+  requires a private snapshot; `:isolate #f` requires direct execution.
+  Omit the key to allow either. CLI mode overrides config. If neither selects
+  a mode, `run` follows the root requirement or defaults to direct execution.
+  Conflicts fail before execution. Each `run-file` child inherits the mode
+  and must accept it when loaded. `exec` cannot run an isolation-only workflow.
+  Keep `:auto-apply` out of workflow headers.
 - Use `dfl run --isolate` for a private Git snapshot or `--no-isolate` to
   work in place. `--isolate` retains the configured publication policy.
   `--auto-apply` or `(set :auto-apply #t)` implies isolation and publishes
   after success. Both settings default to off. `--no-auto-apply` keeps
-  configured isolation but disables automatic publication. `--no-isolate`
+  configured isolation but disables automatic publication without selecting
+  a mode on its own. `--no-isolate`
   disables both. If either setting enables isolation, `exec` needs explicit
   `--no-isolate`. Isolation is not a sandbox.
   Inspect the workspace with `dfl workspace ID` and edits with `dfl diff ID`.

@@ -78,7 +78,7 @@ wrong value types, and empty strings for string-valued keys are errors.
 | `:pi-command` | string | Pi command line. DFL parses it without a shell at launch or during a dry run. |
 | `:pi-flags` | list of strings | Global Pi flags. DFL checks the [agent flag allowlist](language.md) when it parses the config. |
 | `:agent-command` | string | External command run through `sh -c` when no adapter is selected explicitly. Not parsed by DFL; non-empty string required. |
-| `:isolate` | boolean | Run in a private Git snapshot with [checkpoints](#run-isolation-and-checkpoints). Default: `#f`. |
+| `:isolate` | boolean | Select a private Git snapshot with [checkpoints](#run-isolation-and-checkpoints) (`#t`) or direct execution (`#f`). Default: unspecified. |
 | `:auto-apply` | boolean | Publish changes after successful execution. Implies isolation. Default: `#f`. |
 | `:format-width` | positive integer | Target columns for [`dfl fmt`](#dfl-fmt). Default: `80`. The last value wins. |
 | `:agent-timeout` | duration string | Wall-clock limit per Pi, Codex or external invocation. Default: `30m` (1800 seconds). |
@@ -706,6 +706,8 @@ so its runs cannot be resumed with `dfl resume`. `--dry-run`, `--verbose`, and
 `--output` are rejected by `exec`. It runs in place only. If isolation or
 automatic publication is enabled in the config, pass `--no-isolate` to
 confirm direct execution. `exec` rejects both automatic publication flags.
+A workflow requiring isolation (`:isolate #t`) cannot run with `exec`,
+even with `--no-isolate`.
 
 ### Run isolation and checkpoints
 
@@ -715,15 +717,32 @@ By default, `dfl run` works in place. In a Git project, choose how to handle edi
 | --- | --- | --- |
 | Review before publishing | `dfl run FILE --isolate --no-auto-apply` | `(set :isolate #t :auto-apply #f)` |
 | Publish automatically on success | `dfl run FILE --auto-apply` | `(set :auto-apply #t)` |
-| Work in place | `dfl run FILE --no-isolate` | Omit both settings. |
+| Require direct execution | `dfl run FILE --no-isolate` | `(set :isolate #f)` |
 
-Both settings default to `#f`. Automatic publication implies isolation.
+By default the mode is unspecified and automatic publication is off.
+Automatic publication implies isolation.
 Do not combine `:auto-apply #t` with `:isolate #f` in the same configuration,
 or `--auto-apply` with `--no-isolate` on the command line.
 CLI flags override configuration. `--isolate` keeps the configured publication
 policy. `--no-auto-apply` disables automatic publication but keeps isolation
 if enabled. `--no-isolate` disables both. If either setting enables isolation,
 `dfl exec` requires explicit `--no-isolate`.
+
+A [workflow header](language.md#program-and-header) can require isolation
+(`:isolate #t`) or direct execution (`:isolate #f`). Omitting the key allows
+either. Resolve the mode for `dfl run` as follows:
+
+1. Use `--isolate`, `--auto-apply` or `--no-isolate` if supplied.
+2. Otherwise use an explicit `:isolate` setting in `init.dfl` or the isolation
+   implied by `(set :auto-apply #t)`. `--no-auto-apply` alone selects no mode.
+3. If neither source selects a mode, use the root workflow's requirement,
+   or run directly if it has none.
+
+DFL rejects a conflict with the root requirement before running any steps.
+For example, `--no-auto-apply` alone lets a workflow requiring isolation run
+privately with an empty config, but not with `(set :isolate #f)`. Each
+`run-file` child inherits the same mode. DFL checks compatibility when loading
+the child, before executing its steps. A workflow cannot set `:auto-apply`.
 
 DFL takes a snapshot of the resolved program workspace, not necessarily
 its entire repository. It uses current file contents, including edits,

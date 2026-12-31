@@ -6,6 +6,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- Workflow headers can require isolated execution (`:isolate #t`) or direct
+  execution (`:isolate #f`). Omit the key to allow either. `run-file` children
+  must accept the inherited mode. Publication remains an operator choice.
 - Press `[r]` after a workflow failure to retry unfinished work without leaving
   the dashboard. Completed steps appear as `restored`. Use `[Ctrl+R]` instead
   to start a new run.

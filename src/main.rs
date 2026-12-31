@@ -374,8 +374,8 @@ fn run_cli() -> Result<()> {
     } else {
         None
     };
-    let (isolate, auto_apply) = run_policy(&config, isolate_arg, auto_apply_arg)?;
-    if command == "exec" && isolate {
+    let (requested_mode, auto_apply) = run_policy(&config, isolate_arg, auto_apply_arg)?;
+    if command == "exec" && requested_mode == Some(true) {
         return Err(Error::parse(
             "exec cannot isolate a run; use 'dfl run' or explicitly pass --no-isolate",
             None,
@@ -509,6 +509,7 @@ fn run_cli() -> Result<()> {
                     None => return Ok(()),
                 },
             };
+            let isolate = !is_exec && requested_mode.or(program.isolate).unwrap_or(false);
             if !effective_workspace.is_dir() {
                 return Err(Error::runtime(
                     format!(
@@ -532,6 +533,7 @@ fn run_cli() -> Result<()> {
                     Some(tokens) => DryRunRunner::codex(tokens),
                     None => DryRunRunner::new(pi_tokens),
                 }
+                .with_isolation(isolate)
                 .with_output_format(output_arg)
                 .with_verbose(verbose_arg)
                 .with_bash_timeout(config_bash_timeout);
@@ -655,17 +657,19 @@ fn run_policy(
     config: &Config,
     isolate: Option<bool>,
     auto_apply: Option<bool>,
-) -> Result<(bool, bool)> {
+) -> Result<(Option<bool>, bool)> {
     if isolate == Some(false) && auto_apply == Some(true) {
         return Err(Error::parse(
             "--no-isolate conflicts with --auto-apply",
             None,
         ));
     }
-    let isolated = isolate.unwrap_or(config.isolate || auto_apply == Some(true));
+    let mode = isolate
+        .or(auto_apply.filter(|enabled| *enabled))
+        .or(config.isolate);
     Ok((
-        isolated,
-        isolated && auto_apply.unwrap_or(config.auto_apply),
+        mode,
+        mode == Some(true) && auto_apply.unwrap_or(config.auto_apply),
     ))
 }
 
@@ -1394,13 +1398,22 @@ mod tests {
         let direct = Config::default();
         let actions = config::parse_config("(dfl 1) (set :auto-apply #t)").unwrap();
         let auto = config::evaluate(&actions).unwrap();
-        assert_eq!(run_policy(&direct, None, Some(true)).unwrap(), (true, true));
+        assert_eq!(
+            run_policy(&direct, None, Some(true)).unwrap(),
+            (Some(true), true)
+        );
         assert_eq!(
             run_policy(&auto, Some(false), None).unwrap(),
-            (false, false)
+            (Some(false), false)
         );
-        assert_eq!(run_policy(&auto, Some(true), None).unwrap(), (true, true));
-        assert_eq!(run_policy(&auto, None, Some(false)).unwrap(), (true, false));
+        assert_eq!(
+            run_policy(&auto, Some(true), None).unwrap(),
+            (Some(true), true)
+        );
+        assert_eq!(
+            run_policy(&auto, None, Some(false)).unwrap(),
+            (Some(true), false)
+        );
         assert!(run_policy(&direct, Some(false), Some(true)).is_err());
     }
 

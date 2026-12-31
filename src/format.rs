@@ -389,6 +389,16 @@ mod tests {
     }
 
     #[test]
+    fn preserves_explicit_workflow_isolation() {
+        for flag in ["#t", "#f"] {
+            assert_eq!(
+                stable(&format!("(dfl 1  :isolate   {flag}) (return)")),
+                format!("(dfl 1 :isolate {flag})\n\n(return)\n")
+            );
+        }
+    }
+
+    #[test]
     fn includes_use_decoded_paths_and_never_resolve_dependencies() {
         let source = r#"(dfl 1 :type workflow :hidden #t)
 (include "A.dfl" ; A

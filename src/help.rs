@@ -189,8 +189,10 @@ Use --verbose for streaming text.
   --no-auto-apply         Turn off publication but keep isolation settings.
   --dry-run               Preview steps without snapshots or publication.
 
-Isolation and automatic publication default to off. CLI flags override
-:isolate and :auto-apply in init.dfl. If publication fails, the workflow
+CLI flags override :isolate and :auto-apply in init.dfl. A workflow header
+can require isolation (:isolate #t) or direct execution (:isolate #f).
+The requirement selects the mode if unspecified and rejects conflicts.
+Otherwise both settings default to off. If publication fails, the workflow
 is complete. Resolve conflicts and retry with 'dfl apply <run_id>'."
         }
         "exec" => {
@@ -200,7 +202,8 @@ Run a workflow and print only the root return value to stdout, or nothing if
 there is no value. DFL writes logs and artifacts but no resumable journal.
 This command does not accept --dry-run, --output, --verbose, --isolate
 or automatic publication flags. If :isolate or :auto-apply is enabled,
-use 'dfl run' or pass --no-isolate to work in place."
+use 'dfl run' or pass --no-isolate to work in place.
+Workflows requiring :isolate #t cannot run with exec."
         }
         "workspace" => {
             "Usage: dfl workspace <run_id> [--workspace <dir>]

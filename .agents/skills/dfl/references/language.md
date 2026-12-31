@@ -90,6 +90,7 @@ Unknown keys, duplicate keys and missing values are parse errors.
 | `:type` | Symbol `workflow` (default), `library` or `test`. The header determines the type, not the file name or location. |
 | `:hidden` | Boolean `#t` or `#f` (default). `#t` hides a workflow from the launch picker only. |
 | `:name`, `:description`, `:author` | Nonblank strings shown by `dfl info` and the picker. No expansion or effect on execution. |
+| `:isolate` | Workflows only. Require a private Git snapshot (`#t`) or direct execution (`#f`). Omit to allow either mode. |
 | `:params` | A list of `(name [:default "value"] [:description "text"])` declarations. Omit for open mode. |
 | `:workspace` | Existing directory relative to the base workspace. See [Paths](#paths-and-workspaces). |
 | `:log-dir` | Log root relative to the base workspace. See [precedence](runtime.md#path-and-log-resolution). |
@@ -1289,10 +1290,19 @@ By default, DFL works in place. With [run isolation](runtime.md#run-isolation-an
 DFL resolves the program workspace first, then runs steps in a private Git
 snapshot of that directory. Agents, shell and script steps and child workflows share it,
 including parallel branches. Run data and artifacts stay under the original
-program workspace. Enable isolation with `dfl run --isolate` or
-`(set :isolate #t)` in `init.dfl`, not in the workflow. Likewise, `--auto-apply`
-or `(set :auto-apply #t)` enables isolation and publishes changes only after
-success. Neither `:isolate` nor `:auto-apply` is a workflow header option.
+program workspace.
+
+Use `(dfl 1 :isolate #t)` if the workflow must run in a private snapshot, or
+`(dfl 1 :isolate #f)` if it must work in place. CLI mode flags take precedence
+over `init.dfl`. If neither selects a mode, `dfl run` uses the root workflow's
+requirement, falling back to direct execution. A conflicting selection fails
+before execution. `dfl exec` is direct only. Each `run-file` child inherits
+the run's mode; DFL checks its requirement when loading it, before its steps run.
+
+Only the operator can enable automatic publication. `--auto-apply` or
+`(set :auto-apply #t)` implies isolation and publishes changes after success.
+`--no-auto-apply` alone does not select a mode. `:auto-apply` is not a workflow
+header option.
 
 Three workspace levels are distinguished:
 
@@ -1437,6 +1447,9 @@ In a dry-run, the placeholder verdict is not `APPROVED`, so this example reaches
 `:on-limit`. Use `dfl check` for a static check.
 
 ## Test suites
+
+`dfl test` simulates the root workflow's required mode (direct if omitted)
+when checking child workflows. It does not create an isolated Git snapshot.
 
 Save this as `brief.test.dfl` beside the [first workflow](#first-workflow).
 Run it with [`dfl test brief.test.dfl`](runtime.md#dfl-test). To include it in
@@ -1710,6 +1723,7 @@ call-key     = symbol | string ;
 program      = "(dfl" "1" header-opt* ")" top* ;
 header-opt   = ":type" ("workflow" | "library")
              | ":hidden" ("#t" | "#f")
+             | ":isolate" ("#t" | "#f")
              | ":workspace" string
              | ":log-dir" string
              | ":name" string

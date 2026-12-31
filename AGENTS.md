@@ -224,7 +224,13 @@ Each file starts with `(dfl 1)`. The header can include options:
 
 ## Run isolation and publication
 
-- Keep both settings off by default. `--isolate` keeps the configured
+- Only workflow headers accept `:isolate #t` (require isolation) or `#f`
+  (require direct execution). Omission permits either. Resolve explicit CLI
+  mode over config; if neither selects a mode, use the root requirement or
+  default to direct. Reject conflicts before execution. Check `run-file`
+  children against the inherited mode when loaded. Never accept `:auto-apply`
+  in a workflow. `--no-auto-apply` alone does not select a mode.
+- Keep automatic publication off by default. `--isolate` keeps the configured
   publication policy. `--auto-apply` implies isolation. `--no-auto-apply`
   retains isolation; `--no-isolate` disables both. Reject contradictory flags
   or config. Keep `exec` direct. Never publish dry runs. Only explicit

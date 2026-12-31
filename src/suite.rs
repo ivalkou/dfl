@@ -580,6 +580,7 @@ struct Trace {
     fault: Option<Error>,
 }
 struct Runner<'a> {
+    isolated: bool,
     mocks: &'a BTreeMap<String, Mock>,
     real: &'a BTreeSet<String>,
     dirs: OnceLock<RunDirs>,
@@ -643,6 +644,9 @@ impl Runner<'_> {
 impl AgentRunner for Runner<'_> {
     fn is_mock(&self) -> bool {
         true
+    }
+    fn simulated_isolation(&self) -> bool {
+        self.isolated
     }
     fn configure_run(&self, dirs: &RunDirs) {
         let _ = self.dirs.set(dirs.clone());
@@ -758,6 +762,7 @@ impl Case {
         }
         let program = load_case_program(&self.source, &self.workflow, base)?;
         let mut runner = Runner {
+            isolated: program.isolate.unwrap_or(false),
             mocks: &self.mocks,
             real: &self.real,
             dirs: OnceLock::new(),

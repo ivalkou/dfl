@@ -350,6 +350,11 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   `init.dfl`, `(set :isolate #t)` enables isolation. `(set :auto-apply #t)`
   also enables isolation and publishes edits after success. With either
   setting, `dfl exec` requires explicit `--no-isolate` to work in place.
+  Check workflow requirements before launch: `:isolate #t` requires a private
+  snapshot and rules out `exec`; `:isolate #f` requires direct execution.
+  With no explicit mode, `run` follows the root requirement. A conflicting
+  mode fails rather than overriding the workflow. `--no-auto-apply` alone
+  does not select a mode. Never put `:auto-apply` in a workflow.
   Never apply, roll back or discard a run as an installation check. See
   [run isolation](docs/runtime.md#run-isolation-and-checkpoints).
 - Dry-run creates run directories and previews `pi argv` or `codex argv`.

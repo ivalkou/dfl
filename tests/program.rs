@@ -1442,6 +1442,29 @@ fn cli_test_keeps_run_prefixed_agent_keys_distinct_from_valid_run_aliases() {
 }
 
 #[test]
+fn cli_test_checks_transparent_children_against_the_simulated_root_mode() {
+    let temp = TempDir::new("suite-isolation");
+    fs::write(
+        temp.path.join("flow.dfl"),
+        r#"(dfl 1 :isolate #t) (run-file "child.dfl")"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("suite.dfl"),
+        r#"(dfl 1 :type test)
+(test "incompatible child" :workflow "flow.dfl"
+  (fixture "child.dfl" "(dfl 1 :isolate #f) (return)")
+  (expect :error ":isolate #f requires direct execution"))"#,
+    )
+    .unwrap();
+    let output = suite_cli(&temp)
+        .args(["test", "suite.dfl"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
 fn cli_test_counts_transparent_children_and_stubs_by_path_not_output_name() {
     let temp = TempDir::new("suite-child");
     fs::write(
@@ -6642,6 +6665,38 @@ fn header_metadata_and_param_contract_are_parsed_and_validated() {
 "#,
     )
     .expect("invalid placeholder name is not a placeholder");
+}
+
+#[test]
+fn isolation_header_is_an_optional_workflow_boolean() {
+    let temp = TempDir::new("isolation-header");
+    let config = temp.path.join("init.dfl");
+    let file = temp.path.join("source.dfl");
+    fs::write(&config, "(dfl 1)").unwrap();
+    for (header, body, valid) in [
+        ("", "(return)", true),
+        (":isolate #t", "(return)", true),
+        (":type workflow :isolate #f", "(return)", true),
+        (":isolate 1", "(return)", false),
+        (":isolate \"#t\"", "(return)", false),
+        (":isolate #f :isolate #t", "(return)", false),
+        (":type library :isolate #f", "(agent a)", false),
+        (
+            ":type test :isolate #t",
+            r#"(test "case" :workflow "task.dfl" (expect :return "ok"))"#,
+            false,
+        ),
+    ] {
+        fs::write(&file, format!("(dfl 1 {header})\n{body}")).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dfl"))
+            .arg("check")
+            .arg(&file)
+            .arg("--config")
+            .arg(&config)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), valid, "{header}: {out:?}");
+    }
 }
 
 #[test]
@@ -15232,10 +15287,14 @@ mod run_isolation {
     }
 
     pub(super) fn workflow(root: &Path, config: &str, steps: &str) -> Command {
+        workflow_with_header(root, config, "", steps)
+    }
+
+    fn workflow_with_header(root: &Path, config: &str, header: &str, steps: &str) -> Command {
         let init = root.join("init.dfl");
         let task = root.join("task.dfl");
         fs::write(&init, format!("(dfl 1)\n{config}\n")).unwrap();
-        fs::write(&task, format!("(dfl 1)\n{steps}\n")).unwrap();
+        fs::write(&task, format!("(dfl 1{header})\n{steps}\n")).unwrap();
         cli_run(&task, root, None, &init)
     }
 
@@ -15320,6 +15379,105 @@ echo edited >>draft"#,
         let out = cmd.args(["--output", "jsonl"]).output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{cmd:?}: {out:?}");
         parse_jsonl_stdout(std::str::from_utf8(&out.stdout).unwrap())
+    }
+
+    #[test]
+    fn isolation_header_selects_implicit_mode_and_checks_cli_before_config() {
+        let private = " :isolate #t";
+        let direct = " :isolate #f";
+        let on = "(set :isolate #t)";
+        let off = "(set :isolate #f)";
+        for (header, config, flags, published) in [
+            (private, "", &[][..], false),
+            (direct, "", &[], false),
+            (private, "", &["--no-auto-apply"], false),
+            (private, "(set :auto-apply #f)", &[], false),
+            (private, off, &["--isolate"], false),
+            (direct, on, &["--no-isolate"], false),
+            (private, off, &["--auto-apply"], true),
+        ] {
+            let temp = repo("header-mode");
+            let root = &temp.path;
+            let mut cmd = workflow_with_header(root, config, header, r#"(shell "touch result")"#);
+            success(cmd.args(flags));
+            assert_eq!(
+                only_run_dir(root).join("workspace/result").exists(),
+                header == private
+            );
+            assert_eq!(root.join("result").exists(), header == direct || published);
+        }
+    }
+
+    #[test]
+    fn isolation_header_conflicts_stop_before_execution() {
+        for (header, config, flags) in [
+            (" :isolate #t", "(set :isolate #f)", &[][..]),
+            (" :isolate #f", "(set :isolate #t)", &[]),
+            (" :isolate #f", "(set :auto-apply #t)", &[]),
+            (" :isolate #t", "", &["--no-isolate"]),
+            (" :isolate #f", "", &["--isolate"]),
+            (" :isolate #f", "", &["--auto-apply"]),
+        ] {
+            let temp = repo("header-conflict");
+            let marker = temp.path.join("started");
+            let mut cmd =
+                workflow_with_header(&temp.path, config, header, r#"(shell "touch \"$MARKER\"")"#);
+            let out = cmd.env("MARKER", &marker).args(flags).output().unwrap();
+            assert!(!out.status.success(), "{cmd:?}: {out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(":isolate"),
+                "{cmd:?}: {out:?}"
+            );
+            assert!(!marker.exists(), "{cmd:?}");
+        }
+    }
+
+    #[test]
+    fn isolation_header_cannot_make_exec_isolated() {
+        let temp = repo("header-exec");
+        let root = &temp.path;
+        let exec = || cli_exec(&root.join("task.dfl"), root, &root.join("init.dfl"));
+        let steps = r#"(shell "touch result") (return "ok")"#;
+        workflow_with_header(root, "", " :isolate #t", steps);
+        refused(&mut exec());
+        refused(exec().arg("--no-isolate"));
+        assert!(!root.join("result").exists());
+        workflow_with_header(root, "", " :isolate #f", steps);
+        assert_eq!(success(&mut exec()).trim(), "ok");
+        assert!(root.join("result").exists());
+    }
+
+    #[test]
+    fn isolation_header_in_run_file_must_match_inherited_mode() {
+        for (flag, matching, conflicting) in
+            [("--isolate", "#t", "#f"), ("--no-isolate", "#f", "#t")]
+        {
+            let temp = repo("header-child");
+            let root = &temp.path;
+            for (file, mode) in [("first", matching), ("second", conflicting)] {
+                fs::write(
+                    root.join(format!("{file}.dfl")),
+                    format!(r#"(dfl 1 :isolate {mode}) (shell "touch {file}")"#),
+                )
+                .unwrap();
+            }
+            let mut cmd = workflow(
+                root,
+                "",
+                r#"(run-file "first.dfl") (run-file "second.dfl")"#,
+            );
+            let out = cmd.arg(flag).output().unwrap();
+            assert!(!out.status.success(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(":isolate"),
+                "{out:?}"
+            );
+            let private = only_run_dir(root).join("workspace");
+            assert_eq!(private.join("first").exists(), flag == "--isolate");
+            assert_eq!(root.join("first").exists(), flag == "--no-isolate");
+            assert!(!private.join("second").exists());
+            assert!(!root.join("second").exists());
+        }
     }
 
     #[test]

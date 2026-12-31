@@ -52,6 +52,7 @@ pub(crate) fn parse_unit(
     let mut options = std::collections::HashMap::new();
     let mut library = false;
     let mut hidden = false;
+    let mut isolate = None;
     let mut workspace: Option<String> = None;
     let mut log_dir: Option<String> = None;
     let mut name: Option<String> = None;
@@ -82,9 +83,10 @@ pub(crate) fn parse_unit(
                 Some("workflow") => false,
                 _ => return Err(Error::parse("dfl :type must be workflow or library", Some(value.span))),
             },
-            "hidden" => match value.kind {
-                SexpKind::Bool(flag) => hidden = flag,
-                _ => return Err(Error::parse("dfl :hidden must be #t or #f", Some(value.span))),
+            "hidden" | "isolate" => match value.kind {
+                SexpKind::Bool(flag) if kw == "hidden" => hidden = flag,
+                SexpKind::Bool(flag) => isolate = Some(flag),
+                _ => return Err(Error::parse(format!("dfl :{kw} must be #t or #f"), Some(value.span))),
             },
             "workspace" => workspace = Some(as_string(value, "dfl :workspace")?.to_string()),
             "log-dir" => log_dir = Some(as_string(value, "dfl :log-dir")?.to_string()),
@@ -93,7 +95,7 @@ pub(crate) fn parse_unit(
             "author" => author = Some(as_string(value, "dfl :author")?.to_string()),
             "params" => params = Some(parse_params(value)?),
             other => return Err(Error::parse(
-                format!("dfl: unknown key :{other}; supported keys are :type, :hidden, :workspace, :log-dir, :name, :description, :author, and :params"),
+                format!("dfl: unknown key :{other}; supported keys are :type, :hidden, :isolate, :workspace, :log-dir, :name, :description, :author, and :params"),
                 Some(kw_sexp.span),
             )),
         }
@@ -101,7 +103,7 @@ pub(crate) fn parse_unit(
     }
 
     if library {
-        for key in ["workspace", "log-dir", "params", "hidden"] {
+        for key in ["workspace", "log-dir", "params", "hidden", "isolate"] {
             if let Some(span) = options.get(key) {
                 return Err(Error::parse(
                     format!("dfl :{key} is not allowed in a library"),
@@ -165,6 +167,7 @@ pub(crate) fn parse_unit(
             version: version as u32,
             library,
             hidden,
+            isolate,
             source_root: None,
             dependencies: Vec::new(),
             workspace,
@@ -1656,6 +1659,34 @@ fn parse_tool_list(sexp: &Sexp, what: &str) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolate_is_an_optional_workflow_boolean() {
+        for (options, expected) in [
+            ("", None),
+            (":isolate #t", Some(true)),
+            (":type workflow :hidden #t :isolate #f", Some(false)),
+        ] {
+            let program = crate::check_source(&format!("(dfl 1 {options}) (return)")).unwrap();
+            assert_eq!(program.isolate, expected);
+        }
+        for (options, message) in [
+            (":isolate", "key :isolate has no value"),
+            (":isolate true", ":isolate must be #t or #f"),
+            (":isolate #f :isolate #t", "duplicate key :isolate"),
+            (
+                ":isolate #f :type library",
+                ":isolate is not allowed in a library",
+            ),
+            (
+                ":type test :isolate #t",
+                ":type must be workflow or library",
+            ),
+        ] {
+            let error = parse_program(&format!("(dfl 1 {options})")).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
 
     #[test]
     fn accepts_literal_markdown_sections_and_defaults() {

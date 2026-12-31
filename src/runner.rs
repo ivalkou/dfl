@@ -39,6 +39,7 @@ fn activity_profile(agent: &AgentSpec) -> Option<String> {
 pub struct DryRunRunner {
     pub pi_tokens: Option<Vec<String>>,
     codex_tokens: Option<Vec<String>>,
+    isolated: bool,
     next_step: AtomicUsize,
     output_format: OutputFormat,
     verbose: bool,
@@ -63,11 +64,17 @@ impl DryRunRunner {
         Self {
             pi_tokens,
             codex_tokens: None,
+            isolated: false,
             next_step: AtomicUsize::new(0),
             output_format: OutputFormat::Text,
             verbose: false,
             bash_timeout: config::DEFAULT_BASH_TIMEOUT,
         }
+    }
+
+    pub fn with_isolation(mut self, isolated: bool) -> Self {
+        self.isolated = isolated;
+        self
     }
 
     pub fn with_output_format(mut self, format: OutputFormat) -> Self {
@@ -114,6 +121,10 @@ impl AgentRunner for DryRunRunner {
 
     fn is_dry_run(&self) -> bool {
         true
+    }
+
+    fn simulated_isolation(&self) -> bool {
+        self.isolated
     }
 
     fn output_format(&self) -> OutputFormat {

@@ -41,6 +41,12 @@ pub(crate) fn validate_with_origins(
         ));
     }
     if program.library {
+        if program.isolate.is_some() {
+            return Err(Error::validate(
+                "dfl :isolate is not allowed in a library",
+                Some(program.span),
+            ));
+        }
         if let Some(step) = program.body.first() {
             return Err(Error::validate(
                 "a library cannot contain statements",
@@ -1697,6 +1703,16 @@ fn output_placeholder(name: &str, optional: bool) -> String {
 mod tests {
     use super::*;
     use crate::parser::parse_program;
+
+    #[test]
+    fn library_ast_cannot_set_isolate() {
+        let mut library = parse_program("(dfl 1 :type library) (agent a)").unwrap();
+        library.isolate = Some(false);
+        assert!(validate(&library)
+            .unwrap_err()
+            .to_string()
+            .contains(":isolate"));
+    }
 
     #[test]
     fn contracts_are_checked_even_in_unreached_statements() {

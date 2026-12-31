@@ -50,7 +50,8 @@ pub struct Config {
     pub pi_command: Option<String>,
     pub agent_command: Option<String>,
     pub log_dir: Option<PathBuf>,
-    pub isolate: bool,
+    /// None lets the root workflow choose the mode.
+    pub isolate: Option<bool>,
     pub auto_apply: bool,
     pub format_width: usize,
     pub pi_flags: Vec<String>,
@@ -69,7 +70,7 @@ impl Default for Config {
             pi_command: None,
             agent_command: None,
             log_dir: None,
-            isolate: false,
+            isolate: None,
             auto_apply: false,
             format_width: crate::format::DEFAULT_WIDTH,
             pi_flags: Vec::new(),
@@ -437,7 +438,7 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
     for action in actions {
         match (&action.key, &action.value) {
             (ConfigKey::Isolate, ConfigValue::Bool(value)) => {
-                config.isolate = *value;
+                config.isolate = Some(*value);
                 disabled_isolation = (!*value).then_some(action.span);
             }
             (ConfigKey::AutoApply, ConfigValue::Bool(value)) => config.auto_apply = *value,
@@ -496,7 +497,7 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
                 Some(span),
             ));
         }
-        config.isolate = true;
+        config.isolate = Some(true);
     }
     for models in [&config.pi.models, &config.codex.models]
         .into_iter()
@@ -720,10 +721,10 @@ mod tests {
 
     #[test]
     fn isolation_requires_a_boolean_and_defaults_to_off() {
-        assert!(!Config::default().isolate);
+        assert_eq!(Config::default().isolate, None);
         let actions = parse_config("(dfl 1) (set :isolate #t) (set :isolate #f)").unwrap();
-        assert!(evaluate(&actions[..1]).unwrap().isolate);
-        assert!(!evaluate(&actions).unwrap().isolate);
+        assert_eq!(evaluate(&actions[..1]).unwrap().isolate, Some(true));
+        assert_eq!(evaluate(&actions).unwrap().isolate, Some(false));
         for value in ["1", "true", "\"#t\"", "()"] {
             let err = parse_config(&format!("(dfl 1) (set :isolate {value})")).unwrap_err();
             assert!(err.message.contains(":isolate expects a boolean"));
@@ -735,8 +736,9 @@ mod tests {
         assert!(!Config::default().auto_apply);
         let actions = parse_config("(dfl 1) (set :auto-apply #t) (set :auto-apply #f)").unwrap();
         let config = evaluate(&actions[..1]).unwrap();
-        assert!(config.isolate && config.auto_apply);
-        assert!(!evaluate(&actions).unwrap().isolate);
+        assert_eq!(config.isolate, Some(true));
+        assert!(config.auto_apply);
+        assert_eq!(evaluate(&actions).unwrap().isolate, None);
         for settings in [":isolate #f :auto-apply #t", ":auto-apply #t :isolate #f"] {
             let actions = parse_config(&format!("(dfl 1) (set {settings})")).unwrap();
             let err = evaluate(&actions).unwrap_err();

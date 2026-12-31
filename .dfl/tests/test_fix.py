@@ -541,7 +541,7 @@ class FixTest(unittest.TestCase):
         self.prepare('pi')
         self.cli(*self.start, '--no-isolate', code=1)
         self.history.unlink()
-        self.cli(*self.start, '--isolate')
+        self.cli(*self.start)
         self.assertEqual((self.run_dir / 'artifacts/audit.md').read_bytes(), self.report.read_bytes())
         self.gate('reject', code=4)
         self.assertFalse((self.root / 'changes.txt').exists())

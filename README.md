@@ -103,6 +103,7 @@ results and verdicts always leads to the same retry decisions.
 | Wait for an external decision | A [gate](docs/gates.md) pauses the workflow until a person or an external system approves, requests changes or rejects the step. |
 | See what happened | Inspect the [execution graph, tool calls and results](docs/running.md#interrupt-resume-or-inspect-a-run). |
 | Review edits before applying them | Use [`dfl run --isolate --no-auto-apply`](docs/running.md#review-isolated-changes) in a Git project. Preview files by checkpoint in **[4] Changes**, then [apply, discard or fork](docs/runtime.md#changes-tab). |
+| Require an execution mode | Use [`(dfl 1 :isolate #t)`](examples/isolated.dfl) for a private Git snapshot or `:isolate #f` to work in place. Omit the key to allow either. [Conflicting mode choices](docs/runtime.md#run-isolation-and-checkpoints) stop execution. |
 | Publish on success | Use `dfl run --auto-apply`. Inspect `dfl diff ID --applied` before a [safe rollback](docs/runtime.md#recover-or-publish-isolated-work) with `dfl rollback ID`. |
 | Retry after failure or resume after interruption | Press `[r]` in the dashboard or use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps. |
 | Version your process | Keep workflows alongside the code, review changes in pull requests and revert them with Git. |

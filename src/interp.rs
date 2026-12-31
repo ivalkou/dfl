@@ -101,6 +101,11 @@ pub trait AgentRunner: Send + Sync {
         false
     }
 
+    /// Mode simulated by dry runs and test suites without creating a checkout.
+    fn simulated_isolation(&self) -> bool {
+        false
+    }
+
     /// Effective global timeout for shell and script statements.
     fn bash_timeout(&self) -> Duration {
         crate::config::DEFAULT_BASH_TIMEOUT
@@ -392,6 +397,19 @@ enum CheckpointMode {
     Resume(Box<Journal>),
 }
 
+fn check_isolation(program: &Program, mode: Option<bool>, runner: &dyn AgentRunner) -> Result<()> {
+    let isolated = mode.unwrap_or_else(|| runner.simulated_isolation());
+    if program.isolate == Some(!isolated) {
+        let requirement = if isolated {
+            ":isolate #f requires direct execution"
+        } else {
+            ":isolate #t requires isolated execution"
+        };
+        return Err(Error::runtime(requirement, Some(program.span)));
+    }
+    Ok(())
+}
+
 fn normalize_base_workspace(workspace: &Path) -> Result<PathBuf> {
     let absolute = if workspace.is_absolute() {
         workspace.to_path_buf()
@@ -443,6 +461,13 @@ fn run_program_with_source(
             Some(program.span),
         ));
     }
+    let mode = match &checkpoint {
+        CheckpointMode::Fresh(setup) => Some(setup.isolate),
+        CheckpointMode::Resume(journal) => Some(journal.isolated()),
+        CheckpointMode::None => None,
+    };
+    check_isolation(program, mode, runner)?;
+    let isolated = mode.unwrap_or(false);
     validate_for_adapter(program, runner.uses_codex())?;
     for key in params.keys() {
         if !is_valid_param_name(key) {
@@ -464,11 +489,6 @@ fn run_program_with_source(
     let artifacts_dir = run_dir.join("artifacts");
     let tmp_dir = run_dir.join("tmp");
     let rel_text = run_rel.to_string_lossy().into_owned();
-    let isolated = match &checkpoint {
-        CheckpointMode::Fresh(setup) => setup.isolate,
-        CheckpointMode::Resume(journal) => journal.isolated(),
-        CheckpointMode::None => false,
-    };
     for dir in [&run_dir, &artifacts_dir, &tmp_dir] {
         let resolved = confined_path(
             &program_workspace,
@@ -2210,6 +2230,13 @@ fn exec_run_file(
             Some(span),
         ));
     }
+    check_isolation(&child, ctx.journal.map(Journal::isolated), ctx.runner).map_err(
+        |mut err| {
+            err.message = format!("run-file '{label}': {}", err.message);
+            err.span = Some(span);
+            err
+        },
+    )?;
     let child_workspace = resolve_program_workspace(&child, ctx.workspace).map_err(|mut err| {
         err.message = format!("run-file '{label}': {}", err.message);
         err
@@ -2793,6 +2820,26 @@ mod tests {
         let err = run_program(&program, &workspace, &mut NoopRunner).unwrap_err();
         assert!(err.message.contains("cannot execute a library"));
         assert!(!workspace.exists());
+    }
+
+    #[test]
+    fn dry_run_checks_the_planned_mode_without_creating_a_checkout() {
+        let workspace = env::temp_dir().join(format!("dfl-preview-{}", new_run_id()));
+        fs::create_dir(&workspace).unwrap();
+        let program = parse_program(r#"(dfl 1 :isolate #t) (run-file "child.dfl")"#).unwrap();
+        let err = run_program(&program, &workspace, &mut NoopRunner).unwrap_err();
+        assert!(err.message.contains(":isolate #t"));
+        assert!(!workspace.join(".dfl").exists());
+
+        let mut runner = crate::runner::DryRunRunner::default().with_isolation(true);
+        let child = workspace.join("child.dfl");
+        fs::write(&child, "(dfl 1 :isolate #f) (return)").unwrap();
+        let err = run_program(&program, &workspace, &mut runner).unwrap_err();
+        assert!(err.message.contains("child.dfl"));
+        assert!(err.message.contains(":isolate #f"));
+        fs::write(child, "(dfl 1 :isolate #t) (return)").unwrap();
+        run_program(&program, &workspace, &mut runner).unwrap();
+        fs::remove_dir_all(&workspace).unwrap();
     }
 
     #[test]
