@@ -1,6 +1,13 @@
 ;; Import this contract and validate .dfl/reports/audit.md before consuming it.
 (dfl 1 :type library)
 
+(spec audit-review
+  :format markdown
+  :title "Итоги аудита DFL"
+  :sections ((section "Активные" :nonempty #t)
+             (section "Исключённые" :nonempty #t)
+             (section "Отложенные" :nonempty #t)))
+
 (spec audit-report
   :format markdown
   :title "Аудит проекта DFL"

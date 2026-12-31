@@ -54,12 +54,38 @@
 (run-file #"lib/final-cycle.dfl")
 
 (gate finish
-  "Review the summary and Changes. Request revisions with a comment as often \
-   as needed. Approval finishes the run; manual publication is separate."
+  """
+  Review the summary and Changes. To request changes, give ordinary feedback
+  and/or put one command per line: ignore ID [reason], defer ID [reason],
+  or unignore ID [reason]. Unignore restores eligibility for the next run only.
+  Approval finishes the run; publication is separate.
+  """
   :reads ((artifact "fix-result.md" :spec result))
-  :on-revise (run-file #"lib/final-cycle.dfl" :feedback "{{output:finish}}"))
+  :on-revise
+    (seq
+      (run-script decide
+        #"lib/fix.py"
+        :interpreter "python3"
+        :args ("decide")
+        :env (("FEEDBACK" "{{output:finish}}")))
+
+      ;; INVALID leaves the reviewed changes intact and explains the error at the gate.
+      (if
+        (equal? (output "decide") "OK")
+        (seq
+          (run-script feedback
+            #"lib/fix.py"
+            :interpreter "python3"
+            :args ("feedback"))
+
+          (run-file #"lib/final-cycle.dfl" :feedback "{{output:feedback}}"))
+        (if
+          (not (equal? (output "decide") "INVALID"))
+          (fail "Unexpected decision status.")))))
 
 ;; Save evidence only on approval. Future runs check the actual workspace.
 (run-script #"lib/fix.py" :interpreter "python3" :args ("approved"))
 
 (validate receipts (artifact "repairs.json"))
+
+(return (read-file (artifact "fix-result.md")))

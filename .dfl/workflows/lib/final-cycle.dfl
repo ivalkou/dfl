@@ -22,14 +22,16 @@
     (run user-fix engineer
       """
       Address the user's requested changes to the combined repairs. Inspect the
-      previous summary and actual sources. Preserve completed fixes. Do not
-      implement skipped, blocked or excluded findings. Add focused tests where
-      appropriate. Explain actual edits, limitations and any unmet requests.
+      previous summary and actual sources. Apply decisions.md before ordinary
+      feedback. Preserve active fixes. Do not implement skipped, blocked or
+      excluded findings. Add focused tests where appropriate. Explain actual
+      edits, limitations and any unmet requests.
       Read user-feedback.json in chronological order. Preserve all earlier
-      requests unless explicitly superseded by a later request.
+      requests consistent with current decisions unless later superseded.
       User feedback: {{feedback}}
       """
-      :reads ((artifact "user-feedback.json")
+      :reads ((artifact "decisions.md")
+              (artifact "user-feedback.json")
               (artifact "fix-result.md" :spec result)
               (artifact "fix-plan.md" :spec fix-plan)
               (artifact "progress.json" :spec progress)
@@ -73,20 +75,22 @@
     (run final-fix engineer
       """
       Correct only outstanding final review defects and verification failures.
-      Preserve completed repairs. Do not implement skipped, blocked or excluded
-      findings. Remove any partial edits from skipped tasks. Add focused tests
+      Recheck decisions.md; do not reinstate suppressed repairs. Preserve active
+      repairs. Do not implement skipped, blocked or excluded findings.
+      Remove any partial edits from skipped tasks. Add focused tests
       where appropriate. Summarize actual changes and remaining risks.
       Read final-rounds.json if present. Address all earlier unresolved objections
       even if the latest attempt failed verification before review.
       Read user-feedback.json if present. Preserve all user requests unless
-      explicitly superseded by a later request.
+      superseded by current decisions or a later request.
       User feedback: {{feedback}}
       User-requested correction: {{output?:user-fix}}
       Initial review: {{output:initial}}
       Latest review or failed verification: {{output?:followup}}
       Previous correction: {{output?:final-fix}}
       """
-      :reads ((optional (artifact "user-feedback.json"))
+      :reads ((artifact "decisions.md")
+              (optional (artifact "user-feedback.json"))
               (optional (artifact "final-rounds.json"))
               (artifact "fix-plan.md" :spec fix-plan)
               (artifact "progress.json" :spec progress)

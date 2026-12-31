@@ -1,6 +1,5 @@
 """Render verified JSON as Markdown; publish only after DFL validation."""
 
-import fcntl
 import hashlib
 import json
 import os
@@ -11,6 +10,9 @@ import tempfile
 from collections import deque
 from datetime import date
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+import decisions
 
 LEVELS = ('Критические', 'Высокие', 'Средние', 'Низкие', 'Незначительные')
 FIELDS = {
@@ -120,11 +122,15 @@ def records(text):
     return result
 
 
-def render(groups):
-    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-    lines = ['# Аудит проекта DFL', '', '## Сводка', '', f'- Дата: {date.today()}',
-             f'- Git HEAD (проверено рабочее дерево): {commit}',
-             f'- Всего проблем: {sum(map(len, groups))}']
+def render(groups, source=None):
+    if source is None:
+        commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+        lines = ['# Аудит проекта DFL', '', '## Сводка', '', f'- Дата: {date.today()}',
+                 f'- Git HEAD (проверено рабочее дерево): {commit}']
+    else:
+        # A gate can stay open overnight or across commits. Keep audit metadata.
+        lines = source.split('- Всего проблем:', 1)[0].rstrip().splitlines()
+    lines.append(f'- Всего проблем: {sum(map(len, groups))}')
     lines.extend(f'- P{i}: {len(group)}' for i, group in enumerate(groups))
     number = max((int(item['id'][4:]) for group in groups for item in group
                   if 'id' in item), default=0)
@@ -153,6 +159,7 @@ def render(groups):
 REPORTS = Path('.dfl/reports')
 HISTORY = 'audit-history.md'
 LATEST = 'audit.md'
+REVIEW = 'audit-review.md'
 
 
 def read(path):
@@ -173,9 +180,15 @@ def digest(*texts):
     return hashlib.sha256(json.dumps(texts, ensure_ascii=False).encode()).hexdigest()
 
 
+def versions(registry, history, latest):
+    # Match the order of publication and the registry's sorted serialization.
+    return [digest(json.dumps(registry, sort_keys=True)), digest(history), digest(latest)]
+
+
 def baseline():
     history, latest = read(REPORTS / HISTORY), read(REPORTS / LATEST)
-    return digest(history, latest), history if history is not None else latest
+    registry = decisions.load(REPORTS)
+    return versions(registry, history, latest), history if history is not None else latest, registry
 
 
 def identity(item):
@@ -215,14 +228,14 @@ def recheck(previous, raw):
 
 def incremental(previous, groups, reopened):
     history = [[] for _ in LEVELS]
-    fresh = [[] for _ in LEVELS]
+    fresh = []
     seen = set()
     number = max((int(key[4:]) for key in previous), default=0)
     for item in previous.values():
         i = int(item['severity'][1])
         history[i].append(item)
         if item['id'] in reopened:
-            fresh[i].append(item)
+            fresh.append(item['id'])
         seen.add(identity(item))
     for i, group in enumerate(groups):
         for item in group:
@@ -232,27 +245,121 @@ def incremental(previous, groups, reopened):
             seen.add(key)
             number += 1
             new = dict(item, id=f'DFL-{number:03}', status='OPEN', reopens=0)
-            fresh[i].append(new)
+            fresh.append(new['id'])
             history[i].append(new)
-    return render(history), render(fresh)
+    return render(history), fresh
+
+
+def subset(history, findings, ids):
+    groups = [[] for _ in LEVELS]
+    for key, item in findings.items():
+        if key in ids:
+            groups[int(item['severity'][1])].append(item)
+    return render(groups, history)
+
+
+def review(findings, fresh, excluded, prior, error):
+    reopened = sum(findings[key]['status'] == 'REOPENED' for key in fresh)
+    resolved = sum(item['status'] == 'RESOLVED' for item in findings.values())
+    lines = ['# Итоги аудита DFL', '',
+             f'- Новых: {len(fresh) - reopened}', f'- Повторно открытых: {reopened}',
+             f'- Решённых за всё время: {resolved}', '']
+    if error:
+        lines.extend([f'**Ошибка:** {" ".join(error.split())}',
+                      'Команды не применены. Исправьте ввод или утвердите прежний выбор.', ''])
+    lines.extend(['Изменить выбор: `ignore ID причина`, `defer ID причина` '
+                  'или `unignore ID`. Одна команда на строку, причина необязательна.', '',
+                  'Исключение действует до отмены, отсрочка — до следующего утверждённого аудита.'])
+    for action, title in [('', 'Активные'), ('ignore', 'Исключённые'), ('defer', 'Отложенные')]:
+        lines.extend(['', f'## {title}', ''])
+        items = [item for key, item in findings.items()
+                 if excluded.get(key, {}).get('action', '') == action
+                 and (action or item['status'] != 'RESOLVED')]
+        lines.extend([f'Всего: {len(items)}.', ''])
+        for item in items:
+            key = item['id']
+            status = 'повторно открыто' if item['status'] == 'REOPENED' else 'новое'
+            label = f' ({status})' if key in fresh else ''
+            location = item.get('check_location', item['location'])
+            lines.extend([f"### {key} · {item['severity']} — {item['title']}{label}", '',
+                          f"- `{location}` — {item['description']}",
+                          f"- Последствия: {item['impact']}"])
+            if action:
+                lines.append(f"- Причина: {excluded[key]['reason'] or 'не указана'}")
+            else:
+                for field in ('expected', 'actual', 'evidence'):
+                    lines.append(f'- {FIELDS[field]}: {item[field]}')
+                if 'check_evidence' in item:
+                    lines.append(f"- Последняя проверка: {item['check_evidence']}")
+            if not action and key in prior:
+                if prior[key]['action'] == 'ignore':
+                    lines.append('- Возвращено без повторной проверки в этом аудите.')
+                else:
+                    lines.append(f"- Срок отсрочки истекает. Причина: {prior[key]['reason'] or 'не указана'}")
+            lines.append('')
+    return '\n'.join(lines).rstrip() + '\n'
+
+
+def drafts(history, state):
+    findings = records(history)
+    excluded = decisions.active(state['registry'], HISTORY, findings)
+    fresh = set(state['fresh'])
+    latest = subset(history, findings, fresh - excluded.keys())
+    return latest, review(findings, fresh, excluded, state['prior'], state['error'])
+
+
+def stage(artifacts, version, history, state):
+    latest, summary = drafts(history, state)
+    records(latest)
+    # Save the selection first. Replaying a revision regenerates both views.
+    write(artifacts / 'audit-stage', json.dumps([digest(version, history, state), version, state]))
+    write(artifacts / LATEST, latest)
+    write(artifacts / REVIEW, summary)
+
+
+def staged(artifacts, current=None):
+    history = read(artifacts / HISTORY)
+    checksum, version, state = json.loads(read(artifacts / 'audit-stage') or '[null,null,null]')
+    if (not history or checksum != digest(version, history, state)
+            or (current is not None and version != current)):
+        raise ValueError('Stale audit or changed drafts; rerun the audit')
+    return version, history, state
+
+
+def revise(artifacts, version):
+    _, history, state = staged(artifacts, version)
+    findings = records(history)
+    try:
+        excluded = decisions.active(state['registry'], HISTORY, findings)
+        visible = {key: item for key, item in findings.items()
+                   if item['status'] != 'RESOLVED' or key in excluded}
+        commands, rest = decisions.parse(os.environ['FEEDBACK'], visible)
+        if not commands or rest.strip():
+            raise ValueError('Expected only ignore, defer or unignore commands')
+        state['registry'] = decisions.update(state['registry'], HISTORY, findings, commands)
+        state['error'] = ''
+    except ValueError as error:
+        state['error'] = str(error)
+    stage(artifacts, version, history, state)
 
 
 def publish(artifacts):
-    REPORTS.mkdir(parents=True, exist_ok=True)
-    lock = os.open(REPORTS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        version, _ = baseline()
-        history, latest = read(artifacts / HISTORY), read(artifacts / LATEST)
-        if not history or not latest or read(artifacts / 'audit-stage') != digest(version, history, latest):
-            raise ValueError('Stale audit or changed drafts; rerun the audit')
-        # Commit history first so an interrupted publication never loses assigned IDs.
-        write(REPORTS / HISTORY, history)
-        write(REPORTS / LATEST, latest)
-        for name in (HISTORY, LATEST, 'audit-stage'):
-            (artifacts / name).unlink()
-    finally:
-        os.close(lock)
+    with decisions.lock(REPORTS):
+        current, _, expected = baseline()
+        original, history, state = staged(artifacts)
+        latest, summary = drafts(history, state)
+        if (latest, summary) != (read(artifacts / LATEST), read(artifacts / REVIEW)):
+            raise ValueError('Changed audit drafts; rerun the audit')
+        # Accept only prefixes of this exact publication, including a completed
+        # one if DFL stopped before journaling success. Keep drafts for replay.
+        target = versions(state['registry'], history, latest)
+        if not any(current == target[:i] + original[i:] for i in range(len(target) + 1)):
+            raise ValueError('Stale audit; rerun the audit')
+        decisions.save(REPORTS, expected, state['registry'])
+        if current[1] != target[1]:
+            write(REPORTS / HISTORY, history)
+        if current[2] != target[2]:
+            write(REPORTS / LATEST, latest)
 
 
 def main():
@@ -263,29 +370,40 @@ def main():
     if sys.argv[1] == 'publish':
         publish(artifacts)
         return
-    version, text = baseline()
+    version, text, registry = baseline()
+    if sys.argv[1] == 'revise':
+        revise(artifacts, version)
+        return
     previous = records(text) if text is not None else {}
+    # Deferrals participate in this recheck but expire only on publication.
+    # The next approved project audit also ends deferrals from custom reports.
+    proposed = registry
+    for filename in registry:
+        proposed = decisions.expire(proposed, filename)
+    ignored = decisions.active(proposed, HISTORY, previous)
+    targets = {key: item for key, item in previous.items() if key not in ignored}
     if sys.argv[1] == 'snapshot':
-        write(artifacts / 'known-audit.md', text if text is not None else 'No known findings.\n')
-        print(version)
+        known = text if text is not None else 'No known findings.\n'
+        write(artifacts / 'known-audit.md', known)
+        write(artifacts / 'recheck-audit.md', subset(text, previous, targets) if ignored else known)
+        print(digest(version))
     elif sys.argv[1] == 'render':
-        if os.environ.get('BASELINE', version) != version:
+        if os.environ.get('BASELINE', digest(version)) != digest(version):
             raise ValueError('Audit changed during review; rerun the audit')
-        reopened = recheck(previous, os.environ.get('RECHECKS', ''))
+        reopened = recheck(targets, os.environ.get('RECHECKS', ''))
         try:
             groups = parse(os.environ['FINDINGS'], os.environ['VERIFIED'].strip() == 'NONE')
         except ValueError as error:
             print(error)
             return
-        history, latest = incremental(previous, groups, reopened)
-        records(history)
-        records(latest)
+        history, fresh = incremental(previous, groups, reopened)
         write(artifacts / HISTORY, history)
-        write(artifacts / LATEST, latest)
-        write(artifacts / 'audit-stage', digest(version, history, latest))
+        state = dict(fresh=fresh, registry=proposed, error='',
+                     prior=decisions.active(registry, HISTORY, previous))
+        stage(artifacts, version, history, state)
         print('OK')
     else:
-        sys.exit('Expected snapshot, render or publish')
+        sys.exit('Expected snapshot, render, revise or publish')
 
 
 if __name__ == '__main__':

@@ -6,6 +6,8 @@ import sys
 import unittest
 
 import test_audit as audit
+import decisions
+import fix
 
 
 # Implement only the JSONL records used by the two DFL adapters.
@@ -17,10 +19,12 @@ if 'mcp' in sys.argv:
     sys.exit()
 prompt = os.environ['DFL_AGENT_PROMPT']
 answer = 'PASS: Проверено на примере.'
+artifacts = Path(os.environ['DFL_ARTIFACTS_DIR'])
+combined = 'Previous format error:' in prompt and 'User feedback:' in prompt
 if 'User feedback: round-' in prompt:
     artifacts = Path(os.environ['DFL_ARTIFACTS_DIR'])
     request = prompt.split('User feedback: ')[1].splitlines()[0]
-    assert 'user-feedback.json' in prompt and 'explicitly superseded' in prompt
+    assert 'user-feedback.json' in prompt and 'superseded' in prompt and 'decisions.md' in prompt
     assert json.loads((artifacts / 'user-feedback.json').read_text()) == [
         f'round-{i}' for i in range(1, int(request.split('-')[1]) + 1)]
     with (artifacts / 'calls.log').open('a') as log:
@@ -35,12 +39,17 @@ elif 'Recheck history:' in prompt:
 elif "Address the user's requested changes" in prompt:
     assert os.environ['DFL_AGENT_NAME'] == 'engineer'
     assert not Path(os.environ['DFL_ARTIFACTS_DIR'], 'repairs.pending').exists()
-    Path(request + '.txt').write_text('draft')
-    Path(request + '-user.txt').write_text('user only')
-    answer = 'Добавлен файл: ' + request
+    if 'User feedback: round-' in prompt:
+        Path(request + '.txt').write_text('draft')
+        Path(request + '-user.txt').write_text('user only')
+        answer = 'Добавлен файл: ' + request
+    else:
+        assert 'decisions.md' in prompt and 'DFL-001' in (artifacts / 'decisions.md').read_text()
+        assert 'User feedback: ignore ' not in prompt
+        answer = 'Проверены решения пользователя.'
 elif 'User feedback: round-' in prompt:
     path = Path(request + '.txt')
-    if 'Review the combined result' in prompt:
+    if combined:
         assert os.environ['DFL_AGENT_NAME'] == 'analyst'
         answer = ('REVISE: Исправьте черновик.' if path.read_text() == 'draft'
                   else 'PASS: Проверен файл ' + request)
@@ -52,13 +61,16 @@ elif 'User feedback: round-' in prompt:
 elif 'Correct only outstanding final review defects' in prompt:
     Path('final.txt').write_text('corrected')
     answer = 'Исправлена итоговая ошибка.'
-elif 'Review the combined result' in prompt and Path('case-final').exists() and not Path('final.txt').exists():
+elif combined and Path('case-final').exists() and not Path('final.txt').exists():
     answer = 'REVISE: Исправьте итоговую ошибку.'
-elif 'Review the combined result' in prompt and 'Previous format error: Expected' not in prompt:
+elif combined and 'Previous format error: Expected' not in prompt:
     answer = 'PASS:'
 elif '"tasks":[' in prompt:
     tasks = [dict(ids=[key], depends=[], title='Задача', cause='Причина', solution='Решение',
                   acceptance='Условие') for key in ['DFL-001', 'DFL-002']]
+    if Path('case-mixed').exists():
+        ids = [key for key in ['DFL-001', 'DFL-002'] if key in (artifacts / 'audit.md').read_text()]
+        tasks = [dict(tasks[0], ids=ids)]
     if Path('case-skip').exists():
         tasks[1]['depends'] = ['DFL-001']
         tasks.append(dict(tasks[0], ids=['DFL-003']))
@@ -121,6 +133,11 @@ class FixTest(unittest.TestCase):
 
     def cli(self, *args, code=3):
         res = self.command('dfl', *args, '--output', 'jsonl', check=False)
+        if list(args) == self.audit and code == 0:
+            self.assertEqual(res.returncode, 3, (res.stdout + res.stderr)[-1800:])
+            request, = [e for e in map(json.loads, res.stdout.splitlines()) if e['type'] == 'gate_pending']
+            self.assertEqual(request['gate'], 'review')
+            return self.cli('gate', request['run_id'], 'approve', '--request', request['request_id'], code=0)
         self.assertEqual(res.returncode, code, (res.stdout + res.stderr)[-1800:])
         if code == 3:
             request, = [e for e in map(json.loads, res.stdout.splitlines())
@@ -140,7 +157,7 @@ class FixTest(unittest.TestCase):
         self.assertEqual((self.run_dir / 'workspace/changes.txt').read_text().count('edit'), 3)
         summary = (artifacts / 'fix-result.md').read_text()
         self.assertIn('Выполнено задач: 2', summary)
-        self.assertIn('### DFL-001 — Задача', summary)
+        self.assertIn('### DFL-001 — ' + audit.FINDING['title'], summary)
         self.assertIn('- Причина: Цикл завершался после первой строки.', summary)
         self.assertIn('- Решение: Чтение продолжается до конца файла.', summary)
         self.assertNotIn('PASS:', summary)
@@ -277,6 +294,95 @@ class FixTest(unittest.TestCase):
                 self.assertIn(f'round-{i}-user.txt', receipt['files'])
         self.command('dfl', 'apply', self.run_dir.name)
         self.cli(*self.start, '--isolate', code=0)
+
+    def test_gate_rejects_resolved_and_receipted_findings(self):
+        self.prepare('pi')
+        (self.root / 'case-mixed').touch()
+        report = self.history.read_text()
+        first, second = audit.records(report).values()
+        first.update(status='RESOLVED', checks=1, check_location='source.txt:1',
+                     check_evidence='Исправлено вручную.')
+        third = dict(second, id='DFL-003', title='Уже опубликовано')
+        groups = [[] for _ in fix.audit.LEVELS]
+        groups[2] = [first, second, third]
+        self.history.write_text(fix.audit.render(groups, report))
+        folder = self.root / '.dfl/runs/old/artifacts'
+        folder.mkdir(parents=True)
+        (folder / 'repairs.json').write_text(json.dumps([
+            dict(files={'deleted.txt': None}, issues={'DFL-003': fix.issue_digest(third)})]))
+        self.cli(*self.start, '--isolate')
+        artifacts = self.run_dir / 'artifacts'
+        summary = artifacts / 'fix-result.md'
+        reviewed = summary.read_text()
+        self.assertEqual(list(audit.records((artifacts / 'audit.md').read_text())), ['DFL-002'])
+        for key in ('DFL-001', 'DFL-003'):
+            self.gate('revise', f'ignore DFL-002\ndefer {key}')
+            self.assertIn(key, summary.read_text().split('## Что изменилось')[0])
+            self.assertEqual(summary.read_text().count('Ошибка в решениях'), 1)
+            self.assertFalse((artifacts / 'user-feedback.json').exists())
+        self.gate('approve', code=0)
+        self.assertEqual(summary.read_text(), reviewed)
+        self.assertFalse(decisions.load(self.report.parent))
+
+    def test_mixed_task_decisions_are_staged_until_approval(self):
+        self.prepare('pi')
+        (self.root / 'case-mixed').touch()
+        self.cli(*self.start, '--isolate')
+        artifacts = self.run_dir / 'artifacts'
+        guidance = artifacts / 'decisions.md'
+        initial = guidance.read_text()
+        summary = artifacts / 'fix-result.md'
+        self.assertIn('DFL-001 — ' + audit.FINDING['title'], summary.read_text())
+        self.assertIn('DFL-002 — Сбой при закрытии файла', summary.read_text())
+        self.gate('revise', 'ignore DFL-001\ndefer DFL-999\nround-1')
+        self.assertIn('DFL-999', summary.read_text())
+        self.assertEqual(guidance.read_text(), initial)
+        self.assertFalse((artifacts / 'user-feedback.json').exists())
+        self.gate('revise', 'ignore DFL-001 Не требуется\nround-1')
+        self.assertIn('DFL-001: ignore', guidance.read_text())
+        self.assertIn('Не требуется', summary.read_text())
+        self.assertNotIn('DFL-999', summary.read_text())
+        self.assertIn('### DFL-002 — Сбой при закрытии файла', summary.read_text())
+        self.assertIn('DFL-001 — ' + audit.FINDING['title'], summary.read_text())
+        self.assertNotIn('Цикл завершался', summary.read_text())
+        self.assertNotIn('Чтение продолжается', summary.read_text())
+        self.assertFalse(decisions.load(self.report.parent))
+        self.gate('revise', 'defer DFL-001 До выпуска')
+        self.assertIn('До выпуска', summary.read_text())
+        self.assertFalse(decisions.load(self.report.parent))
+        self.gate('approve', code=0)
+        receipt, = json.loads((artifacts / 'repairs.json').read_text())
+        self.assertEqual(list(receipt['issues']), ['DFL-002'])
+        registry = decisions.load(self.report.parent)
+        self.assertEqual(registry['audit.md']['DFL-001']['action'], 'defer')
+        self.cli(*self.start, '--isolate')
+        artifacts = self.run_dir / 'artifacts'
+        self.assertNotIn('DFL-001', (artifacts / 'audit.md').read_text())
+        self.gate('revise', 'unignore DFL-001')
+        self.assertIn('следующем запуске', (artifacts / 'fix-result.md').read_text())
+        self.assertEqual(decisions.load(self.report.parent), registry)
+        self.gate('approve', code=0)
+        self.assertFalse(decisions.load(self.report.parent))
+        self.cli(*self.start, '--isolate')
+        self.assertIn('DFL-001', (self.run_dir / 'artifacts/audit.md').read_text())
+        self.gate('revise', 'ignore DFL-001\ndefer DFL-002')
+        self.assertEqual(json.loads((self.run_dir / 'artifacts/repairs.pending').read_text()), [])
+        self.assertIn('Нет задач для исправления', (self.run_dir / 'artifacts/fix-result.md').read_text())
+        self.gate('reject', code=4)
+        self.assertFalse(decisions.load(self.report.parent))
+
+    def test_approval_rejects_concurrent_decisions_without_receipts(self):
+        self.prepare('pi')
+        self.cli(*self.start, '--isolate')
+        self.gate('revise', 'ignore DFL-001')
+        items = audit.records(self.history.read_text())
+        edits, _ = decisions.parse('defer DFL-002', items)
+        concurrent = decisions.update({}, self.history.name, items, edits)
+        with decisions.lock(self.report.parent):
+            decisions.save(self.report.parent, {}, concurrent)
+        self.gate('approve', code=1)
+        self.assertEqual(decisions.load(self.report.parent), concurrent)
+        self.assertFalse((self.run_dir / 'artifacts/repairs.json').exists())
 
     def test_revision_build_exhaustion_does_not_reopen_gate_or_stage_receipts(self):
         self.prepare('pi')

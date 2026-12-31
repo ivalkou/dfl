@@ -8,11 +8,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 LIB = Path(__file__).resolve().parents[1] / 'workflows' / 'lib'
 sys.path.insert(0, str(LIB))
+import audit
 from audit import records
+import decisions
 
 FINDING = {
     'severity': 'P2', 'title': 'Пропущена строка', 'category': 'Чтение',
@@ -39,6 +42,7 @@ class AuditTest(unittest.TestCase):
         self.report = self.root / '.dfl' / 'reports' / 'audit.md'
         self.history = self.report.with_name('audit-history.md')
         self.staged = self.draft.with_name('audit-history.md')
+        self.summary = self.draft.with_name('audit-review.md')
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(('DFL_', 'GIT_'))}
         self.env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
@@ -66,10 +70,120 @@ class AuditTest(unittest.TestCase):
         (self.root / 'validate.dfl').write_text(
             '(dfl 1)\n(include #"audit-spec.dfl")\n'
             '(validate audit-report "artifacts/audit.md")\n'
-            '(validate audit-report "artifacts/audit-history.md")\n')
+            '(validate audit-report "artifacts/audit-history.md")\n'
+            '(validate audit-review "artifacts/audit-review.md")\n')
         result = self.command('dfl', 'run', 'validate.dfl', '--config', 'init.dfl',
                               '--no-isolate', check=False)
         self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
+
+    def revise(self, feedback):
+        self.command(sys.executable, LIB / 'audit.py', 'revise', FEEDBACK=feedback)
+        return self.summary.read_text()
+
+    def test_review_is_staged_and_rejects_entire_invalid_batch(self):
+        self.assertEqual(self.render([FINDING, dict(FINDING, title='Сбой записи')]), 'OK')
+        self.revise('ignore DFL-001 ошибочное срабатывание')
+        for feedback in ['skip DFL-002', 'ignore DFL-099', 'unignore DFL-002',
+                         'defer DFL-002\nignore DFL-002', 'defer DFL-002\ninvalid']:
+            summary = self.revise(feedback)
+            self.assertIn('Ошибка:', summary)
+            self.assertIn('Причина: ошибочное срабатывание', summary)
+            self.assertEqual(list(records(self.draft.read_text())), ['DFL-002'])
+        self.assertNotIn('Ошибка:', self.revise('unignore DFL-001'))
+        self.assertEqual(list(records(self.draft.read_text())), ['DFL-001', 'DFL-002'])
+        self.assertFalse(self.report.parent.exists())
+        self.validate()
+
+    def test_ignore_survives_dedup_and_defer_expires_only_on_approval(self):
+        script = LIB / 'audit.py'
+        self.assertEqual(self.render([FINDING, dict(FINDING, title='Сбой записи')]), 'OK')
+        summary = self.revise('ignore DFL-001 не ошибка\ndefer DFL-002 до релиза')
+        self.assertIn('Причина: не ошибка', summary.split('## Исключённые')[1])
+        self.assertIn('Причина: до релиза', summary.split('## Отложенные')[1])
+        self.validate()
+        self.command(sys.executable, script, 'publish')
+        self.assertFalse(records(self.report.read_text()))
+        self.assertEqual(len(records(self.history.read_text())), 2)
+        registry = decisions.load(self.report.parent)
+        before = dict(registry, **{'custom.md': {'DFL-002': registry['audit.md']['DFL-002']}})
+        with decisions.lock(self.report.parent):
+            decisions.save(self.report.parent, registry, before)
+        self.command(sys.executable, script, 'snapshot')
+        self.assertIn('DFL-001', (self.draft.parent / 'known-audit.md').read_text())
+        targets = records((self.draft.parent / 'recheck-audit.md').read_text())
+        self.assertEqual(list(targets), ['DFL-002'])
+        new = dict(FINDING, title='Новая проблема')
+        self.assertEqual(self.render([FINDING, new], checks=[verdict('DFL-002')]), 'OK')
+        self.assertEqual(list(records(self.draft.read_text())), ['DFL-003'])
+        active, ignored = self.summary.read_text().split('## Исключённые')
+        self.assertIn('DFL-002 · P2', active)
+        self.assertIn('DFL-003 · P2', active)
+        self.assertIn('Причина: до релиза', active)
+        self.assertIn('DFL-001 · P2', ignored)
+        self.assertEqual(decisions.load(self.report.parent), before)
+        self.command(sys.executable, script, 'publish')
+        history = records(self.history.read_text())
+        self.assertNotIn('checks', history['DFL-001'])
+        self.assertEqual(history['DFL-002']['checks'], 1)
+        current = decisions.active(decisions.load(self.report.parent), self.history.name, history)
+        self.assertEqual(list(current), ['DFL-001'])
+        self.assertEqual(self.render([], 'NONE', [verdict('DFL-002'), verdict('DFL-003')]), 'OK')
+        self.revise('unignore DFL-001')
+        self.command(sys.executable, script, 'publish')
+        self.assertFalse(decisions.load(self.report.parent))
+
+    def test_replay_after_each_publication_write(self):
+        self.assertEqual(self.render([FINDING, dict(FINDING, title='Сбой записи')]), 'OK')
+        self.revise('defer DFL-002 позже\nignore DFL-001 ошибка')
+        reports = self.report.parent
+        # A matching history without its decisions is not a valid write prefix.
+        reports.mkdir(parents=True)
+        self.history.write_bytes(self.staged.read_bytes())
+        failed = self.command(sys.executable, LIB / 'audit.py', 'publish', check=False)
+        self.assertIn('Stale audit', failed.stderr)
+        self.assertFalse(decisions.load(reports))
+        self.history.unlink()
+        real_write = audit.write
+        for stop in (self.history, self.report):
+            def interrupt(path, text):
+                if path == stop:
+                    raise InterruptedError
+                real_write(path, text)
+
+            with patch.object(audit, 'REPORTS', reports), patch.object(audit, 'write', interrupt):
+                with self.assertRaises(InterruptedError):
+                    audit.publish(self.draft.parent)
+            active = decisions.active(decisions.load(reports), self.history.name,
+                                      records(self.staged.read_text()))
+            self.assertEqual(set(active), {'DFL-001', 'DFL-002'})
+            self.assertEqual(self.history.exists(), stop == self.report)
+            self.assertFalse(self.report.exists())
+
+        self.report.write_text('concurrent change')
+        failed = self.command(sys.executable, LIB / 'audit.py', 'publish', check=False)
+        self.assertIn('Stale audit', failed.stderr)
+        self.assertEqual(self.report.read_text(), 'concurrent change')
+        self.report.unlink()
+        for _ in range(2):
+            self.command(sys.executable, LIB / 'audit.py', 'publish')
+            self.assertEqual(self.history.read_bytes(), self.staged.read_bytes())
+            self.assertEqual(self.report.read_bytes(), self.draft.read_bytes())
+            self.assertFalse(records(self.report.read_text()))
+
+    def test_changed_decisions_or_review_block_publication(self):
+        script = LIB / 'audit.py'
+        self.assertEqual(self.render([FINDING]), 'OK')
+        summary = self.summary.read_text()
+        self.summary.write_text('changed')
+        self.assertNotEqual(self.command(sys.executable, script, 'publish', check=False).returncode, 0)
+        self.summary.write_text(summary)
+        registry = decisions.update({}, self.history.name, records(self.staged.read_text()),
+                                    {'DFL-001': dict(action='ignore', reason='other')})
+        with decisions.lock(self.report.parent):
+            decisions.save(self.report.parent, {}, registry)
+        self.assertNotEqual(self.command(sys.executable, script, 'publish', check=False).returncode, 0)
+        self.assertFalse(self.history.exists())
+        self.assertEqual(decisions.load(self.report.parent), registry)
 
     def test_group_order_numbering_and_publication(self):
         urgent = dict(FINDING, severity='P0', title='Потеря данных')
@@ -85,7 +199,11 @@ class AuditTest(unittest.TestCase):
         self.validate()
         self.command(sys.executable, LIB / 'audit.py', 'publish')
         self.assertEqual(self.report.read_text(encoding='utf-8'), text)
-        self.assertFalse(self.draft.exists())
+        self.assertEqual(self.draft.read_text(), text)
+        summary = self.summary.read_text()
+        self.assertIn('Новых: 2', summary)
+        for field in ('expected', 'actual', 'evidence'):
+            self.assertIn(FINDING[field], summary)
 
     def test_empty_report_and_markdown_contract(self):
         self.assertEqual(self.render([], 'NONE'), 'OK')
@@ -171,6 +289,12 @@ class AuditTest(unittest.TestCase):
             with self.subTest(status=status, count=count, fresh=fresh, checks=checks):
                 check = verdict(status=status)
                 self.assertEqual(self.render([], 'NONE', [check]), 'OK')
+                summary = self.summary.read_text()
+                self.assertIn('Новых: 0', summary)
+                self.assertIn(f'Повторно открытых: {int(fresh)}', summary)
+                self.assertIn(f"Решённых за всё время: {int(status == 'RESOLVED')}", summary)
+                if status == 'OPEN':
+                    self.assertIn(check['evidence'], summary)
                 self.validate()
                 self.command(sys.executable, LIB / 'audit.py', 'publish')
                 item = dict(FINDING, id='DFL-001', status=expected, reopens=count, checks=checks,
@@ -182,6 +306,8 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(self.render([FINDING, dict(FINDING, title='Другая ошибка')]), 'OK')
         self.command(sys.executable, LIB / 'audit.py', 'publish')
         before = self.history.read_bytes()
+        for path in self.draft.parent.iterdir():
+            path.unlink()  # A new run starts with empty artifacts.
         first, second = verdict(), verdict('DFL-002')
         for checks, error in [
             ([], 'Missing rechecks: DFL-001, DFL-002'),

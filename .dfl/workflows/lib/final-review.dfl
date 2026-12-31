@@ -56,24 +56,28 @@
 
   (run final-review analyst
     """
-    Review the combined result against completed repairs in progress.json.
-    Records with a skipped reason are unresolved, not fixes. Verify no partial
-    edits remain from skipped tasks; do not require solving them. Check interactions,
-    regressions and scope against actual sources and tests. Do not implement
-    anything. Start with PASS: only if all completed repairs pass and skipped
-    tasks left no partial edits. Otherwise start with REVISE: and identify
+    Read decisions.md first. Review completed repairs in progress.json against
+    current decisions. Independently check dependencies and shared edits in
+    sources, docs and tests. Verify repairs for all listed IDs were selectively
+    undone and unrelated work preserved. Unignore applies to future runs only.
+    Require REVISE for unsafe or incomplete removals, broken dependencies or
+    regressions. Skipped tasks are unresolved; require no partial edits, not a
+    solution. Do not implement anything. Start with PASS: only if all active
+    completed repairs pass and current decisions are satisfied.
+    Otherwise start with REVISE: and identify
     concrete defects, locations and required corrections. Use Russian prose.
     Give a concise summary of evidence and remaining limitations.
     Read final-rounds.json if present and verify all prior objections were resolved.
     Read user-feedback.json if present. Independently verify every user request
-    against the edits and tests unless explicitly superseded by a later request.
+    against edits and tests unless superseded by decisions.md or a later request.
     Require REVISE for unmet in-scope requests. Explain how feedback was addressed.
     User feedback: {{feedback}}
     Verify the original objections were resolved: {{revision}}
     Latest correction notes: {{changes}}
     Previous format error: {{output?:result-status}}
     """
-    :reads ((optional (artifact "user-feedback.json"))
+    :reads ((artifact "decisions.md")
+            (optional (artifact "user-feedback.json"))
             (optional (artifact "final-rounds.json"))
             (artifact "fix-plan.md" :spec fix-plan)
             (artifact "progress.json" :spec progress)

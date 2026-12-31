@@ -127,6 +127,37 @@ class FinalRepairTest(unittest.TestCase):
         self.assertEqual(rounds[1]['files'], {'shared.rs': 'updated'})
         self.assertEqual(rounds[2]['files'], {})
 
+    def test_invalid_decision_keeps_review_and_mixed_revision_cleans_feedback(self):
+        guidance = self.report.parent / 'decisions.md'
+        original = guidance.read_text()
+        self.action('result', FINAL='PASS: Проверено')
+        summary = self.report.read_text()
+        pending = self.pending.read_text()
+        self.assertEqual(self.action('decide', FEEDBACK='ignore DFL-001\ndefer DFL-999'), 'INVALID')
+        self.assertIn('DFL-999', self.report.read_text())
+        self.assertEqual(guidance.read_text(), original)
+        self.assertEqual(self.pending.read_text(), pending)
+        comment = 'ignore DFL-001 Out of scope\nCheck dependent tests.'
+        self.assertEqual(self.action('decide', FEEDBACK=comment), 'OK')
+        self.assertEqual(self.report.read_text(), summary)
+        self.assertIn('DFL-001', guidance.read_text())
+        self.assertEqual(self.action('feedback'), 'Check dependent tests.')
+
+    def test_command_only_revision_runs_review_without_credit_for_removed_fix(self):
+        self.action('result', FINAL='PASS: Проверено')
+        self.assertEqual(self.action('decide', FEEDBACK='defer DFL-001'), 'OK')
+        feedback = self.action('feedback')
+        self.assertIn('decisions.md', feedback)
+        self.action('revise', FEEDBACK=feedback)
+        self.assertFalse(self.pending.exists())
+        self.files.update({'shared.rs': 'before', 'obsolete.rs': 'old'})
+        del self.files['new.rs']
+        self.assertEqual(self.action('result', FINAL='PASS: Изменения отменены.',
+                                     FEEDBACK=feedback), 'PASS')
+        self.assertEqual(json.loads(self.pending.read_text()), [])
+        self.assertNotIn(feedback, self.report.read_text())
+        self.assertIn('DFL-001', self.report.read_text())
+
     def test_revision_invalidates_previous_pass_even_if_verification_fails(self):
         self.action('result', FINAL='PASS: Проверено')
         self.assertTrue(self.pending.exists())

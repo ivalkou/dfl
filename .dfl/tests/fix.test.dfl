@@ -216,7 +216,8 @@
               Нет.
               ## P4 — Незначительные
               Нет.
-              """)))
+              """)
+             ((artifact "decisions.md") "No suppressed IDs.")))
   (mock analyst :outputs ("incomplete plan" "corrected plan"))
   (mock-script
     status
@@ -316,6 +317,15 @@
                           ((artifact "repairs.pending")
                            "[{\"issues\":{\"DFL-001\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"files\":{\"old.rs\":null}}]")))))
   (mock-gate finish :decision approve)
+  (expect
+    :return
+      """
+      # Результаты исправления DFL
+      ## Что изменилось
+      Тест добавлен.
+      """)
+  (expect :calls "run-script:decide" 0)
+  (expect :prompt-contains "run:final-fix" "Recheck decisions.md")
   (expect :calls "run-file:lib/plan.dfl" 1)
   (expect :calls "run-file:lib/repair.dfl" 1)
   (expect :calls "run-file:verify-task.dfl" 2)
@@ -408,7 +418,8 @@
     "[{\"issues\":{\"DFL-001\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"files\":{\"old.rs\":null}}]"))
 
 (test
-  "Reject after revision leaves evidence pending and skips blocked tasks"
+  "Invalid decisions reopen the gate; valid revisions pass only cleaned \
+   feedback"
   :workflow "fix.dfl"
   (fixture "AGENTS.md" "rules")
   (mock-script
@@ -436,7 +447,8 @@
               Нет.
               ## P4 — Незначительные
               Нет.
-              """)))
+              """)
+             ((artifact "decisions.md") "No suppressed IDs.")))
   (mock-file
     "lib/plan.dfl"
     :output ""
@@ -476,6 +488,28 @@
   (mock-script review-before :output "snapshot")
   (mock-run final-review :outputs ("PASS: Изменений нет." "PASS: Проверено."))
   (mock-script
+    decide
+    :responses ((:output "INVALID"
+                 :writes (((artifact "fix-result.md")
+                           """
+                           # Результаты исправления DFL
+                           ## Что изменилось
+                           Unknown ID.
+                           """)))
+                (:output "OK"
+                 :writes (((artifact "decisions.md") "Defer DFL-002.")))))
+  (mock-script feedback :output "Check for partial edits")
+  (expect :args "run-script:decide" ("decide"))
+  (expect :env "run-script:decide" "FEEDBACK" "ignore DFL-999")
+  (expect
+    :env "run-script:decide"
+    "FEEDBACK"
+    """
+    defer DFL-002 Later
+    Check for partial edits
+    """)
+  (expect :args "run-script:feedback" ("feedback"))
+  (mock-script
     revise
     :output "reset"
     :writes (((artifact "user-feedback.json") "[\"Check for partial edits\"]")))
@@ -494,7 +528,13 @@
              ((artifact "repairs.pending") "[]")))
   (mock-gate
     finish
-    :responses ((:decision revise :comment "Check for partial edits")
+    :responses ((:decision revise :comment "ignore DFL-999")
+                (:decision revise
+                 :comment
+                 """
+                 defer DFL-002 Later
+                 Check for partial edits
+                 """)
                 (:decision reject :comment "Investigate skipped work")))
   (expect
     :prompt-contains "run:user-fix"
@@ -521,6 +561,10 @@
             analyst
             "run-script:result-status"
             "gate:finish"
+            "run-script:decide"
+            "gate:finish"
+            "run-script:decide"
+            "run-script:feedback"
             "run-file:lib/final-cycle.dfl"
             "run-script:revise"
             engineer
@@ -530,7 +574,8 @@
             analyst
             "run-script:result-status"
             "gate:finish"))
-  (expect :prompt-contains "run:final-review" "all completed repairs pass")
+  (expect :prompt-contains "run:user-fix" "Apply decisions.md")
+  (expect :prompt-contains "run:final-review" "Read decisions.md first")
   (expect :artifact "repairs.pending" "[]")
   (expect :absent (artifact "repairs.json")))
 
@@ -602,7 +647,8 @@
               Нет.
               ## P4 — Незначительные
               Нет.
-              """)))
+              """)
+             ((artifact "decisions.md") "No suppressed IDs.")))
   (mock-file
     "lib/plan.dfl"
     :output ""
@@ -677,7 +723,8 @@
               Нет.
               ## P4 — Незначительные
               Нет.
-              """)))
+              """)
+             ((artifact "decisions.md") "No suppressed IDs.")))
   (mock-file
     "lib/plan.dfl"
     :output ""

@@ -44,7 +44,8 @@
   (mock-script
     baseline
     :output "digest"
-    :writes (((artifact "known-audit.md") "### DFL-001 — Известная проблема")))
+    :writes (((artifact "known-audit.md") "### DFL-001 — Известная проблема")
+             ((artifact "recheck-audit.md") "### DFL-001 — Известная проблема")))
   (mock reviewer :output "NONE")
   (mock-run
     recheck
@@ -102,8 +103,30 @@
                            Нет.
                            ## P4 — Незначительные
                            Нет.
+                           """)
+                          ((artifact "audit-review.md")
+                           """
+                           # Итоги аудита DFL
+                           ## Активные
+                           Нет.
+                           ## Исключённые
+                           Нет.
+                           ## Отложенные
+                           Нет.
                            """)))))
+  (mock-gate review :decision approve)
   (mock-script :output "published")
+  (expect
+    :return
+      """
+      # Итоги аудита DFL
+      ## Активные
+      Нет.
+      ## Исключённые
+      Нет.
+      ## Отложенные
+      Нет.
+      """)
   (expect :prompt-contains reporter "Verified findings: NONE")
   (expect
     :prompt-contains reporter
@@ -136,7 +159,8 @@
   (mock-script
     baseline
     :output "digest"
-    :writes (((artifact "known-audit.md")
+    :writes (((artifact "known-audit.md") "history")
+             ((artifact "recheck-audit.md")
               """
               ### DFL-007 — Ошибка
               - Статус: RESOLVED
@@ -163,7 +187,8 @@
   (mock-script
     baseline
     :output "digest"
-    :writes (((artifact "known-audit.md") "history")))
+    :writes (((artifact "known-audit.md") "history")
+             ((artifact "recheck-audit.md") "history")))
   (mock reviewer :output "NONE")
   (mock-run verified :output "INCOMPLETE")
   (expect :error "Audit incomplete")
@@ -185,7 +210,8 @@
   (mock-script
     baseline
     :output "digest"
-    :writes (((artifact "known-audit.md") "history")))
+    :writes (((artifact "known-audit.md") "history")
+             ((artifact "recheck-audit.md") "history")))
   (mock reviewer :output "NONE")
   (mock reporter :output "invalid")
   (mock-script status :output "Invalid JSON")
@@ -208,7 +234,8 @@
   (mock-script
     baseline
     :output "digest"
-    :writes (((artifact "known-audit.md") "history")))
+    :writes (((artifact "known-audit.md") "history")
+             ((artifact "recheck-audit.md") "history")))
   (mock reviewer :output "NONE")
   (mock reporter :output "[]")
   (mock-script
@@ -231,7 +258,8 @@
   (mock-script
     baseline
     :output "digest"
-    :writes (((artifact "known-audit.md") "history")))
+    :writes (((artifact "known-audit.md") "history")
+             ((artifact "recheck-audit.md") "history")))
   (mock-run correctness :output "parser defect")
   (mock-run security :output "log defect")
   (mock-run runtime :output "resume defect")
@@ -286,7 +314,18 @@
               Нет.
               ## P4 — Незначительные
               Нет.
+              """)
+             ((artifact "audit-review.md")
+              """
+              # Итоги аудита DFL
+              ## Активные
+              Ошибка.
+              ## Исключённые
+              Нет.
+              ## Отложенные
+              Нет.
               """)))
+  (mock-gate review :decision approve)
   (mock-script :error "Stale audit")
   (expect :prompt-contains "run:verified" "Correctness: parser defect")
   (expect :prompt-contains "run:verified" "Security: log defect")
@@ -306,6 +345,34 @@
   (expect :args "run-script" ("publish"))
   (expect :error "Stale audit")
   (expect :calls "run-script" 1))
+
+(test
+  "Reject after invalid feedback never publishes an audit or decisions"
+  :workflow "audit.dfl"
+  :integration #t
+  (fixture ".git/HEAD" "1234567890123456789012345678901234567890\n")
+  (fixture ".git/objects/info/.keep" "")
+  (fixture ".git/refs/heads/.keep" "")
+  (fixture "src/main.rs" "source")
+  (fixture "tests/program.rs" "tests")
+  (fixture "docs/language.md" "language")
+  (fixture "docs/runtime.md" "runtime")
+  (fixture "editors/example" "editor")
+  (fixture "examples/example" "example")
+  (fixture "AGENTS.md" "rules")
+  (real-script baseline)
+  (mock reviewer :output "NONE")
+  (mock reporter :output "[]")
+  (real-script status)
+  (mock-gate
+    review
+    :responses ((:decision revise :comment "ignore DFL-999") (:decision reject)))
+  (real-script revise)
+  (expect :status rejected)
+  (expect :calls "gate:review" 2)
+  (expect :calls "run-script" 0)
+  (expect :artifact-contains "audit-review.md" "Ошибка:")
+  (expect :absent ".dfl/reports"))
 
 (test
   "The audit publishes a validated finding through the Python helper"
@@ -337,7 +404,18 @@
         "impact":"Дублирование работы."}]
       """)
   (real-script status)
+  (mock-gate
+    review
+    :responses ((:decision revise :comment "ignore DFL-999")
+                (:decision revise :comment "defer DFL-001 later")
+                (:decision revise :comment "unignore DFL-001")
+                (:decision approve)))
+  (real-script revise)
   (real-script)
+  (expect :calls "gate:review" 4)
+  (expect :calls "run-script:revise" 3)
+  (expect :calls reporter 1)
+  (expect :artifact-contains "audit-review.md" "DFL-001 · P2")
   (expect :prompt-contains "run:verified" "Runtime: resume defect")
   (expect :prompt-contains reporter "Verified findings: P2 resume defect")
   (expect :env "run-script:status" "VERIFIED" "P2 resume defect")
@@ -352,6 +430,7 @@
   (expect
     :file-contains ".dfl/reports/audit-history.md"
     "### DFL-001 — Ошибка возобновления")
-  (expect :absent (artifact "audit-stage"))
-  (expect :absent (artifact "audit.md"))
-  (expect :absent (artifact "audit-history.md")))
+  ;; Keep the reviewed drafts for replay after interrupted publication.
+  (expect :artifact-contains "audit-stage" "registry")
+  (expect :artifact-contains "audit.md" "### DFL-001")
+  (expect :artifact-contains "audit-history.md" "### DFL-001"))
