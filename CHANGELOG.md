@@ -77,6 +77,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Fixed
 
+- Python resource scripts can import sibling `.py` modules and regular packages
+  from the run's source snapshot, including after resume or fork.
 - Isolated runs and forks preserve Git ignore rules from the original
   repository, including `.git/info/exclude` and parent `.gitignore` files.
   Ignored files stay out of diffs, checkpoints and publication even when

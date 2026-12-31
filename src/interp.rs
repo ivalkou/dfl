@@ -2008,8 +2008,8 @@ fn resolve_script_target(
     let (path, declared) = match &target.kind {
         LocatorKind::Resource(_) => {
             let (path, _) = resolve_resource_target(target, ctx, "run-script", span)?;
-            if let Some(journal) = ctx.journal.filter(|j| j.has_snapshots()) {
-                return Ok((journal.snapshot_script(&path)?, None));
+            if ctx.journal.is_some_and(Journal::has_snapshots) {
+                return Ok((path, None));
             }
             (path, None)
         }
@@ -2054,6 +2054,11 @@ fn exec_script(
 ) -> Result<Option<String>> {
     let dry_run = ctx.runner.is_dry_run();
     let (script, declared) = resolve_script_target(target, ctx, span)?;
+    let saved = ctx
+        .journal
+        .filter(|j| declared.is_none() && j.has_snapshots())
+        .map(|j| j.snapshot_script(&script))
+        .transpose()?;
     let mut expanded_args = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
         let expanded =
@@ -2102,7 +2107,7 @@ fn exec_script(
         step_addr: addr,
         name,
         interpreter,
-        script: &script,
+        script: saved.as_ref().map_or(&script, |s| &s.path),
         args: &expanded_args,
         env: &expanded_env,
         workspace: ctx.workspace,

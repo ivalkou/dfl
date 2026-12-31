@@ -293,6 +293,7 @@ struct JournalInner {
     sources: BTreeMap<String, SourceRecord>,
     snapshots: BTreeMap<PathBuf, Snapshot>,
     sealed_sources: usize,
+    python_bundles: HashMap<u64, HashSet<u64>>,
     status: String,
 }
 
@@ -422,6 +423,7 @@ impl Journal {
                 sources,
                 snapshots: BTreeMap::new(),
                 sealed_sources: 0,
+                python_bundles: HashMap::new(),
                 status: "running".to_string(),
             }),
         })
@@ -482,6 +484,7 @@ impl Journal {
             sources: BTreeMap::new(),
             snapshots: BTreeMap::new(),
             sealed_sources: 0,
+            python_bundles: HashMap::new(),
             status: "running".to_string(),
         };
         for (index, line) in content.split('\n').enumerate() {
@@ -566,6 +569,26 @@ impl Journal {
             }
             match kind {
                 "checkpoint" => {}
+                "python_bundle" => {
+                    let invalid = || journal_error(path, index, "invalid Python bundle");
+                    let script = value
+                        .get("script")
+                        .and_then(Json::as_u64)
+                        .ok_or_else(invalid)?;
+                    let modules = value
+                        .get("modules")
+                        .and_then(Json::as_array)
+                        .ok_or_else(invalid)?
+                        .iter()
+                        .map(Json::as_u64)
+                        .collect::<Option<HashSet<_>>>()
+                        .ok_or_else(invalid)?;
+                    if !modules.contains(&script)
+                        || inner.python_bundles.insert(script, modules).is_some()
+                    {
+                        return Err(invalid());
+                    }
+                }
                 "sources_ready" => {
                     if value.get("count").and_then(Json::as_u64)
                         != Some(inner.snapshots.len() as u64)
@@ -1354,6 +1377,11 @@ impl Journal {
         // into new live dependencies on replay. Seal each expanded set once.
         if snapshots {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            for input in dependencies {
+                if let Some(paths) = &input.python_modules {
+                    self.freeze_python_bundle(&mut inner, &input.target, paths)?;
+                }
+            }
             let count = inner.snapshots.len();
             if inner.sealed_sources != count {
                 self.append_line(&format!(r#"{{"type":"sources_ready","count":{count}}}"#))?;
@@ -2170,6 +2198,7 @@ mod tests {
         let inputs = [library.clone(), alias.clone()].map(|path| crate::ast::Dependency {
             target: path.canonicalize().unwrap(),
             text: fs::read_to_string(&path).unwrap(),
+            python_modules: None,
             path,
         });
         journal.ensure_dependencies(&inputs).unwrap();

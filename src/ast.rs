@@ -8,6 +8,7 @@ pub struct Dependency {
     pub path: std::path::PathBuf,
     pub target: std::path::PathBuf,
     pub text: String,
+    pub python_modules: Option<Vec<std::path::PathBuf>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

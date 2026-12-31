@@ -16423,6 +16423,142 @@ mod gates {
         }
     }
 
+    fn python3_available() -> bool {
+        match Command::new("python3").arg("--version").output() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping Python resource coverage: python3 not found");
+                false
+            }
+            result => result.unwrap().status.success(),
+        }
+    }
+
+    #[test]
+    fn gate_resumes_resource_python_script_with_original_modules_and_packages() {
+        if !python3_available() {
+            return;
+        }
+        for mode in ["--no-isolate", "--isolate"] {
+            let temp = repo("python-sources");
+            let root = &temp.path;
+            let lib = root.join("lib");
+            fs::create_dir_all(lib.join("rules/nested")).unwrap();
+            fs::write(
+                lib.join("fix.py"),
+                "import audit\nfrom pathlib import Path\nPath('result').write_text(audit.answer)\n",
+            )
+            .unwrap();
+            fs::write(
+                lib.join("audit.py"),
+                "import decisions\nfrom rules.nested import suffix\nanswer = decisions.value + suffix\n",
+            )
+            .unwrap();
+            fs::write(lib.join("decisions.py"), "value = 'original'\n").unwrap();
+            fs::write(lib.join("rules/__init__.py"), "prefix = ':'\n").unwrap();
+            fs::write(
+                lib.join("rules/nested/__init__.py"),
+                "from .. import prefix\nfrom .label import text\nsuffix = prefix + text\n",
+            )
+            .unwrap();
+            fs::write(lib.join("rules/nested/label.py"), "text = 'approved'\n").unwrap();
+            let mut cmd = workflow(
+                root,
+                "",
+                r#"(gate review "Continue?")
+(run-script #"lib/fix.py" :interpreter "python3")"#,
+            );
+            let events = jsonl(cmd.arg(mode), 3);
+            let work = if mode == "--isolate" {
+                only_run_dir(root).join("workspace")
+            } else {
+                root.clone()
+            };
+            let change_modules = |dir: &Path| {
+                let lib = dir.join("lib");
+                fs::write(lib.join("decisions.py"), "value = 'changed'\n").unwrap();
+                fs::remove_file(lib.join("audit.py")).unwrap();
+                fs::remove_dir_all(lib.join("rules")).unwrap();
+            };
+            change_modules(root);
+            if work != *root {
+                change_modules(&work);
+            }
+            jsonl(&mut decide(root, pending(&events), "approve"), 0);
+            assert_eq!(read(work.join("result")), "original:approved");
+        }
+    }
+
+    #[test]
+    fn dynamic_python_script_gets_its_own_frozen_module_set() {
+        if !python3_available() {
+            return;
+        }
+        for mode in ["--no-isolate", "--isolate"] {
+            let temp = repo("python-child");
+            let root = &temp.path;
+            fs::write(root.join("early.py"), "from pathlib import Path\nassert not Path(__file__).with_name('late.py').exists()\n").unwrap();
+            // Captured as a sibling, but not yet used as an entry point.
+            fs::write(
+                root.join("child.py"),
+                "import late\nassert late.value == 42\n",
+            )
+            .unwrap();
+            let mut cmd = workflow(
+                root,
+                "",
+                r#"(gate start "Provide the child.")
+(run-file "child.dfl")
+(run-script #"early.py" :interpreter "python3")"#,
+            );
+            let events = jsonl(cmd.arg(mode), 3);
+            let work = if mode == "--isolate" {
+                only_run_dir(root).join("workspace")
+            } else {
+                root.clone()
+            };
+            fs::write(
+                work.join("child.dfl"),
+                r#"(dfl 1)
+(gate review "Continue?")
+(run-script #"child.py" :interpreter "python3")"#,
+            )
+            .unwrap();
+            fs::write(work.join("late.py"), "value = 42\n").unwrap();
+            let events = jsonl(&mut decide(root, pending(&events), "approve"), 3);
+            fs::remove_file(work.join("late.py")).unwrap();
+            jsonl(&mut decide(root, pending(&events), "approve"), 0);
+        }
+    }
+
+    #[test]
+    fn resource_python_script_does_not_bundle_escaping_module_symlink() {
+        if !python3_available() {
+            return;
+        }
+        let temp = repo("python-escape");
+        let outside = TempDir::new("outside-python");
+        let root = &temp.path;
+        fs::create_dir(root.join("lib")).unwrap();
+        let target = outside.path.join("secret.py");
+        fs::write(&target, "value = 'outside'\n").unwrap();
+        std::os::unix::fs::symlink(target, root.join("lib/secret.py")).unwrap();
+        fs::write(
+            root.join("lib/fix.py"),
+            r#"from pathlib import Path
+secret = Path(__file__).with_name('secret.py')
+if secret.exists() or secret.is_symlink():
+    raise RuntimeError('escaping module was bundled')
+"#,
+        )
+        .unwrap();
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(run-script #"lib/fix.py" :interpreter "python3")"#,
+        );
+        jsonl(cmd.arg("--no-isolate"), 0);
+    }
+
     #[test]
     fn dynamic_children_and_dependencies_are_frozen_at_first_load() {
         for mode in ["--no-isolate", "--isolate"] {

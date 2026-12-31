@@ -1479,6 +1479,15 @@ Resource scripts execute from their saved paths, so `$0` or `__file__` points
 inside `sources/`. Use the working directory for live project files, not paths
 relative to the saved script.
 
+For `run-script #"lib/task.py"`, DFL saves **all** regular UTF-8 `.py` files
+beside the resolved script, including unused modules, and recurses into packages
+(directories with a regular `__init__.py`). Keep unrelated or sensitive modules
+in a separate directory. Discovery skips symlinks, namespace packages and data
+files. Each invocation gets a fresh temporary tree under `sources/` with the
+original Python filenames and package hierarchy. Installed dependencies still
+come from the interpreter environment. Start a new run to capture modules
+missing from an older snapshot.
+
 Workspace and artifact `run-script` files remain live. Resume checks recorded
 scripts against the declared path, canonical target and content fingerprint.
 For journals created before source snapshots, the original checks still apply
@@ -1641,6 +1650,7 @@ other representations such as `1.0`, `1e0` and `"1"`.
 | `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, optional `journal_dir_target` (canonical journal directory), `log_root_target` (canonical external log root) and `log_dir_target` (canonical per-run log directory), adapter launch data for Pi, Codex or the external command, `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`, covering shell and script steps). Isolated runs add `isolate: true`. New runs set `snapshots: true` to require a saved root even after an interrupted launch. Written once at run creation. |
 | `auto_apply` | Saved automatic publication policy. A resume override updates the policy; forks do not inherit it. |
 | `checkpoint` | Initial state or completed parallel block: `ts`, `stmt`, `checkpoint` (zero-based), `workspace_tree`, `artifacts_tree`. |
+| `python_bundle` | The saved script's numeric `script` copy ID and the frozen list of `modules` copy IDs, including the script itself. Later child loads do not extend an existing bundle. |
 | `source` | A loaded source (root workflow, child workflow, library, resource or executed script): lexical `path`, canonical `target` and content `fingerprint` (FNV-1a). For [snapshotted sources](#source-snapshots), `copy` identifies the saved file under `sources/` and `executable` records execute permission. Live scripts and older journals retain the original fingerprint and target checks. Older records can omit `target`. |
 | `sources_ready` | `count` is the cumulative number of saved source records after loading a workflow and its dependencies. A mismatch blocks replay. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |

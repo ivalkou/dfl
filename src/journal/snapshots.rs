@@ -1,5 +1,5 @@
 //! Immutable program inputs. Logical paths stay in the journal; no user path
-//! component is ever used to construct a storage path.
+//! component is ever used to construct a persistent storage path.
 use super::*;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -97,6 +97,21 @@ impl Snapshot {
     }
 }
 
+// Give each invocation its own import tree: neither cached bytecode nor files
+// created by an earlier call can affect the next one.
+pub(crate) struct ScriptSnapshot {
+    pub(crate) path: PathBuf,
+    tree: Option<PathBuf>,
+}
+
+impl Drop for ScriptSnapshot {
+    fn drop(&mut self) {
+        if let Some(tree) = &self.tree {
+            let _ = fs::remove_dir_all(tree);
+        }
+    }
+}
+
 impl Journal {
     pub fn has_snapshots(&self) -> bool {
         !self
@@ -140,13 +155,109 @@ impl Journal {
         Ok(Some((snapshot.target, bytes)))
     }
 
-    pub(crate) fn snapshot_script(&self, path: &Path) -> Result<PathBuf> {
+    pub(crate) fn has_python_bundle(&self, path: &Path) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.lookup(&inner, path)
+            .is_some_and(|s| inner.python_bundles.contains_key(&s.copy))
+    }
+
+    pub(super) fn freeze_python_bundle(
+        &self,
+        inner: &mut JournalInner,
+        path: &Path,
+        modules: &[PathBuf],
+    ) -> Result<()> {
+        let copy = |p: &Path| {
+            self.lookup(inner, p)
+                .map(|s| s.copy)
+                .ok_or_else(|| failure(p, "missing Python module"))
+        };
+        let script = copy(path)?;
+        if inner.python_bundles.contains_key(&script) {
+            return Ok(());
+        }
+        let mut ids = modules
+            .iter()
+            .map(|p| copy(p))
+            .collect::<Result<Vec<_>>>()?;
+        if !ids.contains(&script) {
+            ids.push(script);
+        }
+        self.append_line(&format!(
+            r#"{{"type":"python_bundle","script":{script},"modules":{ids:?}}}"#
+        ))?;
+        inner
+            .python_bundles
+            .insert(script, ids.into_iter().collect());
+        Ok(())
+    }
+
+    pub(crate) fn snapshot_script(&self, path: &Path) -> Result<ScriptSnapshot> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let snapshot = self
             .lookup(&inner, path)
             .ok_or_else(|| failure(path, "missing script"))?;
-        snapshot.read(self.dir.canonical())?;
-        Ok(snapshot.path(self.dir.canonical()))
+        let run = self.dir.canonical();
+        snapshot.read(run)?;
+        let Some(ids) = inner.python_bundles.get(&snapshot.copy) else {
+            return Ok(ScriptSnapshot {
+                path: snapshot.path(run),
+                tree: None,
+            });
+        };
+        // A dynamic child can mix newly captured private modules with sources
+        // already saved from the original checkout. Compare in one namespace.
+        let private = run.join("workspace");
+        let logical = |target: &Path| {
+            if self.isolated {
+                if let Ok(rel) = target.strip_prefix(&private) {
+                    return self.meta.program_workspace.join(rel);
+                }
+            }
+            target.to_owned()
+        };
+        let original = logical(&snapshot.target);
+        let base = original
+            .parent()
+            .ok_or_else(|| failure(path, "missing script directory"))?;
+        let modules: BTreeMap<_, _> = inner
+            .snapshots
+            .values()
+            .filter(|s| ids.contains(&s.copy))
+            .filter_map(|s| Some((logical(&s.target).strip_prefix(base).ok()?.to_owned(), s)))
+            .collect();
+        if modules.len() != ids.len() {
+            return Err(failure(path, "incomplete Python bundle"));
+        }
+        let tree = run
+            .join("sources")
+            .join(format!("python-{}", crate::interp::new_run_id()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&tree).map_err(|e| failure(&tree, e))?;
+        let script = ScriptSnapshot {
+            path: tree.join(original.file_name().unwrap()),
+            tree: Some(tree.clone()),
+        };
+        for (rel, module) in &modules {
+            if !rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(failure(rel, "invalid module path"));
+            }
+            let dest = tree.join(rel);
+            let bytes = module.read(run)?;
+            let mut options = OpenOptions::new();
+            #[cfg(unix)]
+            options.mode(if module.executable { 0o500 } else { 0o400 });
+            fs::create_dir_all(dest.parent().unwrap())
+                .and_then(|_| options.create_new(true).write(true).open(&dest))
+                .and_then(|mut file| file.write_all(&bytes))
+                .map_err(|e| failure(&dest, e))?;
+        }
+        Ok(script)
     }
 
     pub(crate) fn freeze_source(&self, path: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
