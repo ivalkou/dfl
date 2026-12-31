@@ -245,6 +245,9 @@ fn contents(
     rows: usize,
     scroll: Option<&mut usize>,
 ) -> VecDeque<String> {
+    let markdown = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
     let target = scroll.as_deref().copied().unwrap_or(0);
     let message = |text| VecDeque::from([console::truncate_visible(text, width, "…")]);
     let Some(mut file) = open_file(root, path) else {
@@ -289,27 +292,45 @@ fn contents(
         } else {
             text
         };
-        for part in text.split_inclusive('\n') {
-            let line = part
-                .strip_suffix('\n')
-                .map(|s| s.strip_suffix('\r').unwrap_or(s));
-            for ch in console::diagnostic_text(line.unwrap_or(part)).chars() {
-                let size = console::char_width(ch);
-                // Bound even a row consisting entirely of zero-width marks.
-                if (used + size > width && used > 0) || row.len() >= MAX_BYTES {
+        if markdown {
+            // Keep partial lines for the next chunk when reading a large document.
+            let block = if more && scroll.is_some() {
+                text.rfind('\n').map_or(text, |end| &text[..=end])
+            } else {
+                text
+            };
+            for line in console::live_markdown(block, width) {
+                if push(line) {
+                    return page;
+                }
+            }
+            if more && scroll.is_some() {
+                bytes.drain(..block.len());
+                continue;
+            }
+        } else {
+            for part in text.split_inclusive('\n') {
+                let line = part
+                    .strip_suffix('\n')
+                    .map(|s| s.strip_suffix('\r').unwrap_or(s));
+                for ch in console::diagnostic_text(line.unwrap_or(part)).chars() {
+                    let size = console::char_width(ch);
+                    // Bound even a row consisting entirely of zero-width marks.
+                    if (used + size > width && used > 0) || row.len() >= MAX_BYTES {
+                        if push(std::mem::take(&mut row)) {
+                            return page;
+                        }
+                        used = 0;
+                    }
+                    row.push(if size > width { '…' } else { ch });
+                    used += size.min(width);
+                }
+                if line.is_some() {
                     if push(std::mem::take(&mut row)) {
                         return page;
                     }
                     used = 0;
                 }
-                row.push(if size > width { '…' } else { ch });
-                used += size.min(width);
-            }
-            if line.is_some() {
-                if push(std::mem::take(&mut row)) {
-                    return page;
-                }
-                used = 0;
             }
         }
         if !more || scroll.is_none() {
@@ -385,6 +406,26 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn markdown_in_preview_and_reader_but_not_plain_text() {
+        let Temp(ref root) = Temp::new();
+        let text = "# Report\n**summary**\n```\n**literal**\n```\n\x1b[2J";
+        fs::write(root.join("report.MD"), text).unwrap();
+        let mut browser = Artifacts::default();
+        for reading in [false, true] {
+            if reading {
+                browser.key(Key::Enter);
+            }
+            let view = browser.lines(root, 100, 10).join("\n");
+            assert!(view.contains("summary") && !view.contains("**summary**"));
+            assert!(view.contains("**literal**") && !view.contains("\x1b[2J"));
+        }
+        fs::write(root.join("raw.txt"), text).unwrap();
+        assert!(
+            contents(root, &root.join("raw.txt"), 80, 10, None).contains(&"**summary**".to_owned())
+        );
     }
 
     #[test]

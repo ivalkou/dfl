@@ -1015,7 +1015,9 @@ and restarting the step can repeat its side effects.
 Press `[4]` to browse the current run's `artifacts/` directory, including at a gate.
 Use `[↑/↓]` to select a file and `[Enter]` to toggle a directory or open a
 full-width, scrollable text view. `[Esc]` returns to the tree. At 80 columns
-or more, the right pane previews up to 64 KiB. Symbolic links are omitted.
+or more, the right pane previews up to 64 KiB. Both views format `.md` files
+like agent results, including headings, lists, tables and fenced code blocks.
+The editor opens the original Markdown source. Symbolic links are omitted.
 After execution stops, press `[e]` to open the actual file in `$VISUAL`,
 `$EDITOR` or `vi`, in that order. Live execution and history are read-only.
 At a gate, only files declared writable by the gate can be edited.

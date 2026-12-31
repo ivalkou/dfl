@@ -853,6 +853,7 @@ fn live_console_calls_stay_in_tui() {
         "tui/console.rs",
         "main.rs",
         "tui/dashboard.rs",
+        "tui/artifacts.rs",
         "tui/terminal.rs",
         "tui/history.rs",
     ];

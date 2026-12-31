@@ -33,7 +33,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   `[3] Changes` and `[4] Artifacts`. `[Tab]` cycles through them. In Workflow, `[v]` switches
   between Tree and Graph without changing selection or follow mode. The view
   persists across tabs. Press `[3]` to review pending edits before exiting or
-  to open and close Changes at a gate. Use `[4]` to browse run artifacts
+  to open and close Changes at a gate. Markdown artifacts (`.md`) use the same
+  formatting as agent results in both preview and full view.
+  Use `[4]` to browse run artifacts
   on the dashboard or at a gate, `[Enter]` for full-width text and `[e]` to
   edit a file after execution stops. Gates restrict editing to declared writable files.
   Interactive `dfl view` starts in Graph and uses `[v]` instead of `[Tab]`
