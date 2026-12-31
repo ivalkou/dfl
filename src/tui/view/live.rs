@@ -109,6 +109,32 @@ impl Live {
         self.expanded
     }
 
+    pub fn thinking_hint(&self) -> &'static str {
+        if !self.log.has_thinking() {
+            ""
+        } else if self.log.thinking {
+            "  [t] hide thinking"
+        } else {
+            "  [t] show thinking"
+        }
+    }
+
+    // Discover summaries before the dashboard sizes the shortcut rows.
+    pub fn prepare_details(&mut self, steps: &HashMap<String, LiveStep>, width: usize) {
+        if !self.details {
+            return;
+        }
+        let path = steps
+            .get(&self.selected)
+            .and_then(|step| step.agent_log.as_deref());
+        if path
+            .and_then(|path| self.log.load(path, width, self.expanded))
+            .is_none()
+        {
+            self.log = Default::default();
+        }
+    }
+
     pub fn following(&self) -> bool {
         self.follow && !self.details
     }
@@ -178,6 +204,11 @@ impl Live {
                 self.expanded = false;
                 self.reveal_log = false;
                 self.log = Default::default();
+                self.details_scroll = Tail::default();
+            }
+            Key::Char('t') if self.details && self.log.has_thinking() => {
+                self.log.toggle_thinking();
+                self.reveal_log = self.log.thinking;
                 self.details_scroll = Tail::default();
             }
             Key::Char('l') if self.details => {
@@ -257,6 +288,7 @@ impl Live {
         cols: usize,
         steps: &HashMap<String, LiveStep>,
     ) -> Vec<String> {
+        self.prepare_details(steps, cols);
         self.render_with_activity(rows, cols, steps, 0).0
     }
 
@@ -284,6 +316,7 @@ impl Live {
         if self.details {
             let mut lines = screen::details(node, cols);
             let mut events: &[String] = &[];
+            let mut thoughts: &[String] = &[];
             let mut output = Vec::new();
             if let Some(step) = steps.get(&self.selected) {
                 let label = if step.status == "restored" {
@@ -299,22 +332,16 @@ impl Live {
                 });
                 if self.expanded || step.agent_log.is_some() {
                     lines.push(console::bold_cyan("Activity"));
-                    if let Some(path) = &step.agent_log {
-                        match self
-                            .log
-                            .lines(path, cols, self.expanded, step.answer.as_deref())
-                        {
-                            Some(log) => events = log,
+                    if step.agent_log.is_some() {
+                        match self.log.cached_lines(step.answer.as_deref()) {
+                            Some(log) => (events, thoughts) = log,
                             None => lines.push(console::dim("Log unavailable")),
                         }
                     }
-                    if events.is_empty() || step.status == "failed" {
+                    let empty = events.is_empty() && thoughts.is_empty();
+                    if empty || step.status == "failed" {
                         // Runtime diagnostics are not part of the adapter stream.
-                        let target = if events.is_empty() {
-                            &mut lines
-                        } else {
-                            &mut output
-                        };
+                        let target = if empty { &mut lines } else { &mut output };
                         for event in &step.activity {
                             for line in event.lines() {
                                 target.extend(console::wrap_visible_words(line, cols));
@@ -332,16 +359,18 @@ impl Live {
                 lines.push(console::dim("Not visited"));
             }
             // A long answer would otherwise hide the entire newly expanded log.
+            let before_output = lines.len() + events.len() + thoughts.len();
             if std::mem::take(&mut self.reveal_log) && output.len() >= rows {
-                self.details_scroll.show(lines.len() + events.len(), rows);
+                self.details_scroll.show(before_output, rows);
             }
             let start = self
                 .details_scroll
-                .start(lines.len() + events.len() + output.len(), rows);
+                .start(before_output + output.len(), rows);
             return (
                 lines
                     .iter()
                     .chain(events)
+                    .chain(thoughts)
                     .chain(&output)
                     .skip(start)
                     .take(rows)
@@ -520,6 +549,63 @@ mod tests {
         assert_eq!(live.mode(), "Tree");
         live.render(20, 80, &steps);
         assert_eq!(live.selected(), "root/stmt:1");
+    }
+
+    #[test]
+    fn thinking_is_local_to_details_and_independent_of_log_expansion() {
+        use std::io::Write;
+        let mut live = pane(r#"(dfl 1) (agent a) (run a "test")"#);
+        let dir = std::env::temp_dir().join(format!("dfl-thinking-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("agent.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        let mut agent = step("running", 1);
+        agent.agent_log = Some(path);
+        agent.answer = Some("answer".into());
+        let steps = HashMap::from([("root/stmt:0".into(), agent)]);
+        file.write_all(br#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","redacted":true,"thinking":"private"}]}}
+{"type":"message_end","message":{"role":"user","content":[{"type":"thinking","thinking":"private"}]}}
+"#).unwrap();
+        live.key(&Key::Enter);
+        live.render(40, 80, &steps);
+        assert_eq!(live.thinking_hint(), "");
+        file.write_all(br#"{"type":"message_update","message":{"role":"assistant","content":[{"type":"thinking","thinking":"preview"}]}}
+"#).unwrap();
+        assert!(!live.render(40, 80, &steps).join("\n").contains("preview"));
+        assert!(live.thinking_hint().contains("[t] show"));
+        live.key(&Key::Char('t'));
+        assert!(live.render(40, 80, &steps).join("\n").contains("preview"));
+        file.write_all(br#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"first\u001b[2J"},{"type":"text","text":"progress"}]}}
+{"type":"item.completed","item":{"type":"reasoning","text":"second"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}
+"#).unwrap();
+        let shown = live.render(40, 80, &steps).join("\n");
+        assert!(live.thinking_hint().contains("[t] hide"));
+        assert_eq!(shown.matches("◇ thinking").count(), 2);
+        assert!(
+            !shown.contains("private")
+                && !shown.contains("preview")
+                && !shown.contains("progress")
+                && !shown.contains("\x1b[2J")
+        );
+        live.key(&Key::Char('l'));
+        let full = live.render(40, 60, &steps).join("\n");
+        assert!(full.find("first").unwrap() < full.find("progress").unwrap());
+        assert!(full.find("progress").unwrap() < full.find("second").unwrap());
+        assert_eq!(full.matches("answer").count(), 1);
+        live.key(&Key::Char('t'));
+        let hidden = live.render(40, 60, &steps).join("\n");
+        assert!(
+            hidden.contains("progress") && !hidden.contains("second") && !hidden.contains("first")
+        );
+        live.key(&Key::Char('t'));
+        live.key(&Key::Esc);
+        live.key(&Key::Enter);
+        assert!(!live
+            .render(40, 80, &steps)
+            .join("\n")
+            .contains("◇ thinking"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

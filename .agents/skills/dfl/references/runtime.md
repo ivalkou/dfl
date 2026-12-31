@@ -984,6 +984,13 @@ Details shows compact tool calls before the full answer, using the same
 format as Activity. Expand the log to see formatted arguments, text results,
 diffs, errors and intermediate Markdown messages. For Pi and Codex, DFL reads
 the attempt's agent log when you open Details.
+
+When the log contains a visible Pi thinking block or Codex reasoning summary,
+Details offers `[t] show thinking` (`t/T` or `е/Е`). Press it again to hide
+these blocks. They start hidden each time you open Details, independently of
+`[l]`. They appear in log order, update as events arrive and remain available
+when reviewing saved runs. DFL skips redacted blocks and does not request
+additional data from the model. Activity and Result are unchanged.
 If the file is unavailable, DFL shows `Log unavailable` and any saved activity.
 The answer uses Markdown formatting. A spinner marks each
 running step and active tool. The tree is a static preview with live status:

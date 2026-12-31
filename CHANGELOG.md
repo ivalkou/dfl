@@ -6,6 +6,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- Press `t` in Details to show or hide available Pi thinking blocks and Codex
+  reasoning summaries independently of the expanded log.
 - Direct and isolated runs now [save workflow sources](docs/runtime.md#source-snapshots)
   under `sources/`. Resume, gate, Retry and fork reuse saved copies even if
   originals change. Rerun reads fresh sources. Workspace and artifact scripts

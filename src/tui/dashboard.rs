@@ -370,6 +370,7 @@ impl Dashboard {
             } else {
                 "[r] rerun  [q] exit"
             });
+            self.pane.prepare_details(steps, w);
             let shortcuts = self.browse_shortcuts(&actions, h, w, notices);
             let reserved = 1 + shortcuts.len() + notices;
             let footer: Vec<_> = stats
@@ -529,7 +530,7 @@ impl Dashboard {
             _ => "[↑/↓] scroll  [Enter] details",
         };
         if self.in_details() {
-            format!("{nav}  {actions}")
+            format!("{nav}{}  {actions}", self.pane.thinking_hint())
         } else {
             format!("{actions}  {nav}")
         }
@@ -715,6 +716,8 @@ impl Dashboard {
         let max_hints = h
             .saturating_sub(lines.len() + stats + usize::from(status.is_some()) + 1)
             .min(3);
+        let steps = console::live_steps();
+        self.pane.prepare_details(&steps, w);
         let shortcuts = shortcut_rows(&self.hints(actions), w, max_hints);
         // Leave at least half the remaining space for the selected view.
         let available = h.saturating_sub(lines.len() + stats + shortcuts.len());
@@ -722,7 +725,7 @@ impl Dashboard {
         let panel = rows.len().min(available / 2);
         let body = available - panel;
         if mode == "Result" {
-            self.pane.refresh(&console::live_steps());
+            self.pane.refresh(&steps);
             if self.partial_width != w {
                 self.partial.clear();
                 self.seen = 0;
@@ -743,7 +746,7 @@ impl Dashboard {
                 ));
             }
         } else {
-            lines.extend(self.workflow(body, w, &console::live_steps()));
+            lines.extend(self.workflow(body, w, &steps));
         }
         if h >= 3 {
             lines.resize(h - stats - panel - shortcuts.len(), String::new());

@@ -39,6 +39,7 @@ impl Key {
             'о' | 'О' => 'j',
             'л' | 'Л' => 'k',
             'д' | 'Д' => 'l',
+            'е' | 'Е' => 't',
             'ч' | 'Ч' => 'x',
             'с' | 'С' => 'c',
             'м' | 'М' => 'v',
@@ -50,7 +51,10 @@ impl Key {
 
 #[test]
 fn russian_shortcuts_preserve_control_keys_and_unrelated_text() {
-    for (ru, en) in "йукгзфваолдчсмхъё".chars().zip("qerupadfjklxcv[]/".chars()) {
+    for (ru, en) in "йукгзфваолдечсмхъё"
+        .chars()
+        .zip("qerupadfjkltxcv[]/".chars())
+    {
         for input in [
             ru,
             en,
