@@ -2243,12 +2243,17 @@ impl AgentRunner for SubprocessRunner {
                             progress::set_status_usage(usage);
                         }
                     };
+                    let result_label = if name == agent.name {
+                        agent.name.clone()
+                    } else {
+                        format!("{} {name}", agent.name)
+                    };
                     macro_rules! run_agent {
                         ($adapter:expr) => {
                             $adapter.run_agent_with_label(
                                 step,
                                 agent,
-                                &label,
+                                &result_label,
                                 &reads,
                                 &writes,
                                 workspace,

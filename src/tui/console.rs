@@ -1341,13 +1341,16 @@ mod tests {
         assert_eq!(lock_stdout_state().title_run_id, None);
     }
     #[test]
-    fn final_block_legacy_layout_is_byte_identical() {
+    fn plain_result_header_preserves_body_and_indent() {
         let text = "# Title\n**bold** and `code`";
         let block = final_response_block_with(text, "", 2, "writer", false, false, None);
-        assert_eq!(block, "  final:\n    # Title\n    **bold** and `code`");
+        assert_eq!(
+            block,
+            "  result step 2 writer:\n    # Title\n    **bold** and `code`"
+        );
         assert!(!block.contains('\x1b'));
         let nested = final_response_block_with("line", "    ", 1, "a", false, false, None);
-        assert_eq!(nested, "      final:\n        line");
+        assert_eq!(nested, "      result step 1 a:\n        line");
     }
 
     #[test]
@@ -1356,7 +1359,7 @@ mod tests {
             "# Heading\nThis is **bold** and *italic* and `code` and [link](https://x.test).";
         let block = final_response_block_with(text, "", 2, "writer", true, true, None);
         assert!(
-            block.starts_with("\n  \x1b[1;36m◆ final  step 2  writer\x1b[0m\n"),
+            block.starts_with("\n  \x1b[1;36m◆ result step 2 writer\x1b[0m\n"),
             "{block:?}"
         );
         assert!(block.ends_with("\n\n"), "{block:?}");
@@ -1381,7 +1384,7 @@ mod tests {
         let block = final_response_block_with(text, "", 3, "worker", true, false, None);
         assert!(!block.contains('\x1b'), "{block:?}");
         assert!(
-            block.starts_with("\n  ◆ final  step 3  worker\n"),
+            block.starts_with("\n  ◆ result step 3 worker\n"),
             "{block:?}"
         );
         assert!(block.ends_with("\n\n"), "{block:?}");
@@ -1425,7 +1428,7 @@ mod tests {
         assert!(block.contains("    plain\n\n    end\n"), "{block:?}");
 
         let single = final_response_block_with("single", "", 1, "a", true, false, None);
-        assert_eq!(single, "\n  ◆ final  step 1  a\n    single\n\n");
+        assert_eq!(single, "\n  ◆ result step 1 a\n    single\n\n");
     }
 
     #[test]
@@ -1514,7 +1517,10 @@ mod tests {
     fn final_block_plain_with_width_wraps_words_and_keeps_prefix() {
         let text = "alpha beta gamma delta";
         let block = final_response_block_with(text, "", 1, "a", false, false, Some(14));
-        assert_eq!(block, "  final:\n    alpha beta\n    gamma\n    delta");
+        assert_eq!(
+            block,
+            "  result step 1 a:\n    alpha beta\n    gamma\n    delta"
+        );
         assert!(!block.contains('\x1b'));
     }
 
@@ -1523,7 +1529,7 @@ mod tests {
         let text = "one two three four five six\n- item with several words here\n> quoted words that should wrap\n```\nlet value = alpha beta gamma delta;\n```";
         let width = 24;
         let block = final_response_block_with(text, "", 1, "a", true, false, Some(width));
-        assert!(block.starts_with("\n  ◆ final  step 1  a\n"), "{block:?}");
+        assert!(block.starts_with("\n  ◆ result step 1 a\n"), "{block:?}");
         assert!(block.ends_with("\n\n"), "{block:?}");
         let lines: Vec<&str> = block.lines().collect();
         for line in &lines[2..lines.len() - 1] {
@@ -1581,7 +1587,7 @@ mod tests {
         let agent = "a".repeat(100);
         let block = final_response_block_with("short", "", 1, &agent, true, false, Some(20));
         assert!(
-            block.contains(&format!("  ◆ final  step 1  {agent}\n")),
+            block.contains(&format!("  ◆ result step 1 {agent}\n")),
             "{block:?}"
         );
         let line = block.lines().nth(1).unwrap();
@@ -1619,7 +1625,7 @@ mod tests {
         assert_eq!(block.matches("bold").count(), 15_000);
         assert!(!block.contains("**"));
         assert!(!block.contains('`'));
-        assert!(block.starts_with("\n  \x1b[1;36m◆ final  step 1  a\x1b[0m\n"));
+        assert!(block.starts_with("\n  \x1b[1;36m◆ result step 1 a\x1b[0m\n"));
 
         let wrapped = final_response_block_with(&text, "", 1, "a", true, true, Some(70));
         assert!(wrapped.len() > text.len());

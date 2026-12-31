@@ -27,6 +27,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
+- Pi and Codex response headers now say `result` instead of `final` and show
+  the step, agent and optional output name, e.g. `◆ result step 2 writer draft`.
 - Active agent rows at the bottom of the dashboard show `call (agent)` for
   named runs and just the agent name for unnamed runs. They include the DFL
   profile alias and effective thinking level when available, as in
@@ -96,8 +98,6 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - `artifact` expressions now reject redirected artifact directories and
   dangling or escaping symlinks even in `return` and `concat`. Paths to
   files that have not yet been created remain valid.
-- For named Pi and Codex calls, the decorated `final` header now shows the
-  result name and agent name, for example `check-facts (reviewer)`.
 - Tree connectors stay dim instead of taking on the step's status color or
   selection background in interactive previews, the dashboard and run history.
 - The live dashboard `stats` timer now matches the console timer, showing

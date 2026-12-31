@@ -4152,10 +4152,14 @@ fn named_parallel_runs_keep_identity_and_separate_outputs() {
             "facts-style"
         );
         let plain = String::from_utf8_lossy(&output.stdout);
-        assert!(!plain.contains("◆ final"), "{adapter}: {plain}");
-        for text in ["facts", "style", "facts-style"] {
+        assert!(!plain.contains("◆ result"), "{adapter}: {plain}");
+        for (text, label) in [
+            ("facts", "reviewer check-facts"),
+            ("style", "reviewer check-style"),
+            ("facts-style", "reviewer"),
+        ] {
             assert!(
-                plain.contains(&format!("  final:\n    {text}\n")),
+                plain.contains(&format!(" {label}:\n    {text}\n")),
                 "{adapter}: {plain}"
             );
         }
@@ -8187,7 +8191,7 @@ fn pi_adapter_streams_tools_and_attributes_output() {
         "stdout: {combined}"
     );
     assert!(
-        combined.contains("  final:\n    line1\n    line2"),
+        combined.contains("  result step 1 worker:\n    line1\n    line2"),
         "stdout: {combined}"
     );
     assert!(combined.contains("  trace  "), "stdout: {combined}");
@@ -8255,7 +8259,7 @@ fn pi_adapter_keeps_summary_on_nonzero_exit_and_hides_it_on_invalid_stream() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stdout.contains("  ok read"), "{stdout}");
-    assert!(stdout.contains("  final:\n    bye"), "{stdout}");
+    assert!(stdout.contains("  result step 1 a:\n    bye"), "{stdout}");
     assert!(stdout.contains("  trace  "), "{stdout}");
     assert!(stdout.contains("failed step 1  a  "), "{stdout}");
     assert!(
@@ -8289,7 +8293,7 @@ fn pi_adapter_keeps_summary_on_nonzero_exit_and_hides_it_on_invalid_stream() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stdout.contains("  ok read"), "{stdout}");
     assert!(!stdout.contains("  trace  "), "{stdout}");
-    assert!(!stdout.contains("final:"), "{stdout}");
+    assert!(!stdout.contains("result step "), "{stdout}");
     assert!(stdout.contains("failed step 1  a  "), "{stdout}");
     assert!(
         stdout.contains("done failed  run ") && stdout.contains("  steps 1  ok 0  failed 1  "),
@@ -8828,21 +8832,21 @@ fn named_parallel_final_headers_follow_their_answers_in_pty() {
             &fs::read_to_string(only_run_dir(&temp.path).join("logs/run.jsonl")).unwrap(),
         );
         let starts = events_of(&history, "step_start");
-        let blocks: Vec<_> = raw.split("  ◆ final  step ").skip(1).collect();
+        let blocks: Vec<_> = raw.split("  ◆ result step ").skip(1).collect();
         assert_eq!(blocks.len(), 3, "{adapter}: {raw:?}");
         for (step, block) in [2, 1, 3].into_iter().zip(blocks) {
             let start = starts.iter().find(|e| e.u64_field("step") == step).unwrap();
             assert_eq!(start.str_field("agent"), "reviewer");
             let text = start.str_field("prompt");
             let (name, label) = match text {
-                "facts" => ("check-facts", "check-facts (reviewer)"),
-                "style" => ("check-style", "check-style (reviewer)"),
+                "facts" => ("check-facts", "reviewer check-facts"),
+                "style" => ("check-style", "reviewer check-style"),
                 "facts-style" => ("reviewer", "reviewer"),
                 _ => panic!("unexpected prompt: {text}"),
             };
             assert_eq!(start.str_field("name"), name);
             assert!(
-                block.starts_with(&format!("{step}  {label}\n    {text}\n")),
+                block.starts_with(&format!("{step} {label}\n    {text}\n")),
                 "{adapter}: {raw:?}"
             );
         }
@@ -8875,11 +8879,11 @@ printf '%s\n' '{{"type":"agent_settled","aborted":false}}'
     );
     write_executable(&stub, &script);
     let raw = final_response_in_pty(&temp.path, "pi");
-    let header = "  ◆ final  step 1  w\n";
+    let header = "  ◆ result step 1 w\n";
     let start = raw
         .find(header)
         .map(|index| index + header.len())
-        .unwrap_or_else(|| panic!("missing decorated final header: {raw:?}"));
+        .unwrap_or_else(|| panic!("missing decorated result header: {raw:?}"));
     let rest = &raw[start..];
     let end = rest
         .find("  trace  ")
@@ -9670,10 +9674,10 @@ fn final_markdown_stays_raw_in_pipes_and_jsonl() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let expected_block = "  final:\n    # Heading\n    **bold** `code`\n    - item\n    ```\n    let x = 1;\n    ```";
+    let expected_block = "  result step 1 a:\n    # Heading\n    **bold** `code`\n    - item\n    ```\n    let x = 1;\n    ```";
     assert!(stdout.contains(expected_block), "{stdout}");
     assert!(!stdout.contains('\x1b'), "{stdout}");
-    assert!(!stdout.contains("◆ final"), "{stdout}");
+    assert!(!stdout.contains("◆ result"), "{stdout}");
 
     let jsonl_logs = temp.path.join("jsonl-logs");
     let jsonl_output = cli_run(&program, &temp.path, Some(&jsonl_logs), &config)
@@ -9690,7 +9694,7 @@ fn final_markdown_stays_raw_in_pipes_and_jsonl() {
     );
     let jsonl_stdout = String::from_utf8_lossy(&jsonl_output.stdout);
     assert!(!jsonl_stdout.contains('\x1b'), "{jsonl_stdout}");
-    assert!(!jsonl_stdout.contains("◆ final"), "{jsonl_stdout}");
+    assert!(!jsonl_stdout.contains("◆ result"), "{jsonl_stdout}");
     let events = parse_jsonl_stdout(&jsonl_stdout);
     assert_eq!(events.len(), jsonl_stdout.lines().count());
     let finals = events_of(&events, "agent_final");

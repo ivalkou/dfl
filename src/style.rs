@@ -317,7 +317,7 @@ pub fn return_block(text: Option<&str>, indent: &str) -> ReportBlock {
 
 /// Renders the final agent response block for text mode. On decorated TTYs
 /// (TTY stdout with `TERM` not `dumb`) this returns a prominent Markdown-styled
-/// block; otherwise it preserves the legacy plain `final:` layout.
+/// block; otherwise it indents the original response below a plain header.
 pub fn final_response_block(text: &str, indent: &str, step: usize, label: &str) -> ReportBlock {
     final_block(
         text,
@@ -354,8 +354,9 @@ fn final_block(
     decorated: bool,
     wrap_width: Option<usize>,
 ) -> ReportBlock {
+    let header = format!("result step {step} {}", sanitize_decorated_line(label));
     if !decorated {
-        let mut block_lines = vec![format!("{indent}  final:")];
+        let mut block_lines = vec![format!("{indent}  {header}:")];
         for line in text.lines() {
             let body = format!("{indent}    {line}");
             match wrap_width {
@@ -365,8 +366,7 @@ fn final_block(
         }
         return ReportBlock::Text(block_lines.join("\n"));
     }
-    let header_text = format!("◆ final  step {step}  {}", sanitize_decorated_line(label));
-    ReportBlock::markdown(text, indent, header_text)
+    ReportBlock::markdown(text, indent, format!("◆ {header}"))
 }
 
 fn decorated_response_block(

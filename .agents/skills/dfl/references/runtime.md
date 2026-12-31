@@ -1763,8 +1763,7 @@ Redirected diagnostics retain their previous layout. Without `--verbose`, long b
 agent final response and decorated `return` blocks are word-wrapped to the
 terminal width instead of being truncated (continuation lines keep the
 block indentation, and words
-longer than the available width are split by characters); the `final:` and
-`◆ final  step <n>  <label>` header lines are not wrapped. Piped output,
+longer than the available width are split by characters); result headers are not wrapped. Piped output,
 `--output jsonl`, and `--verbose` keep the original unwrapped lines.
 
 #### Terminal title
@@ -1877,12 +1876,12 @@ shows the stderr excerpt when a built-in adapter fails before reporting.
 Use the [attempt logs](#attempt-logs) for full output. A tool failure
 can appear in the display and statistics without failing the agent step.
 
-In plain/non-TTY mode (and `TERM=dumb`) the block keeps the legacy raw
-layout: an indented `final:` line followed by the original text, indented
-four spaces. On a decorated terminal, blank lines separate the block from
-other output. Its bold cyan header is `◆ final  step <n>  <label>`. For a
-named `run`, the label is `<name> (<agent>)`, for example `check-facts (reviewer)`.
-An unnamed `run` shows just `<agent>`.
+On a decorated terminal, blank lines separate the block from other output.
+The bold cyan header shows the step number, agent and optional output name:
+`◆ result step 2 writer draft` for a named call or `◆ result step 2 writer`
+for an unnamed call. Plain output (including pipes and `TERM=dumb`) omits
+`◆` and ends the header with a colon. The original response follows,
+indented four spaces.
 
 The body renders a small Markdown subset: ATX headings, bold/italic, inline code, fenced code blocks
 (```/~~~, content indented two extra spaces, no inline parsing inside),
