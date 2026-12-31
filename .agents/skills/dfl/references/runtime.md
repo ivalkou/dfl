@@ -727,8 +727,19 @@ if enabled. `--no-isolate` disables both. If either setting enables isolation,
 
 DFL takes a snapshot of the resolved program workspace, not necessarily
 its entire repository. It uses current file contents, including edits,
-deletions and nonignored untracked files. Workspace snapshots exclude
-ignored untracked files and `.dfl/runs` directories at any depth, even
+deletions and nonignored untracked files. Isolated runs and forks keep the
+original repository's `core.ignoreCase` setting and launch-time rules from
+`.git/info/exclude`, the effective `core.excludesFile` (or Git's default
+global ignore file), and `.gitignore` files above the workspace. Changes to
+the private repository's exclude settings do not override these saved rules.
+
+Git matches those rules and the workspace's current `.gitignore` files at
+their original repository paths. If a `.gitignore` file is itself ignored,
+DFL saves its rules separately for use when no private copy exists. Ignore
+rules do not hide tracked files restored after they were missing at launch.
+
+Workspace snapshots exclude ignored untracked files and `.dfl/runs`
+directories at any depth, even
 when Git tracks their contents. This exclusion does not extend to nested
 `.dfl/runs` paths in user artifacts.
 

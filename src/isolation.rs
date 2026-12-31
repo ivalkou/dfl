@@ -161,13 +161,21 @@ pub fn start(run: &Path, original: &Path, isolate: bool) -> Result<()> {
         if isolate {
             create(&run.join("isolating"), b"")?;
         }
-        check_checkout(original, false)?;
+        let top = check_checkout(original, false)?;
         let initial = isolate.then(|| guard::initial(original)).transpose()?;
-        let names = names(original, isolate, BTreeSet::new())?;
+        let configured = excludes(original, None)?;
+        let names = names(
+            original,
+            isolate,
+            BTreeSet::new(),
+            None,
+            configured.as_deref(),
+        )?;
         init(&store(run), true)?;
-        let base = save(run, original, names, None)?;
+        let (base, deleted) = save_with_deleted(run, original, names, None)?;
         create(&run.join("baseline"), base.as_bytes())?;
         if let Some(initial) = initial {
+            save_excludes(run, &top, original, &base, &deleted, configured.as_deref())?;
             checkout(run, &base, &initial)?;
         }
         Ok(())
@@ -210,7 +218,15 @@ fn capture(run: &Path, directories: bool, scratch: Option<&Path>) -> Result<Stri
         .into_keys()
         .filter(|name| !is_run_path(name))
         .collect();
-    let paths = names(&work, directories, baseline_paths)?;
+    let private = isolated(run).then_some(run);
+    let configured = excludes(&work, private)?;
+    let paths = names(
+        &work,
+        directories,
+        baseline_paths,
+        private,
+        configured.as_deref(),
+    )?;
     save(run, &work, paths, scratch)
 }
 

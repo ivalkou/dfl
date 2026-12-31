@@ -31,6 +31,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Fixed
 
+- Isolated runs and forks preserve Git ignore rules from the original
+  repository, including `.git/info/exclude` and parent `.gitignore` files.
+  Ignored files stay out of diffs, checkpoints and publication even when
+  the workspace is a subdirectory.
 - Interactive screens now redraw in a single synchronized update on supported
   terminals to prevent flicker during navigation.
 - VS Code and Neovim now highlight qualified output references such as

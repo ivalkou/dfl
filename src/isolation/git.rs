@@ -1,4 +1,5 @@
 use super::*;
+use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -43,6 +44,10 @@ pub(super) fn git(dir: &Path) -> Command {
 }
 
 fn execute(cmd: &mut Command, input: &[u8]) -> Result<Vec<u8>> {
+    execute_with_status(cmd, input, false)
+}
+
+fn execute_with_status(cmd: &mut Command, input: &[u8], allow_no_match: bool) -> Result<Vec<u8>> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -55,7 +60,7 @@ fn execute(cmd: &mut Command, input: &[u8]) -> Result<Vec<u8>> {
         (child.wait_with_output(), write.join().unwrap())
     });
     let out = out.map_err(error)?;
-    if !out.status.success() {
+    if !(out.status.success() || allow_no_match && out.status.code() == Some(1)) {
         return Err(error(format!(
             "Git failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
@@ -127,6 +132,32 @@ pub(super) fn copy_store(parent: &Path, run: &Path) -> Result<()> {
         &[],
     )?;
     repo(run, &["config", "--remove-section", "remote.origin"], &[])?;
+    // A mirror clone does not include the non-versioned launch metadata.
+    let from = store(parent);
+    let to = store(run);
+    copy_ignore_case(&from, run)?;
+    for name in ["info/exclude", "dfl-excludes", "dfl-deleted"] {
+        copy_rule(&from.join(name), &to.join(name))?;
+    }
+    let rules = from.join("dfl-rules");
+    if exists(&rules) {
+        directory(&rules)?;
+        copy_ignored_rules(run, &rules, &baseline(parent)?)?;
+        for name in deleted_paths(parent)?.split_terminator('\0') {
+            if Path::new(name).ends_with(".gitignore") && !exists(&to.join("dfl-rules").join(name))
+            {
+                parents(&rules, name)?;
+                copy_rule(&rules.join(name), &to.join("dfl-rules").join(name))?;
+            }
+        }
+    }
+    if let Some(prefix) = nested_prefix(parent)? {
+        for i in 0..prefix.components().count() {
+            let name = format!("dfl-ignore-{i}");
+            copy_rule(&from.join(&name), &to.join(name))?;
+        }
+        create(&to.join("dfl-prefix"), prefix.as_os_str().as_bytes())?;
+    }
     Ok(())
 }
 
@@ -180,6 +211,10 @@ pub(super) fn seed(run: &Path, work: &Path, tree: &str) -> Result<()> {
     )?)?;
     execute(git(work).args(["update-ref", "HEAD", &commit]), &[])?;
     execute(git(work).args(["read-tree", tree]), &[])?;
+    if !exists(&db.join("dfl-prefix")) {
+        // For the agent's Git commands only. Snapshots use the saved rules.
+        copy_rule(&db.join("info/exclude"), &work.join(".git/info/exclude"))?;
+    }
     Ok(())
 }
 
@@ -195,7 +230,7 @@ pub(super) fn check_path(name: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check_checkout(root: &Path, isolated: bool) -> Result<()> {
+pub(super) fn check_checkout(root: &Path, isolated: bool) -> Result<PathBuf> {
     let raw = execute(
         git(root).args(["rev-parse", "--is-inside-work-tree", "--show-toplevel"]),
         &[],
@@ -208,7 +243,7 @@ pub(super) fn check_checkout(root: &Path, isolated: bool) -> Result<()> {
     if !root.starts_with(top) || (isolated && top != root) {
         return Err(error("missing or redirected Git working tree"));
     }
-    Ok(())
+    Ok(top.to_owned())
 }
 
 // Even if the workspace's Git directory goes missing, Git must never
@@ -216,6 +251,10 @@ pub(super) fn check_checkout(root: &Path, isolated: bool) -> Result<()> {
 pub(super) fn private_git(db: &Path) -> Result<()> {
     for path in [db.to_owned(), db.join("objects"), db.join("refs")] {
         directory(&path)?;
+    }
+    let info = db.join("info");
+    if exists(&info) {
+        directory(&info)?;
     }
     for field in ["config", "HEAD"] {
         if !fs::symlink_metadata(db.join(field)).is_ok_and(|m| m.is_file()) {
@@ -228,9 +267,214 @@ pub(super) fn private_git(db: &Path) -> Result<()> {
     Ok(())
 }
 
-// Read just the effective excludes path with the user's configuration.
-// Keep hooks, filters, fsmonitor and other settings out of snapshot commands.
-fn excludes(root: &Path) -> Result<Option<std::ffi::OsString>> {
+// Transfer only Git's normalized boolean, never the source config file.
+fn copy_ignore_case(source: &Path, run: &Path) -> Result<()> {
+    let raw = execute(
+        git(source).args([
+            "config",
+            "--bool",
+            "--default",
+            "false",
+            "--get",
+            "core.ignoreCase",
+        ]),
+        &[],
+    )?;
+    let value = match raw.as_slice() {
+        b"true\n" => "true",
+        b"false\n" => "false",
+        _ => return Err(error("invalid Git core.ignoreCase value")),
+    };
+    repo(run, &["config", "core.ignoreCase", value], &[])?;
+    Ok(())
+}
+
+// Do not follow symlinks in the workspace (.gitignore) or private store.
+fn copy_rule(from: &Path, to: &Path) -> Result<()> {
+    match fs::symlink_metadata(from) {
+        Ok(meta) if meta.is_file() => {
+            fs::create_dir_all(to.parent().unwrap()).map_err(error)?;
+            create(to, &fs::read(from).map_err(error)?)
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(error(e)),
+    }
+}
+
+// Git follows links for info/exclude and core.excludesFile. Resolve them
+// only at launch and retain regular file contents, never the link itself.
+fn copy_source_rule(from: &Path, to: &Path) -> Result<()> {
+    match from.canonicalize() {
+        Ok(path) => copy_rule(&path, to),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(error(e)),
+    }
+}
+
+// An ignored .gitignore still controls other untracked paths. Only look in
+// baseline directories, never inside excluded subtrees or nested run data.
+fn copy_ignored_rules(run: &Path, source: &Path, tree: &str) -> Result<()> {
+    let files = tree_entries(run, tree, true)?;
+    let dirs = files.iter().filter(|(_, entry)| entry.mode == "040000");
+    let saved = store(run).join("dfl-rules");
+    for dir in std::iter::once("").chain(dirs.map(|(name, _)| name.as_str())) {
+        let rule = if dir.is_empty() {
+            ".gitignore".to_owned()
+        } else {
+            format!("{dir}/.gitignore")
+        };
+        if !files.contains_key(&rule) {
+            parents(source, &rule)?;
+            copy_rule(&source.join(&rule), &saved.join(&rule))?;
+        }
+    }
+    Ok(())
+}
+
+// Git reads an absent .gitignore from the index only for skip-worktree
+// entries. A normal working-tree deletion must not revive the staged rules.
+fn save_sparse_rule(root: &Path, name: &Path, to: &Path) -> Result<()> {
+    let raw = execute(
+        git(root)
+            .args([
+                "--literal-pathspecs",
+                "ls-files",
+                "-t",
+                "--stage",
+                "-z",
+                "--",
+            ])
+            .arg(name),
+        &[],
+    )?;
+    if raw.starts_with(b"S 100") {
+        let hash = raw
+            .split(|&b| b == b' ')
+            .nth(2)
+            .ok_or_else(|| error("invalid Git ignore entry"))?;
+        let bytes = execute(
+            git(root)
+                .args(["cat-file", "blob"])
+                .arg(OsStr::from_bytes(hash)),
+            &[],
+        )?;
+        fs::create_dir_all(to.parent().unwrap()).map_err(error)?;
+        create(to, &bytes)?;
+    }
+    Ok(())
+}
+
+fn deleted_paths(run: &Path) -> Result<String> {
+    let path = store(run).join("dfl-deleted");
+    if !exists(&path) {
+        return Ok(String::new());
+    }
+    if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+        return Err(error("unsafe Git deleted paths"));
+    }
+    let paths = fs::read_to_string(path).map_err(error)?;
+    for name in paths.split_terminator('\0') {
+        check_path(name)?;
+    }
+    Ok(paths)
+}
+
+fn default_excludes() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(config.join("git/ignore"))
+}
+
+pub(super) fn save_excludes(
+    run: &Path,
+    top: &Path,
+    root: &Path,
+    tree: &str,
+    deleted: &str,
+    configured: Option<&Path>,
+) -> Result<()> {
+    // Linked worktrees share info/exclude with the main checkout.
+    let raw = execute(
+        git(top).args(["rev-parse", "--git-path", "info/exclude"]),
+        &[],
+    )?;
+    let path = raw
+        .strip_suffix(b"\n")
+        .ok_or_else(|| error("invalid Git exclude path"))?;
+    let db = store(run);
+    // Tracked paths missing at launch have no entry in the baseline tree.
+    if !deleted.is_empty() {
+        create(&db.join("dfl-deleted"), deleted.as_bytes())?;
+    }
+    copy_ignore_case(top, run)?;
+    copy_source_rule(
+        &top.join(std::ffi::OsStr::from_bytes(path)),
+        &db.join("info/exclude"),
+    )?;
+    let saved = db.join("dfl-excludes");
+    if let Some(path) = configured.map(Path::to_owned).or_else(default_excludes) {
+        copy_source_rule(&top.join(path), &saved)?;
+    }
+    // Freeze absence too: neither later Git config nor a newly created
+    // default ignore file should change the launch rules.
+    if !exists(&saved) {
+        create(&saved, b"")?;
+    }
+    copy_ignored_rules(run, root, tree)?;
+    for name in deleted.split_terminator('\0') {
+        if Path::new(name).ends_with(".gitignore") {
+            save_sparse_rule(root, Path::new(name), &db.join("dfl-rules").join(name))?;
+        }
+    }
+    let prefix = root.strip_prefix(top).map_err(error)?;
+    let mut dir = top.to_owned();
+    for (i, part) in prefix.iter().enumerate() {
+        let rule = dir.join(".gitignore");
+        let target = db.join(format!("dfl-ignore-{i}"));
+        if exists(&rule) {
+            copy_rule(&rule, &target)?;
+        } else {
+            save_sparse_rule(top, rule.strip_prefix(top).map_err(error)?, &target)?;
+        }
+        dir.push(part);
+    }
+    // Global patterns can be anchored even without local rule files.
+    if root != top {
+        create(&db.join("dfl-prefix"), prefix.as_os_str().as_bytes())?;
+    }
+    Ok(())
+}
+
+fn nested_prefix(run: &Path) -> Result<Option<PathBuf>> {
+    let file = store(run).join("dfl-prefix");
+    if !exists(&file) {
+        return Ok(None);
+    }
+    if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
+        return Err(error("unsafe Git workspace prefix"));
+    }
+    let raw = fs::read(file).map_err(error)?;
+    let prefix = Path::new(std::ffi::OsStr::from_bytes(&raw));
+    if raw.is_empty() || prefix.is_absolute() || !original(run)?.ends_with(prefix) {
+        return Err(error("invalid Git workspace prefix"));
+    }
+    Ok(Some(prefix.to_owned()))
+}
+
+pub(super) fn excludes(root: &Path, run: Option<&Path>) -> Result<Option<PathBuf>> {
+    if let Some(run) = run {
+        let saved = store(run).join("dfl-excludes");
+        if exists(&saved) {
+            if !fs::symlink_metadata(&saved).is_ok_and(|meta| meta.is_file()) {
+                return Err(error("unsafe Git excludes file"));
+            }
+            return Ok(Some(saved));
+        }
+    }
+    // Read only the effective path, never hooks, filters or fsmonitor settings.
     let mut config = git(root);
     for key in [
         "GIT_CONFIG_GLOBAL",
@@ -251,9 +495,7 @@ fn excludes(root: &Path) -> Result<Option<std::ffi::OsString>> {
             .stdout
             .strip_suffix(&[0])
             .ok_or_else(|| error("invalid Git excludes path"))?;
-        let mut option = std::ffi::OsString::from("core.excludesFile=");
-        option.push(std::ffi::OsStr::from_bytes(path));
-        Ok(Some(option))
+        Ok(Some(PathBuf::from(std::ffi::OsStr::from_bytes(path))))
     } else if out.status.code() == Some(1) {
         Ok(None)
     } else {
@@ -268,9 +510,13 @@ pub(super) const RUN_EXCLUDES: [&str; 2] = [
 ];
 
 pub(super) fn is_run_path(name: &str) -> bool {
-    let parts = name.split('/');
+    run_path_bytes(name.as_bytes())
+}
+
+fn run_path_bytes(name: &[u8]) -> bool {
+    let parts = name.split(|&b| b == b'/');
     parts.clone().zip(parts.skip(1)).any(|(parent, child)| {
-        parent.eq_ignore_ascii_case(".dfl") && child.eq_ignore_ascii_case("runs")
+        parent.eq_ignore_ascii_case(b".dfl") && child.eq_ignore_ascii_case(b"runs")
     })
 }
 
@@ -303,39 +549,200 @@ pub(super) fn run_aliases<'a>(
     candidates.into_iter().map(Path::to_owned).collect()
 }
 
+// Let Git interpret anchored patterns, wildcards and negations at their
+// original depths. check-ignore needs only the rule files, not file contents.
+fn filter_ignored(
+    run: &Path,
+    root: &Path,
+    prefix: &Path,
+    option: Option<&std::ffi::OsStr>,
+    candidates: &mut BTreeMap<Vec<u8>, bool>,
+) -> Result<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let view = temporary(run);
+    private_dir(&view)?;
+    let result = (|| {
+        let db = store(run);
+        let mut work = view.clone();
+        for (i, part) in prefix.iter().enumerate() {
+            copy_rule(
+                &db.join(format!("dfl-ignore-{i}")),
+                &work.join(".gitignore"),
+            )?;
+            work.push(part);
+            private_dir(&work)?;
+        }
+        // Use repository-relative paths, with ./ to protect leading colons
+        // from being interpreted as Git pathspec magic.
+        let mut base = b"./".to_vec();
+        if !prefix.as_os_str().is_empty() {
+            base.extend_from_slice(prefix.as_os_str().as_bytes());
+            base.push(b'/');
+        }
+        let saved = db.join("dfl-rules");
+        let has_saved = exists(&saved);
+        if has_saved {
+            directory(&saved)?;
+        }
+        let mut dirs = BTreeSet::new();
+        let mut failed_rules = BTreeMap::new();
+        let mut input = Vec::new();
+        for name in candidates.keys() {
+            // Keep joins inside the rule view. Snapshot-specific name checks
+            // apply only after Git has removed ignored files and directories.
+            let relative = name.strip_suffix(b"/").unwrap_or(name);
+            if relative
+                .split(|&b| b == b'/')
+                .any(|p| matches!(p, b"" | b"." | b".."))
+            {
+                return Err(error(format!("unsafe snapshot path {name:?}")));
+            }
+            let path = Path::new(OsStr::from_bytes(name));
+            let dir = if name.ends_with(b"/") {
+                fs::create_dir_all(work.join(path)).map_err(error)?;
+                path
+            } else {
+                path.parent().unwrap()
+            };
+            for parent in dir.ancestors() {
+                if !dirs.insert(parent) {
+                    break;
+                }
+                let rule = parent.join(".gitignore");
+                let current = root.join(&rule);
+                if has_saved && !exists(&current) {
+                    if blocked_by_file(&saved, &rule)? {
+                        continue;
+                    }
+                    copy_rule(&saved.join(&rule), &work.join(rule))?;
+                } else if let Err(err) = copy_rule(&current, &work.join(rule)) {
+                    // Git never consults rules below an excluded directory.
+                    // Check the directory itself, not the rule file, which
+                    // may be ignored even when its rules are needed.
+                    let mut dir = parent.as_os_str().as_bytes().to_vec();
+                    if !dir.is_empty() {
+                        dir.push(b'/');
+                    } else if prefix.as_os_str().is_empty() {
+                        return Err(err);
+                    }
+                    input.extend_from_slice(&base);
+                    input.extend_from_slice(&dir);
+                    input.push(0);
+                    failed_rules.insert(dir, err);
+                }
+            }
+            input.extend_from_slice(&base);
+            input.extend_from_slice(name);
+            input.push(0);
+        }
+        let mut cmd = git(&view);
+        cmd.env("GIT_DIR", db).env("GIT_WORK_TREE", &view);
+        if let Some(value) = option {
+            cmd.arg("-c").arg(value);
+        }
+        // Exit status 1 means no path matched, not a Git failure.
+        let raw = execute_with_status(
+            cmd.args(["check-ignore", "--no-index", "--verbose", "--stdin", "-z"]),
+            &input,
+            true,
+        )?;
+        // Each record is source, line number, pattern and the original path
+        // bytes. A matching negation keeps the path.
+        let mut fields = raw.split(|&byte| byte == 0);
+        while let Some(pattern) = fields.nth(2) {
+            let name = fields
+                .next()
+                .ok_or_else(|| error("invalid Git ignore record"))?;
+            if !pattern.starts_with(b"!") {
+                let relative = name
+                    .strip_prefix(base.as_slice())
+                    .ok_or_else(|| error("unexpected Git ignore path"))?;
+                candidates.remove(relative);
+                failed_rules.remove(relative);
+            }
+        }
+        if let Some(err) = failed_rules.into_values().next() {
+            return Err(err);
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(view);
+    result
+}
+
 pub(super) fn names(
     root: &Path,
     directories: bool,
     mut files: BTreeSet<String>,
+    run: Option<&Path>,
+    configured: Option<&Path>,
 ) -> Result<BTreeSet<String>> {
-    let option = excludes(root)?;
-    let list = |flag: &str, pattern: &str| {
+    let option = configured.map(|path| {
+        let mut value = std::ffi::OsString::from("core.excludesFile=");
+        value.push(path);
+        value
+    });
+    let omitted_rules = run.is_some_and(|run| exists(&store(run).join("dfl-rules")));
+    let view = match run {
+        Some(run) => nested_prefix(run)?
+            .or_else(|| omitted_rules.then(PathBuf::new))
+            .map(|prefix| (run, prefix)),
+        None => None,
+    };
+    let list = |flags: &[&str], pattern: &str| {
         let mut cmd = git(root);
         if let Some(value) = &option {
             cmd.arg("-c").arg(value);
         }
+        if let Some(run) = run {
+            // Use the same saved case setting as check-ignore, but keep
+            // the agent's current index and edits to .gitignore.
+            cmd.env("GIT_DIR", store(run))
+                .env("GIT_WORK_TREE", root)
+                .env("GIT_INDEX_FILE", root.join(".git/index"));
+        }
+        cmd.args(["ls-files", "--others", "-z"]);
+        if view.is_none() {
+            cmd.arg("--exclude-standard");
+        } else if !omitted_rules {
+            // A saved descendant .gitignore can negate a visible parent
+            // rule. In that case defer all filtering to the complete view.
+            cmd.arg("--exclude-per-directory=.gitignore");
+        }
         execute(
-            cmd.args([
-                "ls-files",
-                "--others",
-                "--exclude-standard",
-                "-z",
-                flag,
-                "--",
-                pattern,
-            ])
-            .args(RUN_EXCLUDES),
+            cmd.args(flags).args(["--", pattern]).args(RUN_EXCLUDES),
             &[],
         )
     };
-    let raw = list("--cached", ".")?;
-    for name in std::str::from_utf8(&raw)
-        .map_err(error)?
-        .split_terminator('\0')
-    {
-        if !is_run_path(name) {
-            check_path(name)?;
-            files.insert(name.to_owned());
+    // Only --directory may supply a trailing slash. Keep file records
+    // (including embedded repositories) subject to the full path check.
+    let mut untracked = BTreeMap::new();
+    let flags: &[&str] = if view.is_some() {
+        &["--cached", "-t"]
+    } else {
+        &["--cached"]
+    };
+    let raw = list(flags, ".")?;
+    for record in raw.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        // Only '?' records from ls-files -t are subject to ignore rules.
+        let (other, name) = if view.is_some() {
+            let [tag, b' ', name @ ..] = record else {
+                return Err(error("invalid Git file record"));
+            };
+            (*tag == b'?', name)
+        } else {
+            (false, record)
+        };
+        if !run_path_bytes(name) {
+            if other {
+                untracked.insert(name.to_vec(), false);
+            } else {
+                let name = std::str::from_utf8(name).map_err(error)?;
+                check_path(name)?;
+                files.insert(name.to_owned());
+            }
         }
     }
     if directories {
@@ -343,26 +750,53 @@ pub(super) fn names(
         // directory. Advance the minimum match depth to see inside it.
         for depth in 1.. {
             let pattern = format!(":(glob){}**", "*/".repeat(depth));
-            let raw = list("--directory", &pattern)?;
+            let raw = list(&["--directory"], &pattern)?;
             let mut deeper = false;
-            for name in std::str::from_utf8(&raw)
-                .map_err(error)?
-                .split_terminator('\0')
-            {
-                if let Some(dir) = name.strip_suffix('/') {
-                    if is_run_path(dir) {
+            for name in raw.split(|&b| b == 0) {
+                if let Some(dir) = name.strip_suffix(b"/") {
+                    if run_path_bytes(dir) {
                         continue;
                     }
-                    check_path(dir)?;
-                    if dir.split('/').count() >= depth {
+                    if dir.split(|&b| b == b'/').count() >= depth {
                         deeper = true;
                     }
-                    files.insert(name.to_owned());
+                    untracked.entry(name.to_owned()).or_insert(true);
                 }
             }
             if !deeper {
                 break;
             }
+        }
+    }
+    if let Some((run, prefix)) = view {
+        filter_ignored(run, root, &prefix, option.as_deref(), &mut untracked)?;
+    }
+    for (name, directory) in untracked {
+        let name = String::from_utf8(name).map_err(error)?;
+        check_path(if directory {
+            name.strip_suffix('/').unwrap()
+        } else {
+            &name
+        })?;
+        files.insert(name);
+    }
+    if let Some(run) = run {
+        for name in deleted_paths(run)?.split_terminator('\0') {
+            if is_run_path(name) || files.contains(name) {
+                continue;
+            }
+            // A regular file in place of a directory leaves its former
+            // children absent. The file itself follows normal ignore rules.
+            if blocked_by_file(root, name)? {
+                continue;
+            }
+            // A new directory at the old path is not a restored file.
+            match fs::symlink_metadata(root.join(name)) {
+                Ok(meta) if meta.is_dir() => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(error(e)),
+                Ok(_) => files.insert(name.to_owned()),
+            };
         }
     }
     let aliases = run_aliases(root, files.iter().map(String::as_str));
@@ -373,16 +807,25 @@ pub(super) fn names(
 // A deleted directory may now be a symlink. Never follow it while looking
 // for a formerly tracked child, and never write through one during apply.
 pub(super) fn parents(root: &Path, name: &str) -> Result<()> {
+    if blocked_by_file(root, name)? {
+        return Err(error(format!("unsafe parent of {name:?}")));
+    }
+    Ok(())
+}
+
+fn blocked_by_file(root: &Path, name: impl AsRef<Path>) -> Result<bool> {
     let mut path = root.to_owned();
-    for part in Path::new(name).parent().unwrap().iter() {
+    let name = name.as_ref();
+    for part in name.parent().unwrap().iter() {
         path.push(part);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_dir() && !exists(&path.join(".git")) => (),
+            Ok(m) if m.is_file() => return Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => break,
             _ => return Err(error(format!("unsafe parent of {name:?}"))),
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(super) fn mode(meta: &fs::Metadata) -> &'static str {
@@ -469,6 +912,15 @@ pub(super) fn save(
     files: BTreeSet<String>,
     scratch: Option<&Path>,
 ) -> Result<String> {
+    save_with_deleted(run, root, files, scratch).map(|(tree, _)| tree)
+}
+
+pub(super) fn save_with_deleted(
+    run: &Path,
+    root: &Path,
+    files: BTreeSet<String>,
+    scratch: Option<&Path>,
+) -> Result<(String, String)> {
     // Plumbing, not `git add`: capture the working bytes without invoking
     // filters, interpreting attributes, or refreshing the user's index.
     let db = store(run);
@@ -490,6 +942,7 @@ pub(super) fn save(
     let mut regular = Vec::new();
     let mut paths = String::new();
     let mut trees = Trees::default();
+    let mut deleted = String::new();
     for name in files {
         if let Some(dir) = name.strip_suffix('/') {
             parents(root, dir)?;
@@ -502,6 +955,8 @@ pub(super) fn save(
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                deleted.push_str(&name);
+                deleted.push('\0');
                 // The index still lists deleted files, hiding their empty
                 // parent directories from ls-files --others --directory.
                 let mut ancestor = name.as_str();
@@ -597,7 +1052,7 @@ pub(super) fn save(
             &[],
         )?;
     }
-    Ok(tree)
+    Ok((tree, deleted))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -745,6 +1200,28 @@ pub(super) fn restore(run: &Path, root: &Path, tree: &str) -> Result<()> {
         return Err(error("cannot restore snapshot"));
     }
     Ok(())
+}
+
+#[test]
+fn ignore_matching_preserves_path_bytes() {
+    // Feed the actual Git matcher raw names even on filesystems that only
+    // permit UTF-8. Two different names must not collide via lossy decoding.
+    let run = temporary(&fs::canonicalize(std::env::temp_dir()).unwrap());
+    private_dir(&run).unwrap();
+    init(&store(&run), true).unwrap();
+    create(
+        &store(&run).join("dfl-ignore-0"),
+        b"/app/cache/\n/app/bad-\xff\n",
+    )
+    .unwrap();
+    let mut candidates = BTreeMap::from([
+        (b"cache/bad-\xff".to_vec(), false),
+        (b"bad-\xff".to_vec(), false),
+        (b"bad-\xfe".to_vec(), false),
+    ]);
+    filter_ignored(&run, &run, Path::new("app"), None, &mut candidates).unwrap();
+    assert_eq!(candidates, BTreeMap::from([(b"bad-\xfe".to_vec(), false)]));
+    fs::remove_dir_all(run).unwrap();
 }
 
 #[test]
