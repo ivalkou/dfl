@@ -88,6 +88,12 @@ Before you write a workflow, separate the role from the assignment:
   request. Approval continues execution; it does not itself publish edits.
   Rejection ends the run (exit `4`) without undoing edits. Never use
   `dfl apply ID` to answer a gate: publishing partial edits prevents resume.
+- For [gate choices](references/language.md#gate-choices), offer inline IDs
+  and labels or a JSON file with `:choices`. Enable `:multiple #t` for several
+  answers and `:custom #t` for Other or text alone. Branch with
+  `(selected? "checks" "unit")`, not a substring test. Relay explicit choices
+  with `approve --select unit` or `--custom TEXT`, not an approval comment.
+  Test with `(mock-gate checks :decision approve :select (unit))`.
 - For Markdown or JSON, declare a [spec](references/language.md#document-contracts)
   and bind it on each relevant call. For example, use
   `(spec review :format json :schema #"schemas/review.schema.json")` with

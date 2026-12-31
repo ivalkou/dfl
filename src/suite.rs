@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::ast::{is_valid_param_name, AgentSpec, Params, Program};
 use crate::interp::{self, resolve_in_workspace, AgentRunner, BashRequest, RunDirs, ScriptRequest};
+use crate::journal::{GateDecision, GateRequest};
 use crate::report::{self, OutputFormat};
 use crate::sexp::{self, Sexp, SexpKind};
 use crate::{cancel, Error, Result};
@@ -45,7 +46,7 @@ struct Response {
 enum Answer {
     Output(String),
     Error(String),
-    Decision(String, Option<String>),
+    Decision(GateDecision),
 }
 enum Check {
     Calls(String, usize),
@@ -181,16 +182,59 @@ fn response(form: &Sexp, args: &[Sexp], gate: bool) -> Result<Response> {
                 .filter(|s| matches!(*s, "approve" | "reject" | "revise"))
                 .ok_or_else(|| invalid(value, "expected approve, reject or revise"))?;
             let mut comment = None;
-            if let [k, v, tail @ ..] = rest {
-                if k.keyword() == Some("comment") {
-                    comment = Some(string(v)?);
-                    rest = tail;
+            let mut selected = Vec::new();
+            let mut custom = None;
+            while let [k, v, tail @ ..] = rest {
+                match k.keyword() {
+                    Some("comment") if comment.is_none() => comment = Some(string(v)?),
+                    Some("select") if selected.is_empty() => {
+                        let ids = list(v)?;
+                        if ids.is_empty() {
+                            return Err(invalid(v, ":select requires at least one choice ID"));
+                        }
+                        for id in ids {
+                            let name = id
+                                .symbol()
+                                .filter(|s| crate::choices::valid_id(s))
+                                .ok_or_else(|| invalid(id, "expected a choice ID"))?;
+                            if selected.iter().any(|other| other == name) {
+                                return Err(invalid(id, format!("duplicate choice ID '{name}'")));
+                            }
+                            selected.push(name.to_owned());
+                        }
+                    }
+                    Some("custom") if custom.is_none() => {
+                        let text = string(v)?;
+                        if text.trim().is_empty() {
+                            return Err(invalid(v, ":custom requires nonblank text"));
+                        }
+                        custom = Some(text);
+                    }
+                    Some("select" | "custom" | "comment") => {
+                        return Err(invalid(k, "duplicate mock gate option"))
+                    }
+                    _ => break,
                 }
+                rest = tail;
+            }
+            if (!selected.is_empty() || custom.is_some())
+                && (action != "approve" || comment.is_some())
+            {
+                return Err(invalid(
+                    form,
+                    ":select and :custom require approve without :comment",
+                ));
             }
             if action == "revise" && comment.as_deref().unwrap_or_default().trim().is_empty() {
                 return Err(invalid(form, "revise requires a nonblank :comment"));
             }
-            Answer::Decision(action.into(), comment)
+            Answer::Decision(GateDecision {
+                request_id: String::new(),
+                action: action.into(),
+                comment,
+                selected,
+                custom,
+            })
         }
         _ if gate => return Err(invalid(kind, "expected :decision or :error")),
         _ => return Err(invalid(kind, "expected :output or :error")),
@@ -230,7 +274,8 @@ fn mock(form: &Sexp, args: &[Sexp], gate: bool) -> Result<Mock> {
         _ => {
             let response = response(form, args, gate)?;
             // A repeating revision would never leave the gate.
-            if matches!(&response.answer, Answer::Decision(action, _) if action == "revise") {
+            if matches!(&response.answer, Answer::Decision(decision) if decision.action == "revise")
+            {
                 Ok(Mock::Sequence(vec![response]))
             } else {
                 Ok(Mock::Repeat(response))
@@ -587,7 +632,12 @@ struct Runner<'a> {
     trace: Mutex<Trace>,
 }
 impl Runner<'_> {
-    fn call(&self, call: Call, workspace: &Path) -> Result<Option<Answer>> {
+    fn call(
+        &self,
+        call: Call,
+        workspace: &Path,
+        gate: Option<&GateRequest>,
+    ) -> Result<Option<Answer>> {
         let mut trace = self.trace.lock().unwrap();
         if let Some(err) = &trace.fault {
             return Err(err.clone());
@@ -616,6 +666,20 @@ impl Runner<'_> {
                     Error::runtime(format!("mock '{key}' exhausted on call {count}"), None)
                 })?,
             };
+            let mut answer = response.answer.clone();
+            if let Answer::Decision(decision) = &mut answer {
+                let request = gate.expect("gate mock requires a request");
+                decision.request_id.clone_from(&request.request_id);
+                if decision.action == "revise" && !request.allow_revise {
+                    return Err(Error::runtime(
+                        format!("gate '{}' does not allow revision", request.name),
+                        None,
+                    ));
+                }
+                request
+                    .validate_answer(decision)
+                    .map_err(|message| Error::runtime(format!("mock '{key}': {message}"), None))?;
+            }
             for write in response.writes.iter() {
                 write.write(if write.artifact {
                     &self.dirs.get().unwrap().artifacts_dir
@@ -623,7 +687,7 @@ impl Runner<'_> {
                     workspace
                 })?;
             }
-            Ok(response.answer.clone())
+            Ok(answer)
         })()
         .map_err(|err: Error| {
             trace.fault = Some(err.clone());
@@ -635,10 +699,12 @@ impl Runner<'_> {
         }
     }
     fn output(&self, call: Call, workspace: &Path) -> Result<Option<String>> {
-        Ok(self.call(call, workspace)?.map(|answer| match answer {
-            Answer::Output(text) => text,
-            _ => unreachable!(),
-        }))
+        Ok(self
+            .call(call, workspace, None)?
+            .map(|answer| match answer {
+                Answer::Output(text) => text,
+                _ => unreachable!(),
+            }))
     }
 }
 impl AgentRunner for Runner<'_> {
@@ -684,32 +750,16 @@ impl AgentRunner for Runner<'_> {
             workspace,
         )
     }
-    fn mock_gate(
-        &self,
-        request: &crate::journal::GateRequest,
-        workspace: &Path,
-    ) -> Result<crate::journal::GateDecision> {
+    fn mock_gate(&self, request: &GateRequest, workspace: &Path) -> Result<GateDecision> {
         let call = Call {
             key: format!("gate:{}", request.name),
             prompt: Some(request.instructions.clone()),
             ..Default::default()
         };
-        let Some(Answer::Decision(action, comment)) = self.call(call, workspace)? else {
+        let Some(Answer::Decision(decision)) = self.call(call, workspace, Some(request))? else {
             unreachable!()
         };
-        if action == "revise" && !request.allow_revise {
-            let err = Error::runtime(
-                format!("gate '{}' does not allow revision", request.name),
-                None,
-            );
-            self.trace.lock().unwrap().fault = Some(err.clone());
-            return Err(err);
-        }
-        Ok(crate::journal::GateDecision {
-            request_id: request.request_id.clone(),
-            action,
-            comment,
-        })
+        Ok(decision)
     }
     fn gate_stopped(&self, status: &str) {
         self.trace.lock().unwrap().rejected = status == "rejected";
@@ -1116,4 +1166,42 @@ pub fn run_with_integration(args: &[String], integration: bool) -> Result<()> {
         return Err(Error::runtime("workflow tests failed", None));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gate_mock(source: &str) -> Result<Mock> {
+        let forms = sexp::parse(source)?;
+        mock(&forms[0], &forms, true)
+    }
+
+    #[test]
+    fn mock_gate_choices_in_sequence() {
+        let Mock::Sequence(responses) = gate_mock(
+            r#":responses ((:decision revise :comment "try again")
+                            (:decision approve :custom "other" :select (yes? on-fail) :writes (("out" "ok"))))"#,
+        ).unwrap() else { panic!("expected a sequence") };
+        let Answer::Decision(reply) = &responses[1].answer else {
+            panic!("expected a decision")
+        };
+        assert_eq!(reply.selected, ["yes?", "on-fail"]);
+        assert_eq!(reply.custom.as_deref(), Some("other"));
+        assert_eq!(responses[1].writes.len(), 1);
+    }
+
+    #[test]
+    fn mock_gate_rejects_malformed_choices() {
+        for source in [
+            ":decision approve :select ()",
+            ":decision approve :select (a a)",
+            ":decision approve :select (a) :select (b)",
+            r#":decision approve :custom "  ""#,
+            r#":decision approve :comment "ok" :select (a)"#,
+            r#":responses ((:decision reject :custom "other"))"#,
+        ] {
+            assert!(gate_mock(source).is_err(), "{source}");
+        }
+    }
 }

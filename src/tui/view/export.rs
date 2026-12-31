@@ -110,6 +110,16 @@ fn expression(e: &Expr) -> String {
         Str(v) => object([("type", quote("string")), ("value", quote(v))]),
         Artifact(v) => object([("type", quote("artifact")), ("path", quote(v))]),
         Param(v) => object([("type", quote("param")), ("name", quote(v))]),
+        Selected(gate, id) => object([
+            ("type", quote("call")),
+            ("name", quote("selected?")),
+            (
+                "args",
+                array(&[gate, id], |s| {
+                    object([("type", quote("string")), ("value", quote(s))])
+                }),
+            ),
+        ]),
         Output(v) => object([("type", quote("output")), ("name", quote(v))]),
         Call { name, args } => object([
             ("type", quote("call")),
@@ -215,6 +225,7 @@ impl Context<'_> {
                 writes,
                 on_revise,
                 on_reject,
+                choices,
             } => {
                 write!(
                     self.out,
@@ -224,6 +235,22 @@ impl Context<'_> {
                     array(reads, path),
                     array(writes, path)
                 )?;
+                if let Some(spec) = choices {
+                    let value = match &spec.source {
+                        dfl::ast::ChoiceSource::Inline(items) => dfl::choices::Options {
+                            items: items.clone(),
+                            multiple: spec.multiple,
+                            custom: spec.custom,
+                        }
+                        .json(),
+                        dfl::ast::ChoiceSource::File(file) => object([
+                            ("file", path(file)),
+                            ("multiple", spec.multiple.to_string()),
+                            ("custom", spec.custom.to_string()),
+                        ]),
+                    };
+                    write!(self.out, r#", "choices":{value}"#)?;
+                }
                 self.optional("on_revise", on_revise.as_deref(), id, "on-revise")?;
                 self.optional("on_reject", on_reject.as_deref(), id, "on-reject")?;
             }

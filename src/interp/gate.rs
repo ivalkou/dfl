@@ -1,6 +1,8 @@
 //! Durable external decisions. A round's address survives refresh; its request ID does not.
 
 use super::*;
+use crate::ast::{ChoiceSource, GateChoices};
+use crate::choices::Options;
 use crate::journal::{fingerprint_bytes, GateRequest};
 
 fn materials(paths: &[AgentPath], ctx: &ExecCtx<'_>, span: Span) -> Result<Vec<String>> {
@@ -23,9 +25,61 @@ fn materials(paths: &[AgentPath], ctx: &ExecCtx<'_>, span: Span) -> Result<Vec<S
 }
 
 // Include canonical targets and optional absences, not just file contents.
-fn revision(reads: &[String], span: Span) -> Result<String> {
+fn snapshot(
+    mut reads: Vec<String>,
+    choices: Option<&GateChoices>,
+    ctx: &ExecCtx<'_>,
+    span: Span,
+) -> Result<(Vec<String>, String, Option<Options>)> {
+    let mut options = None;
+    let mut choice_file = None;
     let mut snapshot = String::new();
-    for path in reads {
+    if let Some(spec) = choices {
+        let items = match &spec.source {
+            ChoiceSource::Inline(items) => Some(Options {
+                items: items.clone(),
+                multiple: spec.multiple,
+                custom: spec.custom,
+            }),
+            ChoiceSource::File(path) => {
+                let mut paths = materials(std::slice::from_ref(path), ctx, span)?;
+                let file = paths.pop().unwrap();
+                let error = |msg: String| {
+                    Error::runtime(format!("gate choices '{file}': {msg}"), Some(span))
+                };
+                match fs::metadata(&file) {
+                    Err(e) if ctx.runner.is_dry_run() && e.kind() == ErrorKind::NotFound => None,
+                    Err(e) => return Err(error(e.to_string())),
+                    Ok(meta) if !meta.is_file() => {
+                        return Err(error("expected a regular file".into()))
+                    }
+                    Ok(_) => {
+                        let text = fs::read_to_string(&file).map_err(|e| error(e.to_string()))?;
+                        let json = crate::json::parse_json_line(&text)
+                            .ok_or_else(|| error("invalid JSON".into()))?;
+                        let parsed = Options::from_array(&json, spec.multiple, spec.custom)
+                            .map_err(error)?;
+                        snapshot.push_str(&format!(
+                            "{}:{file}:{};",
+                            file.len(),
+                            fingerprint_bytes(text.as_bytes())
+                        ));
+                        if !reads.contains(&file) {
+                            reads.push(file.clone());
+                        }
+                        choice_file = Some(file);
+                        Some(parsed)
+                    }
+                }
+            }
+        };
+        options = items;
+    }
+    for path in &reads {
+        // The choice snapshot already includes the exact bytes parsed above.
+        if Some(path) == choice_file.as_ref() {
+            continue;
+        }
         let io_error =
             |err| Error::runtime(format!("gate: cannot inspect '{path}': {err}"), Some(span));
         let digest = match fs::metadata(path) {
@@ -41,7 +95,7 @@ fn revision(reads: &[String], span: Span) -> Result<String> {
         };
         snapshot.push_str(&format!("{}:{path}:{digest};", path.len()));
     }
-    Ok(fingerprint_bytes(snapshot.as_bytes()))
+    Ok((reads, fingerprint_bytes(snapshot.as_bytes()), options))
 }
 
 pub(super) enum Failure {
@@ -64,6 +118,7 @@ pub(super) fn execute(
     let StmtKind::Gate {
         name,
         instructions,
+        choices,
         reads,
         writes,
         on_revise,
@@ -91,8 +146,16 @@ pub(super) fn execute(
         text.push_str(&checks(ctx, ctx.workspace, span, name).before(reads, writes)?);
         let reads = materials(reads, ctx, span)?;
         let write_paths = materials(writes, ctx, span)?;
-        let input_revision = revision(&reads, span)?;
+        let (reads, input_revision, options) = snapshot(reads, choices.as_deref(), ctx, span)?;
         if dry {
+            if let Some(options) = &options {
+                for line in options.preview().lines() {
+                    text.push('\n');
+                    text.push_str(&report::diagnostic_text(line));
+                }
+            } else if choices.is_some() {
+                text.push_str("\nChoices unavailable until the source file is created.");
+            }
             report::emit_line(
                 ctx.runner.output_format(),
                 &format!("gate {name}: {text}"),
@@ -114,16 +177,19 @@ pub(super) fn execute(
             round,
             instructions: text,
             revision: input_revision,
+            choices: options,
             reads,
             writes: write_paths,
             allow_revise: on_revise.is_some(),
         }))
     };
     let validate_approval = |request: &GateRequest, ctx: &ExecCtx<'_>| -> Result<()> {
-        let current = materials(reads, ctx, span)?;
+        let (current, revision, options) =
+            snapshot(materials(reads, ctx, span)?, choices.as_deref(), ctx, span)?;
         if current != request.reads
             || materials(writes, ctx, span)? != request.writes
-            || revision(&current, span)? != request.revision
+            || revision != request.revision
+            || options != request.choices
         {
             return Err(Error::runtime(
                 format!("gate '{name}' materials changed; refresh the request before approval"),
@@ -137,10 +203,10 @@ pub(super) fn execute(
         check_cancel()?;
         let key = extend_addr(addr, &format!("round:{round}"));
         let history = ctx.journal.and_then(|j| j.gate(&key));
-        let decision = match history {
+        let (request, decision) = match history {
             // File checks are for new requests and approvals only. Historical
             // inputs may already have been replaced by a later handler.
-            Some((_, Some(decision))) => decision,
+            Some((request, Some(decision))) => (request, decision),
             Some((mut request, None)) => {
                 let journal = ctx.journal.unwrap();
                 let Some(reply) = journal
@@ -167,7 +233,8 @@ pub(super) fn execute(
                         request.instructions =
                             expand_template(instructions, ctx.params, &ctx.outputs, dry, span)?;
                         request.instructions.push_str(&contracts);
-                        request.revision = revision(&request.reads, span)?;
+                        (request.reads, request.revision, request.choices) =
+                            snapshot(request.reads, choices.as_deref(), ctx, span)?;
                         request.request_id = new_run_id();
                         journal.record_gate(&request)?;
                         ctx.runner.gate_pending(&request);
@@ -178,7 +245,7 @@ pub(super) fn execute(
                 }
                 journal.resolve_gate(&reply)?;
                 ctx.runner.gate_resolved(&request, &reply);
-                reply
+                (request, reply)
             }
             None => {
                 let request = match prepare(ctx, &key, round) {
@@ -196,10 +263,31 @@ pub(super) fn execute(
                 if decision.action == "approve" {
                     validate_approval(&request, ctx)?;
                 }
-                decision
+                (request, decision)
             }
         };
-        insert_output(name, decision.comment, ctx);
+        ctx.selections.remove(name);
+        let output = if let Some(options) = request.choices.filter(|_| decision.action == "approve")
+        {
+            let selected: HashSet<_> = decision.selected.iter().collect();
+            let ids: Vec<_> = options
+                .items
+                .into_iter()
+                .map(|item| item.id)
+                .filter(|id| selected.contains(id))
+                .collect();
+            let answer = ids
+                .iter()
+                .chain(decision.custom.iter())
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n");
+            ctx.selections.insert(name.clone(), ids);
+            Some(answer)
+        } else {
+            decision.comment
+        };
+        insert_output(name, output, ctx);
         let handler = match decision.action.as_str() {
             "approve" => return Ok(Flow::Continue),
             "revise" => on_revise,

@@ -164,8 +164,19 @@ fn prefix(raw: &str, from: usize, parent: &Path, run: &Path) -> Result<String> {
             Some("meta" | "status" | "retry" | "retry_session" | "auto_apply") => continue,
             Some("source") => result.push_str(&rebase_source(&record, parent, run)?),
             Some(kind @ ("leaf" | "gate_decision")) => {
-                // A gate's comment is its output during replay.
-                let key = if kind == "leaf" { "output" } else { "comment" };
+                // A custom answer is the entire output only without selected IDs.
+                let key = if kind == "leaf" {
+                    "output"
+                } else if record.get("custom").and_then(Json::as_str).is_some()
+                    && record
+                        .get("selected")
+                        .and_then(Json::as_array)
+                        .is_some_and(|ids| ids.is_empty())
+                {
+                    "custom"
+                } else {
+                    "comment"
+                };
                 // Match the entire line as a path. A later step may create the file.
                 let output = record.get(key).and_then(Json::as_str);
                 let relative = output

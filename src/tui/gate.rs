@@ -1,4 +1,5 @@
 //! Foreground review of durable requests between interpreter invocations.
+mod choices;
 mod inbox;
 mod review;
 pub(crate) use inbox::{pick, Item};
@@ -246,6 +247,7 @@ pub(crate) fn review(
     });
     *refresh = Refresh::default();
     let mut fresh = true;
+    let mut answer = None;
     let (action, comment) = loop {
         let Some(tty) = terminal.as_mut() else {
             return Ok(None);
@@ -280,7 +282,37 @@ pub(crate) fn review(
             }
             continue;
         }
-        match key.shortcut() {
+        if let Some(choices) = view.choices.as_mut().filter(|choices| choices.editing()) {
+            choices.edit(key, &mut view.notice);
+            fresh = !choices.editing();
+            continue;
+        }
+        let key = key.shortcut();
+        if let Some(choices) = &mut view.choices {
+            match key {
+                Key::Up | Key::Down => {
+                    choices.navigate(key == Key::Down);
+                    view.notice.clear();
+                    continue;
+                }
+                Key::Char(' ') => {
+                    choices.toggle();
+                    view.notice.clear();
+                    continue;
+                }
+                Key::Enter => {
+                    answer = choices.confirm(&mut view.notice);
+                    if answer.is_some() {
+                        break ("approve", None);
+                    }
+                    continue;
+                }
+                Key::Char('k') => view.top = view.top.saturating_sub(1),
+                Key::Char('j') => view.top += 1,
+                _ => {}
+            }
+        }
+        match key {
             Key::Esc | Key::Char('q') => return Ok(None),
             Key::Up => view.top = view.top.saturating_sub(1),
             Key::Down => view.top += 1,
@@ -296,7 +328,7 @@ pub(crate) fn review(
                 fresh = true;
             }
             Key::Char('d') => view.toggle_details(),
-            Key::Char('a') => break ("approve", None),
+            Key::Char('a') if view.choices.is_none() => break ("approve", None),
             Key::Char('f') => {
                 refresh.screen = Some((screen, title));
                 break ("refresh", None);
@@ -376,9 +408,12 @@ pub(crate) fn review(
         refresh.top = view.top;
         refresh.details = view.details;
     }
+    let (selected, custom) = answer.unwrap_or_default();
     Ok(Some(GateDecision {
         request_id: request.request_id.clone(),
         action: action.to_owned(),
         comment,
+        selected,
+        custom,
     }))
 }

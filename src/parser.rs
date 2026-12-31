@@ -1,8 +1,9 @@
 //! Converts S-expressions into a typed DFL AST.
 
 use crate::ast::{
-    is_valid_param_name, AgentPath, AgentSpec, AgentVars, DocumentSpec, Expr, ExprKind, Locator,
-    ModelProfile, ModelProfiles, ModelRef, ParamSpec, Params, Program, Section, Stmt, StmtKind,
+    is_valid_param_name, AgentPath, AgentSpec, AgentVars, Choice, ChoiceSource, DocumentSpec, Expr,
+    ExprKind, GateChoices, Locator, ModelProfile, ModelProfiles, ModelRef, ParamSpec, Params,
+    Program, Section, Stmt, StmtKind,
 };
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
@@ -1078,21 +1079,7 @@ fn parse_validate(items: &[Sexp], span: Span) -> Result<Stmt> {
         ));
     }
     let name = as_symbol(&items[1], "validate: spec name")?;
-    let mut path = match &items[2].kind {
-        SexpKind::String(path) => AgentPath::workspace(path.clone(), false),
-        SexpKind::List(parts) if parts.len() == 2 && parts[0].symbol() == Some("artifact") => {
-            AgentPath::artifact(
-                as_string(&parts[1], "validate: artifact path")?.to_owned(),
-                false,
-            )
-        }
-        _ => {
-            return Err(Error::parse(
-                "validate: expected a path string or (artifact \"path\") without :spec",
-                Some(items[2].span),
-            ))
-        }
-    };
+    let mut path = parse_plain_path(&items[2], "validate")?;
     path.spec = Some(name.to_string());
     path.span = Some(span);
     let on_fail = items.get(4).map(parse_stmt_node).transpose()?.map(Box::new);
@@ -1102,8 +1089,81 @@ fn parse_validate(items: &[Sexp], span: Span) -> Result<Stmt> {
     })
 }
 
+fn parse_plain_path(value: &Sexp, what: &str) -> Result<AgentPath> {
+    match &value.kind {
+        SexpKind::String(path) => Ok(AgentPath::workspace(path.clone(), false)),
+        SexpKind::List(parts) if parts.len() == 2 && parts[0].symbol() == Some("artifact") => {
+            Ok(AgentPath::artifact(
+                as_string(&parts[1], &format!("{what}: artifact path"))?.to_owned(),
+                false,
+            ))
+        }
+        _ => Err(Error::parse(
+            format!("{what}: expected a path string or (artifact \"path\") without :spec"),
+            Some(value.span),
+        )),
+    }
+}
+
+fn gate_flag(value: &Sexp, key: &str) -> Result<bool> {
+    match value.kind {
+        SexpKind::Bool(flag) => Ok(flag),
+        _ => Err(Error::parse(
+            format!("gate :{key} must be a boolean"),
+            Some(value.span),
+        )),
+    }
+}
+
+fn parse_choice(item: &Sexp) -> Result<Choice> {
+    let invalid = || {
+        Error::parse(
+            r#"gate :choices: expected (id "Label" ["Description"] [:recommended #t])"#,
+            Some(item.span),
+        )
+    };
+    let [id, label, rest @ ..] = as_list(item, "gate :choices entry")? else {
+        return Err(invalid());
+    };
+    let (description, rest) = match rest {
+        [Sexp {
+            kind: SexpKind::String(text),
+            ..
+        }, tail @ ..] => (Some(text.clone()), tail),
+        _ => (None, rest),
+    };
+    let recommended = match rest {
+        [] => false,
+        [key, value] if key.keyword() == Some("recommended") => gate_flag(value, "recommended")?,
+        _ => return Err(invalid()),
+    };
+    Ok(Choice {
+        id: as_symbol(id, "gate :choices ID")?.to_owned(),
+        label: as_string(label, "gate :choices label")?.to_owned(),
+        description,
+        recommended,
+    })
+}
+
+fn parse_choice_source(value: &Sexp) -> Result<ChoiceSource> {
+    if let SexpKind::List(items) = &value.kind {
+        if items.is_empty() {
+            return Err(Error::parse(
+                "gate :choices must not be empty",
+                Some(value.span),
+            ));
+        }
+        if items[0].symbol() != Some("artifact") {
+            return Ok(ChoiceSource::Inline(
+                items.iter().map(parse_choice).collect::<Result<_>>()?,
+            ));
+        }
+    }
+    parse_plain_path(value, "gate :choices").map(ChoiceSource::File)
+}
+
 fn parse_gate(items: &[Sexp], span: Span) -> Result<Stmt> {
-    const USAGE: &str = r#"gate: expected (gate name "instructions" [:reads (...)] [:writes (...)] [:on-revise statement] [:on-reject statement])"#;
+    const USAGE: &str = r#"gate: expected (gate name "instructions" [:choices list-or-path] [:multiple #t] [:custom #t] [:reads (...)] [:writes (...)] [:on-revise statement] [:on-reject statement])"#;
     if items.len() < 3 {
         return Err(Error::parse(USAGE, Some(span)));
     }
@@ -1111,6 +1171,9 @@ fn parse_gate(items: &[Sexp], span: Span) -> Result<Stmt> {
     let instructions = as_string(&items[2], "gate: instructions")?.to_owned();
     let mut reads = None;
     let mut writes = None;
+    let mut source = None;
+    let mut multiple = None;
+    let mut custom = None;
     let mut on_revise = None;
     let mut on_reject = None;
     for pair in items[3..].chunks(2) {
@@ -1128,13 +1191,16 @@ fn parse_gate(items: &[Sexp], span: Span) -> Result<Stmt> {
             "writes" if writes.is_none() => {
                 writes = Some(parse_path_list(value, "gate :writes", false)?)
             }
+            "choices" if source.is_none() => source = Some(parse_choice_source(value)?),
+            "multiple" if multiple.is_none() => multiple = Some(gate_flag(value, kw)?),
+            "custom" if custom.is_none() => custom = Some(gate_flag(value, kw)?),
             "on-revise" if on_revise.is_none() => {
                 on_revise = Some(Box::new(parse_stmt_node(value)?))
             }
             "on-reject" if on_reject.is_none() => {
                 on_reject = Some(Box::new(parse_stmt_node(value)?))
             }
-            "reads" | "writes" | "on-revise" | "on-reject" => {
+            "choices" | "multiple" | "custom" | "reads" | "writes" | "on-revise" | "on-reject" => {
                 return Err(Error::parse(
                     format!("gate: duplicate :{kw}"),
                     Some(key.span),
@@ -1148,10 +1214,23 @@ fn parse_gate(items: &[Sexp], span: Span) -> Result<Stmt> {
             }
         }
     }
+    let multiple = multiple.unwrap_or(false);
+    let custom = custom.unwrap_or(false);
+    if multiple && source.is_none() {
+        return Err(Error::parse("gate :multiple requires :choices", Some(span)));
+    }
+    let choices = (source.is_some() || custom).then(|| {
+        Box::new(GateChoices {
+            source: source.unwrap_or_else(|| ChoiceSource::Inline(Vec::new())),
+            multiple,
+            custom,
+        })
+    });
     Ok(Stmt {
         kind: StmtKind::Gate {
             name,
             instructions,
+            choices,
             reads: reads.unwrap_or_default(),
             writes: writes.unwrap_or_default(),
             on_revise,
@@ -1339,6 +1418,21 @@ fn parse_expr(sexp: &Sexp) -> Result<Expr> {
                 let path = as_string(&items[1], "artifact: path")?.to_string();
                 return Ok(Expr {
                     kind: ExprKind::Artifact(path),
+                    span,
+                });
+            }
+            if name == "selected?" {
+                let [_, output, id] = items.as_slice() else {
+                    return Err(Error::parse(
+                        r#"selected?: expected (selected? "name" "id")"#,
+                        Some(span),
+                    ));
+                };
+                return Ok(Expr {
+                    kind: ExprKind::Selected(
+                        as_string(output, "selected?: name")?.to_owned(),
+                        as_string(id, "selected?: ID")?.to_owned(),
+                    ),
                     span,
                 });
             }
@@ -1810,6 +1904,7 @@ mod tests {
         let StmtKind::Gate {
             name,
             instructions,
+            choices: None,
             reads,
             writes,
             on_revise,
@@ -1839,11 +1934,74 @@ mod tests {
     }
 
     #[test]
+    fn parses_gate_choice_sources_and_flags() {
+        let p = parse_program(
+            r#"(dfl 1)
+            (gate g "x" :multiple #t :choices ((a "A" "First" :recommended #t) (b "B")) :custom #t)
+            (gate h "x" :choices "items.json")
+            (gate i "x" :choices (artifact "items.json"))
+            (gate j "x" :custom #t)
+            (gate k "x" :custom #f)"#,
+        )
+        .unwrap();
+        let choices = |i: usize| {
+            let StmtKind::Gate { choices, .. } = &p.body[i].kind else {
+                panic!()
+            };
+            choices.as_deref()
+        };
+        let g = choices(0).unwrap();
+        assert!(g.multiple && g.custom);
+        let ChoiceSource::Inline(items) = &g.source else {
+            panic!()
+        };
+        assert_eq!(items[0].id, "a");
+        assert_eq!(items[0].label, "A");
+        assert_eq!(items[0].description.as_deref(), Some("First"));
+        assert!(items[0].recommended);
+        assert!(!items[1].recommended && items[1].description.is_none());
+        assert_eq!(
+            choices(1).unwrap().source,
+            ChoiceSource::File(AgentPath::workspace("items.json".into(), false))
+        );
+        assert_eq!(
+            choices(2).unwrap().source,
+            ChoiceSource::File(AgentPath::artifact("items.json".into(), false))
+        );
+        assert_eq!(
+            choices(3),
+            Some(&GateChoices {
+                source: ChoiceSource::Inline(vec![]),
+                custom: true,
+                multiple: false
+            })
+        );
+        assert_eq!(choices(4), None);
+    }
+
+    #[test]
     fn rejects_invalid_gate_syntax() {
         for form in [
             r#"(gate "Review")"#,
             r#"(gate "review" "Review")"#,
             r#"(gate review prompt)"#,
+            r#"(gate g "x" :choices ())"#,
+            r#"(gate g "x" :choices () :custom #t)"#,
+            r#"(gate g "x" :multiple #t :custom #t)"#,
+            r#"(gate g "x" :custom "yes")"#,
+            r#"(gate g "x" :custom #f :custom #t)"#,
+            r#"(gate g "x" :choices "p" :choices "q")"#,
+            r#"(gate g "x" :choices "p" :multiple #f :multiple #t)"#,
+            r#"(gate g "x" :choices (("a" "A")))"#,
+            r#"(gate g "x" :choices ((a "A" :recommended 1)))"#,
+            r#"(gate g "x" :choices ((a "A" :recommended #t :recommended #t)))"#,
+            r#"(gate g "x" :choices ((a "A" :other #t)))"#,
+            r#"(gate g "x" :choices (artifact "p" :spec report))"#,
+            r#"(gate g "x" :choices (optional "p"))"#,
+            r#"(gate g "x" :choices #"p")"#,
+            r#"(if (selected? "g") (log "x"))"#,
+            r#"(if (selected? "g" (output "a")) (log "x"))"#,
+            r#"(if (selected? g "a") (log "x"))"#,
             r#"(gate g "x" :reads)"#,
             r#"(gate g "x" :reads () :reads ())"#,
             r#"(gate g "x" :writes () :writes ())"#,

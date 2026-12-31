@@ -38,6 +38,8 @@ fn pending(base: &Path, id: &str) -> Result<Option<Item>> {
 
 pub fn run(args: &[String]) -> Result<()> {
     let (mut base, mut output, mut request, mut file) = (None, None, None, None);
+    let mut selected = Vec::new();
+    let mut custom = None;
     let mut positional = Vec::new();
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
@@ -52,6 +54,12 @@ pub fn run(args: &[String]) -> Result<()> {
             "--output" if output.is_none() => output = Some(OutputFormat::parse(value()?)?),
             "--request" if request.is_none() => request = Some(value()?),
             "--file" if file.is_none() => file = Some(value()?),
+            _ if arg.starts_with("--select=") => selected.push(arg[9..].to_owned()),
+            _ if arg.starts_with("--custom=") && custom.is_none() => {
+                custom = Some(arg[9..].to_owned())
+            }
+            "--select" => selected.push(value()?.to_owned()),
+            "--custom" if custom.is_none() => custom = Some(value()?.to_owned()),
             "--" => {
                 positional.extend(args);
                 break;
@@ -67,6 +75,9 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let base = base.as_deref().unwrap_or(Path::new("."));
     let output = output.unwrap_or_default();
+    if positional.len() < 2 && (!selected.is_empty() || custom.is_some()) {
+        return Err(Error::parse("--select and --custom require approve", None));
+    }
     if positional.len() < 2 && (request.is_some() || file.is_some()) {
         return Err(Error::parse(
             "--file and --request require a gate action",
@@ -135,9 +146,13 @@ pub fn run(args: &[String]) -> Result<()> {
         ));
     }
     let reply = GateDecision {
-        request_id: gate.request_id,
+        request_id: gate.request_id.clone(),
         action: action.to_owned(),
         comment,
+        selected,
+        custom,
     };
+    gate.validate_answer(&reply)
+        .map_err(|message| Error::parse(message, None))?;
     run_resume(id, base, output, false, (None, None), None, Some(reply))
 }

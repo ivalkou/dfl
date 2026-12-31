@@ -155,6 +155,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Str(s) => format!("{s:?}"),
         ExprKind::Artifact(s) => format!("(artifact {s:?})"),
         ExprKind::Param(s) => format!("(param {s:?})"),
+        ExprKind::Selected(gate, id) => format!("(selected? {gate:?} {id:?})"),
         ExprKind::Output(s) => format!("(output {s:?})"),
         ExprKind::Call { name, args } => format!(
             "({name} {})",
@@ -431,9 +432,22 @@ impl Preview {
                 writes,
                 on_revise,
                 on_reject,
+                choices,
             } => {
                 n.kind = Kind::Choice;
                 n.detail("instructions", instructions);
+                if let Some(spec) = choices {
+                    match &spec.source {
+                        dfl::ast::ChoiceSource::Inline(items) => {
+                            for item in items {
+                                n.detail(&item.id, &item.label);
+                            }
+                        }
+                        dfl::ast::ChoiceSource::File(file) => n.detail("choices", file.to_string()),
+                    }
+                    n.detail("multiple", spec.multiple.to_string());
+                    n.detail("custom", spec.custom.to_string());
+                }
                 n.materials(p, reads, writes);
                 n.children
                     .push(Node::new(Kind::Branch, "approve · continue"));

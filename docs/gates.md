@@ -35,6 +35,28 @@ Letter commands work in either case on English and Russian layouts. For
 example, `a`, `A`, `ф` and `Ф` all approve. In a comment or search field,
 DFL keeps the characters you type.
 
+## Choose an answer
+
+Run `dfl run examples/gate-choice.dfl` to try a [choice gate](language.md#gate-choices).
+Use `[↑/↓]` to move and `[Enter]` to confirm. Recommendations are preselected,
+not submitted. For [multiple answers](../examples/gate-multiple.dfl), toggle
+items with `[Space]` before confirming. Press `[Space]` on **Other** to enter
+[multiline text](../examples/gate-custom.dfl). In the field, `[Enter]` inserts
+a newline. Press `[Tab]` to keep the draft, then `[Enter]` to confirm.
+If [choices come from JSON](../examples/gate-dynamic.dfl), `[f]` reloads the list.
+You can still reject or, if offered, request changes instead of answering.
+
+For automation, read `choices.items` in the pending request. Use IDs, not
+labels. For example, if `choices.multiple` and `choices.custom` are both
+true and the list includes `unit` and `docs`, you can run:
+
+```sh
+dfl gate ID approve --select unit --select docs --custom "Check links" --request RID
+```
+
+A choice answer replaces the approval comment. To simulate answers without
+opening a real request, run `dfl test examples/gate-choices.test.dfl`.
+
 ## Decide later
 
 Press `[q]` or `[Esc]` to leave the request pending (exit `3`). Run `dfl gate` to
@@ -57,9 +79,8 @@ and when they reach the original workspace:
 
 Press `[3]` to inspect the read-only workspace diff. Use `[↑/↓]` to select a
 checkpoint or file and `[Enter]` to open it. Scroll the full diff with `[↑/↓]`
-and return to review with `[Esc]` or `[3]`. For compatibility, `[4]` also opens
-and closes Changes at gates only. Run artifacts such as the demo
-proposal appear in the review itself, not in the workspace diff.
+and return to review with `[Esc]` or `[3]`. Press `[4]` to browse **Artifacts**.
+Run artifacts such as the demo proposal are not part of the workspace diff.
 
 Do not use `dfl apply ID` to answer a pending request. [Applying partial
 changes](runtime.md#recover-or-publish-isolated-work) prevents resume.

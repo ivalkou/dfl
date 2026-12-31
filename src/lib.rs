@@ -2,6 +2,7 @@ pub mod adapters;
 pub mod ast;
 pub mod backend;
 pub mod cancel;
+pub mod choices;
 pub mod config;
 pub(crate) mod contracts;
 pub mod error;

@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     is_valid_param_name, is_valid_skill_name, parse_template, skill_name_reference, AgentPath,
-    AgentSpec, Expr, ExprKind, Locator, LocatorKind, ParamSpec, Program, Stmt, StmtKind,
-    TemplatePart,
+    AgentSpec, ChoiceSource, Expr, ExprKind, Locator, LocatorKind, ParamSpec, Program, Stmt,
+    StmtKind, TemplatePart,
 };
 use crate::error::{Error, Result};
 use crate::sexp::Span;
@@ -900,7 +900,9 @@ fn expr_template_span(expr: &Expr) -> Option<Span> {
             has_placeholder.then_some(expr.span)
         }
         ExprKind::Call { args, .. } => args.iter().find_map(expr_template_span),
-        ExprKind::Bool(_) | ExprKind::Output(_) | ExprKind::Param(_) => None,
+        ExprKind::Bool(_) | ExprKind::Output(_) | ExprKind::Selected(..) | ExprKind::Param(_) => {
+            None
+        }
     }
 }
 
@@ -917,6 +919,7 @@ fn validate_stmt(
         StmtKind::Gate {
             name,
             instructions,
+            choices,
             reads,
             writes,
             on_revise,
@@ -928,10 +931,34 @@ fn validate_stmt(
                     Some(stmt.span),
                 ));
             }
-            for (field, paths) in [("reads", reads), ("writes", writes)] {
+            let choice_paths: &[AgentPath] = match choices.as_deref() {
+                Some(choices) => match &choices.source {
+                    ChoiceSource::File(path) => std::slice::from_ref(path),
+                    ChoiceSource::Inline(items) => {
+                        // The parser reserves an empty list for custom-only gates.
+                        if !items.is_empty() {
+                            crate::choices::validate(items, choices.multiple).map_err(
+                                |message| {
+                                    Error::validate(
+                                        format!("gate '{name}' :choices: {message}"),
+                                        Some(stmt.span),
+                                    )
+                                },
+                            )?;
+                        }
+                        &[]
+                    }
+                },
+                None => &[],
+            };
+            for (field, paths) in [
+                ("reads", reads.as_slice()),
+                ("writes", writes.as_slice()),
+                ("choices", choice_paths),
+            ] {
                 for path in paths {
                     let span = path.span.unwrap_or(stmt.span);
-                    if path.optional && field == "writes" {
+                    if path.optional && field != "reads" {
                         return Err(Error::validate(
                             "gate: (optional ...) is only allowed in :reads",
                             Some(span),
@@ -1435,26 +1462,37 @@ fn validate_expr(
             validate_artifact_path(path, "artifact: path", expr.span)?;
             Ok(ExprType::Str)
         }
-        ExprKind::Output(name) => {
+        ExprKind::Output(name) | ExprKind::Selected(name, _) => {
+            let (form, ty) = if let ExprKind::Selected(_, id) = &expr.kind {
+                if id.trim().is_empty() {
+                    return Err(Error::validate(
+                        "selected?: ID must not be empty",
+                        Some(expr.span),
+                    ));
+                }
+                ("selected?", ExprType::Bool)
+            } else {
+                ("output", ExprType::Str)
+            };
             if name.trim().is_empty() {
                 return Err(Error::validate(
-                    "output: output name must not be empty",
+                    format!("{form}: output name must not be empty"),
                     Some(expr.span),
                 ));
             }
             if !outputs.contains(name.as_str()) {
                 return Err(Error::validate(
-                    format!("output: '{name}' is not declared in this file"),
+                    format!("{form}: '{name}' is not declared in this file"),
                     Some(expr.span),
                 ));
             }
             if !available.contains(name) {
                 return Err(Error::validate(
-                    format!("output: '{name}' has not produced output yet at this point"),
+                    format!("{form}: '{name}' has not produced output yet at this point"),
                     Some(expr.span),
                 ));
             }
-            Ok(ExprType::Str)
+            Ok(ty)
         }
         ExprKind::Param(name) => {
             if name.trim().is_empty() {
@@ -2401,6 +2439,46 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn validates_choice_lists_paths_and_selection_predicates() {
+        validate_source(
+            r#"(dfl 1)
+            (gate g "x" :choices ((a "A" :recommended #t) (b "B" :recommended #t)) :multiple #t)
+            (if (selected? "g" "a") (log "A"))
+            (gate h "x" :custom #t)
+            (gate i "x" :choices (artifact "not-created-yet.json"))"#,
+        )
+        .unwrap();
+        for source in [
+            r#"((a "A") (a "B"))"#,
+            r#"((bad.id "A"))"#,
+            r#"((a " "))"#,
+            r#"((a "A" " "))"#,
+            r#"((a "A" :recommended #t) (b "B" :recommended #t))"#,
+            r#""../p""#,
+            r#"" ""#,
+            r#"(artifact "/p")"#,
+        ] {
+            assert!(
+                validate_source(&format!(r#"(dfl 1) (gate g "x" :choices {source})"#)).is_err(),
+                "{source}"
+            );
+        }
+        for form in [
+            r#"(if (selected? "missing" "a") (log "x"))"#,
+            r#"(if (selected? "g" " ") (log "x"))"#,
+            r#"(return (selected? "g" "a"))"#,
+        ] {
+            assert!(
+                validate_source(&format!(
+                    r#"(dfl 1) (gate g "x" :choices ((a "A"))) {form}"#
+                ))
+                .is_err(),
+                "{form}"
+            );
+        }
     }
 
     #[test]

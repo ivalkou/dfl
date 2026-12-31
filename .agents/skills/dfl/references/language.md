@@ -792,6 +792,7 @@ This statement runs no agent and produces neither a value nor an output key.
 
 ```scheme
 (gate name "instructions"
+  [:choices source] [:multiple #t] [:custom #t]
   [:reads (...)] [:writes (...)]
   [:on-revise statement] [:on-reject statement])
 ```
@@ -816,9 +817,10 @@ explicit `dfl gate` action.
 ```
 
 The name is a required [output name](#step-outputs). Instructions must be
-nonblank and support the same templates as a `run` prompt. Each decision
-sets the output to its comment **before** the handler starts. A decision
-without a comment clears any earlier feedback. Use `{{output?:review}}`
+nonblank and support the same templates as a `run` prompt. Revision, rejection and ordinary approval
+set the output to the comment **before** any handler starts. Without a
+comment they clear earlier feedback. [Choice approval](#gate-choices)
+replaces feedback with the answer instead. Use `{{output?:review}}`
 when a comment is optional. The output is not the action name.
 
 - **Approve** checks the required writes and their contracts, then continues
@@ -858,6 +860,50 @@ for gates before the child's first step, including branches that never run.
 Real decisions require resumable execution, not `dfl exec`.
 A dry run previews the gate without opening a request, choosing
 a decision or executing handlers. [Tests](#mock-calls) use `mock-gate`.
+
+#### Gate choices
+
+Use stable IDs for branching and labels for display:
+
+```scheme
+(gate checks "Which checks should run?"
+  :choices ((unit "Unit tests" "Fast local checks" :recommended #t)
+            (docs "Documentation"))
+  :multiple #t
+  :custom #t)
+(if (selected? "checks" "unit") (log "Run unit tests"))
+(return (output "checks"))
+```
+
+Each inline item is `(id "Label" ["Description"] [:recommended #t])`.
+Use a nonempty list with distinct symbol IDs without dots or control characters.
+Labels and descriptions must not be blank. Only multiple-choice gates may
+recommend more than one item. Recommendations preselect items
+in the terminal; they never approve a request. By default, choose one
+answer. `:multiple #t` requires `:choices` and allows several answers.
+`:custom #t` adds **Other** for a nonblank, possibly multiline answer.
+Omit `:choices` and set `:custom #t` for text alone.
+Revision and rejection still use comments, not selections.
+
+For options produced by an earlier step, use `:choices "checks.json"`
+(program workspace) or `:choices (artifact "checks.json")`. The file must
+contain a JSON array in display order. Each object requires string fields
+`id` and `label`; `description` (string) and `recommended` (boolean) are
+optional. Unknown and duplicate fields are errors. Refresh reloads the file. For example:
+
+```json
+[
+  {"id":"unit","label":"Unit tests","description":"Fast local checks","recommended":true},
+  {"id":"docs","label":"Documentation"}
+]
+```
+
+Approval takes an answer **instead of a comment**. The gate output joins
+selected IDs in declaration order, then any custom text, with newlines.
+Selecting `docs` then `unit` and adding `Check links` yields
+`unit\ndocs\nCheck links`. Use `(selected? "checks" "unit")` for exact ID
+membership, not a substring search on the output. It returns false when
+no selection is recorded or only the custom text matches the ID.
 
 ### shell
 
@@ -1147,6 +1193,7 @@ execution. There is no implicit conversion between strings and booleans.
 | `(equal? a b)` | 2 values of the same type (`string` or `bool`) | bool | Exact equality. Arguments of different types are a validation error. |
 | `(starts-with? s prefix)` | 2 strings | bool | True if `s` starts with `prefix`. |
 | `(contains? s needle)` | 2 strings | bool | True if `s` contains `needle`. |
+| `(selected? "gate" "id")` | 2 literal strings | bool | Exact membership in the [gate choices](#gate-choices) selected by ID. Absent selections and custom text do not match. |
 | `(not e)` | 1 bool | bool | Logical negation. |
 | `(and e...)` | at least 1 bool | bool | Left-to-right conjunction with short-circuiting. |
 | `(or e...)` | at least 1 bool | bool | Left-to-right disjunction with short-circuiting. |
@@ -1167,7 +1214,7 @@ artifacts directory no longer resolves to its original target.
 | Producer | Output name | Value |
 | --- | --- | --- |
 | `(run writer "Draft a guide.")` | `writer` | Final assistant text. Pi joins text blocks with newlines. Codex uses the last-message file. An external `:agent-command` does not capture an answer. |
-| `(gate review "Check the draft.")` | `review` | Latest decision comment, if supplied. |
+| `(gate review "Check the draft.")` | `review` | Decision comment, if supplied, or selected IDs and custom text on choice approval. |
 | `(run draft writer "Draft a guide.")` | `draft` | Same capture rules. Does not update `writer`. |
 | `(shell version "git --version")` | `version` | UTF-8 stdout without trailing CR or LF. Invalid UTF-8 fails capture. The shell stdout log retains the raw bytes. |
 | `(run-script version #"scripts/version.sh")` | `version` | UTF-8 stdout without trailing CR or LF. Invalid UTF-8 fails capture. The script stdout log retains the raw bytes. |
@@ -1549,10 +1596,18 @@ the next round:
 (expect :calls "gate:review" 2)
 ```
 
+For [gate choices](#gate-choices), mock approval with `:select` (a list
+of IDs), `:custom` (text), or both if the gate allows it. Do not supply
+`:comment` on choice approval. The same fields work inside `:responses`.
+
+```scheme
+(mock-gate checks :decision approve :select (unit docs) :custom "Check links")
+```
+
 A single `approve` or `reject` repeats. A single `revise` is consumed once:
 supply a sequence for the next round. Each round consumes one entry. Use
 `revise` only with `:on-revise` and a nonblank comment. The handler sees the
-comment as the gate output; approval without a comment clears it. A decision
+comment as the gate output; ordinary approval without a comment clears it. A decision
 can include `:writes`, but approval still requires unchanged reviewed inputs
 and write targets. Mock gates do not support refresh. Use `:error` instead of a decision to simulate a gate
 error. Tests never ask a person to decide or answer a pending real request.
@@ -1707,6 +1762,7 @@ mock         = ("(mock" symbol | "(mock-run" symbol | "(mock-file" string
              | "(mock-shell" symbol? | "(mock-script" symbol?) replies ")"
              | "(mock-gate" symbol (gate-reply | ":responses" "(" ("(" gate-reply ")")+ ")") ")" ;
 gate-reply   = ":decision" ("approve" | "reject" | "revise") (":comment" string)? writes?
+             | ":decision" "approve" ((":select" "(" symbol+ ")") (":custom" string)? | ":custom" string) writes?
              | ":error" string ;
 replies      = response | ":outputs" "(" string+ ")" writes?
              | ":responses" "(" ("(" response ")")+ ")" ;
@@ -1781,7 +1837,10 @@ run-opt      = ":reads" "(" read-path* ")"
 gate         = "(" "gate" symbol string gate-opt* ")" ;
 gate-opt     = ":reads" "(" read-path* ")"
              | ":writes" "(" run-path* ")"
+             | ":choices" (path | "(" choice+ ")")
+             | (":multiple" | ":custom") ("#t" | "#f")
              | (":on-revise" | ":on-reject") stmt ;
+choice       = "(" symbol string string? (":recommended" ("#t" | "#f"))? ")" ;
 validate     = "(" "validate" symbol path on-fail? ")" ;
 run-file     = "(" "run-file" symbol? locator string? (param | on-fail)* ")" ;
 return       = "(" "return" expr? ")" ;
@@ -1810,6 +1869,7 @@ until-opt    = ":max" integer | ":on-limit" stmt ;
 ```ebnf
 expr         = string | "#t" | "#f"
              | "(" ("artifact" | "output" | "param") string ")"
+             | "(" "selected?" string string ")"
              | "(" function expr+ ")" ;
 function     = "exists?" | "read-file" | "equal?" | "starts-with?"
              | "contains?" | "not" | "and" | "or" | "concat" ;

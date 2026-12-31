@@ -536,10 +536,33 @@ pub struct Stmt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChoiceSource {
+    /// Empty only for a custom-only gate.
+    Inline(Vec<Choice>),
+    File(AgentPath),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateChoices {
+    pub source: ChoiceSource,
+    pub multiple: bool,
+    pub custom: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StmtKind {
     Gate {
         name: String,
         instructions: String,
+        choices: Option<Box<GateChoices>>,
         reads: Vec<AgentPath>,
         writes: Vec<AgentPath>,
         on_revise: Option<Box<Stmt>>,
@@ -636,6 +659,8 @@ pub enum ExprKind {
     Artifact(String),
     /// Returns a previously captured step output.
     Output(String),
+    /// Tests whether a named output includes the given choice ID.
+    Selected(String, String),
     /// Reads an effective workflow parameter value by name.
     Param(String),
     Call {

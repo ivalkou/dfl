@@ -23,7 +23,7 @@
     "log" "fail" "set" "adapter" "optional"
     "test" "fixture" "mock" "mock-shell" "mock-script" "mock-gate" "mock-run" "mock-file"
     "real-script" "real-shell" "expect"
-    "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
+    "exists?" "read-file" "equal?" "starts-with?" "contains?" "selected?" "not"
     "and" "or" "concat" "artifact" "output" "param"))
 
 (defconst dfl-keyword-args
@@ -36,6 +36,7 @@
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
     ":type" ":hidden" ":isolate" ":name" ":description" ":author" ":params" ":default"
     ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"
+    ":choices" ":recommended" ":multiple" ":custom" ":select"
     ":decision" ":comment" ":responses" ":integration" ":prompt-contains"
     ":file" ":file-contains" ":artifact-contains" ":exists" ":absent"))
 

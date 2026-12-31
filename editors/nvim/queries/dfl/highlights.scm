@@ -19,7 +19,7 @@
 ; Built-in pure predicates and functions.
 ((symbol) @function.builtin
   (#any-of? @function.builtin
-    "exists?" "read-file" "equal?" "starts-with?" "contains?" "not"
+    "exists?" "read-file" "equal?" "starts-with?" "contains?" "selected?" "not"
     "and" "or" "concat" "artifact" "output" "param"))
 
 ; A run takes a positional prompt. :prompt is a generic run-file argument.
@@ -33,6 +33,7 @@
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
     ":type" ":hidden" ":isolate" ":name" ":description" ":author" ":params" ":default"
     ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"
+    ":choices" ":recommended" ":multiple" ":custom" ":select"
     ":decision" ":comment" ":responses" ":integration" ":prompt-contains"
     ":file" ":file-contains" ":artifact-contains" ":exists" ":absent"))
 

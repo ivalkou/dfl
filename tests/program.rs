@@ -16352,6 +16352,120 @@ mod gates {
     }
 
     #[test]
+    fn gate_choices_restore_exact_selections_and_output_after_another_pause() {
+        let temp = TempDir::new("gate-choices-resume");
+        let root = &temp.path;
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"
+(gate checks "Choose checks."
+  :choices ((unit "Unit") (units "Units") (docs "Docs") (lint "Lint"))
+  :multiple #t :custom #t)
+(gate review "Continue?")
+(if (and (selected? "checks" "units") (selected? "checks" "docs")
+         (not (selected? "checks" "unit")) (not (selected? "checks" "lint")))
+  (shell "printf '%s' \"$ANSWER\" > answer" :env (("ANSWER" "{{output:checks}}"))))"#,
+        );
+        let started = jsonl(&mut cmd, 3);
+        let paused = jsonl(
+            decide(root, pending(&started), "approve")
+                .args(["--select", "docs", "--select", "units", "--custom", "lint"]),
+            3,
+        );
+        let review = pending(&paused);
+        assert_eq!(review.str_field("gate"), "review");
+        let journal = parse_jsonl_stdout(&read(only_run_dir(root).join("journal.jsonl")));
+        let decisions = events_of(&journal, "gate_decision");
+        assert_eq!(decisions.len(), 1);
+        let mut ids = decisions[0].str_array_field("selected");
+        ids.sort_unstable();
+        assert_eq!(ids, ["docs", "units"]);
+        assert_eq!(decisions[0].str_field("custom"), "lint");
+        jsonl(&mut decide(root, review, "approve"), 0);
+        assert_eq!(read(root.join("answer")), "units\ndocs\nlint");
+    }
+
+    #[test]
+    fn gate_choices_refresh_reloads_dynamic_source_and_invalidates_old_answers() {
+        let temp = TempDir::new("gate-choices-refresh");
+        let root = &temp.path;
+        let source = root.join("checks.json");
+        fs::write(&source, r#"[{"id":"unit","label":"Unit"}]"#).unwrap();
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"
+(gate checks "Choose checks." :choices "checks.json")
+(if (selected? "checks" "docs") (shell "touch approved"))"#,
+        );
+        let started = jsonl(&mut cmd, 3);
+        let first = pending(&started);
+        let choices = first.get("choices").unwrap();
+        assert_eq!(choices.array_field("items")[0].str_field("id"), "unit");
+        fs::write(&source, r#"[{"id":"docs","label":"Docs"}]"#).unwrap();
+        jsonl(decide(root, first, "approve").args(["--select", "unit"]), 1);
+        let refreshed = jsonl(&mut decide(root, first, "refresh"), 3);
+        let current = pending(&refreshed);
+        assert_ne!(
+            first.str_field("request_id"),
+            current.str_field("request_id")
+        );
+        let choices = current.get("choices").unwrap();
+        assert_eq!(choices.array_field("items")[0].str_field("id"), "docs");
+        jsonl(decide(root, first, "approve").args(["--select", "docs"]), 1);
+        jsonl(
+            decide(root, current, "approve").args(["--select", "unit"]),
+            1,
+        );
+        assert!(!root.join("approved").exists());
+        jsonl(
+            decide(root, current, "approve").args(["--select", "docs"]),
+            0,
+        );
+        assert!(root.join("approved").exists());
+    }
+
+    #[test]
+    fn gate_choices_invalid_answers_leave_the_same_request_pending() {
+        let temp = TempDir::new("gate-choices-invalid");
+        let root = &temp.path;
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"
+(gate checks "Choose checks." :choices ((unit "Unit") (docs "Docs"))
+  :multiple #t :custom #t)
+(gate target "Choose one." :choices ((dev "Development") (prod "Production")))"#,
+        );
+        let started = jsonl(&mut cmd, 3);
+        let checks = pending(&started);
+        for args in [
+            &[][..],
+            &["--select", "unit", "--select", "unit"],
+            &["--select", "unit", "--select", "unknown"],
+            &["--custom", " \t "],
+            &["comment"],
+        ] {
+            jsonl(decide(root, checks, "approve").args(args), 1);
+        }
+        jsonl(decide(root, checks, "reject").args(["--select", "unit"]), 1);
+        let paused = jsonl(
+            decide(root, checks, "approve").args(["--custom", "lint"]),
+            3,
+        );
+        let target = pending(&paused);
+        jsonl(decide(root, target, "approve").args(["--custom", "dev"]), 1);
+        jsonl(
+            decide(root, target, "approve").args(["--select", "dev", "--select", "prod"]),
+            1,
+        );
+        jsonl(decide(root, target, "approve").args(["--select", "dev"]), 0);
+        let journal = parse_jsonl_stdout(&read(only_run_dir(root).join("journal.jsonl")));
+        assert_eq!(events_of(&journal, "gate_decision").len(), 2);
+    }
+
+    #[test]
     fn revisions_require_fresh_decisions_and_clear_previous_feedback_on_approval() {
         let temp = TempDir::new("gate-revisions");
         let root = &temp.path;

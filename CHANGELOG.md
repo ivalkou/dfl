@@ -6,6 +6,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- Gates can offer inline or JSON choices, recommended defaults, multiple
+  selections and custom text. Branch on exact IDs with `selected?`, answer
+  with `dfl gate ID approve --select` or `--custom`, and test answers with
+  `mock-gate :select` and `:custom`.
 - The live dashboard leaves a run report in terminal scrollback on exit,
   including per-agent calls, time, reported usage, and recovery commands.
 - Workflow headers can require isolated execution (`:isolate #t`) or direct

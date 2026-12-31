@@ -142,7 +142,7 @@
     },
     "builtin": {
       "name": "support.function.builtin.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|not|and|or|concat|artifact|output|param)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|selected\\?|not|and|or|concat|artifact|output|param)(?![A-Za-z0-9_?!+*/<>=.-])"
     },
     "named-run": {
       "match": "(?<=\\()(run)[ \t]+([A-Za-z_][A-Za-z0-9_-]*)[ \t]+([A-Za-z_][A-Za-z0-9_?!+*/<>=.-]*)",

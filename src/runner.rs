@@ -1483,27 +1483,39 @@ impl AgentRunner for SubprocessRunner {
         request: &crate::journal::GateRequest,
         decision: &crate::journal::GateDecision,
     ) {
-        report::emit_line(
-            self.output_format,
-            &format!(
-                "gate {}  round {}  decision {}  run {}  request {}",
-                report::diagnostic_text(&request.name),
-                request.round,
-                decision.action,
-                self.run_id,
-                request.request_id
-            ),
-            || {
-                format!(
-                    r#"{{"type":"gate_resolved","run_id":{},"request_id":{},"gate":{},"round":{},"decision":{}}}"#,
-                    json_string(&self.run_id),
-                    json_string(&request.request_id),
-                    json_string(&request.name),
-                    request.round,
-                    json_string(&decision.action),
-                )
-            },
+        let mut text = format!(
+            "gate {}  round {}  decision {}  run {}  request {}",
+            report::diagnostic_text(&request.name),
+            request.round,
+            decision.action,
+            self.run_id,
+            request.request_id
         );
+        if !decision.selected.is_empty() {
+            text.push_str(&format!("  selected: {}", decision.selected.join(", ")));
+        }
+        if let Some(custom) = &decision.custom {
+            text.push_str(&format!("  custom: {}", report::diagnostic_text(custom)));
+        }
+        report::emit_line(self.output_format, &text, || {
+            let answer = if request.choices.is_some() && decision.action == "approve" {
+                format!(
+                    r#","selected":{},"custom":{}"#,
+                    json_string_array(&decision.selected),
+                    json_optional_string(decision.custom.as_deref()),
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                r#"{{"type":"gate_resolved","run_id":{},"request_id":{},"gate":{},"round":{},"decision":{}{answer}}}"#,
+                json_string(&self.run_id),
+                json_string(&request.request_id),
+                json_string(&request.name),
+                request.round,
+                json_string(&decision.action),
+            )
+        });
     }
 
     fn gate_stopped(&self, status: &str) {

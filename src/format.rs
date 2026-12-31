@@ -438,6 +438,19 @@ mod tests {
     }
 
     #[test]
+    fn gate_choices_preserve_order_comments_and_recommendations() {
+        let printed = stable(
+            r#"(gate checks "Pick checks" :choices ((unit "Unit" "Fast" :recommended #t)
+            ; Slower
+            (all "All checks")) :multiple #t :custom #t)
+            (if (selected? "checks" "unit") (log "Unit"))"#,
+        );
+        assert!(printed.contains("  :choices ((unit \"Unit\" \"Fast\" :recommended #t)\n            ; Slower\n            (all \"All checks\"))"));
+        assert!(printed.contains("  :multiple #t\n  :custom #t)"));
+        assert!(printed.contains(r#"(selected? "checks" "unit")"#));
+    }
+
+    #[test]
     fn named_run_with_block_and_paths() {
         let source = r#"(run facts reviewer "Check {{topic}}.\n  Cite \"sources\".\n\nReport." :reads("a" "b"))"#;
         assert_eq!(

@@ -116,7 +116,10 @@ succeeds even if no suites exist. Use `dfl test --scope user` to run suites
 in `~/.dfl/tests/` against user workflows, or `--scope all` for both scopes.
 
 Use `dfl test examples/steps.test.dfl` to check simulated gate decisions,
-named runs and child calls. These checks skip `:integration #t` cases. Do not
+named runs and child calls. Run `dfl test examples/gate-choices.test.dfl`
+for simulated selections and custom answers. Check `dfl help gate` for
+`approve --select` and `--custom` if the workflow uses [gate choices](docs/language.md#gate-choices).
+These checks skip `:integration #t` cases. Do not
 add `--integration` for an installation check: it includes those cases and
 can execute real commands selected by `real-shell` and `real-script`.
 The temporary workspace is not a sandbox.

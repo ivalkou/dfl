@@ -116,6 +116,7 @@ pub struct GateRequest {
     pub reads: Vec<String>,
     pub writes: Vec<String>,
     pub allow_revise: bool,
+    pub choices: Option<crate::choices::Options>,
     pub revision: String,
 }
 
@@ -124,6 +125,8 @@ pub struct GateDecision {
     pub request_id: String,
     pub action: String,
     pub comment: Option<String>,
+    pub selected: Vec<String>,
+    pub custom: Option<String>,
 }
 
 impl GateRequest {
@@ -150,6 +153,10 @@ impl GateRequest {
             name: required_str(value, "name")?,
             round: usize::try_from(*round).map_err(|_| "gate round out of range")?,
             instructions: required_str(value, "instructions")?,
+            choices: value
+                .get("choices")
+                .map(crate::choices::Options::parse)
+                .transpose()?,
             reads: materials("reads")?,
             writes: materials("writes")?,
             allow_revise: value
@@ -166,6 +173,20 @@ impl GateDecision {
         Ok(Self {
             request_id: required_str(value, "request_id")?,
             action: required_str(value, "action")?,
+            selected: match value.get("selected") {
+                None => vec![],
+                Some(v) => v
+                    .as_array()
+                    .ok_or("invalid gate selections")?
+                    .iter()
+                    .map(|id| id.as_str().map(str::to_owned).ok_or("invalid selection ID"))
+                    .collect::<std::result::Result<_, _>>()?,
+            },
+            custom: match value.get("custom") {
+                None | Some(Json::Null) => None,
+                Some(Json::String(text)) => Some(text.clone()),
+                _ => return Err("invalid custom answer".into()),
+            },
             comment: match value.get("comment") {
                 Some(Json::Null) => None,
                 Some(Json::String(text)) => Some(text.clone()),
@@ -231,6 +252,7 @@ impl GateHistory {
         if request.request_id != decision.request_id {
             return Err("stale gate request ID");
         }
+        request.validate_answer(decision)?;
         match decision.action.as_str() {
             "approve" | "reject" => Ok(()),
             "revise" if !request.allow_revise => Err("gate does not allow revision"),
@@ -980,7 +1002,7 @@ impl Journal {
             .check_request(request)
             .map_err(|msg| Error::runtime(msg, None))?;
         let line = format!(
-            r#"{{"type":"gate_request","ts":{},"stmt":{},"request_id":{},"name":{},"round":{},"instructions":{},"reads":{},"writes":{},"allow_revise":{},"revision":{}}}"#,
+            r#"{{"type":"gate_request","ts":{},"stmt":{},"request_id":{},"name":{},"round":{},"instructions":{},"reads":{},"writes":{},"allow_revise":{},"revision":{}{}}}"#,
             unix_millis(),
             json_string(&request.addr),
             json_string(&request.request_id),
@@ -990,7 +1012,12 @@ impl Journal {
             json_string_array(&request.reads),
             json_string_array(&request.writes),
             request.allow_revise,
-            json_string(&request.revision)
+            json_string(&request.revision),
+            request
+                .choices
+                .as_ref()
+                .map(|o| format!(r#","choices":{}"#, o.json()))
+                .unwrap_or_default()
         );
         self.append_line(&line)?;
         inner.gates.open(request.clone());
@@ -1004,11 +1031,13 @@ impl Journal {
             .check_decision(decision)
             .map_err(|msg| Error::runtime(msg, None))?;
         let line = format!(
-            r#"{{"type":"gate_decision","ts":{},"request_id":{},"action":{},"comment":{}}}"#,
+            r#"{{"type":"gate_decision","ts":{},"request_id":{},"action":{},"comment":{},"selected":{},"custom":{}}}"#,
             unix_millis(),
             json_string(&decision.request_id),
             json_string(&decision.action),
-            json_optional_string(decision.comment.as_deref())
+            json_optional_string(decision.comment.as_deref()),
+            json_string_array(&decision.selected),
+            json_optional_string(decision.custom.as_deref())
         );
         self.append_line(&line)?;
         inner.gates.resolve(decision.clone());
@@ -2158,6 +2187,7 @@ mod tests {
             reads: vec!["draft.md".into(), "notes.md".into()],
             writes: vec!["draft.md".into()],
             allow_revise: true,
+            choices: None,
             revision: "first".into(),
         }
     }
@@ -2209,6 +2239,8 @@ mod tests {
         let reply = GateDecision {
             request_id: "a".into(),
             action: "refresh".into(),
+            selected: vec![],
+            custom: None,
             comment: None,
         };
         journal.set_gate_reply(reply);
@@ -2233,6 +2265,8 @@ mod tests {
             request_id: "a".into(),
             action: "revise".into(),
             comment: Some("More\n\"details\".".into()),
+            selected: vec![],
+            custom: None,
         };
         assert!(journal.resolve_gate(&decision).is_err());
         decision.request_id = "b".into();
@@ -2250,6 +2284,8 @@ mod tests {
             .resolve_gate(&GateDecision {
                 request_id: "c".into(),
                 action: "reject".into(),
+                selected: vec![],
+                custom: None,
                 comment: None,
             })
             .unwrap();
@@ -2276,6 +2312,8 @@ mod tests {
             request_id: "a".into(),
             action: "revise".into(),
             comment: Some("  \n".into()),
+            selected: vec![],
+            custom: None,
         };
         assert!(journal.resolve_gate(&decision).is_err());
         journal.record_gate(&request).unwrap();

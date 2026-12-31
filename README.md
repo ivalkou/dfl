@@ -113,9 +113,16 @@ results and verdicts always leads to the same retry decisions.
 | Avoid extra infrastructure | DFL is a single local binary with no external Rust dependencies. It needs no orchestration server or database. |
 
 [Interactive shortcuts](docs/runtime.md#interactive-sessions) work in either case
-on English and Russian layouts. At a gate, use `[a]` to approve, `[c]` to request
-changes or `[r]` to reject. DFL leaves typed text unchanged. Shortcuts such as
+on English and Russian layouts. At an ordinary gate, use `[a]` to approve.
+For [gate choices](docs/gates.md#choose-an-answer), confirm with `[Enter]`.
+Use `[c]` to request changes when available or `[r]` to reject.
+DFL leaves typed text unchanged. Shortcuts such as
 `[Ctrl+R]` depend on the terminal sending the corresponding control code.
+
+Try [one choice](examples/gate-choice.dfl), [multiple selections](examples/gate-multiple.dfl),
+[custom text](examples/gate-custom.dfl) or [choices loaded from JSON](examples/gate-dynamic.dfl).
+Use `(selected? "checks" "unit")` to branch on an exact ID. The
+[choice tests](examples/gate-choices.test.dfl) show how to mock answers.
 
 ## Philosophy
 

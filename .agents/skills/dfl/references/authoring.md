@@ -227,7 +227,17 @@ Place a [gate](language.md#gate) before the work that requires approval:
   or automatic publication. **[3] Changes** opens a read-only workspace diff.
   Scroll with `[↑/↓]`; press `[Esc]` or `[3]` to return. Gate review has no apply,
   rollback or discard actions.
-- `[a]` approves and continues execution without directly publishing changes.
+- For [gate choices](language.md#gate-choices), use stable IDs, for example
+  `:choices ((unit "Unit tests" :recommended #t) (docs "Documentation"))`.
+  Alternatively use a workspace string or `(artifact "checks.json")` for a
+  JSON array of `id`, `label` and optional `description`, `recommended` fields.
+  Use `:multiple #t` for several answers or `:custom #t` for multiline Other
+  (also valid alone). Refresh reloads the list. Recommendations preselect
+  items, not decisions. Toggle multiple items with `[Space]`, then confirm
+  with `[Enter]`. Output joins IDs in declaration order and any custom text
+  with newlines. Use `(selected? "checks" "unit")` for exact membership;
+  absent selections and custom answers do not match.
+- At ordinary gates `[a]` approves without directly publishing changes.
   `[c]` requests changes with required feedback, `[r]` rejects
   with an optional reason and `[q]` suspends (exit `3`). In the inline field
   for `[c]` or `[r]`, use `[←/→]` to move, `[Enter]` to submit and `[Esc]` to cancel.
@@ -238,6 +248,9 @@ Place a [gate](language.md#gate) before the work that requires approval:
   materials, instructions and choices, and wait for an explicit decision.
   Questions are not decisions. Get permission before editing. Refresh after
   changing inputs, then show the new revision before asking again.
+- For choice approval, inspect `choices.items`, `choices.multiple` and
+  `choices.custom`. Pass `--select ID` once per chosen ID and `--custom TEXT`
+  for Other as permitted. Do not send an approval comment or `--file`.
 - Relay the chosen action and faithful feedback with `--request RID`. Never
   apply an earlier answer to a new request. Follow execution until another
   request or a terminal outcome. Rejection exits `4` without undoing edits.
@@ -414,7 +427,9 @@ catalog or `:skills ("skill:dfl" "skills/writer")` to specify entries.
   `:writes` or `:error`. Missing or exhausted required mocks always fail.
   For gates use `(mock-gate review :decision reject :comment "Wait")` with
   `(expect :status rejected)`, or a sequence of `revise` with a comment then
-  `approve`. Count `"gate:review"` to check rounds.
+  `approve`. Count `"gate:review"` to check rounds. Mock choice approval with
+  `(mock-gate checks :decision approve :select (unit docs) :custom "Check links")`
+  when the gate permits both multiple answers and custom text.
 - Include at least one `expect` per case. Check zero calls for a skipped branch
   or an error substring for an expected failure. Use `:args`, `:env` and
   `:prompt-contains` to match any call. Check final files with `:file`,

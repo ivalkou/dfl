@@ -1,4 +1,4 @@
-use super::{check_path, console, input_line, preview, GateRequest, Path};
+use super::{check_path, choices::Choices, console, input_line, preview, GateRequest, Path};
 
 pub(super) struct Review<'a> {
     pub request: &'a GateRequest,
@@ -17,6 +17,7 @@ pub(super) struct Review<'a> {
     pub comment: String,
     pub cursor: usize,
     pub notice: String,
+    pub choices: Option<Choices<'a>>,
 }
 
 impl<'a> Review<'a> {
@@ -51,6 +52,7 @@ impl<'a> Review<'a> {
             comment: String::new(),
             cursor: 0,
             notice: String::new(),
+            choices: request.choices.as_ref().map(Choices::new),
         }
     }
 
@@ -176,7 +178,24 @@ impl<'a> Review<'a> {
             rows.extend(hints.iter().map(|line| console::dim(&format!(" {line}"))));
             return rows;
         }
-        let mut actions = vec![console::bold_green("[a] Approve step")];
+        let mut actions = if let Some(choices) = &self.choices {
+            if choices.editing() {
+                return console::shortcut_rows(
+                    "[Tab] Save answer  [Enter] New line  [Esc] Cancel  [Ctrl+U] Clear",
+                    w.saturating_sub(1),
+                    2,
+                )
+                .into_iter()
+                .map(|line| console::dim(&format!(" {line}")))
+                .collect();
+            }
+            vec![
+                console::bold_green("[Enter] Confirm"),
+                console::cyan(choices.hints()),
+            ]
+        } else {
+            vec![console::bold_green("[a] Approve step")]
+        };
         if self.request.allow_revise {
             actions.push(console::bold_yellow("[c] Request changes"));
         }
@@ -243,7 +262,19 @@ impl<'a> Review<'a> {
             self.body = self.content(w);
             self.width = w;
         }
-        let show_hints = h >= 9 && self.action.is_none();
+        let choices = self.choices.as_ref().filter(|_| self.action.is_none());
+        let show_hints = h >= 9 && self.action.is_none() && !choices.is_some_and(Choices::editing);
+        if let Some(choices) = choices {
+            let room =
+                h.saturating_sub(lines.len() + usize::from(h >= 9) + usize::from(show_hints));
+            // Keep both the question and focused answer visible on small screens.
+            let budget = room.saturating_sub(usize::from(room > 1 && !self.body.is_empty()));
+            footer.truncate(budget.saturating_sub(1));
+            let height = (budget - footer.len()).min((h / 3).max(1));
+            let mut rows = choices.lines(height, w);
+            rows.extend(footer);
+            footer = rows;
+        }
         let reserved = footer.len() + usize::from(h >= 9) + usize::from(show_hints);
         let available = h.saturating_sub(lines.len() + reserved);
         let end = self.body.len().saturating_sub(available);
@@ -254,7 +285,8 @@ impl<'a> Review<'a> {
             let mut hints = vec![];
             if end > 0 {
                 hints.push(format!(
-                    "[↑/↓] scroll  {}–{}/{}",
+                    "[{}] scroll  {}–{}/{}",
+                    if choices.is_some() { "k/j" } else { "↑/↓" },
                     self.top + 1,
                     self.top + available,
                     self.body.len()

@@ -260,7 +260,8 @@ Use --workspace to locate the run from its original base directory."
         }
         "gate" => {
             "Usage: dfl gate [<run_id> [approve|revise|reject|refresh] [comment]]
-                [--request <id>] [--file <path>] [--workspace <dir>] [--output text|jsonl]
+                [--request <id>] [--file <path>] [--select <id>]... [--custom <text>]
+                [--workspace <dir>] [--output text|jsonl]
 
 List pending gates, inspect one run, or answer and continue execution.
 In a terminal, use [/] to search and [Enter] to review a request.
@@ -272,6 +273,8 @@ Press [4] for Artifacts. [e] edits only files declared writable at this gate.
 Use --output jsonl for noninteractive inspection. Explicit actions never prompt.
 Use --request to bind the action to the reviewed revision. Supply a comment
 inline or with --file. Revise requires a comment and a revision handler.
+For choice gates, approve with --select <id> or, if allowed, --custom <text>
+instead of a comment. Repeat --select for multiple selections when allowed.
 Refresh requests a new review after manual edits. Waiting exits 3; rejection exits 4."
         }
         "resume" => {

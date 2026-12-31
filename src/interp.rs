@@ -865,6 +865,7 @@ fn exec_program(
         canonical_artifacts,
         params,
         outputs: HashMap::new(),
+        selections: HashMap::new(),
         updated_outputs: HashSet::new(),
         models,
         default_vars,
@@ -888,6 +889,7 @@ struct ExecCtx<'a> {
     canonical_artifacts: &'a Path,
     params: &'a Params,
     outputs: HashMap<String, String>,
+    selections: HashMap<String, Vec<String>>,
     // Only merge names written in a parallel branch, including cleared outputs.
     updated_outputs: HashSet<String>,
     models: &'a ModelProfiles,
@@ -1440,6 +1442,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                         canonical_artifacts,
                         params,
                         outputs: base_outputs.clone(),
+                        selections: ctx.selections.clone(),
                         updated_outputs: HashSet::new(),
                         models,
                         default_vars,
@@ -2326,6 +2329,7 @@ fn eval_str(expr: &Expr, ctx: &ExecCtx<'_>) -> Result<String> {
 fn eval_expr(expr: &Expr, ctx: &ExecCtx<'_>) -> Result<Value> {
     match &expr.kind {
         ExprKind::Bool(b) => Ok(Value::Bool(*b)),
+        ExprKind::Selected(name,id) => Ok(Value::Bool(ctx.selections.get(name).is_some_and(|ids|ids.contains(id)))),
         ExprKind::Str(s) => Ok(Value::Str(s.clone())),
         ExprKind::Artifact(path) => {
             let full = ctx.run_dirs.artifacts_dir.join(path);
@@ -2937,6 +2941,8 @@ mod tests {
                     request_id: request.request_id.clone(),
                     action: "approve".into(),
                     comment: None,
+                    selected: vec![],
+                    custom: None,
                 })
             }
         }
@@ -3017,6 +3023,8 @@ mod tests {
                 request_id: request.request_id,
                 action: "approve".into(),
                 comment: (name == "first").then(|| "accepted".into()),
+                selected: vec![],
+                custom: None,
             });
             resume_program_from_file(&program, &mut runner, journal).unwrap();
         }

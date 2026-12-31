@@ -1,0 +1,17 @@
+(dfl 1
+  :name "Release notes format"
+  :description
+    "Choose one format or enter your own and branch on the selected ID.")
+
+;; Try entering a choice ID as custom text to see how selected? distinguishes it.
+(gate format
+  "Choose a format for the release notes."
+  :choices ((brief "Brief" "Summarize the highlights." :recommended #t)
+            (full "Full" "List every change."))
+  :custom #t)
+
+(if (selected? "format" "brief") (return "Highlights only"))
+
+(if (selected? "format" "full") (return "All changes"))
+
+(return (concat "Custom format: " (output "format")))

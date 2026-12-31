@@ -62,7 +62,7 @@ pub fn print_gate_request(
         OutputFormat::Exec => {}
         OutputFormat::Jsonl => emit_jsonl(|| {
             format!(
-                r#"{{"type":"gate_pending","run_id":{},"request_id":{},"gate":{},"round":{},"instructions":{},"reads":{},"writes":{},"actions":[{}]}}"#,
+                r#"{{"type":"gate_pending","run_id":{},"request_id":{},"gate":{},"round":{},"instructions":{},"reads":{},"writes":{},"actions":[{}]{}}}"#,
                 json_string(run_id),
                 json_string(&request.request_id),
                 json_string(&request.name),
@@ -75,6 +75,11 @@ pub fn print_gate_request(
                     .map(|action| json_string(action))
                     .collect::<Vec<_>>()
                     .join(","),
+                request
+                    .choices
+                    .as_ref()
+                    .map(|options| format!(r#","choices":{}"#, options.json()))
+                    .unwrap_or_default(),
             )
         }),
         OutputFormat::Text => {
@@ -91,6 +96,11 @@ pub fn print_gate_request(
             for (label, paths) in [("reads", &request.reads), ("writes", &request.writes)] {
                 for path in paths {
                     text.push_str(&format!("\n  {label} {}", diagnostic_text(path)));
+                }
+            }
+            if let Some(options) = &request.choices {
+                for line in options.preview().lines() {
+                    text.push_str(&format!("\n  {}", diagnostic_text(line)));
                 }
             }
             text.push_str(&format!("\n  actions: {}", actions.join(", ")));

@@ -199,6 +199,7 @@ mod tests {
                 writes: vec![],
                 allow_revise: false,
                 revision: String::new(),
+                choices: None,
             },
         }
     }

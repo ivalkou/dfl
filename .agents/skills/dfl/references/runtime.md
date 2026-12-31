@@ -1089,6 +1089,7 @@ relying on the live preview.
 
 ```text
 dfl gate [ID [approve|revise|reject|refresh] [comment]] [--file FILE] [--request RID] [--output jsonl] [--workspace DIR]
+dfl gate ID approve [--select ID ...] [--custom TEXT] [--request RID] [--output jsonl] [--workspace DIR]
 ```
 
 At a [gate](language.md#gate), the workflow engine saves the request, marks
@@ -1126,8 +1127,18 @@ reopen the gate before submitting a decision.
 | `[f]` | Refresh the request after editing elsewhere. |
 | `[c]` | Request changes (`revise`). Requires `:on-revise` and a nonblank comment. |
 | `[r]` | Reject, optionally giving a reason. Rejection does not undo edits. |
-| `[a]` | Approve and continue the workflow if the checks pass. Approval does not itself publish changes. |
+| `[a]` | At an ordinary gate, approve and continue the workflow if the checks pass. Approval does not itself publish changes. |
 | `[q]` or `[Esc]` | Suspend without a decision. The request stays pending (exit `3`). |
+
+**[Gate choices](language.md#gate-choices).** In the choice list, move
+with `[↑/↓]`. Recommended items start selected. Use `[Space]` to toggle
+items for multiple selection and `[Enter]` to confirm from the list.
+Press `[Space]` on **Other** to edit a custom answer. A text-only gate
+opens this field directly. While editing, `[Enter]` inserts a newline,
+`[Tab]` keeps the draft and returns to the list, and `[Esc]` cancels the
+edit. Confirm with `[Enter]` from the list, not the text field.
+`[c]` (when available) and `[r]` still request changes and reject.
+`[f]` reloads file-backed choices; review the new request before confirming.
 
 Gate review offers no apply, rollback or discard actions. To continue a
 waiting run, answer the request, not `dfl apply ID`: [publishing partial
@@ -1165,6 +1176,9 @@ the request:
 
 ```sh
 dfl gate ID approve --request RID
+dfl gate ID approve --select unit --request RID
+dfl gate ID approve --select unit --select docs --custom "Check links" --request RID
+dfl gate ID approve --custom "Check links" --request RID
 dfl gate ID revise "Add migration steps." --request RID
 dfl gate ID revise --file feedback.md --request RID
 dfl gate ID reject "Out of scope." --request RID
@@ -1174,6 +1188,11 @@ dfl gate ID refresh --request RID
 - `--request` is optional. Integrations should **always** send the reviewed
   request ID: stale IDs are rejected. Without it, the action targets the
   current request, which may have changed since inspection.
+- For choice approval, pass `--select` once per selected **item ID**, not
+  its label. Use `--custom TEXT` for Other when enabled. Supply one answer
+  unless the gate allows multiple answers. Do not pass an approval comment
+  or `--file`. Selections and custom text apply only to choice approval.
+  For values starting with a dash, use `--select=-skip` or `--custom=-1`.
 - Supply a decision comment as one argument or with `--file FILE`, not both.
   `revise` requires nonblank feedback and a declared `:on-revise` handler.
   It runs the handler and asks again with a new request ID and round.
@@ -1560,8 +1579,8 @@ other representations such as `1.0`, `1e0` and `"1"`.
 | `retry` | `ts`, `stmt`, `session_dir`, `identity`, `workspace`, `remaining` (additional turns), `feedback` (correction prompt or `null` for the initial turn). |
 | `retry_session` | `ts`, `stmt`, `native_id`. Pins the native session ID independently of the session directory. |
 | `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output, normalized named-shell or named `run-script` stdout, normalized named-`run-file`/`return` output, or `null`), `error` (string or `null` for caught failures). At isolated step boundaries the same record includes `checkpoint`, `workspace_tree` and `artifacts_tree`. |
-| `gate_request` | `ts`, `stmt`, `request_id`, `name`, `round`, `instructions`, `reads`, `writes`, `allow_revise`, `revision`. Refresh replaces the pending request for the same round. |
-| `gate_decision` | `ts`, `request_id`, `action`, `comment` (string or `null`). Treat review comments as sensitive. |
+| `gate_request` | `ts`, `stmt`, `request_id`, `name`, `round`, `instructions`, `reads`, `writes`, `allow_revise`, `revision` and, for choice gates, `choices`. Refresh replaces the pending request for the same round. |
+| `gate_decision` | `ts`, `request_id`, `action`, `comment` (string or `null`). Choice answers use `selected` and `custom`. Treat comments and answers as sensitive. |
 | `status` | `ts`, `pid`, `status`: `running`, `interrupted`, `failed`, `waiting`, `rejected` or `done`. |
 
 Because `leaf` records include captured agent, shell, script, `run-file`, and `return` output, `journal.jsonl`
@@ -2115,8 +2134,8 @@ contract.
 | `run_file` | `run_id`, `name` (string or `null`), `target`, `depth` |
 | `return` | `run_id`, `text` (full returned string, or `null` for no output) |
 | `stats` | `run_id`, `tools`, `tool_errors`, `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `cost` (number or `null`), `cost_reported` (bool) |
-| `gate_pending` | Run and request IDs, gate name, round, instructions, resolved reads and writes, and available actions. |
-| `gate_resolved` | Identifies the run, request and accepted decision. |
+| `gate_pending` | Run and request IDs, gate name, round, instructions, resolved reads and writes, and available actions. For choice gates, `choices` contains `items` (ordered objects with `id`, `label`, optional `description` and `recommended`), `multiple` and `custom` (booleans). |
+| `gate_resolved` | Identifies the run, request and accepted decision. Choice answers include `selected` (item IDs) and `custom` (custom text or `null`). |
 | `done` | `run_id`, `status` (`ok`/`failed`/`interrupted`/`waiting`/`rejected`), `steps`, `ok`, `failed`, `duration_ms`, `logs`, `artifacts`, `error` |
 
 A fresh run starts with `run_start`; a resume starts with `run_resume`.
