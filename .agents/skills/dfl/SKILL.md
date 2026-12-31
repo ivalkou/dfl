@@ -150,8 +150,10 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    `--output jsonl` to avoid terminal prompts. Noninteractive `resume` needs
    an unfinished run ID. See [interactive sessions](references/runtime.md#interactive-sessions)
    for the session picker, run controls and completed results. Press `[q]` to
-   close the dashboard after execution. `[3]` opens Result without starting work.
-   The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
+   close the dashboard after execution. `[2]` opens Result without starting work.
+   The header shows `[1] Workflow`, `[2] Result` and `[3] Changes`.
+   In Workflow, `[v]` switches between Tree and Graph. The view, selected step
+   and follow setting persist across tabs.
    `[Tab]` cycles forward and `[Shift+Tab]` backward. In [Changes](references/runtime.md#changes-tab),
    use `[↑/↓]` to preview a file and `[Enter]` to open its diff full screen.
    In the other tabs, `[Enter]` opens Details. Press `[l]` to toggle the log.

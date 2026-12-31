@@ -29,6 +29,13 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
+- The dashboard now has three tabs: `[1] Workflow`, `[2] Result` and
+  `[3] Changes`. `[Tab]` cycles through them. In Workflow, `[v]` switches
+  between Tree and Graph without changing selection or follow mode. The view
+  persists across tabs. Press `[3]` to review pending edits before exiting or
+  to open and close Changes at a gate. `[4]` still works at gates only.
+  Interactive `dfl view` starts in Graph and uses `[v]` instead of `[Tab]`
+  to switch views.
 - Pi and Codex response headers now say `result` instead of `final` and show
   the step, agent and optional output name, e.g. `◆ result step 2 writer draft`.
 - Active agent rows at the bottom of the dashboard show `call (agent)` for

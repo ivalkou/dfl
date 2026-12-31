@@ -485,13 +485,14 @@ cases give a nonzero exit status.
 
 Omit the file to select a workflow from the launch picker. The picker does
 not ask for parameter values. Interactive previews open in **Graph** view.
-The `[Tab]` hint names the destination view, Tree or Graph.
+The hint names the destination: `[v] Tree` initially, then `[v] Graph`.
 Without an interactive terminal, the default is a plain Unicode tree.
 An explicit `--output` requires a file and bypasses both the picker and
 interactive viewer. It prints a plain tree (`tree`), a flowchart (`graph`)
 or one JSON document (`json`) and exits, even in a terminal.
 
-- Press `[Tab]` to switch views. Both views use source order for `[↑/↓]`,
+- Press `[v]` (`v/V` or `м/М`), not `[Tab]`, to switch views.
+  Both views use source order for `[↑/↓]`,
   including parallel branches and the condition after a loop body.
 - Arrows in the header point to content outside the viewport. Use `[←/→]`
   to pan horizontally and `[j]` or `[k]` to scroll vertically. Resizing the
@@ -900,7 +901,10 @@ The default live screen fits the terminal. Follow highlights the newest running
 step in Tree and Graph. With color disabled, look for the ▶ marker.
 In Tree, status colors and the selection background apply only to step labels.
 Connectors stay dim in the dashboard, run history and interactive previews.
-The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
+The header shows `[1] Workflow`, `[2] Result` and `[3] Changes`.
+Workflow starts in Tree. Press `[v]` (`v/V` or `м/М`) in Workflow to switch
+between Tree and Graph without changing the selected step or follow setting.
+Switching tabs preserves the Workflow view, selection and follow setting.
 The metadata row starts with `Run: <id>` on every tab, including Changes,
 both while the workflow runs and after it finishes.
 For isolated runs, the dashboard shows the original project workspace and
@@ -966,12 +970,12 @@ Children generated during execution may not appear in the preview.
 | Failed | Press `[r]` to retry unfinished work in the same run, or `[Ctrl+R]` to start over from the rerun menu. Retry uses `dfl resume` semantics: completed steps, including successful `parallel` branches, are marked `restored`. Partial edits remain in place. Applying or discarding private changes disables Retry. |
 | Completed | Press `[r]` to open the rerun menu. |
 | Rerun menu | Review the previous inputs. Use `[←/→]` and `[Backspace]` to edit, `[Ctrl+U]` to clear, `[Enter]` to advance, `[↑]` to go back and `[Esc]` to cancel. Press `[Enter]` on the confirmation screen to start over with a new run ID. Without inputs, the menu opens directly on that screen. |
-| Completed, Failed or Interrupted | Scroll with `[↑/↓]`. Press `[1]`, `[2]`, `[3]` or `[4]` to open Tree, Graph, Result or Changes. `[Tab]` cycles forward and `[Shift+Tab]` backward. Press `[q]` or `[Ctrl+C]` to exit. DFL may [warn about pending changes](#changes-tab) first. Exit codes are 0 for success, 1 for failure and 130 for interruption. |
-| Viewing a completed run | Tree opens first with recorded steps and Activity. Press `[3]` for Result. Only `[q]` appears as an exit shortcut. Both `[q]` and `[Ctrl+C]` close the view with code 0. Neither `[r]` nor `[Ctrl+R]` starts work. |
+| Completed, Failed or Interrupted | Scroll with `[↑/↓]`. Press `[1]`, `[2]` or `[3]` to open Workflow, Result or Changes. `[Tab]` cycles forward and `[Shift+Tab]` backward. Press `[q]` or `[Ctrl+C]` to exit. DFL may [warn about pending changes](#changes-tab) first. Exit codes are 0 for success, 1 for failure and 130 for interruption. |
+| Viewing a completed run | Workflow opens in Tree with recorded steps and Activity. Press `[2]` for Result. Only `[q]` appears as an exit shortcut. Both `[q]` and `[Ctrl+C]` close the view with code 0. Neither `[r]` nor `[Ctrl+R]` starts work. |
 
 After completion, failure or interruption, a persistent status line replaces
 the running steps above the statistics. A green dot next to Result and a hint
-to press `[3]` appear until you view the final result. If Result is already open,
+to press `[2]` appear until you view the final result. If Result is already open,
 it updates without an unread marker. There is no sound or desktop notification.
 
 The new run uses the same workflow and settings. If the root source, its
@@ -1008,7 +1012,7 @@ and restarting the step can repeat its side effects.
 
 #### Changes tab
 
-Press `[4]` to inspect [workspace edits](#inspect-changes) as they happen.
+Press `[3]` to inspect [workspace edits](#inspect-changes) as they happen.
 Browsing does not change the run or the workspace. Direct runs open in
 **FILES**. Isolated runs start in **CHECKPOINTS** above **FILES** on the left.
 **DIFF** on the right previews the selected file. Narrow terminals use a
@@ -1049,7 +1053,7 @@ If DFL finds changes or cannot determine whether the workspace changed,
 it shows a warning:
 
 - Press `[Esc]` to return to the dashboard.
-- Press `[4]` (**Review**) to open **Changes**.
+- Press `[3]` (**Review**) to open **Changes**.
 - Press `[p]` to open the **Apply to workspace** confirmation.
 - Press `[q]` again to exit without applying. DFL keeps the run and its edits.
 
@@ -1103,7 +1107,7 @@ reopen the gate before submitting a decision.
 | --- | --- |
 | `[↑/↓]` | Scroll the selected document. |
 | `[←/→]` or `[Tab]` | Switch between review materials. |
-| `[4]` | Open **[4] Changes**, a read-only workspace diff. Use `[↑/↓]` to select a checkpoint or file, `[Enter]` to open it and `[↑/↓]` to scroll the full diff. Return to review with `[Esc]` or `[4]`. |
+| `[3]` | Open **[3] Changes**, a read-only workspace diff. Use `[↑/↓]` to select a checkpoint or file, `[Enter]` to open it and `[↑/↓]` to scroll the full diff. Return to review with `[Esc]` or `[3]`. Only at a gate, `[4]` still works in place of `[3]` for compatibility. |
 | `[d]` | Toggle the full path and document contracts for the review. |
 | `[e]` | Edit the selected file if declared in `:writes`. DFL refreshes the request when the editor closes. |
 | `[f]` | Refresh the request after editing elsewhere. |
@@ -1196,7 +1200,7 @@ or run ID. The picker searches even the text that does not fit on screen. Use
 `[↑/↓]` to select a run, `[Enter]` to open it and `[Esc]` to cancel.
 
 Opening a completed run by ID or from the picker starts in the **read-only**
-Tree with recorded steps and Activity. Press `[3]` for the summary and saved
+Workflow tab in Tree view with recorded steps and Activity. Press `[2]` for the summary and saved
 outputs, not an exact terminal transcript. Tree and Graph show recorded steps
 and condition checks in journal order, including repeated
 visits. Saved checks show the Boolean result and, for loops, the iteration

@@ -140,7 +140,7 @@ Options:
                              JSON schema: schemas/view-v1.schema.json
 
 Interactive controls:
-  [Tab]      Switch between Graph and Tree
+  [v]        Switch between Graph and Tree (the hint shows the next view)
   [↑/↓]      Select a step       [←/→]     Pan horizontally
   [Enter]    Show details        [j]/[k]   Scroll down or up
   [Space]    Fold [-] or unfold [+]
@@ -168,11 +168,13 @@ Use [/] to search, [↑/↓] to select, [Enter] to confirm and [Esc] to cancel.
 Simple terminals use a numbered prompt instead.
 The picker asks for declared parameters that you did not supply.
 
-Live: [1] Tree, [2] Graph, [3] Result, [4] Changes. [Tab] and [Shift+Tab] cycle.
+Live: [1] Workflow, [2] Result, [3] Changes. [Tab] and [Shift+Tab] cycle tabs.
+In Workflow, [v] (v/V or м/М) switches between Tree and Graph. The view,
+selected step and follow setting persist across tabs.
 A dot marks an unread result. In Changes, select a checkpoint with [↑/↓],
 then [→] to browse files. [Enter] opens the full diff; [Esc] goes back.
 After an isolated run, press [p] on any tab outside the full diff, then [Enter]
-to apply. If you quit with pending edits, press [4] to review or [q] to leave
+to apply. If you quit with pending edits, press [3] to review or [q] to leave
 without applying. In Changes: [u] rollback, [p] reapply, [x] discard, [f] fork
 from a checkpoint. History is read-only.
 In Tree and Graph: [↑/↓] select, [Enter] details, [Space] fold, [f] follow.
@@ -264,6 +266,8 @@ In a terminal, use [/] to search and [Enter] to review a request.
 Use [↑/↓] to scroll, [←/→] to switch documents, [d] for details,
 [a] to approve, [c] to request changes, [r] to reject, [e] to edit,
 [f] to refresh or [q] to suspend.
+Press [3] for read-only Changes. Press [Esc] or [3] to return to review.
+At gates only, [4] still works in place of [3].
 Use --output jsonl for noninteractive inspection. Explicit actions never prompt.
 Use --request to bind the action to the reviewed revision. Supply a comment
 inline or with --file. Revise requires a comment and a revision handler.
@@ -275,9 +279,10 @@ Refresh requests a new review after manual edits. Waiting exits 3; rejection exi
 Continue an interrupted or failed run with its saved settings and unchanged
 sources. DFL skips completed steps and retries interrupted steps. In an
 interactive text session, omit the ID to browse runs or open a completed run
-read-only in Tree with recorded steps and Activity. Press [3] for Result or
-[4] for Changes. Resume keeps partial edits. Use fork for a saved checkpoint.
-[Tab] and [Shift+Tab] cycle through views. Use [/] to search the session list.
+read-only in [1] Workflow with recorded steps and Activity. Press [v] to
+switch between Tree and Graph, [2] for Result or [3] for Changes.
+[Tab] and [Shift+Tab] cycle through tabs. Use [/] to search the session list.
+Resume keeps partial edits. Use fork for a saved checkpoint.
 [Enter] opens step details. Result and Details follow new output.
 Use [↑/↓] to scroll. In Details, press [l] to expand or collapse the log.
 [Esc] closes Details. [Ctrl+C] interrupts. Press [r] to resume after interruption

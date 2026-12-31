@@ -55,9 +55,10 @@ and when they reach the original workspace:
 | Isolated · Manual publication | Edits stay private. After success, press `[p]` in the dashboard and confirm, or run `dfl apply ID`. |
 | Isolated · Auto-apply on | DFL publishes edits only after the whole workflow succeeds. |
 
-Press `[4]` to inspect the read-only workspace diff. Use `[↑/↓]` to select a
+Press `[3]` to inspect the read-only workspace diff. Use `[↑/↓]` to select a
 checkpoint or file and `[Enter]` to open it. Scroll the full diff with `[↑/↓]`
-and return to review with `[Esc]` or `[4]`. Run artifacts such as the demo
+and return to review with `[Esc]` or `[3]`. For compatibility, `[4]` also opens
+and closes Changes at gates only. Run artifacts such as the demo
 proposal appear in the review itself, not in the workspace diff.
 
 Do not use `dfl apply ID` to answer a pending request. [Applying partial

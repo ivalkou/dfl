@@ -18,7 +18,7 @@ fn gate_fullscreen_keeps_navigation_keys_on_narrow_screens() {
         assert!(rows.len() <= 3 && rows.iter().all(|s| console::visible_width(s) <= width));
         let text = rows.join(" ");
         for key in [
-            "[4]/[Esc]",
+            "[3]/[Esc]",
             "[↑/↓]",
             "[Space]/[Backspace]",
             "[←/→]",

@@ -24,8 +24,9 @@ logs, JSONL, adapters, and the picker.
   decision. Use `dfl gate` to respond later. Approval (`A`) continues the
   workflow without directly publishing changes. Rejection does not undo edits.
   Show direct or isolated execution and the isolated publication policy in
-  the gate header. Keep **[4] Changes** read-only (↑/↓ scroll, Esc or `4`
-  returns). Do not offer apply, rollback or discard in gate review.
+  the gate header. Use **[3] Changes** consistently across the dashboard and
+  gate review. Keep gate review read-only (↑/↓ scroll, Esc or `3` returns).
+  Do not offer apply, rollback or discard in gate review.
 - **English only.** Use English for all error messages, logs, CLI usage text,
   dry-run output, source comments, parser, validator, and interpreter messages,
   and script prompts and instructions. Write all project instructions and user

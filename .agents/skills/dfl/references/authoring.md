@@ -224,8 +224,8 @@ Place a [gate](language.md#gate) before the work that requires approval:
   with `[←/→]` or `[Tab]`. `[d]` toggles details. `[e]` edits the selected declared
   write and refreshes afterward. `[f]` refreshes directly. Review the new request.
 - Check the header for direct or isolated execution and, if isolated, manual
-  or automatic publication. **[4] Changes** opens a read-only workspace diff.
-  Scroll with `[↑/↓]`; press `[Esc]` or `[4]` to return. Gate review has no apply,
+  or automatic publication. **[3] Changes** opens a read-only workspace diff.
+  Scroll with `[↑/↓]`; press `[Esc]` or `[3]` to return. Gate review has no apply,
   rollback or discard actions.
 - `[a]` approves and continues execution without directly publishing changes.
   `[c]` requests changes with required feedback, `[r]` rejects
@@ -524,7 +524,9 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
 - On supported macOS and Linux systems, foreground text `run`, `resume`
   and `fork` sessions are interactive when stdin
   and stdout are terminals and `TERM` is not `dumb`. The header shows
-  `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
+  `[1] Workflow`, `[2] Result` and `[3] Changes`.
+  In Workflow, `[v]` switches between Tree and Graph. The view, selected step
+  and follow setting persist across tabs.
   Press a number to select a tab. `[Tab]` cycles forward and `[Shift+Tab]` backward.
   Letter commands accept either case on English and Russian layouts. In search,
   comments and rerun inputs, DFL preserves typed text. Ctrl shortcuts depend

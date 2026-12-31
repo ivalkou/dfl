@@ -185,7 +185,7 @@ impl<'a> Review<'a> {
             actions.push(console::cyan("[e] Edit"));
         }
         actions.push(console::cyan("[f] Refresh"));
-        actions.push(console::cyan("[4] Changes"));
+        actions.push(console::cyan("[3] Changes"));
         actions.push(console::dim("[q] Suspend"));
         let mut rows = vec![];
         let mut row = String::new();

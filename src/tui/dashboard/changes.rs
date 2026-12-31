@@ -421,7 +421,7 @@ impl Changes {
             Focus::Diff => "[↑/↓] scroll  [Space]/[Backspace] page  [←/→] file  [Enter] files",
             _ => self.hints(),
         };
-        console::shortcut_rows(&format!("[4]/[Esc] review  {hints}"), width, 3)
+        console::shortcut_rows(&format!("[3]/[Esc] review  {hints}"), width, 3)
     }
 
     pub fn hints(&self) -> &'static str {

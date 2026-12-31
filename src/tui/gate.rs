@@ -206,7 +206,7 @@ pub(crate) fn review(
             Key::Down => view.top += 1,
             Key::Left | Key::BackTab => view.select(-1, &workspace, &artifacts),
             Key::Right | Key::Char('\t') => view.select(1, &workspace, &artifacts),
-            Key::Char('4') => {
+            Key::Char('3' | '4') => {
                 let pane = super::view::Live::new(
                     program,
                     &journal.meta().base_workspace,

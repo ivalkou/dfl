@@ -78,9 +78,9 @@ pub(super) fn details(node: &Node, w: usize) -> Vec<String> {
 }
 fn view_labels(graph: bool) -> (&'static str, &'static str) {
     if graph {
-        ("Graph", "[Tab] → Tree")
+        ("Graph", "[v] Tree")
     } else {
-        ("Tree", "[Tab] → Graph")
+        ("Tree", "[v] Graph")
     }
 }
 fn shortcuts(tab: &str, action: &str, detail: bool, rows: usize, cols: usize) -> Vec<String> {
@@ -95,10 +95,10 @@ fn shortcuts(tab: &str, action: &str, detail: bool, rows: usize, cols: usize) ->
 fn preview_preserves_bindings_in_both_modes() {
     for cols in 25..=110 {
         for detail in [false, true] {
-            let hints = shortcuts("[Tab] → Graph", "[Space] unfold  ", detail, 12, cols);
+            let hints = shortcuts("[v] Graph", "[Space] unfold  ", detail, 12, cols);
             assert!(hints.len() <= 3 && hints.iter().all(|s| console::visible_width(s) <= cols));
             let text = hints.join(" ");
-            for key in ["[Esc]", "[Tab]", "[↑/↓]", "[Enter]"] {
+            for key in ["[Esc]", "[v]", "[↑/↓]", "[Enter]"] {
                 assert!(text.contains(key), "{cols}: {text}");
             }
             if !detail {
@@ -110,9 +110,9 @@ fn preview_preserves_bindings_in_both_modes() {
     }
 }
 #[test]
-fn tab_names_the_destination() {
-    assert_eq!(view_labels(true), ("Graph", "[Tab] → Tree"));
-    assert_eq!(view_labels(false), ("Tree", "[Tab] → Graph"));
+fn toggle_names_the_destination() {
+    assert_eq!(view_labels(true), ("Graph", "[v] Tree"));
+    assert_eq!(view_labels(false), ("Tree", "[v] Graph"));
 }
 pub(super) fn browse(tty: &mut Terminal, root: &Node) -> Result<()> {
     let mut graph = true;
@@ -212,7 +212,7 @@ pub(super) fn browse(tty: &mut Terminal, root: &Node) -> Result<()> {
                 }
                 Key::Up if detail => offset = offset.saturating_sub(1),
                 Key::Down if detail => offset += 1,
-                Key::Char('\t') => {
+                Key::Char('v') => {
                     graph = !graph;
                     break;
                 }

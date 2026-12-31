@@ -19,8 +19,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq)]
 enum View {
-    Tree,
-    Graph,
+    Workflow,
     Result,
     Changes,
 }
@@ -126,7 +125,7 @@ pub(crate) fn review_changes(
         changes.refresh(w, false);
         let mut lines = vec![format!(
             " {}  ·  {}  ·  {}",
-            console::bold_cyan("[4] Changes"),
+            console::bold_cyan("[3] Changes"),
             console::yellow("Read only"),
             console::dim("Workspace diff excludes artifacts")
         )];
@@ -151,7 +150,7 @@ pub(crate) fn review_changes(
             tty.view_key(size)?
         };
         match key.shortcut() {
-            Key::Exit | Key::Esc | Key::Char('4' | 'q') => return Ok(()),
+            Key::Exit | Key::Esc | Key::Char('3' | '4' | 'q') => return Ok(()),
             Key::Enter if changes.fullscreen() => changes.key(&Key::Esc),
             key => changes.key(&key),
         }
@@ -185,7 +184,7 @@ pub fn read_only(
 }
 
 fn view_header(left: &str, width: usize, active: View, unread: bool) -> String {
-    let compact = 23 + usize::from(unread);
+    let compact = 17 + usize::from(unread);
     if width < compact {
         return console::truncate_visible(left, width, "…");
     }
@@ -207,11 +206,10 @@ fn view_header(left: &str, width: usize, active: View, unread: bool) -> String {
         }
     };
     let tabs = format!(
-        "{} {} {} {}",
-        tab(View::Tree, 1, "Tree"),
-        tab(View::Graph, 2, "Graph"),
-        tab(View::Result, 3, "Result"),
-        tab(View::Changes, 4, "Changes")
+        "{} {} {}",
+        tab(View::Workflow, 1, "Workflow"),
+        tab(View::Result, 2, "Result"),
+        tab(View::Changes, 3, "Changes")
     );
     pair(left, &tabs, width)
 }
@@ -233,7 +231,7 @@ impl Dashboard {
             title,
             started: Instant::now(),
             frame: Frame::default(),
-            view: View::Tree,
+            view: View::Workflow,
             changes: Changes::default(),
             result_scroll: Tail::default(),
             read_only,
@@ -403,14 +401,14 @@ impl Dashboard {
                 lines.resize(body_end, String::new());
                 if let Some(message) = notice.as_ref().filter(|_| show_notice) {
                     let hint = if unread {
-                        "  ·  Press [3] to view result"
+                        "  ·  Press [2] to view result"
                     } else {
                         ""
                     };
                     lines.push(format!(" {message}{hint}"));
                 }
                 if apply_hint {
-                    let review = if changes { "" } else { "  [4] Review" };
+                    let review = if changes { "" } else { "  [3] Review" };
                     lines.push(format!(
                         " {}{review}",
                         console::bold_yellow(&Operation::Apply.hint())
@@ -425,8 +423,7 @@ impl Dashboard {
             self.frame
                 .draw(&mut io::stdout().lock(), &lines, size)
                 .map_err(|e| dfl::Error::runtime(format!("terminal output: {e}"), None))?;
-            let key = if matches!(self.view, View::Graph | View::Changes) && self.changes.waiting()
-            {
+            let key = if (changes || self.workflow_graph()) && self.changes.waiting() {
                 tty.tick_key()?
             } else if publication {
                 loop {
@@ -445,7 +442,7 @@ impl Dashboard {
             let leaving = pending && matches!(key, Key::Exit | Key::Char('q'));
             if leaving {
                 key = publication::exit_prompt(tty, &mut self.frame, &mut self.changes)?;
-                if key == Key::Char('4') {
+                if key == Key::Char('3') {
                     self.changes.show_all();
                 }
             }
@@ -491,6 +488,9 @@ impl Dashboard {
             }
         }
     }
+    fn workflow_graph(&self) -> bool {
+        self.view == View::Workflow && self.pane.graph()
+    }
     fn mode(&self) -> &'static str {
         match self.view {
             View::Changes => "Changes",
@@ -507,8 +507,8 @@ impl Dashboard {
     fn hints(&self, actions: &str) -> String {
         let nav = match self.mode() {
             "Changes" => self.changes.hints(),
-            "Tree" => "[↑/↓] step  [Enter] details  [Space] fold",
-            "Graph" => "[↑/↓] step  [Enter] details  [←/→] pan",
+            "Tree" => "[↑/↓] step  [Enter] details  [Space] fold  [v] Graph",
+            "Graph" => "[↑/↓] step  [Enter] details  [←/→] pan  [v] Tree",
             "Details" if self.pane.expanded() => "[Esc] back  [l] collapse  [↑/↓] scroll",
             "Details" => "[Esc] back  [l] expand  [↑/↓] scroll",
             _ => "[↑/↓] scroll  [Enter] details",
@@ -531,10 +531,10 @@ impl Dashboard {
         self.pane.mode() == "Details"
     }
     pub fn key(&mut self, key: &Key) {
-        let tabs = [View::Tree, View::Graph, View::Result, View::Changes];
+        let tabs = [View::Workflow, View::Result, View::Changes];
         let current = self.view as usize;
         let target = match key {
-            Key::Char(n @ '1'..='4') => Some(tabs[*n as usize - '1' as usize]),
+            Key::Char(n @ '1'..='3') => Some(tabs[*n as usize - '1' as usize]),
             Key::Char('\t') => Some(tabs[(current + 1) % tabs.len()]),
             Key::BackTab => Some(tabs[(current + tabs.len() - 1) % tabs.len()]),
             _ => None,
@@ -547,11 +547,6 @@ impl Dashboard {
             if self.in_details() {
                 self.pane.key(&Key::Esc);
             }
-            if matches!(view, View::Tree | View::Graph)
-                && self.pane.graph() != (view == View::Graph)
-            {
-                self.pane.key(&Key::Char('\t'));
-            }
             return;
         }
         match key {
@@ -560,6 +555,10 @@ impl Dashboard {
             Key::Char('f') if self.read_only || self.in_details() => {}
             Key::Enter => self.pane.key(key),
             _ if self.in_details() => self.pane.key(key),
+            Key::Char('v') if self.view == View::Workflow => {
+                self.changes.invalidate();
+                self.pane.key(&Key::Char('\t'));
+            }
             Key::Up if self.view == View::Result => self.result_scroll.up(),
             Key::Down if self.view == View::Result => self.result_scroll.down(),
             Key::Char('f') => self.pane.key(key),
@@ -593,7 +592,7 @@ impl Dashboard {
         self.changes.publication_changed();
         match self.view {
             View::Changes => self.changes.refresh(width, running),
-            View::Graph => self.changes.refresh(0, running),
+            _ if self.workflow_graph() => self.changes.refresh(0, running),
             _ => {}
         }
     }
@@ -655,7 +654,7 @@ impl Dashboard {
             } else {
                 ""
             };
-            let title = if w < 60 {
+            let title = if w < 60 || self.view == View::Workflow {
                 format!(" {mode}  ·  {}", self.title)
             } else {
                 format!(" {}  ·  {mode}", self.title)
@@ -878,7 +877,7 @@ fn test_dashboard() -> std::mem::ManuallyDrop<Dashboard> {
         title: "dfl - test".into(),
         started: Instant::now(),
         frame: Frame::default(),
-        view: View::Tree,
+        view: View::Workflow,
         changes: Changes::default(),
         result_scroll: Tail::default(),
         read_only: false,
@@ -895,7 +894,7 @@ fn run_metadata_follows_live_attempts_but_not_in_history() {
         let dir = Path::new("/repo/.dfl/runs/1700000000000-12345-0");
         assert!(screen.metadata(24, 79).is_empty());
         console::live_set_run_dir(dir);
-        for tab in ['1', '2', '3', '4'] {
+        for tab in ['1', 'v', '2', '3'] {
             screen.key(&Key::Char(tab));
             let lines = screen.lines(24, 79);
             assert!(
@@ -1035,7 +1034,7 @@ fn publication_shortcuts_and_private_status_fit_standard_width() {
             label,
             format!("Isolated  ·  Private  ·  Auto-apply {policy}")
         );
-        let line = format!(" {}  [4] Review  ·  {label}", Operation::Apply.hint());
+        let line = format!(" {}  [3] Review  ·  {label}", Operation::Apply.hint());
         assert!(console::visible_width(&line) <= 79);
     }
 }
@@ -1051,7 +1050,7 @@ fn graph_reserves_the_selected_card_before_activity_on_resize() {
     )
     .unwrap();
     screen.pane = Live::new(&program, Path::new("."), Path::new("test.dfl"));
-    screen.key(&Key::Char('2'));
+    screen.key(&Key::Char('v'));
     screen.key(&Key::Down);
     let steps = Steps::new();
     let full = screen.workflow(40, 80, &steps);
@@ -1084,7 +1083,7 @@ fn graph_reserves_the_selected_card_before_activity_on_resize() {
 #[test]
 fn activity_and_details_show_latest_events() {
     let mut screen = test_dashboard();
-    for key in [Key::Other, Key::Char('2')] {
+    for key in [Key::Other, Key::Char('v')] {
         screen.key(&key);
         let id = screen.pane.selected().to_owned();
         let mut steps = Steps::new();
@@ -1136,12 +1135,16 @@ fn tabs_cycle_without_escape_history() {
     for (key, mode) in [
         (Key::BackTab, "Changes"),
         (Key::BackTab, "Result"),
-        (Key::BackTab, "Graph"),
         (Key::BackTab, "Tree"),
-        (Key::Char('3'), "Result"),
+        (Key::Char('v'), "Graph"),
+        (Key::Char('\t'), "Result"),
         (Key::Char('\t'), "Changes"),
-        (Key::Char('\t'), "Tree"),
-        (Key::Char('4'), "Changes"),
+        (Key::Char('\t'), "Graph"),
+        (Key::Char('4'), "Graph"),
+        (Key::Char('2'), "Result"),
+        (Key::Char('3'), "Changes"),
+        (Key::Char('1'), "Graph"),
+        (Key::Char('v'), "Tree"),
     ] {
         screen.key(&key);
         assert_eq!(screen.mode(), mode);
@@ -1152,19 +1155,19 @@ fn tabs_cycle_without_escape_history() {
             screen.key(&Key::Esc);
             assert_eq!(screen.mode(), mode);
         }
-        let number = match mode {
-            "Tree" => 1,
-            "Graph" => 2,
-            "Result" => 3,
-            _ => 4,
+        let (number, tab) = match mode {
+            "Tree" | "Graph" => (1, "Workflow"),
+            "Result" => (2, "Result"),
+            _ => (3, "Changes"),
         };
-        let wide = screen.lines(8, 80).join("\n");
+        let wide = screen.lines(8, 80);
         assert!(
-            wide.contains(&format!("▶ [{number}] {mode}"))
-                && wide.contains("[1] Tree")
-                && wide.contains("[2] Graph")
-                && wide.contains("[3] Result")
-                && wide.contains("[4] Changes")
+            wide[0].contains(&format!("▶ [{number}] {tab}"))
+                && wide[0].contains("[1] Workflow")
+                && wide[0].contains("[2] Result")
+                && wide[0].contains("[3] Changes")
+                && wide[0].contains(mode)
+                && !wide[0].contains("[4]")
         );
         let narrow = screen.lines(8, 24).join("\n");
         assert!(
@@ -1176,15 +1179,43 @@ fn tabs_cycle_without_escape_history() {
                 && narrow.contains("[1]")
                 && narrow.contains("[2]")
                 && narrow.contains("[3]")
-                && narrow.contains("[4]")
+                && !narrow.contains("[4]")
         );
     }
 }
 
 #[test]
+fn workflow_toggle_preserves_selection_and_follow_and_is_local_to_workflow() {
+    let mut screen = test_dashboard();
+    let program = dfl::check_source(r#"(dfl 1)(shell "first")(shell "second")"#).unwrap();
+    screen.pane = Live::new(&program, Path::new("."), Path::new("test.dfl"));
+    assert!(screen.hints("").contains("[v] Graph"));
+    screen.key(&Key::Char('v'));
+    assert!(screen.pane.following());
+    assert!(screen.hints("").contains("[v] Tree"));
+    let first = screen.pane.selected().to_owned();
+    screen.key(&Key::Down);
+    let selected = screen.pane.selected().to_owned();
+    assert_ne!(selected, first);
+    for key in [Key::Enter, Key::Char('2'), Key::Char('3')] {
+        screen.key(&key);
+        let mode = screen.mode();
+        assert!(!screen.hints("").contains("[v]"));
+        screen.key(&Key::Char('v'));
+        assert_eq!(screen.mode(), mode);
+        screen.key(&Key::Char('1'));
+        assert_eq!(screen.mode(), "Graph");
+    }
+    screen.key(&Key::Char('v'));
+    assert_eq!(screen.mode(), "Tree");
+    assert_eq!(screen.pane.selected(), selected);
+    assert!(!screen.pane.following());
+}
+
+#[test]
 fn result_follows_until_scrolled_up_and_resumes_at_the_end() {
     let mut screen = test_dashboard();
-    screen.key(&Key::Char('3'));
+    screen.key(&Key::Char('2'));
     let mut content = (0..5).map(|i| i.to_string()).collect::<Vec<_>>();
     let page = |screen: &mut Dashboard, content: &[String]| {
         Dashboard::result_rows(&mut screen.result_scroll, content, 2)
@@ -1193,7 +1224,7 @@ fn result_follows_until_scrolled_up_and_resumes_at_the_end() {
     screen.key(&Key::Up);
     content.push("5".into());
     screen.key(&Key::Char('1'));
-    screen.key(&Key::Char('3'));
+    screen.key(&Key::Char('2'));
     assert_eq!(page(&mut screen, &content), ["2", "3"]);
     screen.key(&Key::Down);
     screen.key(&Key::Down);
@@ -1209,7 +1240,7 @@ fn narrow_status_keeps_tools_ahead_of_long_models() {
     let width = 38;
     let (narrow, wide, single) = console::with_live_test(|| {
         let mut screen = test_dashboard();
-        screen.key(&Key::Char('3'));
+        screen.key(&Key::Char('2'));
         let _scope = console::track_begin("root/4:test");
         let _writer = console::start_activity(7, &label, Some("smart · high"), Some(model));
         let other = console::register_activity(8, "shell build", None, None);
@@ -1261,7 +1292,7 @@ fn parallel_status_recounts_hidden_steps_on_resize_and_completion() {
     ];
     let frames = console::with_live_test(|| {
         let mut screen = test_dashboard();
-        screen.key(&Key::Char('3')); // Keep step names out of the workflow pane.
+        screen.key(&Key::Char('2')); // Keep step names out of the workflow pane.
         let mut active: Vec<_> = labels
             .iter()
             .enumerate()
@@ -1397,6 +1428,7 @@ fn long_running_stats_keep_hints_and_restore_usage_on_resize() {
                 "[Enter] details"
             },
             "[Space] fold",
+            "[v] Graph",
         ] {
             assert!(hints.contains(hint), "{lines:?}");
         }
@@ -1406,7 +1438,13 @@ fn long_running_stats_keep_hints_and_restore_usage_on_resize() {
 #[test]
 fn fits_resized_viewports_in_all_modes() {
     let mut screen = test_dashboard();
-    for key in [Key::Other, Key::Char('\t'), Key::Enter, Key::Char('4')] {
+    for key in [
+        Key::Other,
+        Key::Char('v'),
+        Key::Char('\t'),
+        Key::Enter,
+        Key::Char('3'),
+    ] {
         screen.key(&key);
         for (h, w) in [(24, 79), (16, 119), (8, 40), (4, 16), (1, 1)] {
             let lines = screen.lines(h, w);

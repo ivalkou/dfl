@@ -72,7 +72,7 @@ pub(super) fn exit_prompt(
             let mut rows = vec![console::bold_yellow("Unapplied changes")];
             rows.extend(super::shortcut_rows(
                 &format!(
-                    "{}  [4] Review  [q] Exit without applying  [Esc] Back",
+                    "{}  [3] Review  [q] Exit without applying  [Esc] Back",
                     Operation::Apply.hint()
                 ),
                 width,
@@ -123,7 +123,7 @@ pub(super) fn exit_prompt(
             }
             Key::Exit => return Ok(Key::Exit),
             Key::Char('q') if !checking => return Ok(Key::Exit),
-            key @ Key::Char('p' | '4') if !checking => return Ok(key),
+            key @ Key::Char('p' | '3') if !checking => return Ok(key),
             _ => {}
         }
     }

@@ -80,7 +80,8 @@ check` loads nested includes and static resource locators, validates
 resource-located `run-file` children, and fingerprints them; `fmt` only formats
 the files you give it.
 Use `dfl view FILE` to inspect a workflow without running it. Interactive previews
-open in Graph view. Use `--output tree` or `--output graph` to print once.
+open in Graph view. Press `[v]` to switch to Tree and back.
+Use `--output tree` or `--output graph` to print once.
 Use `dfl view FILE --output json` for noninteractive inspection. Do not share
 exports that contain sensitive source data. This does not replace `dfl check`.
 Use `dfl info FILE` to distinguish a library (`:type library`, not runnable)
@@ -367,7 +368,9 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   settings, not the current config or adapter/log overrides. It accepts only
   `--workspace`, `--verbose` and `--output`. In an interactive text
   session, `dfl resume` opens a picker and completed runs open read-only.
-  The header shows `[1] Tree`, `[2] Graph`, `[3] Result` and `[4] Changes`.
+  The header shows `[1] Workflow`, `[2] Result` and `[3] Changes`.
+  In Workflow, `[v]` switches between Tree and Graph. The view, selected step
+  and follow setting persist across tabs.
   Press a number to select a tab. `[Tab]` cycles forward and `[Shift+Tab]` backward.
   Letter commands accept either case on English and Russian layouts. Input
   fields preserve typed text. Ctrl shortcuts depend on the terminal sending
