@@ -479,6 +479,52 @@ enum RunnerCommand {
     Codex(CodexAdapter),
 }
 
+/// Completed attempts in this CLI invocation, not earlier runs or resumes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExitStats {
+    pub elapsed: Duration,
+    pub steps: usize,
+    pub steps_ok: usize,
+    pub steps_failed: usize,
+    pub pi_stats: PiStats,
+    pub usage_overflow: bool,
+    pub agents: Vec<AgentExitStats>,
+    pub logs: Option<PathBuf>,
+    pub run_dir: Option<PathBuf>,
+    pub workspace: Option<PathBuf>,
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentExitStats {
+    pub name: String,
+    pub first_step: usize,
+    pub calls: usize,
+    pub duration: Duration,
+    pub tokens: Option<u64>,
+    pub cost: Option<f64>,
+}
+
+impl AgentExitStats {
+    fn record(&mut self, step: usize, duration: Duration, stats: Option<&PiStats>) {
+        // Parallel calls may finish in reverse order.
+        if self.calls == 0 || step < self.first_step {
+            self.first_step = step;
+        }
+        self.calls += 1;
+        self.duration += duration;
+        if let Some(stats) = stats {
+            // PiStats has no token reporting flag; an empty stream also totals zero.
+            if stats.total_tokens > 0 {
+                *self.tokens.get_or_insert(0) += stats.total_tokens;
+            }
+            if stats.cost_reported {
+                *self.cost.get_or_insert(0.0) += stats.cost_total;
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct RunnerState {
     run_dirs: Option<RunDirs>,
@@ -496,6 +542,11 @@ struct RunnerState {
     live_stats: BTreeMap<usize, PiStats>,
     log_dir: Option<PinnedDir>,
     started: Option<Instant>,
+    elapsed: Option<Duration>,
+    agents: BTreeMap<String, AgentExitStats>,
+    logs: Option<PathBuf>,
+    workspace: Option<PathBuf>,
+    branch: Option<String>,
 }
 
 struct CommandStdout {
@@ -647,6 +698,29 @@ impl SubprocessRunner {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .gate_status
+    }
+
+    /// Snapshot of this invocation, in first-step order, including failed attempts.
+    pub fn exit_stats(&self) -> ExitStats {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut agents: Vec<_> = state.agents.values().cloned().collect();
+        agents.sort_by_key(|agent| agent.first_step);
+        ExitStats {
+            elapsed: state
+                .elapsed
+                .or_else(|| state.started.map(|at| at.elapsed()))
+                .unwrap_or_default(),
+            steps: state.steps_run,
+            steps_ok: state.steps_ok,
+            steps_failed: state.steps_run.saturating_sub(state.steps_ok),
+            pi_stats: state.pi_stats.clone(),
+            usage_overflow: false,
+            agents,
+            logs: state.logs.clone(),
+            run_dir: state.run_dirs.as_ref().map(|dirs| dirs.run_dir.clone()),
+            workspace: state.workspace.clone(),
+            branch: state.branch.clone(),
+        }
     }
 
     fn configured_command(&self) -> Result<&RunnerCommand> {
@@ -818,6 +892,7 @@ impl SubprocessRunner {
         let started = state.started.unwrap_or_else(Instant::now);
         let initial_usage = Self::status_usage_from(&state);
         let run_dirs = state.run_dirs.clone();
+        state.logs = Some(dir.clone());
         state.log_dir = Some(log_dir);
         drop(state);
         let title = if self.resume { "resume" } else { "run" };
@@ -1358,6 +1433,13 @@ impl AgentRunner for SubprocessRunner {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if dirs.workspace == dirs.run_dir.join("workspace") {
+            state.workspace = dirs.run_dir.ancestors().nth(3).map(Path::to_path_buf);
+            state.branch = crate::isolation::saved_branch(&dirs.run_dir);
+        } else {
+            state.workspace = Some(dirs.workspace.clone());
+            state.branch = git_branch(&dirs.workspace);
+        }
         state.run_dirs = Some(dirs.clone());
     }
 
@@ -1384,6 +1466,7 @@ impl AgentRunner for SubprocessRunner {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.gate_status = None;
+            state.elapsed = None;
             state.started.get_or_insert_with(Instant::now);
         }
         self.prepare_run()
@@ -1429,10 +1512,11 @@ impl AgentRunner for SubprocessRunner {
             "rejected" => "rejected",
             _ => unreachable!("unknown gate outcome: {status}"),
         };
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .gate_status = Some(outcome);
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.gate_status = Some(outcome);
+            state.elapsed = state.started.map(|at| at.elapsed());
+        }
         if outcome == "waiting" && self.output_format.is_text() && progress::active() {
             // The foreground CLI presents this request immediately after the
             // dashboard closes. There is no final result to display yet.
@@ -1444,15 +1528,16 @@ impl AgentRunner for SubprocessRunner {
 
     fn finish_run(&self, result: &Result<()>) {
         progress::clear_status_footer();
-        let (steps, steps_ok, started, run_dirs, pi_steps, pi_stats, base_workspace, resumable) = {
-            let state = self
+        let (steps, steps_ok, duration, run_dirs, pi_steps, pi_stats, base_workspace, resumable) = {
+            let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.elapsed = state.started.map(|at| at.elapsed());
             (
                 state.steps_run,
                 state.steps_ok,
-                state.started,
+                state.elapsed.unwrap_or_default(),
                 state.run_dirs.clone(),
                 state.pi_steps,
                 state.pi_stats.clone(),
@@ -1461,7 +1546,6 @@ impl AgentRunner for SubprocessRunner {
             )
         };
         let steps_failed = steps.saturating_sub(steps_ok);
-        let duration = started.map(|at| at.elapsed()).unwrap_or_default();
         let duration_ms = duration.as_millis();
         let status = if result.is_ok() {
             self.gate_status().unwrap_or("ok")
@@ -1628,17 +1712,7 @@ impl AgentRunner for SubprocessRunner {
                     } else {
                         "resume"
                     };
-                    let mut command = format!("dfl {action} {}", self.run_id);
-                    let cwd_matches = env::current_dir()
-                        .and_then(fs::canonicalize)
-                        .map(|cwd| cwd == *base)
-                        .unwrap_or(false);
-                    if !cwd_matches {
-                        command.push_str(&format!(
-                            " --workspace {}",
-                            shell_quote(&base.display().to_string())
-                        ));
-                    }
+                    let command = recovery_command(action, &self.run_id, base);
                     resume_line = Some(format!(
                         "  {} {}",
                         report::bold(&format!(
@@ -2304,10 +2378,10 @@ impl AgentRunner for SubprocessRunner {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.steps_run += 1;
-            if let Some(stats) = pi_step_stats {
+            if let Some(stats) = &pi_step_stats {
                 state.pi_steps += 1;
                 state.live_stats.remove(&step);
-                if let Err(message) = state.pi_stats.merge(&stats) {
+                if let Err(message) = state.pi_stats.merge(stats) {
                     stats_rejected = true;
                     if result.is_ok() {
                         result = Err(Error::runtime(
@@ -2320,6 +2394,18 @@ impl AgentRunner for SubprocessRunner {
             if result.is_ok() {
                 state.steps_ok += 1;
             }
+            state
+                .agents
+                .entry(agent.name.clone())
+                .or_insert_with(|| AgentExitStats {
+                    name: agent.name.clone(),
+                    ..Default::default()
+                })
+                .record(
+                    step,
+                    duration,
+                    pi_step_stats.as_ref().filter(|_| !stats_rejected),
+                );
             let usage = Self::status_usage_from(&state);
             drop(state);
             if self.output_format.is_text() {
@@ -2561,6 +2647,22 @@ fn format_pi_stats_line(stats: &PiStats, width: Option<usize>) -> String {
         }
     }
     line
+}
+
+pub fn recovery_command(action: &str, id: &str, base: &Path) -> String {
+    let mut command = format!("dfl {action} {id}");
+    if env::current_dir()
+        .and_then(fs::canonicalize)
+        .ok()
+        .as_deref()
+        != Some(base)
+    {
+        command.push_str(&format!(
+            " --workspace {}",
+            shell_quote(&base.display().to_string())
+        ));
+    }
+    command
 }
 
 pub fn shell_quote(value: &str) -> String {
@@ -2857,6 +2959,71 @@ mod tests {
     }
 
     #[test]
+    fn exit_stats_count_failed_calls_by_agent_and_exclude_shells() {
+        let root = status_test_dir("exit-stats").canonicalize().unwrap();
+        let program = crate::parser::parse_program(
+            r#"(dfl 1)
+            (agent z) (agent a)
+            (shell "true")
+            (run first z "one") (run a "two") (run last z "fail")"#,
+        )
+        .unwrap();
+        let mut runner = SubprocessRunner::new(
+            Some(r#"test "$DFL_AGENT_PROMPT" != fail"#.into()),
+            Some(root.join("logs")),
+        )
+        .with_output_format(OutputFormat::Exec);
+        assert_eq!(runner.exit_stats(), ExitStats::default());
+        crate::interp::run_program(&program, &root, &mut runner).unwrap_err();
+        let stats = runner.exit_stats();
+        assert_eq!((stats.steps, stats.steps_ok, stats.steps_failed), (4, 3, 1));
+        assert_eq!(stats.agents.len(), 2);
+        assert_eq!(stats.agents[0].name, "z");
+        assert_eq!(stats.agents[0].calls, 2);
+        assert_eq!(stats.agents[0].first_step, 2);
+        assert_eq!(stats.agents[0].tokens, None);
+        assert_eq!(stats.agents[0].cost, None);
+        assert_eq!(stats.agents[1].name, "a");
+        assert_eq!(stats.workspace.as_ref(), Some(&root));
+        assert_eq!(stats.logs, Some(root.join("logs").join(&runner.run_id)));
+        assert_eq!(
+            stats.run_dir,
+            Some(root.join(".dfl/runs").join(&runner.run_id))
+        );
+        assert_eq!(stats, runner.exit_stats());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exit_stats_keep_partial_usage_and_freeze_on_interruption() {
+        let runner = SubprocessRunner::new(None, None).with_output_format(OutputFormat::Exec);
+        let mut state = runner.state.lock().unwrap();
+        state.started = Some(Instant::now());
+        let mut agent = AgentExitStats::default();
+        for (step, tokens) in [(5, 20), (1, 10)] {
+            let stats = PiStats {
+                total_tokens: tokens,
+                cost_reported: true,
+                cost_total: 0.25,
+                ..Default::default()
+            };
+            state.pi_stats.merge(&stats).unwrap();
+            agent.record(step, Duration::from_secs(2), Some(&stats));
+        }
+        agent.record(6, Duration::from_secs(1), None);
+        state.agents.insert("test".into(), agent);
+        drop(state);
+        runner.finish_run(&Err(Error::interrupted("stopped")));
+        let stats = runner.exit_stats();
+        assert_eq!(stats.pi_stats.total_tokens, 30);
+        let agent = &stats.agents[0];
+        assert_eq!((agent.calls, agent.first_step), (3, 1));
+        assert_eq!(agent.duration, Duration::from_secs(5));
+        assert_eq!((agent.tokens, agent.cost), (Some(30), Some(0.5)));
+        assert_eq!(stats, runner.exit_stats());
+    }
+
+    #[test]
     fn gate_status_is_specific_to_the_invocation() {
         let runner = SubprocessRunner::new(None, None).with_output_format(OutputFormat::Exec);
         assert_eq!(runner.gate_status(), None);
@@ -3132,6 +3299,12 @@ esac
     fn shell_quotes_paths_with_spaces_and_metacharacters() {
         assert_eq!(shell_quote("/tmp/work"), "/tmp/work");
         assert_eq!(shell_quote("/tmp/work space"), "'/tmp/work space'");
+        for action in ["resume", "gate", "apply", "diff"] {
+            assert_eq!(
+                recovery_command(action, "123", Path::new("/tmp/work space")),
+                format!("dfl {action} 123 --workspace '/tmp/work space'")
+            );
+        }
         assert_eq!(shell_quote("/tmp/a'b"), "'/tmp/a'\\''b'");
         assert_eq!(shell_quote("/tmp/a$b"), "'/tmp/a$b'");
     }

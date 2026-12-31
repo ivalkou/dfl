@@ -103,6 +103,7 @@ class Session:
         assert b"\x1b[?1049l" in self.output
         tail = self.output.rsplit(b"\x1b[?1049l", 1)[1]
         assert re.search(rb"dfl resume [0-9-]+", tail)
+        assert tail.count(b"Adapter") == 1 and b"Artifacts" in tail and b"Logs" in tail, tail
         assert (b"read only" in tail) == (code == 0)
 
     def finish(self, code=0):
@@ -588,6 +589,8 @@ with Session("run", "publish.dfl", "--config", "init.dfl") as tty:
     assert b"[c] request changes" not in tty.output.lower()
     tty.send(b"Q")
     tty.finish(3)
+    tail = tty.output.rsplit(b"\x1b[?1049l", 1)[1]
+    assert b"publish.dfl" in tail and b"waiting" in tail and b"dfl gate " in tail, tail
 pending_run, = set(Path(".dfl/runs").iterdir()) - prior
 assert statuses(pending_run)[-1] == "waiting"
 with Session("gate", colors=True) as tty:
@@ -834,6 +837,11 @@ with Session(*args, colors=True) as tty:
     tty.send(b"\x1b")
     tty.expect("Tree")
     tty.close_result()
+    tail = tty.output.rsplit(b"\x1b[?1049l", 1)[1]
+    assert b"parallel.dfl" in tail and b"completed" in tail
+    assert re.search(rb"Agent +Calls +Time", tail) and b"Cost" not in tail
+    assert all(re.search(name + rb" +" + calls + rb" +", tail)
+               for name, calls in [(b"left", b"1"), (b"right", b"1"), (b"Total", b"2")]), tail
 assert any(b"extra detail" in p.read_bytes() for p in Path(".dfl/runs").glob("*/logs/*-agent.jsonl"))
 parallel_run, = set(Path(".dfl/runs").iterdir()) - prior
 with Session("resume", parallel_run.name, colors=True) as tty:

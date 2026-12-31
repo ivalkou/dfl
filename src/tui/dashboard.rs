@@ -1,6 +1,7 @@
 //! The terminal monitor owns the alternate screen. Workers only publish progress.
 mod changes;
 mod publication;
+pub mod summary;
 use publication::Operation;
 mod repeat;
 use crate::tui::console::{self, shortcut_rows};
@@ -522,6 +523,10 @@ impl Dashboard {
         let start = scroll.start(content.len(), rows);
         content.iter().skip(start).take(rows).cloned().collect()
     }
+    pub fn changes_summary(&self) -> Option<&str> {
+        self.changes.all_summary()
+    }
+
     pub fn in_details(&self) -> bool {
         self.pane.mode() == "Details"
     }

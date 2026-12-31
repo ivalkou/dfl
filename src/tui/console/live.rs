@@ -304,6 +304,15 @@ pub fn live_report(failed: bool) -> Option<(Vec<ReportBlock>, String)> {
     ))
 }
 
+// Replace only the dashboard's final statistics, keeping the runner's exact
+// recovery command (including its workspace and read-only distinction).
+pub fn live_exit_report(report: String) {
+    if let Some(state) = lock().as_mut() {
+        state.summary = Some(report);
+        state.stats.clear();
+    }
+}
+
 pub fn live_finish() {
     let state = lock().take();
     live_stop();

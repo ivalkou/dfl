@@ -916,6 +916,18 @@ folds and scroll position. `[Esc]` closes Details and returns to the active tab.
 In Tree and Graph, press `[f]` to follow again. [Changes](#changes-tab) has
 separate controls for browsing files and managing isolated runs.
 
+On exit, the live dashboard prints a report in terminal scrollback. It lists
+calls and elapsed time by agent, reported tokens and cost, log and artifact
+paths, and the applicable recovery command. `dfl resume` opens completed runs
+read-only. Isolated runs show publication status separately and include the
+change summary when available.
+
+The report covers the current invocation, including retries and work on both
+sides of a foreground gate. A fresh run or a separate `dfl resume` starts new
+counters. Total time measures execution, not time spent reviewing a gate or
+browsing results. Agent times can overlap. Step counts include subprocess
+attempts, not subsequent document checks.
+
 Result uses the full content area for output. It has no Activity panel.
 Like Details, it opens at the end and follows new output. Press `[↑]` to read
 earlier lines. Scroll back to the end with `[↓]` to resume following.

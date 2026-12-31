@@ -246,9 +246,14 @@ pub(crate) fn review(
                     continue;
                 }
                 drop(screen);
-                drop(terminal.take());
+                let stats = terminal
+                    .take()
+                    .map(|mut tty| std::mem::take(&mut tty.stats));
                 let result = edit(path);
                 *terminal = Terminal::open(OutputFormat::Text)?;
+                if let (Some(tty), Some(stats)) = (terminal.as_mut(), stats) {
+                    tty.stats = stats;
+                }
                 if let Err(e) = result {
                     view.notice = e.to_string();
                     screen = Screen::open();

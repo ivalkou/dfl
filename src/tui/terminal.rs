@@ -313,6 +313,7 @@ fn frame_ends_sync_after_partial_write_or_flush_failure() {
 }
 
 pub struct Terminal {
+    pub stats: dfl::runner::ExitStats,
     saved: tty::Termios,
     pending: Option<u8>,
     _signals: cancel::SignalGuard,
@@ -339,6 +340,7 @@ impl Terminal {
             return Ok(None);
         }
         Ok(Some(Self {
+            stats: Default::default(),
             _signals: cancel::install_scoped(),
             saved: tty::enable().map_err(input_error)?,
             pending: None,

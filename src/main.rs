@@ -889,21 +889,43 @@ impl Launch {
                     .then(|| dashboard::Dashboard::open(&self.program, &self.base, &self.file))
             });
             let result = tty.watch(screen.as_mut(), run);
+            if screen.is_some() {
+                dashboard::summary::accumulate(&mut tty.stats, runner.exit_stats());
+            }
             if screen.is_some() && result.as_ref().is_err_and(Error::is_interrupted) {
                 cancel::clear_interrupt();
             }
+            let result = result.map_err(console::compact_run_error);
+            let save_report = |tty: &Terminal, screen: &dashboard::Dashboard| {
+                if let Some(report) = dashboard::summary::render(
+                    &tty.stats,
+                    &self.file,
+                    &self.base,
+                    &self.setup,
+                    &result,
+                    runner.gate_status(),
+                    screen.changes_summary(),
+                ) {
+                    console::live_exit_report(report);
+                }
+            };
             if cancel::stopping() {
+                if let Some(screen) = &screen {
+                    save_report(tty, screen);
+                }
                 return Err(Error::interrupted("execution interrupted"));
             }
-            let result = result.map_err(console::compact_run_error);
             if let Some(status) = runner.gate_status() {
-                result?;
+                result.as_ref().map_err(Clone::clone)?;
                 if status == "waiting" {
                     // The interpreter has released its lock. Leave the live dashboard
                     // before offering the durable request in the resume loop.
                     if let Some(id) = runner.run_id() {
                         return Ok(LaunchResult::Next(id.to_owned()));
                     }
+                }
+                if let Some(screen) = &screen {
+                    save_report(tty, screen);
                 }
                 return Ok(LaunchResult::Stopped(status));
             }
@@ -919,7 +941,11 @@ impl Launch {
                 }
             }
             if let Some(mut screen) = screen {
-                match screen.finish(tty, &result, &self.program, &self.params)? {
+                let action = screen.finish(tty, &result, &self.program, &self.params);
+                if !matches!(action, Ok(dashboard::Action::Resume)) {
+                    save_report(tty, &screen);
+                }
+                match action? {
                     dashboard::Action::Exit => {}
                     dashboard::Action::Fork(id) => return Ok(LaunchResult::Next(id)),
                     dashboard::Action::Resume => {
@@ -1020,6 +1046,18 @@ fn run_resume(
         )?;
         // Show the effective policy, including a resume-time override, before approval.
         let mut journal = journal.with_auto_apply_override(auto_apply.take());
+        let setup = journal::JournalSetup {
+            isolate: isolation::isolated(&run_dir),
+            auto_apply: journal.auto_apply(),
+            root_fingerprint: meta.root_fingerprint,
+            log_root: meta.log_root,
+            log_base: meta.log_base,
+            pi_tokens: meta.pi_tokens,
+            codex_tokens: meta.codex_tokens,
+            agent_command: meta.agent_command,
+            agent_timeout: meta.agent_timeout,
+            bash_timeout: meta.bash_timeout,
+        };
         if terminal.is_some() && reply.is_none() {
             if let Some(request) = journal.pending_gate() {
                 journal.save_review_policy(&request.request_id)?;
@@ -1034,9 +1072,23 @@ fn run_resume(
                     std::mem::take(&mut notice),
                 )?;
                 if reply.is_none() {
+                    if let Some(tty) = &terminal {
+                        if let Some(report) = dashboard::summary::render(
+                            &tty.stats,
+                            &meta.root,
+                            &meta.base_workspace,
+                            &setup,
+                            &Ok(()),
+                            Some("waiting"),
+                            None,
+                        ) {
+                            console::stdout_unlimited_block(&report);
+                        }
+                    }
                     console::stdout_line(&format!(
-                        "{}  ·  dfl gate {run_id}",
-                        console::yellow("Review suspended")
+                        "{}  ·  {}",
+                        console::yellow("Review suspended"),
+                        dfl::runner::recovery_command("gate", run_id, &meta.base_workspace)
                     ));
                     exit_gate(terminal, "waiting");
                 }
@@ -1054,7 +1106,10 @@ fn run_resume(
         if let Some(decision) = reply.take() {
             journal.set_gate_reply(decision);
         }
-        if meta.codex_tokens.is_none() && meta.pi_tokens.is_none() && meta.agent_command.is_none() {
+        if setup.codex_tokens.is_none()
+            && setup.pi_tokens.is_none()
+            && setup.agent_command.is_none()
+        {
             return Err(Error::runtime(
                 "run journal has no adapter configuration",
                 None,
@@ -1073,18 +1128,7 @@ fn run_resume(
                 output
             },
             verbose,
-            setup: journal::JournalSetup {
-                isolate: isolation::isolated(&run_dir),
-                auto_apply: journal.auto_apply(),
-                root_fingerprint: meta.root_fingerprint,
-                log_root: meta.log_root,
-                log_base: meta.log_base,
-                pi_tokens: meta.pi_tokens,
-                codex_tokens: meta.codex_tokens,
-                agent_command: meta.agent_command,
-                agent_timeout: meta.agent_timeout,
-                bash_timeout: meta.bash_timeout,
-            },
+            setup,
         };
         dfl::cancel::install();
         id = match launch.execute(terminal.as_mut(), Some((journal, raw)), &mut screen)? {
