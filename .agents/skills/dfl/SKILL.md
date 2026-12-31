@@ -170,7 +170,8 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    after interruption or retry after failure. `[Ctrl+R]` opens the rerun menu
    in either case. After success, `[r]` opens that menu. Confirm with `[Enter]`.
    Resume, gate, Retry and fork reuse [saved workflow sources](references/runtime.md#source-snapshots)
-   in direct and isolated runs. Choose Rerun to load edits. Workspace and
+   in direct and isolated runs. Keep secrets outside `.dfl/workflows/`: DFL
+   saves the whole workflow tree. Choose Rerun to load edits. Workspace and
    artifact scripts remain live. Older journals still check original sources.
    Letter commands accept either case on English and Russian layouts. Input
    fields preserve typed text. Ctrl shortcuts depend on the terminal sending

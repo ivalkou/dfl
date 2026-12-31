@@ -1059,7 +1059,10 @@ Use `[↑/↓]` to select a file and `[Enter]` to toggle a directory or open a
 full-width, scrollable text view. `[Esc]` returns to the tree. At 80 columns
 or more, the right pane previews up to 64 KiB. Both views format `.md` files
 like agent results, including headings, lists, tables and fenced code blocks.
-The editor opens the original Markdown source. Symbolic links are omitted.
+Both views indent valid `.json` files up to 64 KiB and display escaped Unicode
+as readable text. Larger files, incomplete JSON and values that would expand
+beyond 512 KiB with indentation appear as plain text.
+The editor opens the original source. Symbolic links are omitted.
 After execution stops, press `[e]` to open the actual file in `$VISUAL`,
 `$EDITOR` or `vi`, in that order. Live execution and history are read-only.
 At a gate, only files declared writable by the gate can be edited.
@@ -1479,14 +1482,28 @@ Resource scripts execute from their saved paths, so `$0` or `__file__` points
 inside `sources/`. Use the working directory for live project files, not paths
 relative to the saved script.
 
-For `run-script #"lib/task.py"`, DFL saves **all** regular UTF-8 `.py` files
-beside the resolved script, including unused modules, and recurses into packages
-(directories with a regular `__init__.py`). Keep unrelated or sensitive modules
-in a separate directory. Discovery skips symlinks, namespace packages and data
-files. Each invocation gets a fresh temporary tree under `sources/` with the
-original Python filenames and package hierarchy. Installed dependencies still
-come from the interpreter environment. Start a new run to capture modules
-missing from an older snapshot.
+If the root workflow is under `.dfl/workflows/` (including `~/.dfl/workflows/`),
+DFL saves that **entire workflows directory** at startup, even for a nested
+workflow. This includes unused files, binary data and Git-ignored files. Keep
+secrets outside the tree. Each resource script runs in a fresh temporary copy
+under `sources/` with the original relative layout and execute permissions.
+For example, Bash can source a helper relative to `$0` and Python can import
+sibling modules. Writes in that copy do not carry over to another invocation.
+Installed tools and packages still come from the execution environment.
+
+For standalone workflows DFL does not recursively copy the directory containing
+the workflow. Put scripts and their helper files in a dedicated subdirectory
+such as `lib/`: `run-script #"lib/task.sh"` captures that script directory.
+A script beside a standalone root workflow gets only its own saved file. Move
+such scripts and sibling imports into `lib/` together. DFL does not recursively
+capture standalone script directories reached through hidden directories,
+`node_modules` or `__pycache__`.
+
+Directory scans skip symbolic links, special files, `.git`, `node_modules`,
+`.venv`, `__pycache__`, `.cache`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`
+and nested `.dfl/runs`. Explicit resource references still follow the normal
+source-root checks. A new run is required to capture files not in an older
+snapshot.
 
 Workspace and artifact `run-script` files remain live. Resume checks recorded
 scripts against the declared path, canonical target and content fingerprint.
@@ -1650,7 +1667,7 @@ other representations such as `1.0`, `1e0` and `"1"`.
 | `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, optional `journal_dir_target` (canonical journal directory), `log_root_target` (canonical external log root) and `log_dir_target` (canonical per-run log directory), adapter launch data for Pi, Codex or the external command, `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`, covering shell and script steps). Isolated runs add `isolate: true`. New runs set `snapshots: true` to require a saved root even after an interrupted launch. Written once at run creation. |
 | `auto_apply` | Saved automatic publication policy. A resume override updates the policy; forks do not inherit it. |
 | `checkpoint` | Initial state or completed parallel block: `ts`, `stmt`, `checkpoint` (zero-based), `workspace_tree`, `artifacts_tree`. |
-| `python_bundle` | The saved script's numeric `script` copy ID and the frozen list of `modules` copy IDs, including the script itself. Later child loads do not extend an existing bundle. |
+| `source_tree` | `anchor` identifies a saved entry by copy ID, `depth` counts path components from the tree root to that entry, and `files` lists the frozen copy IDs. Older `python_bundle` records remain readable. |
 | `source` | A loaded source (root workflow, child workflow, library, resource or executed script): lexical `path`, canonical `target` and content `fingerprint` (FNV-1a). For [snapshotted sources](#source-snapshots), `copy` identifies the saved file under `sources/` and `executable` records execute permission. Live scripts and older journals retain the original fingerprint and target checks. Older records can omit `target`. |
 | `sources_ready` | `count` is the cumulative number of saved source records after loading a workflow and its dependencies. A mismatch blocks replay. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |

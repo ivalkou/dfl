@@ -248,6 +248,9 @@ fn contents(
     let markdown = path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+    let mut json = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
     let target = scroll.as_deref().copied().unwrap_or(0);
     let message = |text| VecDeque::from([console::truncate_visible(text, width, "…")]);
     let Some(mut file) = open_file(root, path) else {
@@ -309,7 +312,14 @@ fn contents(
                 continue;
             }
         } else {
-            for part in text.split_inclusive('\n') {
+            // Never interpret the last chunk of a large file as a standalone value.
+            let formatted = if json && !more {
+                dfl::json::pretty_json(text, 8 * MAX_BYTES)
+            } else {
+                None
+            };
+            json = false;
+            for part in formatted.as_deref().unwrap_or(text).split_inclusive('\n') {
                 let line = part
                     .strip_suffix('\n')
                     .map(|s| s.strip_suffix('\r').unwrap_or(s));
@@ -406,6 +416,38 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn json_preview_and_reader_decode_strings_without_changing_values_or_source() {
+        let Temp(ref root) = Temp::new();
+        let path = root.join("decisions.JSON");
+        let raw =
+            r#"{"reason":"\u0414\u0430 \ud83d\ude00\n\u001b","ids":[123456789012345678901,{},[]]}"#;
+        fs::write(&path, raw).unwrap();
+        let mut scroll = 0;
+        for mode in [None, Some(&mut scroll)] {
+            let lines = contents(root, &path, 80, 10, mode);
+            assert_eq!(lines[1], r#"  "reason": "Да 😀\n\u001b","#);
+            assert_eq!(lines[3], "    123456789012345678901,");
+            assert_eq!(lines[4], "    {},");
+            assert_eq!(lines[5], "    []");
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        let deep = format!(
+            "{}{}0{}",
+            "[".repeat(100),
+            "0,".repeat(3000),
+            "]".repeat(100)
+        );
+        fs::write(&path, deep).unwrap();
+        assert_eq!(contents(root, &path, 4, 1, None)[0], "[[[[");
+        let partial = r#"{"reason":"\u0414""#;
+        fs::write(&path, partial).unwrap();
+        assert_eq!(contents(root, &path, 80, 10, None)[0], partial);
+        fs::write(&path, format!("{}[1,2]", "\n".repeat(MAX_BYTES))).unwrap();
+        scroll = MAX_BYTES;
+        assert_eq!(contents(root, &path, 80, 1, Some(&mut scroll))[0], "[1,2]");
     }
 
     #[test]

@@ -293,7 +293,10 @@ struct JournalInner {
     sources: BTreeMap<String, SourceRecord>,
     snapshots: BTreeMap<PathBuf, Snapshot>,
     sealed_sources: usize,
-    python_bundles: HashMap<u64, HashSet<u64>>,
+    // First capture wins if a later child adds an enclosing directory.
+    trees: Vec<(PathBuf, HashSet<u64>)>,
+    // Older runs saved a separate import set per Python script.
+    legacy_bundles: HashMap<u64, HashSet<u64>>,
     status: String,
 }
 
@@ -423,7 +426,8 @@ impl Journal {
                 sources,
                 snapshots: BTreeMap::new(),
                 sealed_sources: 0,
-                python_bundles: HashMap::new(),
+                trees: Vec::new(),
+                legacy_bundles: HashMap::new(),
                 status: "running".to_string(),
             }),
         })
@@ -484,7 +488,8 @@ impl Journal {
             sources: BTreeMap::new(),
             snapshots: BTreeMap::new(),
             sealed_sources: 0,
-            python_bundles: HashMap::new(),
+            trees: Vec::new(),
+            legacy_bundles: HashMap::new(),
             status: "running".to_string(),
         };
         for (index, line) in content.split('\n').enumerate() {
@@ -569,24 +574,36 @@ impl Journal {
             }
             match kind {
                 "checkpoint" => {}
-                "python_bundle" => {
-                    let invalid = || journal_error(path, index, "invalid Python bundle");
-                    let script = value
-                        .get("script")
+                "source_tree" | "python_bundle" => {
+                    let invalid = || journal_error(path, index, "invalid source tree");
+                    let legacy = kind == "python_bundle";
+                    let anchor = value
+                        .get(if legacy { "script" } else { "anchor" })
                         .and_then(Json::as_u64)
                         .ok_or_else(invalid)?;
-                    let modules = value
-                        .get("modules")
+                    let members = value
+                        .get(if legacy { "modules" } else { "files" })
                         .and_then(Json::as_array)
                         .ok_or_else(invalid)?
                         .iter()
                         .map(Json::as_u64)
                         .collect::<Option<HashSet<_>>>()
                         .ok_or_else(invalid)?;
-                    if !modules.contains(&script)
-                        || inner.python_bundles.insert(script, modules).is_some()
-                    {
+                    if !members.contains(&anchor) {
                         return Err(invalid());
+                    }
+                    if legacy {
+                        if inner.legacy_bundles.insert(anchor, members).is_some() {
+                            return Err(invalid());
+                        }
+                    } else {
+                        let depth = value
+                            .get("depth")
+                            .and_then(Json::as_u64)
+                            .ok_or_else(invalid)?;
+                        inner
+                            .restore_tree(anchor, depth, members)
+                            .map_err(|_| invalid())?;
                     }
                 }
                 "sources_ready" => {
@@ -1358,7 +1375,11 @@ impl Journal {
         {
             return Err(Error::runtime("workflow changed during launch", None));
         }
-        self.freeze_source(root, root, &bytes)
+        self.freeze_source(root, root, &bytes)?;
+        if let Some(dir) = root.ancestors().find(|p| p.ends_with(".dfl/workflows")) {
+            self.freeze_tree(dir, root)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn ensure_dependencies(
@@ -1376,12 +1397,10 @@ impl Journal {
         // Missing records must not turn a previously loaded child's inputs
         // into new live dependencies on replay. Seal each expanded set once.
         if snapshots {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            for input in dependencies {
-                if let Some(paths) = &input.python_modules {
-                    self.freeze_python_bundle(&mut inner, &input.target, paths)?;
-                }
+            for input in dependencies.iter().filter(|input| input.script) {
+                self.freeze_script_dir(&input.target)?;
             }
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let count = inner.snapshots.len();
             if inner.sealed_sources != count {
                 self.append_line(&format!(r#"{{"type":"sources_ready","count":{count}}}"#))?;
@@ -2198,7 +2217,7 @@ mod tests {
         let inputs = [library.clone(), alias.clone()].map(|path| crate::ast::Dependency {
             target: path.canonicalize().unwrap(),
             text: fs::read_to_string(&path).unwrap(),
-            python_modules: None,
+            script: false,
             path,
         });
         journal.ensure_dependencies(&inputs).unwrap();

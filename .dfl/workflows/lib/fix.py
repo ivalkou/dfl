@@ -43,6 +43,12 @@ def read(path):
     return path.read_bytes().decode('utf-8')
 
 
+def json_text(value, *, sort_keys=False):
+    text = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=sort_keys)
+    # Symlink targets may contain surrogate-escaped bytes from os.readlink().
+    return text.encode('utf-8', 'backslashreplace').decode('utf-8') + '\n'
+
+
 def workspace():
     # Compare actual file contents, not commit IDs: DFL creates a private Git history.
     files = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others',
@@ -103,7 +109,7 @@ def receipts(completed, findings, after, final_paths, omitted=()):
                      if 'check_location' in findings[key])
         entries.append({'issues': {key: issue_digest(findings[key]) for key in ids},
                         'files': {name: after.get(name) for name in sorted(names)}})
-    return json.dumps(entries, sort_keys=True)
+    return entries
 
 
 def russian(value, field):
@@ -379,8 +385,8 @@ def main(action):
             groups[int(item['severity'][1])].append(item)
         text = report if todo == findings else audit.render(groups)
         write(snapshot, text)
-        write(original, json.dumps(registry))
-        write(staged, json.dumps(dict(commands={}, feedback='')))
+        write(original, json_text(registry))
+        write(staged, json_text(dict(commands={}, feedback='')))
         write(guidance, instructions(suppressed))
         write(source, f'{audit.digest(name, report, text, registry)}  {name}')
         print('READY' if todo else 'EMPTY')
@@ -406,7 +412,7 @@ def main(action):
     active = artifacts / 'current-task.md'
 
     def save(state):
-        write(progress, json.dumps(state, ensure_ascii=False, indent=2) + '\n')
+        write(progress, json_text(state))
 
     if action == 'plan':
         try:
@@ -460,7 +466,7 @@ def main(action):
             print('INVALID')
             return
         commands = {**previous.get('commands', {}), **edits}
-        write(staged, json.dumps(dict(commands=commands, feedback=remaining or DECISIONS_ONLY)))
+        write(staged, json_text(dict(commands=commands, feedback=remaining or DECISIONS_ONLY)))
         write(guidance, instructions({**suppressed, **commands}))
         write(result, summary)
         print('OK')
@@ -469,7 +475,7 @@ def main(action):
         require(n == len(tasks), 'Unfinished repair tasks')
         if not original.exists() and not staged.exists():
             write(guidance, instructions({}))
-            write(staged, json.dumps(dict(commands={}, feedback='')))
+            write(staged, json_text(dict(commands={}, feedback='')))
         request = json.loads(read(staged), object_pairs_hook=unique_fields)
         commands = request['commands']
         require(commands.keys() <= eligible.keys(), 'Ineligible finding in staged decisions')
@@ -490,12 +496,12 @@ def main(action):
         (artifacts / 'repairs.pending').unlink(missing_ok=True)
         # Replay from the last PASS, not the in-progress request list.
         requests = json.loads(read(passed))['requests'] + [os.environ['FEEDBACK']]
-        write(feedback, json.dumps(requests, ensure_ascii=False, indent=2))
-        write(history, '[]')
+        write(feedback, json_text(requests))
+        write(history, json_text([]))
         return
     if action == 'automatic':
         require(n == len(tasks), 'Unfinished repair tasks')
-        write(automatic, json.dumps(workspace()))
+        write(automatic, json_text(workspace()))
         return
     if action == 'guard' and 'CORRECTION' in os.environ:
         require(n == len(tasks), 'Unfinished repair tasks')
@@ -508,7 +514,7 @@ def main(action):
         changes = {key: after.get(key) for key in changed_paths(previous, after)}
         rounds.append(dict(reason=os.environ['REASON'] or os.environ['INITIAL'],
                            correction=os.environ['CORRECTION'], files=changes))
-        write(history, json.dumps(rounds, ensure_ascii=False, indent=2))
+        write(history, json_text(rounds))
         print(len(rounds))
         return
     attempts = artifacts / 'attempts.json'
@@ -516,8 +522,8 @@ def main(action):
         issues = {key: issue_digest(findings[key]) for key in tasks[n]['ids']}
     if action == 'next':
         if n == len(tasks):
-            write(baseline, json.dumps(workspace()))
-            write(history, '[]')
+            write(baseline, json_text(workspace()))
+            write(history, json_text([]))
             print('DONE')
         else:
             write(active, current(n, tasks[n]))
@@ -528,10 +534,9 @@ def main(action):
                 save(state)
                 print('BLOCKED')
             else:
-                write(artifacts / 'before.json', json.dumps(workspace()))
+                write(artifacts / 'before.json', json_text(workspace()))
                 prior = previous_history(artifacts, name, issues)
-                write(attempts, json.dumps(dict(issues=issues, previous=prior, attempts=[]),
-                                           ensure_ascii=False, indent=2))
+                write(attempts, json_text(dict(issues=issues, previous=prior, attempts=[])))
                 print('TASK')
         return
 
@@ -553,14 +558,14 @@ def main(action):
                 'Unexpected repair attempt')
         entries[index:] = [dict(implementation=os.environ['IMPLEMENTATION'],
                                 verdict=os.environ['FAILURE'], strategy=os.environ['STRATEGY'])]
-        write(attempts, json.dumps(log, ensure_ascii=False, indent=2))
+        write(attempts, json_text(log))
         budget = os.environ['BUDGET']
         if budget.startswith('STOP:'):
             run = artifacts.parent
             data = dict(report=name, issues=issues, run_id=run.name, checkpoint=budget_checkpoint(run, budget),
                         attempts=entries, reason=budget)
             data['digest'] = audit.digest(data)
-            write(history_path(artifacts, name, issues), json.dumps(data, ensure_ascii=False, indent=2))
+            write(history_path(artifacts, name, issues), json_text(data))
         print(len(entries))
     elif action == 'skip':
         if not previous:
@@ -612,12 +617,16 @@ def main(action):
             write(result, result_text(plan, completed, final_paths, os.environ['FAILURE'],
                                       failed=True, actions=actions, findings=findings))
             return
-        expected = receipts(completed, findings, after, final_paths, actions)
+        entries = receipts(completed, findings, after, final_paths, actions)
+        expected = json_text(entries, sort_keys=True)
         pending_file = artifacts / 'repairs.pending'
         fingerprint = audit.digest(sorted(after.items()))
         if action == 'approved':
             reviewed = json.loads(read(passed))
-            require(read(pending_file) == expected and reviewed['workspace'] == fingerprint
+            # Older gates staged compact, ASCII-escaped receipts.
+            pending_text = read(pending_file)
+            require((pending_text == expected or pending_text == json.dumps(entries, sort_keys=True))
+                    and reviewed['workspace'] == fingerprint
                     and reviewed.get('commands', {}) == commands and reviewed.get('registry', {}) == updated,
                     'Files changed during review')
             with decisions.lock(reports):
@@ -632,8 +641,8 @@ def main(action):
                                   actions=actions, findings=findings)
             write(result, summary)
             requests = json.loads(read(feedback)) if os.environ.get('FEEDBACK') else []
-            write(passed, json.dumps(dict(workspace=fingerprint, requests=requests, summary=summary,
-                                          commands=commands, registry=updated), ensure_ascii=False))
+            write(passed, json_text(dict(workspace=fingerprint, requests=requests, summary=summary,
+                                         commands=commands, registry=updated)))
             write(pending_file, expected)
             print('PASS')
     elif action != 'guard':

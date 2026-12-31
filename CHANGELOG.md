@@ -6,6 +6,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- Artifacts now indents valid `.json` files up to 64 KiB and displays escaped
+  Unicode as readable text in both the preview and full-width reader.
 - Press `t` in Details to show or hide available Pi thinking blocks and Codex
   reasoning summaries independently of the expanded log.
 - Direct and isolated runs now [save workflow sources](docs/runtime.md#source-snapshots)
@@ -77,8 +79,11 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Fixed
 
-- Python resource scripts can import sibling `.py` modules and regular packages
-  from the run's source snapshot, including after resume or fork.
+- Resource scripts can use relative imports, helpers and data files in any
+  language after resume or fork. Runs under `.dfl/workflows/` now snapshot
+  the entire workflow tree, including unused and Git-ignored regular files.
+  Keep secrets outside it. Standalone workflows can use a dedicated script
+  subdirectory without snapshotting the entire project.
 - Isolated runs and forks preserve Git ignore rules from the original
   repository, including `.git/info/exclude` and parent `.gitignore` files.
   Ignored files stay out of diffs, checkpoints and publication even when

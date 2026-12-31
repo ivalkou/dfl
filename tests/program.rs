@@ -16488,46 +16488,113 @@ mod gates {
         }
     }
 
+    fn source_copies(run: &Path) -> Vec<Vec<u8>> {
+        fs::read_dir(run.join("sources"))
+            .unwrap()
+            .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+            .collect()
+    }
+
     #[test]
-    fn dynamic_python_script_gets_its_own_frozen_module_set() {
-        if !python3_available() {
-            return;
-        }
+    fn gate_resumes_nested_workflow_with_the_complete_workflows_tree() {
         for mode in ["--no-isolate", "--isolate"] {
-            let temp = repo("python-child");
+            let temp = repo("workflow-tree");
             let root = &temp.path;
-            fs::write(root.join("early.py"), "from pathlib import Path\nassert not Path(__file__).with_name('late.py').exists()\n").unwrap();
-            // Captured as a sibling, but not yet used as an entry point.
+            // Keep the fixture (including its fake .git) out of the Git checkout.
+            fs::write(root.join(".gitignore"), "/.dfl/workflows/\n").unwrap();
+            let tree = root.join(".dfl/workflows");
+            let sub = tree.join("sub");
+            fs::create_dir_all(&sub).unwrap();
+            fs::create_dir(tree.join("data")).unwrap();
+            let init = root.join("init.dfl");
+            fs::write(&init, "(dfl 1)\n").unwrap();
+            let task = sub.join("task.dfl");
             fs::write(
-                root.join("child.py"),
-                "import late\nassert late.value == 42\n",
+                &task,
+                r#"(dfl 1)
+(gate review "Continue?")
+(run-script #"step.sh" :interpreter "/bin/bash")"#,
             )
             .unwrap();
-            let mut cmd = workflow(
-                root,
-                "",
-                r#"(gate start "Provide the child.")
-(run-file "child.dfl")
-(run-script #"early.py" :interpreter "python3")"#,
-            );
-            let events = jsonl(cmd.arg(mode), 3);
+            fs::write(
+                sub.join("step.sh"),
+                r#"set -eu
+here=$(dirname "$0")
+source "$here/helper.sh"
+for skipped in .git .venv node_modules __pycache__ file-link dir-link; do
+    [[ ! -e "$here/../$skipped" && ! -L "$here/../$skipped" ]]
+done
+emit "$here/../data/input.bin" > result
+"#,
+            )
+            .unwrap();
+            fs::write(sub.join("helper.sh"), "emit() { cat \"$1\"; }\n").unwrap();
+            fs::write(tree.join("data/input.bin"), b"\x00\xffinput").unwrap();
+            fs::write(tree.join("unused.txt"), "unused text").unwrap();
+            fs::write(tree.join("data/unused.bin"), b"\xff\x00unused").unwrap();
+            for name in [".git", ".venv", "node_modules", "__pycache__"] {
+                fs::create_dir(tree.join(name)).unwrap();
+                fs::write(tree.join(name).join("ignored"), "excluded content").unwrap();
+            }
+            std::os::unix::fs::symlink("unused.txt", tree.join("file-link")).unwrap();
+            std::os::unix::fs::symlink("data", tree.join("dir-link")).unwrap();
+
+            let events = jsonl(cli_run(&task, root, None, &init).arg(mode), 3);
+            let run = only_run_dir(root);
+            let copies = source_copies(&run);
+            assert!(copies.iter().any(|bytes| bytes == b"unused text"));
+            assert!(copies.iter().any(|bytes| bytes == b"\xff\x00unused"));
+            assert!(!copies.iter().any(|bytes| bytes == b"excluded content"));
+
+            fs::remove_dir_all(tree).unwrap();
             let work = if mode == "--isolate" {
-                only_run_dir(root).join("workspace")
+                let work = run.join("workspace");
+                let private_tree = work.join(".dfl/workflows");
+                if private_tree.exists() {
+                    fs::remove_dir_all(private_tree).unwrap();
+                }
+                work
             } else {
                 root.clone()
             };
-            fs::write(
-                work.join("child.dfl"),
-                r#"(dfl 1)
-(gate review "Continue?")
-(run-script #"child.py" :interpreter "python3")"#,
-            )
-            .unwrap();
-            fs::write(work.join("late.py"), "value = 42\n").unwrap();
-            let events = jsonl(&mut decide(root, pending(&events), "approve"), 3);
-            fs::remove_file(work.join("late.py")).unwrap();
             jsonl(&mut decide(root, pending(&events), "approve"), 0);
+            assert_eq!(fs::read(work.join("result")).unwrap(), b"\x00\xffinput");
+            if mode == "--isolate" {
+                let events = jsonl(action(&run, "fork").args(["--from", "0"]), 3);
+                let request = pending(&events);
+                let fork = root.join(".dfl/runs").join(request.str_field("run_id"));
+                fs::remove_dir_all(run.join("sources")).unwrap();
+                jsonl(&mut decide(root, request, "approve"), 0);
+                assert_eq!(
+                    fs::read(fork.join("workspace/result")).unwrap(),
+                    b"\x00\xffinput"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn standalone_workflow_does_not_snapshot_unrelated_project_files() {
+        let temp = repo("standalone-sources");
+        let root = &temp.path;
+        fs::write(root.join("unrelated.bin"), b"\xff\x00private").unwrap();
+        fs::write(root.join("task.sh"), "exit 0").unwrap();
+        fs::create_dir_all(root.join(".private/bin")).unwrap();
+        fs::write(root.join(".private/bin/secret"), "never copy").unwrap();
+        fs::write(root.join(".private/bin/step.sh"), "exit 1").unwrap();
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(gate review "Continue?")
+(run-script #"task.sh" :interpreter "/bin/bash")
+(run-script #".private/bin/step.sh" :interpreter "/bin/bash")"#,
+        );
+        jsonl(cmd.arg("--no-isolate"), 3);
+        let copies = source_copies(&only_run_dir(root));
+        assert_eq!(copies.len(), 3);
+        assert!(copies.contains(&fs::read(root.join("task.dfl")).unwrap()));
+        assert!(copies.iter().any(|bytes| bytes == b"exit 0"));
+        assert!(copies.iter().any(|bytes| bytes == b"exit 1"));
     }
 
     #[test]

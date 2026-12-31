@@ -79,6 +79,51 @@ pub fn parse_json_line(line: &str) -> Option<Json> {
     }
 }
 
+/// Format validated tokens rather than reprinting rounded floating-point values.
+/// Return `None` for invalid input or when indentation exceeds the output budget.
+pub fn pretty_json(text: &str, max_bytes: usize) -> Option<String> {
+    parse_json_line(text)?;
+    let mut parser = JsonParser {
+        bytes: text.as_bytes(),
+        pos: 0,
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0;
+    let mut previous = None;
+    loop {
+        parser.skip_ws();
+        let Some(token) = parser.peek() else {
+            return Some(out);
+        };
+        let closing = matches!(token, b'}' | b']');
+        let opened = matches!(previous, Some(b'{' | b'['));
+        if closing {
+            depth -= 1;
+        }
+        if previous == Some(b',') || opened != closing {
+            out.push('\n');
+            out.push_str(&"  ".repeat(depth));
+        }
+        match token {
+            b'"' => out.push_str(&crate::report::json_string(&parser.string().ok()?)),
+            b'-' | b'0'..=b'9' => out.push_str(parser.number_text().ok()?),
+            _ => {
+                parser.pos += 1;
+                out.push(token as char);
+                match token {
+                    b'{' | b'[' => depth += 1,
+                    b':' => out.push(' '),
+                    _ => {}
+                }
+            }
+        }
+        if out.len() > max_bytes {
+            return None;
+        }
+        previous = Some(token);
+    }
+}
+
 #[test]
 fn rejects_excessive_nesting() {
     let deep = format!("{}null{}", "[".repeat(10000), "]".repeat(10000));

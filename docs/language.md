@@ -1463,8 +1463,9 @@ Direct and isolated runs save the root workflow and all transitive static
 dependencies at startup. A workspace or artifact `run-file` child and its
 static dependencies are saved on first load. Resume, gate decisions, Retry
 and fork reuse these [source snapshots](runtime.md#source-snapshots). Rerun
-reads current sources. For `.py` resource scripts, the snapshot includes
-sibling Python modules and regular packages, even if not imported.
+reads current sources. Runs launched under `.dfl/workflows/` save that whole
+workflow tree, including script helpers and data files. For standalone workflows,
+keep resource scripts and helpers together in a dedicated subdirectory.
 Workspace and artifact `run-script` files remain live
 and subject to resume checks. Older journals retain their original checks.
 

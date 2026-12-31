@@ -165,7 +165,6 @@ struct Loader<'a> {
     preview: bool,
     check_child: Option<&'a mut ChildCheck<'a>>,
     dependencies: BTreeMap<PathBuf, Dependency>,
-    python_dirs: HashMap<PathBuf, Vec<PathBuf>>,
     // Depth, source root and program workspace are part of the key so cached
     // libraries cannot leak a different resolution context.
     libraries: HashMap<(PathBuf, usize, PathBuf, PathBuf), Unit>,
@@ -347,7 +346,7 @@ impl Loader<'_> {
             path: path.to_owned(),
             target,
             text,
-            python_modules: None,
+            script: false,
         }))
     }
 
@@ -398,7 +397,7 @@ impl Loader<'_> {
                     path: path.to_owned(),
                     target: target.clone(),
                     text,
-                    python_modules: None,
+                    script: false,
                 },
             );
         }
@@ -460,49 +459,6 @@ impl Loader<'_> {
                 Error::validate(format!("{label} '{raw}': {message}"), Some(span))
             })?;
         Ok((path, canonical))
-    }
-
-    fn python_dependencies(&mut self, dir: &Path, root: &Path, span: Span) -> Result<Vec<PathBuf>> {
-        if let Some(paths) = self.python_dirs.get(dir) {
-            return Ok(paths.clone());
-        }
-        let mut paths = Vec::new();
-        let error = |e: std::io::Error| {
-            Error::validate(
-                format!("run-script: cannot inspect '{}': {e}", dir.display()),
-                Some(span),
-            )
-        };
-        for entry in fs::read_dir(dir).map_err(error)? {
-            let entry = entry.map_err(error)?;
-            let kind = entry.file_type().map_err(error)?;
-            let path = entry.path();
-            if kind.is_dir() {
-                match path.join("__init__.py").symlink_metadata() {
-                    Ok(meta) if meta.is_file() => {
-                        paths.extend(self.python_dependencies(&path, root, span)?)
-                    }
-                    Ok(_) => (),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(e) => return Err(error(e)),
-                }
-            } else if kind.is_file() && path.extension() == Some(OsStr::new("py")) {
-                let error = |message: &str| {
-                    Error::validate(
-                        format!("run-script '{}': {message}", path.display()),
-                        Some(span),
-                    )
-                };
-                if path.to_str().is_none() {
-                    return Err(error("expected a UTF-8 path"));
-                }
-                self.dependency(dir, &path, root, "source root", error)?;
-                paths.push(path);
-            }
-        }
-        paths.sort();
-        self.python_dirs.insert(dir.to_owned(), paths.clone());
-        Ok(paths)
     }
 
     fn workspace_input(
@@ -621,19 +577,22 @@ impl Loader<'_> {
                     let span = target.span.unwrap_or(stmt.span);
                     let (key, canonical) =
                         self.resource_input(file, source_root, &raw, false, "run-script", span)?;
-                    // Runtime children can mix new inputs with already frozen scripts.
-                    if canonical.extension() == Some(OsStr::new("py"))
-                        && !self.snapshots_only
-                        && !self
-                            .journal
-                            .is_some_and(|j| j.has_python_bundle(&canonical))
+                    // A standalone workflow may live in a repository root or HOME.
+                    // Only opt a separate script subdirectory into recursive capture.
+                    let subdir = canonical
+                        .parent()
+                        .and_then(|dir| dir.strip_prefix(source_root).ok());
+                    if subdir.is_some_and(|p| {
+                        !p.as_os_str().is_empty()
+                            && p.iter().all(|part| {
+                                !part.to_string_lossy().starts_with('.')
+                                    && part != "node_modules"
+                                    && part != "__pycache__"
+                            })
+                    }) && !self.snapshots_only
+                        && self.snapshot(&canonical)?.is_none()
                     {
-                        let modules = self.python_dependencies(
-                            canonical.parent().unwrap(),
-                            source_root,
-                            span,
-                        )?;
-                        self.dependencies.get_mut(&key).unwrap().python_modules = Some(modules);
+                        self.dependencies.get_mut(&key).unwrap().script = true;
                     }
                     target.resolved = Some(canonical);
                 }
@@ -1026,41 +985,6 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
-    }
-
-    #[test]
-    fn python_script_captures_only_modules_and_regular_packages() {
-        let f = Fixture::new();
-        for dir in ["pkg/sub", "plain", "linked_init"] {
-            fs::create_dir_all(f.0.join(dir)).unwrap();
-        }
-        let expected = [
-            "main.py",
-            "pkg/__init__.py",
-            "pkg/sub/__init__.py",
-            "pkg/sub/util.py",
-            "tools.py",
-        ];
-        for path in expected {
-            f.write(path, "");
-        }
-        for path in ["pkg/data.txt", "plain/util.py", "linked_init/util.py"] {
-            f.write(path, "");
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            symlink("tools.py", f.0.join("alias.py")).unwrap();
-            symlink("pkg", f.0.join("alias")).unwrap();
-            symlink("../tools.py", f.0.join("linked_init/__init__.py")).unwrap();
-        }
-        let program = f.check(r#"(dfl 1) (run-script #"main.py")"#).unwrap();
-        let paths: Vec<_> = program
-            .dependencies
-            .iter()
-            .map(|d| d.path.clone())
-            .collect();
-        assert_eq!(paths, expected.map(|path| f.0.join(path)));
     }
 
     #[test]

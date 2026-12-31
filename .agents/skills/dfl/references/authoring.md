@@ -606,6 +606,9 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   children. Workspace and artifact `run-file` children and their dependencies
   are saved on first load. Resume, gate, Retry and fork reuse the
   [saved sources](runtime.md#source-snapshots); Rerun reads current sources.
+  Launches under `.dfl/workflows/` capture the whole workflow directory,
+  including Git-ignored files. Keep secrets elsewhere. For standalone workflows,
+  put resource scripts and their helpers in a dedicated subdirectory.
   Older journals still check the originals. Steps should tolerate being re-run
   because workspace/artifacts files are not rolled back. Dry-runs are not
   resumable. Full CLI/journal details are in

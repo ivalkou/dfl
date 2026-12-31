@@ -88,6 +88,10 @@ Use `dfl info FILE` to distinguish a library (`:type library`, not runnable)
 from a workflow. The picker skips both libraries and workflows with
 `:hidden #t`. You can still run a hidden workflow by path.
 
+Keep credentials and unrelated private files outside project and user
+`.dfl/workflows/` directories. Launching a workflow there saves the whole
+workflow tree, including Git-ignored files, in the run directory.
+
 When updating workflows, preserve each unfinished run's `sources/` directory
 and `journal.jsonl`. Direct and isolated runs [save workflow sources](docs/runtime.md#source-snapshots)
 at startup, except workspace and artifact `run-file` children and their

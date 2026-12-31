@@ -78,6 +78,25 @@ class FinalRepairTest(unittest.TestCase):
         self.files['obsolete.rs'] = 'restored'
         self.assertEqual(fix.pending(self.approved.parent, self.findings), self.findings)
 
+    def test_snapshot_preserves_surrogate_escaped_link_targets(self):
+        self.files['link'] = 'link:пример/\udcff'
+        self.action('automatic')
+        data = (self.report.parent / 'automatic-before.json').read_text(encoding='utf-8')
+        self.assertIn('пример', data)
+        self.assertEqual(json.loads(data), self.files)
+
+    def test_json_artifacts_are_readable_even_when_approving_legacy_receipts(self):
+        self.files['пример.rs'] = 'added'
+        self.action('result', FINAL='PASS: Проверено')
+        entries = json.loads(self.pending.read_text(encoding='utf-8'))
+        self.pending.write_text(json.dumps(entries, sort_keys=True), encoding='utf-8')
+        self.action('approved')
+        self.assertEqual(json.loads(self.approved.read_bytes()), entries)
+        for path in self.approved.parent.glob('*.json'):
+            with self.subTest(artifact=path.name):
+                text = path.read_text(encoding='utf-8')
+                self.assertEqual(text, json.dumps(json.loads(text), ensure_ascii=False, indent=2) + '\n')
+
     def test_open_rechecks_supersede_legacy_and_previous_receipts(self):
         item = self.findings['DFL-001']
         legacy = fix.audit.digest(dict(location=item['location'], severity=item['severity']))
