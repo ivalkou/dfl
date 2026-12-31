@@ -1387,8 +1387,8 @@ or `dfl rollback ID`, but not after `dfl discard ID`. See the
 
 Real `dfl run` launches are resumable through an internal run journal (operational details in
 [dfl resume](runtime.md#dfl-resume)); `dfl exec` runs do not create a journal and are not
-resumable. The interactive dashboard shows `[1] Workflow`, `[2] Result` and
-`[3] Changes`. Press a number to select a tab or cycle with `[Tab]` and
+resumable. The interactive dashboard shows `[1] Workflow`, `[2] Result`,
+`[3] Changes` and `[4] Artifacts`. Press a number to select a tab or cycle with `[Tab]` and
 `[Shift+Tab]`. In Workflow, `[v]` switches between Tree and Graph. The view,
 selection and follow setting persist across tabs. In Workflow and Result, `[Enter]`
 opens step details at the end. `[Esc]` closes them without switching tabs. In

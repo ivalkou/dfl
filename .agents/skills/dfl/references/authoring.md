@@ -524,7 +524,7 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
 - On supported macOS and Linux systems, foreground text `run`, `resume`
   and `fork` sessions are interactive when stdin
   and stdout are terminals and `TERM` is not `dumb`. The header shows
-  `[1] Workflow`, `[2] Result` and `[3] Changes`.
+  `[1] Workflow`, `[2] Result`, `[3] Changes` and `[4] Artifacts`.
   In Workflow, `[v]` switches between Tree and Graph. The view, selected step
   and follow setting persist across tabs.
   Press a number to select a tab. `[Tab]` cycles forward and `[Shift+Tab]` backward.

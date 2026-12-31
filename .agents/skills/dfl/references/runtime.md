@@ -901,7 +901,7 @@ The default live screen fits the terminal. Follow highlights the newest running
 step in Tree and Graph. With color disabled, look for the ▶ marker.
 In Tree, status colors and the selection background apply only to step labels.
 Connectors stay dim in the dashboard, run history and interactive previews.
-The header shows `[1] Workflow`, `[2] Result` and `[3] Changes`.
+The header shows `[1] Workflow`, `[2] Result`, `[3] Changes` and `[4] Artifacts`.
 Workflow starts in Tree. Press `[v]` (`v/V` or `м/М`) in Workflow to switch
 between Tree and Graph without changing the selected step or follow setting.
 Switching tabs preserves the Workflow view, selection and follow setting.
@@ -970,7 +970,7 @@ Children generated during execution may not appear in the preview.
 | Failed | Press `[r]` to retry unfinished work in the same run, or `[Ctrl+R]` to start over from the rerun menu. Retry uses `dfl resume` semantics: completed steps, including successful `parallel` branches, are marked `restored`. Partial edits remain in place. Applying or discarding private changes disables Retry. |
 | Completed | Press `[r]` to open the rerun menu. |
 | Rerun menu | Review the previous inputs. Use `[←/→]` and `[Backspace]` to edit, `[Ctrl+U]` to clear, `[Enter]` to advance, `[↑]` to go back and `[Esc]` to cancel. Press `[Enter]` on the confirmation screen to start over with a new run ID. Without inputs, the menu opens directly on that screen. |
-| Completed, Failed or Interrupted | Scroll with `[↑/↓]`. Press `[1]`, `[2]` or `[3]` to open Workflow, Result or Changes. `[Tab]` cycles forward and `[Shift+Tab]` backward. Press `[q]` or `[Ctrl+C]` to exit. DFL may [warn about pending changes](#changes-tab) first. Exit codes are 0 for success, 1 for failure and 130 for interruption. |
+| Completed, Failed or Interrupted | Scroll with `[↑/↓]`. Press `[1]`–`[4]` to open Workflow, Result, Changes or Artifacts. `[Tab]` cycles forward and `[Shift+Tab]` backward. Press `[q]` or `[Ctrl+C]` to exit. DFL may [warn about pending changes](#changes-tab) first. Exit codes are 0 for success, 1 for failure and 130 for interruption. |
 | Viewing a completed run | Workflow opens in Tree with recorded steps and Activity. Press `[2]` for Result. Only `[q]` appears as an exit shortcut. Both `[q]` and `[Ctrl+C]` close the view with code 0. Neither `[r]` nor `[Ctrl+R]` starts work. |
 
 After completion, failure or interruption, a persistent status line replaces
@@ -1009,6 +1009,16 @@ verbose execution exits with code 130.
 DFL waits for child processes to stop. Before you retry, check for partial
 changes: DFL does not undo them,
 and restarting the step can repeat its side effects.
+
+#### Artifacts tab
+
+Press `[4]` to browse the current run's `artifacts/` directory, including at a gate.
+Use `[↑/↓]` to select a file and `[Enter]` to toggle a directory or open a
+full-width, scrollable text view. `[Esc]` returns to the tree. At 80 columns
+or more, the right pane previews up to 64 KiB. Symbolic links are omitted.
+After execution stops, press `[e]` to open the actual file in `$VISUAL`,
+`$EDITOR` or `vi`, in that order. Live execution and history are read-only.
+At a gate, only files declared writable by the gate can be edited.
 
 #### Changes tab
 
@@ -1107,7 +1117,8 @@ reopen the gate before submitting a decision.
 | --- | --- |
 | `[↑/↓]` | Scroll the selected document. |
 | `[←/→]` or `[Tab]` | Switch between review materials. |
-| `[3]` | Open **[3] Changes**, a read-only workspace diff. Use `[↑/↓]` to select a checkpoint or file, `[Enter]` to open it and `[↑/↓]` to scroll the full diff. Return to review with `[Esc]` or `[3]`. Only at a gate, `[4]` still works in place of `[3]` for compatibility. |
+| `[3]` | Open **[3] Changes**, a read-only workspace diff. Use `[↑/↓]` to select a checkpoint or file, `[Enter]` to open it and `[↑/↓]` to scroll the full diff. Return to review with `[Esc]` or `[3]`. |
+| `[4]` | Open [Artifacts](#artifacts-tab). Press `[4]` or `[Esc]` from the tree to return to review. |
 | `[d]` | Toggle the full path and document contracts for the review. |
 | `[e]` | Edit the selected file if declared in `:writes`. DFL refreshes the request when the editor closes. |
 | `[f]` | Refresh the request after editing elsewhere. |

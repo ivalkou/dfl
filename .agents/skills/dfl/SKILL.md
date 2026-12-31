@@ -151,7 +151,7 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    an unfinished run ID. See [interactive sessions](references/runtime.md#interactive-sessions)
    for the session picker, run controls and completed results. Press `[q]` to
    close the dashboard after execution. `[2]` opens Result without starting work.
-   The header shows `[1] Workflow`, `[2] Result` and `[3] Changes`.
+   The header shows `[1] Workflow`, `[2] Result`, `[3] Changes` and `[4] Artifacts`.
    In Workflow, `[v]` switches between Tree and Graph. The view, selected step
    and follow setting persist across tabs.
    `[Tab]` cycles forward and `[Shift+Tab]` backward. In [Changes](references/runtime.md#changes-tab),

@@ -178,7 +178,8 @@ example, `[r]` accepts `r`, `R`, `к` or `К`. DFL preserves text in search,
 comment and rerun fields. Ctrl shortcuts depend on the terminal sending the
 corresponding control code.
 
-- The header shows **[1] Workflow**, **[2] Result** and **[3] Changes**.
+- The header shows **[1] Workflow**, **[2] Result**, **[3] Changes** and **[4] Artifacts**.
+  In [Artifacts](runtime.md#artifacts-tab), press `[Enter]` for full-width text or `[e]` to edit.
   **▶** marks the active tab. Press a number to select a tab. `[Tab]` cycles
   forward and `[Shift+Tab]` backward. Workflow starts in Tree. Press `[v]`
   (`v/V` or `м/М`) there to switch between Tree and Graph without changing

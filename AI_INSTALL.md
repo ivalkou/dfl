@@ -368,7 +368,7 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   settings, not the current config or adapter/log overrides. It accepts only
   `--workspace`, `--verbose` and `--output`. In an interactive text
   session, `dfl resume` opens a picker and completed runs open read-only.
-  The header shows `[1] Workflow`, `[2] Result` and `[3] Changes`.
+  The header shows `[1] Workflow`, `[2] Result`, `[3] Changes` and `[4] Artifacts`.
   In Workflow, `[v]` switches between Tree and Graph. The view, selected step
   and follow setting persist across tabs.
   Press a number to select a tab. `[Tab]` cycles forward and `[Shift+Tab]` backward.

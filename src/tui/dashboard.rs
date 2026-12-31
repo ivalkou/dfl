@@ -6,6 +6,7 @@ use publication::Operation;
 mod repeat;
 use crate::tui::console::{self, shortcut_rows};
 use crate::tui::{
+    artifacts::Artifacts,
     terminal::{Frame, Key, Tail},
     view::Live,
 };
@@ -22,6 +23,7 @@ enum View {
     Workflow,
     Result,
     Changes,
+    Artifacts,
 }
 
 enum Status {
@@ -75,6 +77,8 @@ pub struct Dashboard {
     frame: Frame,
     view: View,
     changes: Changes,
+    artifacts: Artifacts,
+    editor_error: Option<String>,
     result_scroll: Tail,
     read_only: bool,
     partial: Vec<String>,
@@ -150,7 +154,7 @@ pub(crate) fn review_changes(
             tty.view_key(size)?
         };
         match key.shortcut() {
-            Key::Exit | Key::Esc | Key::Char('3' | '4' | 'q') => return Ok(()),
+            Key::Exit | Key::Esc | Key::Char('3' | 'q') => return Ok(()),
             Key::Enter if changes.fullscreen() => changes.key(&Key::Esc),
             key => changes.key(&key),
         }
@@ -184,7 +188,7 @@ pub fn read_only(
 }
 
 fn view_header(left: &str, width: usize, active: View, unread: bool) -> String {
-    let compact = 17 + usize::from(unread);
+    let compact = 23 + usize::from(unread);
     if width < compact {
         return console::truncate_visible(left, width, "…");
     }
@@ -206,10 +210,11 @@ fn view_header(left: &str, width: usize, active: View, unread: bool) -> String {
         }
     };
     let tabs = format!(
-        "{} {} {}",
+        "{} {} {} {}",
         tab(View::Workflow, 1, "Workflow"),
         tab(View::Result, 2, "Result"),
-        tab(View::Changes, 3, "Changes")
+        tab(View::Changes, 3, "Changes"),
+        tab(View::Artifacts, 4, "Artifacts")
     );
     pair(left, &tabs, width)
 }
@@ -233,6 +238,8 @@ impl Dashboard {
             frame: Frame::default(),
             view: View::Workflow,
             changes: Changes::default(),
+            artifacts: Artifacts::default(),
+            editor_error: None,
             result_scroll: Tail::default(),
             read_only,
             partial: vec![],
@@ -367,7 +374,7 @@ impl Dashboard {
             let footer: Vec<_> = stats
                 .lines()
                 .flat_map(|line| console::wrap_visible_words(line, w))
-                .take(if changes {
+                .take(if matches!(self.view, View::Changes | View::Artifacts) {
                     0
                 } else {
                     h.saturating_sub(reserved + 1)
@@ -378,7 +385,8 @@ impl Dashboard {
             if mode == "Result" && rows > 0 {
                 unread = false;
             }
-            let header = format!(" {status}  ·  {mode}  ·  {}", self.title);
+            let label = &status;
+            let header = format!(" {label}  ·  {mode}  ·  {}", self.title);
             let mut lines = vec![view_header(&header, w, self.view, unread)];
             lines.extend(metadata);
             let body_end = lines.len() + rows;
@@ -484,7 +492,7 @@ impl Dashboard {
                         }
                     }
                 }
-                key => self.key(&key),
+                key => self.command(&key, |run, path| tty.edit_artifact(run, path)),
             }
         }
     }
@@ -494,6 +502,7 @@ impl Dashboard {
     fn mode(&self) -> &'static str {
         match self.view {
             View::Changes => "Changes",
+            View::Artifacts => "Artifacts",
             View::Result if !self.in_details() => "Result",
             _ => self.pane.mode(),
         }
@@ -502,11 +511,16 @@ impl Dashboard {
         // Keep the header, notices (including Apply) and one body row before shortcuts.
         let spare = h.saturating_sub(2 + notices);
         let max_hints = spare.saturating_sub(1).clamp(1, 3).min(spare);
-        shortcut_rows(&self.hints(actions), w, max_hints)
+        let mut hints = self.hints(actions);
+        if self.view == View::Artifacts && !self.read_only {
+            hints.push_str("  [e] editor");
+        }
+        shortcut_rows(&hints, w, max_hints)
     }
     fn hints(&self, actions: &str) -> String {
         let nav = match self.mode() {
             "Changes" => self.changes.hints(),
+            "Artifacts" => "[↑/↓] navigate  [Enter] full view  [Esc] back",
             "Tree" => "[↑/↓] step  [Enter] details  [Space] fold  [v] Graph",
             "Graph" => "[↑/↓] step  [Enter] details  [←/→] pan  [v] Tree",
             "Details" if self.pane.expanded() => "[Esc] back  [l] collapse  [↑/↓] scroll",
@@ -530,11 +544,27 @@ impl Dashboard {
     pub fn in_details(&self) -> bool {
         self.pane.mode() == "Details"
     }
-    pub fn key(&mut self, key: &Key) {
-        let tabs = [View::Workflow, View::Result, View::Changes];
+    fn command(&mut self, key: &Key, edit: impl FnOnce(&Path, &Path) -> dfl::Result<()>) {
+        if *key != Key::Other {
+            self.editor_error = None;
+        }
+        if !self.read_only && self.view == View::Artifacts && *key == Key::Char('e') {
+            let Some(run) = &self.changes.run else { return };
+            if let Some(path) = self.artifacts.selected_file(&run.join("artifacts")) {
+                self.editor_error = edit(run, &path)
+                    .err()
+                    .map(|e| console::diagnostic_text(&e.to_string()));
+                self.frame = Frame::default();
+            }
+        } else {
+            self.key(key);
+        }
+    }
+    pub(super) fn key(&mut self, key: &Key) {
+        let tabs = [View::Workflow, View::Result, View::Changes, View::Artifacts];
         let current = self.view as usize;
         let target = match key {
-            Key::Char(n @ '1'..='3') => Some(tabs[*n as usize - '1' as usize]),
+            Key::Char(n @ '1'..='4') => Some(tabs[*n as usize - '1' as usize]),
             Key::Char('\t') => Some(tabs[(current + 1) % tabs.len()]),
             Key::BackTab => Some(tabs[(current + tabs.len() - 1) % tabs.len()]),
             _ => None,
@@ -551,6 +581,11 @@ impl Dashboard {
         }
         match key {
             _ if self.view == View::Changes => self.changes.key(key),
+            _ if self.view == View::Artifacts => {
+                if self.artifacts.key(key.clone()) {
+                    self.view = View::Workflow;
+                }
+            }
             Key::Esc if !self.in_details() => {}
             Key::Char('f') if self.read_only || self.in_details() => {}
             Key::Enter => self.pane.key(key),
@@ -582,6 +617,8 @@ impl Dashboard {
         }
         if let Some(run) = console::live_run_dir() {
             if self.changes.run.as_ref() != Some(&run) {
+                self.artifacts = Artifacts::default();
+                self.editor_error = None;
                 self.changes = Changes::default();
                 self.changes.attach_live(run);
             }
@@ -646,10 +683,11 @@ impl Dashboard {
         let mode = self.mode();
         let mut lines = Vec::new();
         let usage = console::live_usage();
+        let reviewing = matches!(self.view, View::Changes | View::Artifacts);
         if h >= 4 {
             let tick = if mode == "Result" {
                 "Partial"
-            } else if mode != "Changes" && self.pane.following() {
+            } else if !reviewing && self.pane.following() {
                 "Follow"
             } else {
                 ""
@@ -663,11 +701,11 @@ impl Dashboard {
             lines.push(view_header(&header, w, self.view, false));
         }
         lines.extend(self.metadata(h, w));
-        if h >= 12 && mode != "Changes" {
+        if h >= 12 && !reviewing {
             lines.push(console::dim(&"─".repeat(w)));
         }
         let status = if h >= 5 { console::live_status() } else { None };
-        let actions = if self.in_details() || mode == "Changes" {
+        let actions = if self.in_details() || reviewing {
             "[Ctrl+C] interrupt"
         } else {
             "[Ctrl+C] interrupt  [f] follow"
@@ -743,6 +781,16 @@ impl Dashboard {
     }
     fn workflow(&mut self, body: usize, w: usize, steps: &Steps) -> Vec<String> {
         let mode = self.mode();
+        if self.view == View::Artifacts {
+            let Some(run) = &self.changes.run else {
+                return vec![console::dim(" Waiting for run directory")];
+            };
+            let mut lines = self.artifacts.lines(&run.join("artifacts"), w, body);
+            if let (Some(error), Some(first)) = (&self.editor_error, lines.first_mut()) {
+                *first = console::bold_red(error);
+            }
+            return lines;
+        }
         if mode == "Changes" {
             self.pane.refresh(steps);
             return self.changes.lines(body, w, &self.pane);
@@ -879,6 +927,8 @@ fn test_dashboard() -> std::mem::ManuallyDrop<Dashboard> {
         frame: Frame::default(),
         view: View::Workflow,
         changes: Changes::default(),
+        artifacts: Artifacts::default(),
+        editor_error: None,
         result_scroll: Tail::default(),
         read_only: false,
         partial: vec![],
@@ -894,7 +944,7 @@ fn run_metadata_follows_live_attempts_but_not_in_history() {
         let dir = Path::new("/repo/.dfl/runs/1700000000000-12345-0");
         assert!(screen.metadata(24, 79).is_empty());
         console::live_set_run_dir(dir);
-        for tab in ['1', 'v', '2', '3'] {
+        for tab in ['1', 'v', '2', '3', '4'] {
             screen.key(&Key::Char(tab));
             let lines = screen.lines(24, 79);
             assert!(
@@ -1133,14 +1183,16 @@ fn activity_and_details_show_latest_events() {
 fn tabs_cycle_without_escape_history() {
     let mut screen = test_dashboard();
     for (key, mode) in [
+        (Key::BackTab, "Artifacts"),
         (Key::BackTab, "Changes"),
         (Key::BackTab, "Result"),
         (Key::BackTab, "Tree"),
         (Key::Char('v'), "Graph"),
         (Key::Char('\t'), "Result"),
         (Key::Char('\t'), "Changes"),
+        (Key::Char('\t'), "Artifacts"),
         (Key::Char('\t'), "Graph"),
-        (Key::Char('4'), "Graph"),
+        (Key::Char('4'), "Artifacts"),
         (Key::Char('2'), "Result"),
         (Key::Char('3'), "Changes"),
         (Key::Char('1'), "Graph"),
@@ -1148,17 +1200,20 @@ fn tabs_cycle_without_escape_history() {
     ] {
         screen.key(&key);
         assert_eq!(screen.mode(), mode);
-        assert!(!screen.hints("").contains("Esc"));
-        screen.key(&Key::Enter);
-        assert_eq!(screen.in_details(), mode != "Changes");
-        for _ in 0..2 {
-            screen.key(&Key::Esc);
-            assert_eq!(screen.mode(), mode);
+        if mode != "Artifacts" {
+            assert!(!screen.hints("").contains("Esc"));
+            screen.key(&Key::Enter);
+            assert_eq!(screen.in_details(), mode != "Changes");
+            for _ in 0..2 {
+                screen.key(&Key::Esc);
+                assert_eq!(screen.mode(), mode);
+            }
         }
         let (number, tab) = match mode {
             "Tree" | "Graph" => (1, "Workflow"),
             "Result" => (2, "Result"),
-            _ => (3, "Changes"),
+            "Changes" => (3, "Changes"),
+            _ => (4, "Artifacts"),
         };
         let wide = screen.lines(8, 80);
         assert!(
@@ -1167,7 +1222,7 @@ fn tabs_cycle_without_escape_history() {
                 && wide[0].contains("[2] Result")
                 && wide[0].contains("[3] Changes")
                 && wide[0].contains(mode)
-                && !wide[0].contains("[4]")
+                && wide[0].contains("[4] Artifacts")
         );
         let narrow = screen.lines(8, 24).join("\n");
         assert!(
@@ -1179,9 +1234,63 @@ fn tabs_cycle_without_escape_history() {
                 && narrow.contains("[1]")
                 && narrow.contains("[2]")
                 && narrow.contains("[3]")
-                && !narrow.contains("[4]")
+                && narrow.contains("[4]")
         );
     }
+}
+
+#[test]
+fn artifacts_use_the_attached_run_in_live_and_recorded_views() {
+    use std::fs;
+    let run = std::env::temp_dir().join(format!("dfl-dashboard-artifacts-{}", std::process::id()));
+    fs::create_dir(&run).unwrap();
+    let run = run.canonicalize().unwrap();
+    fs::create_dir(run.join("artifacts")).unwrap();
+    fs::write(run.join("artifacts/report.txt"), "saved review").unwrap();
+    console::with_live_test(|| {
+        let mut screen = test_dashboard();
+        screen.key(&Key::Char('4'));
+        assert!(screen.lines(24, 79).join("\n").contains("Waiting for run"));
+        console::live_set_run_dir(&run);
+        let lines = screen.lines(24, 79).join("\n");
+        assert!(lines.contains("report.txt") && !lines.contains("[e] editor"));
+        screen.key(&Key::Char('e'));
+        assert_eq!(screen.mode(), "Artifacts");
+        screen.command(&Key::Char('У').shortcut(), |_, path| {
+            assert_eq!(path, run.join("artifacts/report.txt"));
+            Err(dfl::Error::runtime("editor unavailable", None))
+        });
+        assert!(screen
+            .lines(24, 79)
+            .join("\n")
+            .contains("editor unavailable"));
+        screen.command(&Key::Enter, |_, _| unreachable!());
+        assert!(screen.editor_error.is_none());
+        assert!(screen.lines(24, 79).join("\n").contains("saved review"));
+        screen.key(&Key::Esc);
+        assert_eq!(screen.mode(), "Artifacts");
+        screen.key(&Key::Esc);
+        assert_eq!(screen.mode(), "Tree");
+        screen.command(&Key::Char('e'), |_, _| unreachable!());
+        screen.read_only = true;
+        console::live_start();
+        screen.key(&Key::Char('4'));
+        assert!(screen
+            .workflow(12, 100, &Steps::new())
+            .join("\n")
+            .contains("saved review"));
+        screen.command(&Key::Char('e'), |_, _| unreachable!());
+        screen.read_only = false;
+        screen.command(&Key::Char('e'), |_, path| {
+            fs::write(path, "edited review").unwrap();
+            Ok(())
+        });
+        assert!(screen
+            .workflow(12, 100, &Steps::new())
+            .join("\n")
+            .contains("edited review"));
+    });
+    fs::remove_dir_all(run).unwrap();
 }
 
 #[test]
@@ -1197,7 +1306,7 @@ fn workflow_toggle_preserves_selection_and_follow_and_is_local_to_workflow() {
     screen.key(&Key::Down);
     let selected = screen.pane.selected().to_owned();
     assert_ne!(selected, first);
-    for key in [Key::Enter, Key::Char('2'), Key::Char('3')] {
+    for key in [Key::Enter, Key::Char('2'), Key::Char('3'), Key::Char('4')] {
         screen.key(&key);
         let mode = screen.mode();
         assert!(!screen.hints("").contains("[v]"));
@@ -1444,6 +1553,7 @@ fn fits_resized_viewports_in_all_modes() {
         Key::Char('\t'),
         Key::Enter,
         Key::Char('3'),
+        Key::Char('4'),
     ] {
         screen.key(&key);
         for (h, w) in [(24, 79), (16, 119), (8, 40), (4, 16), (1, 1)] {

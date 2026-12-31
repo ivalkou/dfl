@@ -853,6 +853,7 @@ fn live_console_calls_stay_in_tui() {
         "tui/console.rs",
         "main.rs",
         "tui/dashboard.rs",
+        "tui/terminal.rs",
         "tui/history.rs",
     ];
     let allowed_dirs = ["tui/console/", "tui/dashboard/", "tui/gate/", "tui/view/"];
@@ -919,6 +920,7 @@ fn library_console_free() {
         "tui.rs",
         "tui/console.rs",
         "tui/dashboard.rs",
+        "tui/artifacts.rs",
         "tui/view.rs",
         "tui/history.rs",
         "tui/gate.rs",

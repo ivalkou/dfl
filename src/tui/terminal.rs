@@ -6,7 +6,7 @@ use dfl::report::OutputFormat;
 use std::io::{self, IsTerminal};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Key {
     Enter,
     Esc,
@@ -398,6 +398,28 @@ impl Terminal {
         })
     }
 
+    pub(super) fn edit_artifact(
+        &mut self,
+        run: &std::path::Path,
+        path: &std::path::Path,
+    ) -> Result<()> {
+        use dfl::journal::{Journal, JOURNAL_FILE};
+        let (journal, _) = Journal::inspect_snapshot(&run.join(JOURNAL_FILE))?;
+        let (_lock, current) = journal.lock_for_edit()?;
+        if current.pending_gate().is_some() {
+            return Err(dfl::Error::runtime(
+                "Edit writable artifacts from gate review",
+                None,
+            ));
+        }
+        // Keep the run locked until the editor releases the terminal.
+        tty::set(&self.saved).map_err(input_error)?;
+        let _screen = super::console::external("Artifact editor");
+        let result = super::gate::edit(path);
+        tty::set_keys(&self.saved).map_err(input_error)?;
+        result
+    }
+
     pub fn key(&mut self) -> Result<Key> {
         loop {
             if cancel::stopping() {
@@ -523,6 +545,9 @@ mod tty {
     pub fn enable() -> io::Result<Termios> {
         unreachable!()
     }
+    pub fn set_keys(_: &Termios) -> io::Result<()> {
+        unreachable!()
+    }
     pub fn set(_: &Termios) -> io::Result<()> {
         unreachable!()
     }
@@ -627,13 +652,16 @@ mod tty {
         if unsafe { tcgetattr(0, &mut saved) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut keys = saved;
+        set_keys(&saved)?;
+        Ok(saved)
+    }
+    pub fn set_keys(saved: &Termios) -> io::Result<()> {
+        let mut keys = *saved;
         keys.local &= !(ECHO | ICANON);
         // Another reader can consume the available byte between poll and read.
         keys.cc[VMIN] = 0;
         keys.cc[VTIME] = 0;
-        set(&keys)?;
-        Ok(saved)
+        set(&keys)
     }
     pub fn set(attr: &Termios) -> io::Result<()> {
         loop {

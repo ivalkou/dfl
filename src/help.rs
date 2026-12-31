@@ -168,7 +168,8 @@ Use [/] to search, [↑/↓] to select, [Enter] to confirm and [Esc] to cancel.
 Simple terminals use a numbered prompt instead.
 The picker asks for declared parameters that you did not supply.
 
-Live: [1] Workflow, [2] Result, [3] Changes. [Tab] and [Shift+Tab] cycle tabs.
+Live: [1] Workflow, [2] Result, [3] Changes, [4] Artifacts.
+[Tab] and [Shift+Tab] cycle tabs. In Artifacts: [Enter] full view, [e] edit after stopping.
 In Workflow, [v] (v/V or м/М) switches between Tree and Graph. The view,
 selected step and follow setting persist across tabs.
 A dot marks an unread result. In Changes, select a checkpoint with [↑/↓],
@@ -267,7 +268,7 @@ Use [↑/↓] to scroll, [←/→] to switch documents, [d] for details,
 [a] to approve, [c] to request changes, [r] to reject, [e] to edit,
 [f] to refresh or [q] to suspend.
 Press [3] for read-only Changes. Press [Esc] or [3] to return to review.
-At gates only, [4] still works in place of [3].
+Press [4] for Artifacts. [e] edits only files declared writable at this gate.
 Use --output jsonl for noninteractive inspection. Explicit actions never prompt.
 Use --request to bind the action to the reviewed revision. Supply a comment
 inline or with --file. Revise requires a comment and a revision handler.
@@ -280,7 +281,7 @@ Continue an interrupted or failed run with its saved settings and unchanged
 sources. DFL skips completed steps and retries interrupted steps. In an
 interactive text session, omit the ID to browse runs or open a completed run
 read-only in [1] Workflow with recorded steps and Activity. Press [v] to
-switch between Tree and Graph, [2] for Result or [3] for Changes.
+switch between Tree and Graph, [2] for Result, [3] for Changes or [4] for Artifacts.
 [Tab] and [Shift+Tab] cycle through tabs. Use [/] to search the session list.
 Resume keeps partial edits. Use fork for a saved checkpoint.
 [Enter] opens step details. Result and Details follow new output.

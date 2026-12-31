@@ -188,7 +188,8 @@ source.write_text('''(dfl 1 :workspace "sub" :params ((question) (topic)))
 (return (output "analyst"))
 ''')
 with Session("run", source.name, "--config", "init.dfl", "--param", "question=findme by input",
-             "--param", "topic=another term") as tty:
+             "--param", "topic=another term",
+             editor="/bin/sh -c 'echo edited-artifact > \"$1\"' editor") as tty:
     tty.wait((work / "first").exists, "active Bash step")
     tty.wait(lambda: titles(tty) == ["dfl - history"], "running title")
     tty.expect("▶ [1] Workflow", "[2] Result", "[3] Changes", "[v] Graph", "[f] follow",
@@ -210,7 +211,9 @@ with Session("run", source.name, "--config", "init.dfl", "--param", "question=fi
     # A mode shortcut outside Workflow must not change its saved view.
     tty.send(b"v\t")
     tty.expect("▶ [3] Changes", "All changes")
-    # Cycling through both other tabs must preserve the Workflow mode.
+    tty.send(b"\t")
+    tty.expect("▶ [4] Artifacts")
+    # Cycling through the other tabs must preserve the Workflow mode.
     tty.send(b"\t")
     tty.expect("▶ [1] Workflow", "[v] Tree", "[←/→] pan")
     fcntl.ioctl(tty.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 44, 0, 0))
@@ -222,6 +225,17 @@ with Session("run", source.name, "--config", "init.dfl", "--param", "question=fi
     assert titles(tty)[-1] == "dfl - history [interrupted]"
     run, = (work / ".dfl/runs").iterdir()
     assert statuses(run)[-1] == "interrupted"
+    artifact = run / "artifacts" / "review.txt"
+    artifact.write_text("initial-artifact")
+    tty.send(b"4")
+    tty.expect("▶ [4] Artifacts", "initial-artifact", "[e] editor")
+    tty.send(b"\r")
+    tty.expect("initial-artifact", "Scroll")
+    tty.send(b"e")
+    tty.expect("edited-artifact")
+    assert artifact.read_text().strip() == "edited-artifact"
+    tty.send(b"1")
+    tty.expect("▶ [1] Workflow")
     tty.send(b"\t")
     tty.expect("Result", "[r] resume")
     tty.send(b"p\r")
@@ -825,6 +839,8 @@ with Session(*args, colors=True) as tty:
     tty.send(b"\t")
     tty.expect("▶ [3] Changes", "All changes")
     tty.send(b"\t")
+    tty.expect("▶ [4] Artifacts")
+    tty.send(b"\t")
     tty.expect("▶ [1] Workflow", "[←/→] pan")
     tty.send(b"v")
     tty.expect("[Space] fold", "left", "right")
@@ -918,6 +934,8 @@ with Session("resume", run.name) as tty:
     tty.expect("Result", "▶ [2] Result", "[↑/↓] scroll")
     tty.send(b"r\t")
     tty.expect("▶ [3] Changes", "All changes")
+    tty.send(b"\t")
+    tty.expect("▶ [4] Artifacts")
     tty.send(b"\t")
     tty.expect("[v] Graph", "▶ [1] Workflow", "Recorded steps", "[Space] fold")
     assert b"rerun" not in tty.output.lower()

@@ -3,14 +3,15 @@ mod inbox;
 mod review;
 pub(crate) use inbox::{pick, Item};
 
-use super::console;
-use super::terminal::{edit_line, input_line, Frame, Key, Terminal};
+use super::artifacts::Artifacts;
+use super::terminal::{edit_line, input_line, Frame, Terminal};
+use super::{console, Key};
 use dfl::error::{Error, Result};
 use dfl::journal::{GateDecision, GateRequest, Journal};
 use dfl::report::OutputFormat;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // locate_run_dir returns a canonical path. Only direct runs may follow
@@ -68,6 +69,85 @@ impl Drop for Screen {
     }
 }
 
+fn writable_artifact(browser: &Artifacts, root: &Path, writes: &[String]) -> Option<PathBuf> {
+    browser
+        .selected_file(root)
+        .filter(|path| writes.iter().any(|file| Path::new(file) == path))
+}
+
+fn artifact_lines(
+    browser: &mut Artifacts,
+    root: &Path,
+    writes: &[String],
+    h: usize,
+    w: usize,
+) -> Vec<String> {
+    let hints = console::shortcut_rows(
+        "[Esc] back  [4] return to gate",
+        w,
+        h.saturating_sub(2).min(2),
+    );
+    let body = browser.lines(root, w, h.saturating_sub(1 + hints.len()));
+    let mode = if writable_artifact(browser, root, writes).is_some() {
+        console::cyan("[e] Edit")
+    } else {
+        console::yellow("Read only")
+    };
+    let mut lines = vec![format!(
+        " {}  ·  {mode}",
+        console::bold_cyan("[4] Artifacts")
+    )];
+    lines.extend(body);
+    lines.resize(h.saturating_sub(hints.len()), String::new());
+    lines.extend(hints.iter().map(|line| console::dim(line)));
+    for line in &mut lines {
+        *line = console::truncate_visible(line, w, "…");
+    }
+    lines
+}
+
+#[test]
+fn artifact_review_has_no_decision_or_publication_actions() {
+    let mut browser = Artifacts::default();
+    let root = std::env::temp_dir().join(format!("dfl-gate-artifacts-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("note.txt"), "review text").unwrap();
+    let lines = artifact_lines(&mut browser, &root, &[], 10, 79).join("\n");
+    assert!(lines.contains("[4] Artifacts") && lines.contains("Read only"));
+    assert!(lines.contains("note.txt") && lines.contains("return to gate"));
+    for key in ['a', 'r', 'c', 'e', 'f', 'p'] {
+        assert!(!browser.key(Key::Char(key)));
+    }
+    for action in ["Approve", "Reject", "Edit", "Apply", "Request changes"] {
+        assert!(!lines.contains(action));
+    }
+    for (h, w) in [(0, 1), (1, 1), (5, 24)] {
+        let lines = artifact_lines(&mut browser, &root, &[], h, w);
+        assert!(lines.len() <= h && lines.iter().all(|l| console::visible_width(l) <= w));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn artifact_edit_requires_the_selected_file_in_gate_writes() {
+    let mut browser = Artifacts::default();
+    let root = std::env::temp_dir().join(format!("dfl-gate-edit-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let path = root.join("draft.txt");
+    fs::write(&path, "draft").unwrap();
+    fs::write(root.join("notes.txt"), "notes").unwrap();
+    let writes = [path.display().to_string()];
+    let lines = artifact_lines(&mut browser, &root, &writes, 10, 79).join("\n");
+    assert!(lines.contains("[e] Edit") && !lines.contains("Read only"));
+    assert_eq!(writable_artifact(&browser, &root, &writes), Some(path));
+    browser.key(Key::Down);
+    let lines = artifact_lines(&mut browser, &root, &writes, 10, 79).join("\n");
+    assert!(lines.contains("Read only") && !lines.contains("[e] Edit"));
+    assert_eq!(writable_artifact(&browser, &root, &writes), None);
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn preview(path: &Path) -> String {
     const LIMIT: usize = 64 * 1024;
     let mut bytes = Vec::new();
@@ -91,7 +171,7 @@ fn preview(path: &Path) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn edit(path: &str) -> Result<()> {
+pub(super) fn edit(path: &Path) -> Result<()> {
     let editor = ["VISUAL", "EDITOR"]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok())
@@ -206,7 +286,7 @@ pub(crate) fn review(
             Key::Down => view.top += 1,
             Key::Left | Key::BackTab => view.select(-1, &workspace, &artifacts),
             Key::Right | Key::Char('\t') => view.select(1, &workspace, &artifacts),
-            Key::Char('3' | '4') => {
+            Key::Char('3') => {
                 let pane = super::view::Live::new(
                     program,
                     &journal.meta().base_workspace,
@@ -223,10 +303,36 @@ pub(crate) fn review(
             }
             Key::Char('c') if request.allow_revise => view.action = Some("revise"),
             Key::Char('r') => view.action = Some("reject"),
-            Key::Char('e') => {
-                let Some(path) = view.writable() else {
-                    continue;
+            Key::Char(which @ ('4' | 'e')) => {
+                let path = if which == '4' {
+                    // Drain queued keys before accepting a decision on return.
+                    fresh = true;
+                    let mut browser = Artifacts::default();
+                    loop {
+                        let key = screen.key(tty, |h, w| {
+                            artifact_lines(&mut browser, &artifacts, &request.writes, h, w)
+                        })?;
+                        match key.shortcut() {
+                            Key::Exit => return Ok(None),
+                            Key::Char('4' | 'q') => break None,
+                            Key::Char('e') => {
+                                if let Some(path) =
+                                    writable_artifact(&browser, &artifacts, &request.writes)
+                                {
+                                    break Some(path);
+                                }
+                            }
+                            key => {
+                                if browser.key(key) {
+                                    break None;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    view.writable().map(PathBuf::from)
                 };
+                let Some(path) = path else { continue };
                 // Release the screen for the editor but prevent approval mid-edit.
                 let (_lock, current) = journal.lock_for_edit()?;
                 if !current
@@ -240,7 +346,7 @@ pub(crate) fn review(
                     ));
                 }
                 current.verify_sources()?;
-                if !check_path(Path::new(path), &workspace, &artifacts) {
+                if !check_path(&path, &workspace, &artifacts) {
                     view.notice =
                         "Cannot open this file. Check its location and refresh the request.".into();
                     continue;
@@ -249,7 +355,7 @@ pub(crate) fn review(
                 let stats = terminal
                     .take()
                     .map(|mut tty| std::mem::take(&mut tty.stats));
-                let result = edit(path);
+                let result = edit(&path);
                 *terminal = Terminal::open(OutputFormat::Text)?;
                 if let (Some(tty), Some(stats)) = (terminal.as_mut(), stats) {
                     tty.stats = stats;

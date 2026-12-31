@@ -26,7 +26,8 @@ logs, JSONL, adapters, and the picker.
   Show direct or isolated execution and the isolated publication policy in
   the gate header. Use **[3] Changes** consistently across the dashboard and
   gate review. Keep gate review read-only (↑/↓ scroll, Esc or `3` returns).
-  Do not offer apply, rollback or discard in gate review.
+  Use **[4] Artifacts** across the dashboard and gate. At gates, allow editing
+  only declared writable files. Do not offer apply, rollback or discard in gate review.
 - **English only.** Use English for all error messages, logs, CLI usage text,
   dry-run output, source comments, parser, validator, and interpreter messages,
   and script prompts and instructions. Write all project instructions and user
