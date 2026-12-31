@@ -147,8 +147,10 @@ to watch edits. Replace `ID` with the run ID. After the run stops, you can
 also use the following commands:
 
 - **Keep the edits:** After success, review `dfl diff ID`, then run
-  `dfl apply ID`. DFL refuses conflicts and does not stage changes.
-- **Undo publication:** Review `dfl diff ID --applied`, then run
+  `dfl apply ID` on the original branch. DFL merges the isolated edits with
+  your current worktree using the launch snapshot as the base. A clean merge
+  leaves the Git index untouched.
+- **Undo a clean publication:** Review `dfl diff ID --applied`, then run
   `dfl rollback ID`. Unrelated commits stay intact. A commit that touched
   a published file blocks rollback, even if later reverted. After rollback,
   `dfl apply ID` reapplies the saved edits.
@@ -160,9 +162,16 @@ also use the following commands:
   does not undo publication and prevents a later rollback.
 
 To publish automatically after success, use `dfl run FILE --auto-apply`.
-This enables isolation and keeps the same [rollback checks](runtime.md#recover-or-publish-isolated-work).
-If publication fails, execution is complete. Resolve the conflict and retry
-`dfl apply ID`, not `dfl resume ID`.
+This enables isolation and uses the same [merge and rollback checks](runtime.md#recover-or-publish-isolated-work).
+If either kind of apply exits with an error, check publication status:
+
+- **Pending:** DFL has not published the changes. Fix the reported problem,
+  then retry `dfl apply ID`, not `dfl resume ID`.
+- **Conflicted:** DFL published all changes, including clean merges. Run
+  `git status`, resolve each unmerged file and use `git add -- PATH` or
+  `git rm -- PATH`. There is no merge commit or `--continue` or `--abort`
+  step. [The status remains conflicted](runtime.md#resolve-a-published-conflict)
+  after resolution. You cannot retry, roll back, reapply or resume that run.
 
 [Isolation](runtime.md#run-isolation-and-checkpoints) is not a security
 sandbox. Only run trusted commands.

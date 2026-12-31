@@ -53,7 +53,10 @@ logs, adapter behavior and recovery. No repository checkout is required.
   `--auto-apply` or `(set :auto-apply #t)` enables isolation and publishes
   after success. Use `dfl diff ID` to inspect edits or `dfl diff ID --applied`
   to review a publication. Ask before enabling automatic publication, applying,
-  rolling back or discarding changes.
+  rolling back or discarding changes. A `conflicted` publication means all
+  changes reached the original worktree despite a nonzero exit. Do not retry
+  or resume. [Resolve conflicts in Git](references/runtime.md#resolve-a-published-conflict)
+  only with the operator's approval.
 
 Example `summary.dfl` for either built-in adapter:
 

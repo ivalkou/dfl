@@ -830,19 +830,55 @@ run stops with publication `pending`, you can still review `dfl diff ID` and
 explicitly publish partial edits with `dfl apply ID`. **This prevents resume
 and does not approve a pending gate.** Both publication modes use the same checks.
 The dashboard distinguishes execution status from publication status.
-If automatic publication fails, the command exits `1`. Execution is complete
-and publication remains `pending`. Inspect the conflict and retry `dfl apply ID`
-when safe. Do not resume or rerun the workflow to retry publication.
+A nonzero exit does **not** mean the original workspace is unchanged. Check
+whether publication is still `pending` or has reached `conflicted`.
 
-- **Apply:** DFL copies the private workspace changes to the original directory.
-  The repository and branch must match the initial snapshot. Each destination
-  must match the starting file or already match the result. In the latter
-  case, DFL skips it. If the Git mode is unchanged, DFL preserves the destination's
-  read, write and execute permissions. Turning on owner execute grants execute
-  permission to each class with read access; turning it off clears all execute
-  bits. New files keep the private workspace's read, write and execute permissions.
-  DFL saves the old and new contents and permissions for paths it actually
-  changed. The status becomes `applied`.
+##### First apply
+
+Manual and automatic publication require the original repository and branch.
+For each file changed in isolation, DFL performs a three-way merge using the
+**launch snapshot** (base), the **current original worktree** (ours) and the
+**isolated result** (theirs). The base includes local edits at launch; it is
+not necessarily `HEAD`. Independent edits to the same file can merge cleanly.
+
+**Before writing**, DFL checks every path. It refuses unsafe paths, including
+symlink changes and unsafe parent directories, an already unmerged Git index,
+or a conflict that would overwrite a unique staged version of that file.
+These refusals leave publication `pending`. Fix the cause before retrying
+`dfl apply ID`. If automatic publication was refused, execution is already
+complete. Do not rerun the workflow. DFL does not publish empty directories.
+
+**Clean merge (`applied`).** DFL updates the worktree without touching the Git
+index. It skips files that already match the result. If the Git mode is
+unchanged, DFL preserves the destination's read, write and execute permissions.
+Turning on owner execute grants execute permission to each class with read
+access; turning it off clears all execute bits. New files keep the private
+workspace's read, write and execute permissions. DFL freezes the actual
+contents and permissions before and after publication for each changed path.
+`dfl diff ID --applied`, rollback and reapply use these saved states.
+For example, if you edited a different line
+while the run was active, rollback preserves that edit.
+
+##### Resolve a published conflict
+
+**Merge conflict (`conflicted`).** DFL publishes **all** changes, including
+clean merges, reports `apply_conflict` and exits `1`. Only conflicting paths
+receive unmerged Git index entries: stage 1 is the base, 2 is ours and 3 is
+theirs. A missing side has no entry. In the worktree, text conflicts have
+markers, delete/modify conflicts keep the modified file, and binary conflicts
+keep our version.
+
+1. Run `git status` in the original repository. Review clean changes too.
+2. Edit each conflicted file or choose the version to keep. Use `git add -- PATH`
+   to record the resolved file or `git rm -- PATH` to accept a deletion.
+3. Check `git status` for remaining unmerged paths. DFL does not start a Git
+   merge or create a merge commit. There is no `--continue` or `--abort` step.
+
+`conflicted` is a terminal record of publication, not a live view of Git.
+Resolving every path does not change it. You cannot retry apply, roll back,
+reapply or resume that run.
+
+##### Rollback, reapply and discard
 - **Rollback:** `dfl rollback ID` reverses only those saved changes, including
   additions and deletions. It never restores skipped files. Manually undoing
   even one published change blocks the entire rollback and leaves the status
@@ -855,16 +891,14 @@ when safe. Do not resume or rerun the workflow to retry publication.
   discard ends the ability to fork, apply or roll back. The status becomes
   `discarded`. Discard is not secure erasure.
 
-**Conflict checks.** Rollback and reapplication require the same repository
+**Strict checks.** Rollback and reapplication require the same repository
 and branch. The previous Git tip must still be in the current history. DFL
 allows unrelated commits, staged changes and working-tree edits. It refuses
 any intervening commit that touched a published path, even if a later commit
 reverted it. A change to the index entry, file contents or permissions on a
 published path also blocks the operation. DFL checks every path before it
 writes any destination. One conflict stops the entire operation. There is no
-force option. DFL does not merge files, stage changes, make commits or write
-the project's Git metadata. It rejects symlink changes and unsafe parent
-paths and does not publish empty directories.
+force option. Neither operation merges again or changes the Git index.
 
 DFL uses run and project locks for publication. Avoid concurrent edits:
 updates are not atomic across files. After interruption, the next apply,
@@ -1075,12 +1109,13 @@ other publication states and noninteractive sessions.
 
 | Key | Action | When available |
 | --- | --- | --- |
-| `[p]` (з) | **Apply to workspace** copies all private changes to the original directory. Applying partial edits disables resume. | Private |
+| `[p]` (з) | **Apply to workspace** merges all private changes into the original worktree. Applying partial edits disables resume. | Private |
 | `[u]` (г) | Roll back only the changes DFL published. | Applied |
 | `[p]` (з) | **Reapply to workspace** restores the saved publication, not later workspace edits. | Rolled back |
 | `[x]` (ч) | Discard the private workspace and snapshots. Published changes stay in place. Recovery ends. | Private, Applied or Rolled back |
 | `[f]` (а) | Fork a new run from the selected checkpoint and follow it on the dashboard. | Select a numbered checkpoint, including #0, before discard. |
 
+For **Conflicted** runs, [resolve conflicts in Git](#resolve-a-published-conflict).
 **Discarded** runs have no actions. The same [publication and recovery
 checks](#recover-or-publish-isolated-work) apply as on the command line.
 Before rollback or reapplication, review `dfl diff ID --applied` rather than
@@ -2206,9 +2241,12 @@ manual publication use the same event types:
 
 `discard` reports removal of the private workspace. Standalone publication
 commands do not start a workflow. Check their exit status as well as their
-events. During automatic publication, `apply_conflict` or `apply_error` means
-execution completed but publication failed. In this case `done.status` is
-`ok`, but the command exits `1`. Retry publication, not execution.
+events. During automatic publication, `apply_conflict` or `apply_error` leaves
+`done.status` at `ok` for completed execution, but the command exits `1`.
+Do not automatically retry `apply_conflict`: if publication is `conflicted`,
+changes are already in the worktree. [Resolve them in Git](#resolve-a-published-conflict).
+Only retry a first apply if publication is still `pending` and the cause has
+been addressed.
 
 #### Dry-run JSONL
 

@@ -582,7 +582,16 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   `dfl fork ID --from N` starts another run after that checkpoint (0 for a
   fresh start). Forks default to manual publication. Resume remembers the
   policy, including explicit overrides. If automatic publication fails,
-  execution is complete. Inspect the conflict before retrying `dfl apply ID`.
+  execution is complete. Retry `dfl apply ID` only if publication is still
+  `pending` and the cause has been addressed.
+- First apply (manual or automatic) merges the isolated result with the current
+  worktree on the original branch, using the launch snapshot as the base.
+  Clean merges leave the Git index untouched. Rollback and reapply use the
+  exact before and after states without merging again. If publication is
+  `conflicted`, all changes were published despite a nonzero exit. Ask before
+  [resolving unmerged paths in Git](runtime.md#resolve-a-published-conflict).
+  Even after `git add` or `git rm`, the status stays `conflicted`; do not
+  retry, roll back, reapply or resume.
 - In the foreground dashboard or exit warning, `[p]` (з) opens **Apply to
   workspace**. After rollback, `[p]` opens **Reapply to workspace**.
   Review `dfl diff ID --applied` before `dfl rollback ID`. Discard prevents

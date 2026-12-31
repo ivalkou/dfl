@@ -1347,7 +1347,10 @@ the run's mode; DFL checks its requirement when loading it, before its steps run
 Only the operator can enable automatic publication. `--auto-apply` or
 `(set :auto-apply #t)` implies isolation and publishes changes after success.
 `--no-auto-apply` alone does not select a mode. `:auto-apply` is not a workflow
-header option.
+header option. Manual and automatic publication both merge isolated edits
+into the current worktree on the original branch, using the launch snapshot
+as the base. [Published conflicts](runtime.md#resolve-a-published-conflict)
+are resolved in Git, not by resuming the workflow.
 
 Three workspace levels are distinguished:
 

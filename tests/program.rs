@@ -15342,16 +15342,14 @@ echo edited >>draft"#,
             "{second}"
         );
 
-        // The last destination conflicts. Earlier edits must not be partially applied.
-        fs::write(root.join("result"), "mine").unwrap();
+        // A conflict must not replace the independently staged version of draft.
+        fs::write(root.join("draft"), "concurrent edit\n").unwrap();
         refused(&mut action(&run, "apply"));
-        assert_eq!(read(root.join("result")), "mine");
-        assert_eq!(read(root.join("draft")), "working\n");
+        assert_eq!(dfl::isolation::publication_status(&run), "pending");
+        assert_eq!(git(root, &["ls-files", "--stage"]), index);
+        assert_eq!(read(root.join("draft")), "concurrent edit\n");
+        assert!(!root.join("result").exists());
         assert_eq!(read(root.join("notes")), "untracked\n");
-        fs::remove_file(root.join("result")).unwrap();
-        fs::write(root.join("draft"), "concurrent edit").unwrap();
-        refused(&mut action(&run, "apply"));
-        assert_eq!(read(root.join("draft")), "concurrent edit");
         fs::write(root.join("draft"), "working\n").unwrap();
         fs::write(root.join("other"), "keep").unwrap();
         success(&mut action(&run, "apply"));
@@ -15547,7 +15545,178 @@ echo edited >>draft"#,
     }
 
     #[test]
-    fn failed_auto_apply_keeps_completed_execution_and_allows_manual_retry() {
+    fn first_apply_merges_independent_edits_and_freezes_the_actual_delta() {
+        for auto in [false, true] {
+            let temp = repo("publication-merge");
+            let root = &temp.path;
+            let file = root.join("story");
+            fs::write(&file, "first\nmiddle\nlast\n").unwrap();
+            git(root, &["add", "story"]);
+            git(
+                root,
+                &["commit", "--no-gpg-sign", "-qm", "story", "--", "story"],
+            );
+            let before = "mine\nmiddle\nlast\n";
+            let after = "mine\nmiddle\nagent\n";
+            // Simulate a concurrent edit while the workflow runs. For manual
+            // publication, also commit that edit before applying the run.
+            let mut cmd = workflow(
+                root,
+                "",
+                r#"(shell """
+              printf 'first\nmiddle\nagent\n' >story
+              printf 'mine\nmiddle\nlast\n' >"$DFL_RUN_DIR/../../../story"
+              """)"#,
+            );
+            let index = || fs::read(root.join(".git/index")).unwrap();
+            let mut original_index = index();
+            if auto {
+                success(cmd.arg("--auto-apply"));
+            } else {
+                success(cmd.arg("--isolate"));
+                git(
+                    root,
+                    &[
+                        "commit",
+                        "--no-gpg-sign",
+                        "-qm",
+                        "concurrent",
+                        "--",
+                        "story",
+                    ],
+                );
+                original_index = index();
+                success(&mut action(&only_run_dir(root), "apply"));
+            }
+            let run = only_run_dir(root);
+            assert_eq!(read(&file), after);
+            assert_eq!(index(), original_index);
+            let patch = success(action(&run, "diff").arg("--applied"));
+            assert!(
+                patch.contains(" mine\n")
+                    && patch.contains("-last\n")
+                    && patch.contains("+agent\n"),
+                "{patch}"
+            );
+            fs::write(run.join("workspace/story"), "changed privately\n").unwrap();
+            success(&mut action(&run, "rollback"));
+            assert_eq!(read(&file), before);
+            assert_eq!(index(), original_index);
+            success(&mut action(&run, "apply"));
+            assert_eq!(read(&file), after);
+            assert_eq!(index(), original_index);
+            assert_eq!(success(action(&run, "diff").arg("--applied")), patch);
+        }
+    }
+
+    fn assert_apply_conflict(events: &[TestJson]) {
+        let conflicts = events_of(events, "apply_conflict");
+        assert_eq!(conflicts.len(), 1);
+        assert!(conflicts[0].str_field("error").contains("conflict"));
+        assert!(events_of(events, "apply_done").is_empty());
+    }
+
+    #[test]
+    fn nested_workspace_conflict_uses_snapshot_and_real_repository_stages() {
+        let temp = repo("publication-nested");
+        let root = &temp.path;
+        let sub = root.join("nested");
+        fs::create_dir(&sub).unwrap();
+        let file = sub.join("story");
+        fs::write(&file, "committed\n").unwrap();
+        git(root, &["add", "nested/story"]);
+        git(
+            root,
+            &[
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                "story",
+                "--",
+                "nested/story",
+            ],
+        );
+        fs::write(&file, "dirty baseline\n").unwrap();
+        success(
+            workflow(&sub, "", r#"(shell "echo agent >story; echo clean >zzz")"#).arg("--isolate"),
+        );
+        let run = only_run_dir(&sub);
+        fs::write(&file, "mine\n").unwrap();
+        git(root, &["add", "nested/story"]);
+        assert_apply_conflict(&jsonl(&mut action(&run, "apply"), 1));
+        assert_eq!(read(sub.join("zzz")), "clean\n");
+        assert!(read(&file).contains("<<<<<<<"));
+        assert_eq!(git(root, &["ls-files", "-u"]).lines().count(), 3);
+        assert_eq!(git(root, &["show", ":1:nested/story"]), "dirty baseline\n");
+        assert_eq!(git(root, &["show", ":2:nested/story"]), "mine\n");
+        assert_eq!(git(root, &["show", ":3:nested/story"]), "agent\n");
+        assert_eq!(git(root, &["show", ":draft"]), "staged\n");
+        assert_eq!(dfl::isolation::publication_status(&run), "conflicted");
+    }
+
+    #[test]
+    fn modify_delete_conflicts_keep_the_modified_side_and_only_present_stages() {
+        let temp = repo("publication-delete");
+        let root = &temp.path;
+        for path in ["ours", "theirs"] {
+            fs::write(root.join(path), "base\n").unwrap();
+        }
+        git(root, &["add", "ours", "theirs"]);
+        git(
+            root,
+            &[
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                "both",
+                "--",
+                "ours",
+                "theirs",
+            ],
+        );
+        success(workflow(root, "", r#"(shell "rm ours; echo agent >theirs")"#).arg("--isolate"));
+        let run = only_run_dir(root);
+        fs::write(root.join("ours"), "mine\n").unwrap();
+        fs::remove_file(root.join("theirs")).unwrap();
+        assert_apply_conflict(&jsonl(&mut action(&run, "apply"), 1));
+        assert_eq!(read(root.join("ours")), "mine\n");
+        assert_eq!(read(root.join("theirs")), "agent\n");
+        assert_eq!(git(root, &["ls-files", "-u"]).lines().count(), 4);
+        assert_eq!(git(root, &["show", ":1:ours"]), "base\n");
+        assert_eq!(git(root, &["show", ":2:ours"]), "mine\n");
+        assert_eq!(git(root, &["show", ":1:theirs"]), "base\n");
+        assert_eq!(git(root, &["show", ":3:theirs"]), "agent\n");
+    }
+
+    #[test]
+    fn auto_apply_protects_staged_only_content_and_allows_retry_after_refusal() {
+        let temp = repo("publication-staged");
+        let root = &temp.path;
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(shell """
+              echo clean >aaa
+              echo agent >draft
+              echo mine >"$DFL_RUN_DIR/../../../draft"
+              """)"#,
+        );
+        let events = jsonl(cmd.arg("--auto-apply"), 1);
+        assert_eq!(events_of(&events, "done")[0].str_field("status"), "ok");
+        let run = only_run_dir(root);
+        assert_eq!(dfl::isolation::publication_status(&run), "pending");
+        assert!(!root.join("aaa").exists());
+        assert_eq!(read(root.join("draft")), "mine\n");
+        assert_eq!(git(root, &["show", ":draft"]), "staged\n");
+        fs::write(root.join("draft"), "working\n").unwrap();
+        success(&mut action(&run, "apply"));
+        assert_eq!(read(root.join("aaa")), "clean\n");
+        assert_eq!(read(root.join("draft")), "agent\n");
+        assert_eq!(git(root, &["show", ":draft"]), "staged\n");
+    }
+
+    #[test]
+    fn auto_apply_add_add_publishes_clean_files_and_leaves_resolution_to_git() {
         let temp = repo("publication-conflict");
         let root = &temp.path;
         let mut cmd = workflow(
@@ -15561,25 +15730,29 @@ echo edited >>draft"#,
         );
         let events = jsonl(cmd.arg("--auto-apply"), 1);
         assert_eq!(events_of(&events, "done")[0].str_field("status"), "ok");
-        assert_eq!(events_of(&events, "apply_conflict").len(), 1);
+        assert_apply_conflict(&events);
         let run = only_run_dir(root);
         assert!(read(run.join("journal.jsonl")).contains("\"status\":\"done\""));
-        assert_eq!(read(root.join("draft")), "working\n");
-        assert_eq!(read(root.join("result")), "mine\n");
-        assert_eq!(
-            event_types(&jsonl(&mut action(&run, "apply"), 1)),
-            ["apply_start", "apply_conflict"]
+        assert_eq!(read(root.join("draft")), "changed\n");
+        assert_eq!(git(root, &["show", ":draft"]), "staged\n");
+        let markers = read(root.join("result"));
+        assert!(
+            markers.contains("<<<<<<<") && markers.contains(">>>>>>>"),
+            "{markers}"
         );
-        fs::remove_file(root.join("result")).unwrap();
-        assert_eq!(
-            event_types(&jsonl(&mut action(&run, "apply"), 0)),
-            ["apply_start", "apply_done"]
-        );
-        assert_eq!(read(root.join("result")), "new\n");
-        assert_eq!(
-            event_types(&jsonl(&mut action(&run, "apply"), 1)),
-            ["apply_start", "apply_error"]
-        );
+        assert_eq!(git(root, &["ls-files", "-u"]).lines().count(), 2);
+        assert_eq!(git(root, &["show", ":2:result"]), "mine\n");
+        assert_eq!(git(root, &["show", ":3:result"]), "new\n");
+        assert_eq!(dfl::isolation::publication_status(&run), "conflicted");
+        fs::write(root.join("result"), "resolved\n").unwrap();
+        git(root, &["add", "result"]);
+        assert!(git(root, &["ls-files", "-u"]).is_empty());
+        refused(action(&run, "apply").arg("--continue"));
+        refused(&mut action(&run, "apply"));
+        refused(&mut action(&run, "rollback"));
+        assert_eq!(dfl::isolation::publication_status(&run), "conflicted");
+        assert_eq!(git(root, &["show", ":result"]), "resolved\n");
+        assert_eq!(read(root.join("draft")), "changed\n");
     }
 
     #[test]

@@ -135,12 +135,13 @@ impl Operation {
             return vec![];
         }
         let primary = match changes.publication() {
-            Some("pending") => Self::Apply,
-            Some("applied") => Self::Rollback,
-            Some("rolled_back") => Self::Reapply,
+            Some("pending") => Some(Self::Apply),
+            Some("applied") => Some(Self::Rollback),
+            Some("rolled_back") => Some(Self::Reapply),
+            Some("conflicted") => None,
             _ => return vec![],
         };
-        let mut actions = vec![primary, Self::Discard];
+        let mut actions: Vec<_> = primary.into_iter().chain([Self::Discard]).collect();
         if let Some(n) = changes.selected_checkpoint() {
             actions.push(Self::Fork(n));
         }
@@ -216,14 +217,14 @@ impl Operation {
             return Ok(None);
         };
         let (_, verb) = self.binding();
-        let title = match self {
+        let mut title = match self {
             Self::Fork(n) => format!("Fork from checkpoint #{n}?"),
             Self::Discard => "Discard run data?".into(),
             _ => format!("{verb} changes?"),
         };
         let explanation = match self {
-            Self::Apply if partial => "Publish all partial edits from this stopped run to the original workspace. You will no longer be able to resume it.",
-            Self::Apply => "Publish all private changes to the original workspace, not just the selection. Rollback will remain available.",
+            Self::Apply if partial => "Merge all partial edits into the original workspace. This ends resume. Resolve conflicts in Git; rollback is unavailable after conflicts.",
+            Self::Apply => "Merge all private changes into the original workspace, not just the selection. Resolve conflicts in Git; rollback is unavailable after conflicts.",
             Self::Reapply => "Reapply the entire saved publication to the original workspace, not later edits or the selection.",
             Self::Rollback => "Undo the entire saved publication in the original project. Keep the run and checkpoints.",
             Self::Discard => "Permanently remove this workspace and its checkpoints. Published changes stay in the project. You will lose rollback and fork.",
@@ -251,7 +252,7 @@ impl Operation {
             let size = console::terminal_size_for_fd(1).unwrap_or((24, 80));
             let (rows, width) = (size.0.max(1), size.1.saturating_sub(1).max(1));
             let mut lines = vec![if failed {
-                console::bold_red(&format!("{verb} failed"))
+                console::bold_red(&title)
             } else {
                 console::bold_yellow(&title)
             }];
@@ -286,6 +287,13 @@ impl Operation {
                 Key::Enter if fits && !failed => match self.execute(run, expected, observed) {
                     Ok(action) => return Ok(action),
                     Err(e) => {
+                        title = if matches!(self, Self::Apply)
+                            && isolation::publication_status(run) == "conflicted"
+                        {
+                            "Published with Git conflicts".into()
+                        } else {
+                            format!("{verb} failed")
+                        };
                         body = e.to_string();
                         failed = true;
                     }

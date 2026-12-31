@@ -1084,12 +1084,15 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.send(b"\x1b")
     tty.expect("Private", "Files")
     assert (child / "workspace").is_dir()
-    alpha.write_text("user edit\n")
+    # An unsafe destination still refuses the entire publication.
+    alpha.unlink()
+    alpha.mkdir()
     tty.send(b"p")
     tty.expect("Apply changes?")
     tty.send(b"\r")
     tty.expect("Apply failed", "conflict", "[Esc] back")
-    assert alpha.read_text() == "user edit\n" and not beta.exists()
+    assert alpha.is_dir() and not beta.exists()
+    alpha.rmdir()
     alpha.write_text("original\n")
     tty.send(b"\x1b")
     tty.expect("Private", "Files")
@@ -1350,3 +1353,17 @@ with Session(*quick) as tty:
     tty.finish()
     assert warning.encode() not in tty.output
 assert Path(".git/index").read_bytes() == index
+
+Path("conflict.dfl").write_text('(dfl 1)\n(shell "echo agent > collision.txt")\n')
+with Session("run", "conflict.dfl", "--config", "init.dfl", "--isolate") as tty:
+    tty.expect("Completed", "Private")
+    Path("collision.txt").write_text("mine\n")
+    tty.send(b"3p")
+    tty.expect("Apply changes?")
+    tty.send(b"\r")
+    tty.expect("Published with Git conflicts", "git status", "[Esc] back")
+    assert "<<<<<<<" in Path("collision.txt").read_text()
+    tty.send(b"\x1b")
+    tty.expect("Conflicted", "Files")
+    tty.send(b"q")
+    tty.finish()

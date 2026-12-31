@@ -243,11 +243,20 @@ Each file starts with `(dfl 1)`. The header can include options:
   and child calls, or the whole parallel block. Resume keeps partial edits
   and saves publication overrides. Fork from a checkpoint with manual
   publication by default, even after apply or rollback. Discard ends recovery.
-- Separate completed execution from failed publication. Keep the actual
-  publication for `diff --applied`, rollback and reapply. Exclude skipped
-  files. Check all paths before writing. Preserve unrelated commits and
-  reject changes to published paths, even in reverted commits. Never write
-  the original Git index or metadata. See [publication rules](docs/runtime.md#recover-or-publish-isolated-work).
+- Separate execution and publication status. First apply (manual or automatic)
+  requires the original repository and branch. Three-way merge the launch
+  snapshot, current worktree (ours) and isolated result (theirs). Check all
+  paths before writing. Refuse unsafe paths, an already unmerged index or loss
+  of unique staged changes on conflicting paths.
+- Clean publication leaves the index untouched. Freeze actual before/after
+  states for `diff --applied`, rollback and reapply, excluding skipped files.
+  Never merge again during rollback or reapply. Preserve unrelated commits
+  and reject changes to published paths, even in reverted commits.
+- On merge conflicts, publish all changes, write unmerged Git stages only for
+  conflicting paths and report `apply_conflict` with a nonzero exit. Mark text
+  conflicts, keep the modified side for delete/modify and ours for binary.
+  `conflicted` remains terminal after Git resolution: no rollback, reapply or
+  resume. See [publication rules](docs/runtime.md#recover-or-publish-isolated-work).
 
 ## Working directories and logs
 

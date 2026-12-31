@@ -1,4 +1,7 @@
 use super::*;
+mod index;
+mod merge;
+use merge::Conflict;
 
 // Callers already hold the run lock. Nested workspaces have different run
 // directories but can write the same files in a single Git worktree.
@@ -140,6 +143,9 @@ pub fn publication_status(run: &Path) -> &'static str {
     if exists(&run.join("discarded")) {
         return "discarded";
     }
+    if exists(&run.join("conflicted")) {
+        return "conflicted";
+    }
     if exists(&run.join("applied")) {
         return "applied";
     }
@@ -219,7 +225,7 @@ pub fn applied_diff(run: &Path) -> Result<String> {
     }
     let record = Record::committed(run, generation(run)?)?;
     let plan = load(run, &record.manifest)?;
-    let (a, b) = trees(&record.manifest)?;
+    let (_, a, b) = trees(&record.manifest)?;
     let mut patch = String::new();
     // Use literal paths (including any leading ':' or wildcard), and never
     // pass an empty list: that would include all the skipped edits.
@@ -278,10 +284,11 @@ impl Change {
 struct Plan {
     changes: Vec<Change>,
     data: BTreeMap<String, Vec<u8>>,
+    conflicts: Vec<Conflict>,
 }
 
-fn plan(run: &Path, tree: &str) -> Result<Plan> {
-    let before = entries(run, &baseline(run)?)?;
+fn plan(run: &Path, base: &str, tree: &str) -> Result<Plan> {
+    let before = entries(run, base)?;
     let after = entries(run, tree)?;
     let mut changes = Vec::new();
     for name in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
@@ -300,7 +307,11 @@ fn plan(run: &Path, tree: &str) -> Result<Plan> {
         });
     }
     let data = blobs(run, changes.iter().flat_map(|c| c.old.iter().chain(&c.new)))?;
-    Ok(Plan { changes, data })
+    Ok(Plan {
+        changes,
+        data,
+        conflicts: Vec::new(),
+    })
 }
 
 fn permissions(path: &Path) -> Result<u32> {
@@ -317,39 +328,47 @@ fn sync_dir(dir: &Path) -> Result<()> {
 
 fn prepare(run: &Path, root: &Path) -> Result<Plan> {
     let tree = live(run, true)?;
-    let mut plan = plan(run, &tree)?;
+    let base = baseline(run)?;
+    let mut plan = plan(run, &base, &tree)?;
     let work = workspace(run)?;
-    let mut manifest = format!("{} {tree}\n", baseline(run)?);
+    let mut before = Trees::default();
+    let mut after = Trees::default();
+    let mut modes = String::new();
     let names = plan.changes.iter().map(|c| c.name.as_str());
     let mut aliases = run_aliases(&work, names.clone());
     aliases.extend(run_aliases(root, names));
     for c in &mut plan.changes {
-        // Missing run data from an older baseline is not a deletion. Keep
-        // the manifest aligned without changing past publication records.
+        // Missing run data from an older baseline is not a deletion.
         if is_run_path(&c.name)
             || aliases
                 .iter()
                 .any(|dir| Path::new(&c.name).starts_with(dir))
         {
             c.skip = true;
-            manifest.push_str("skip\n");
             continue;
         }
         c.check_regular()?;
         parents(root, &c.name).map_err(|_| conflict(&c.name))?;
         let dest = root.join(&c.name);
-        // Both sides independently reached the same result. Preserve the
-        // user's inode and record this omission for interrupted recovery.
         if verify(&dest, &c.name, c.new.as_ref(), &plan.data).is_ok() {
             c.skip = true;
-            manifest.push_str("skip\n");
             continue;
         }
-        verify(&dest, &c.name, c.old.as_ref(), &plan.data)?;
-        if c.old.is_some() {
+        if verify(&dest, &c.name, c.old.as_ref(), &plan.data).is_err() {
+            if let Some(sides) = merge::reconcile(run, &dest, c, &mut plan.data)? {
+                plan.conflicts.push(sides);
+            }
+            if c.old == c.new {
+                c.skip = true;
+                continue;
+            }
+        }
+        if let Some(entry) = &c.old {
+            before.insert(&c.name, &entry.mode, "blob", &entry.hash);
             c.old_mode = permissions(&dest)?;
         }
         if let Some(entry) = &c.new {
+            after.insert(&c.name, &entry.mode, "blob", &entry.hash);
             // Git tracks only owner execute. Preserve all ordinary destination
             // permissions unless the snapshot explicitly changes executability.
             c.new_mode = match &c.old {
@@ -364,8 +383,15 @@ fn prepare(run: &Path, root: &Path) -> Result<Plan> {
                 Some(_) => c.old_mode & 0o666,
             };
         }
-        manifest.push_str(&format!("{} {}\n", c.old_mode, c.new_mode));
+        modes.push_str(&format!("{} {}\n", c.old_mode, c.new_mode));
     }
+    // Freeze the actual delta, not the isolated edits. This keeps local edits
+    // out of rollback, reapply, crash recovery and diff --applied.
+    let manifest = format!(
+        "delta {base} {} {}\n{modes}",
+        before.write(run, None)?,
+        after.write(run, None)?
+    );
     plan.changes.retain(|c| !c.skip);
     let guard = guard::capture(root, &initial_guard(run)?, &plan.paths())?;
     stage(
@@ -416,6 +442,9 @@ fn stage(run: &Path, plan: &Plan, record: &Record) -> Result<()> {
                 file.sync_all().map_err(error)?;
             }
         }
+        if !plan.conflicts.is_empty() {
+            index::prepare(original(run)?, &temp, &plan.conflicts, &plan.data)?;
+        }
         record.write(&temp)?;
         sync_dir(&temp)?;
         // Staging may take time. Recheck the checkout and all destinations
@@ -432,21 +461,28 @@ fn stage(run: &Path, plan: &Plan, record: &Record) -> Result<()> {
     result
 }
 
-fn trees(text: &str) -> Result<(&str, &str)> {
-    text.lines()
-        .next()
-        .and_then(|line| line.split_once(' '))
-        .ok_or_else(|| error("invalid apply manifest"))
+// Legacy records compare the launch tree directly to the private result.
+fn trees(text: &str) -> Result<(&str, &str, &str)> {
+    let invalid = || error("invalid apply manifest");
+    let header = text.lines().next().ok_or_else(invalid)?;
+    if let Some(delta) = header.strip_prefix("delta ") {
+        let (origin, pair) = delta.split_once(' ').ok_or_else(invalid)?;
+        let (before, after) = pair.split_once(' ').ok_or_else(invalid)?;
+        Ok((origin, before, after))
+    } else {
+        let (base, tree) = header.split_once(' ').ok_or_else(invalid)?;
+        Ok((base, base, tree))
+    }
 }
 
 fn load(run: &Path, text: &str) -> Result<Plan> {
     let mut lines = text.lines().skip(1);
     let invalid = || error("invalid apply manifest");
-    let (base, tree) = trees(text)?;
-    if base != baseline(run)? {
+    let (origin, base, tree) = trees(text)?;
+    if origin != baseline(run)? {
         return Err(invalid());
     }
-    let mut plan = plan(run, tree)?;
+    let mut plan = plan(run, base, tree)?;
     for c in &mut plan.changes {
         let line = lines.next().ok_or_else(invalid)?;
         if line == "skip" {
@@ -622,6 +658,25 @@ fn recover(run: &Path) -> Result<()> {
             return Err(error("mismatched publication record; backups retained"));
         }
         workspace(run)?;
+        if exists(&stage.join("index.new")) || exists(&stage.join("index.commit")) {
+            let committed = run.join("conflicted");
+            if exists(&committed) {
+                if !same_file(&path, &committed)? {
+                    return Err(error("mismatched conflict record; backups retained"));
+                }
+                return retire(run);
+            }
+            if guard::initial(root)? != initial_guard(run)? {
+                return Err(error(
+                    "repository or branch changed during conflict publication",
+                ));
+            }
+            if index::installed(root, &stage)? {
+                fs::hard_link(&path, committed).map_err(error)?;
+                sync_dir(run)?;
+                return retire(run);
+            }
+        }
         let mut plan = load(run, &record.manifest)?;
         if record.number % 2 == 0 {
             plan.reverse();
@@ -666,12 +721,22 @@ fn publish(run: &Path, reverse: bool) -> Result<()> {
     let root = original(run)?;
     workspace(run)?;
     let number = generation(run)?;
+    if exists(&run.join("conflicted")) {
+        return Err(error(
+            "changes already published with conflicts; resolve them in Git",
+        ));
+    }
     if exists(&run.join("applied")) || reverse != (number % 2 == 1) {
         return Err(error(if reverse {
             "no reversible publication for this run"
         } else {
             "isolated changes were already applied"
         }));
+    }
+    let top = check_checkout(root, false)?;
+    let unmerged = git::execute(git(&top).args(["ls-files", "--unmerged", "-z"]), &[])?;
+    if !unmerged.is_empty() {
+        return Err(error("resolve existing Git conflicts before publication"));
     }
     let plan = if number == 0 {
         prepare(run, root)?
@@ -714,11 +779,37 @@ fn publish(run: &Path, reverse: bool) -> Result<()> {
         }
         sync_dir(&stage)?;
         guard::verify(root, &record.guard, &plan.paths())?;
+        if !plan.conflicts.is_empty() {
+            // Some conflicts (binary, modify/delete) leave ours untouched.
+            for sides in &plan.conflicts {
+                if !plan.changes.iter().any(|c| c.name == sides.name) {
+                    parents(root, &sides.name)?;
+                    verify(
+                        &root.join(&sides.name),
+                        &sides.name,
+                        sides.ours.as_ref(),
+                        &plan.data,
+                    )?;
+                }
+            }
+            return index::install(root, &stage);
+        }
         fs::hard_link(&marker, Record::path(run, record.number)).map_err(error)
     })();
     if let Err(failure) = result {
         recover(run).map_err(|e| error(format!("{failure}; {e}")))?;
         return Err(failure);
+    }
+    if !plan.conflicts.is_empty() {
+        // The index decision is durable. Never undo published files even if
+        // recording the terminal status fails.
+        fs::hard_link(&marker, run.join("conflicted")).map_err(error)?;
+        sync_dir(run)?;
+        retire(run)?;
+        return Err(error(format!(
+            "published with Git conflicts ({}); use git status and resolve with git add or git rm",
+            plan.conflicts.len()
+        )));
     }
     finish_publication(run);
     Ok(())

@@ -104,6 +104,7 @@ pub fn publication_label(state: &str, auto_apply: Option<bool>) -> String {
     let state = match state {
         "pending" => "Private",
         "applied" => "Applied",
+        "conflicted" => "Conflicted",
         "rolled_back" => "Rolled back",
         "discarded" => "Discarded",
         other => other,

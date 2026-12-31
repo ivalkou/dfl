@@ -934,8 +934,12 @@ fn dirty_working_bytes_and_index_are_independent() {
     fs::write(work.join("new"), "new").unwrap();
     fs::remove_file(work.join("a\n\"b")).unwrap();
     fs::write(root.join("other"), "user").unwrap();
+    // A real merge conflict would overwrite the staged-only version.
     fs::write(root.join("tracked"), "conflict").unwrap();
-    assert!(apply(&run).unwrap_err().message.contains("conflict"));
+    assert!(apply(&run).is_err());
+    assert_eq!(publication_status(&run), "pending");
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read(root.join("tracked")).unwrap(), b"conflict");
     assert!(!root.join("new").exists());
     assert!(root.join("a\n\"b").exists());
     fs::write(root.join("tracked"), "modified\r\n").unwrap();
@@ -953,6 +957,123 @@ fn dirty_working_bytes_and_index_are_independent() {
     assert_eq!(fs::read(root.join("a\n\"b")).unwrap(), [0, 1, 2]);
     assert!(!root.join("new").exists());
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+}
+
+fn assert_stage(p: &Project, object: &str, expected: &[u8]) {
+    let out = git(&p.0)
+        .args(["cat-file", "blob", object])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "missing Git stage {object}");
+    assert_eq!(out.stdout, expected, "Git stage {object}");
+}
+
+#[test]
+fn binary_conflict_keeps_ours_and_records_all_git_stages() {
+    let p = Project::new();
+    let run = p.run("binary");
+    let file = p.0.join("data");
+    fs::write(&file, b"base\0\xff").unwrap();
+    start(&run, &p.0, true).unwrap();
+    fs::write(&file, b"ours\0\xfe").unwrap();
+    fs::write(workspace(&run).unwrap().join("data"), b"theirs\0\xfd").unwrap();
+
+    assert!(apply(&run).unwrap_err().message.contains("conflict"));
+    assert_eq!(publication_status(&run), "conflicted");
+    assert_eq!(fs::read(file).unwrap(), b"ours\0\xfe");
+    assert_stage(&p, ":1:data", b"base\0\xff");
+    assert_stage(&p, ":2:data", b"ours\0\xfe");
+    assert_stage(&p, ":3:data", b"theirs\0\xfd");
+}
+
+#[test]
+fn staged_launch_base_is_preserved_in_conflict_stage_one() {
+    let p = Project::new();
+    let run = p.run("staged-base");
+    let file = p.0.join("story");
+    fs::write(&file, "staged\n").unwrap();
+    p.git(&["add", "story"]);
+    start(&run, &p.0, true).unwrap();
+    fs::write(&file, "mine\n").unwrap();
+    fs::write(workspace(&run).unwrap().join("story"), "agent\n").unwrap();
+
+    assert!(apply(&run).unwrap_err().message.contains("conflict"));
+    assert_eq!(publication_status(&run), "conflicted");
+    assert_eq!(
+        fs::read(file).unwrap(),
+        b"<<<<<<< ours\nmine\n=======\nagent\n>>>>>>> theirs\n"
+    );
+    assert_stage(&p, ":1:story", b"staged\n");
+    assert_stage(&p, ":2:story", b"mine\n");
+    assert_stage(&p, ":3:story", b"agent\n");
+}
+
+#[test]
+fn add_add_with_one_empty_file_marks_both_conflict_directions() {
+    for (ours, theirs) in [("", "agent\n"), ("mine\n", "")] {
+        let p = Project::new();
+        let run = p.run("add-add");
+        start(&run, &p.0, true).unwrap();
+        let file = p.0.join("added");
+        fs::write(&file, ours).unwrap();
+        fs::write(workspace(&run).unwrap().join("added"), theirs).unwrap();
+
+        assert!(apply(&run).unwrap_err().message.contains("conflict"));
+        assert_eq!(publication_status(&run), "conflicted");
+        assert_eq!(
+            fs::read_to_string(file).unwrap(),
+            format!("<<<<<<< ours\n{ours}=======\n{theirs}>>>>>>> theirs\n")
+        );
+        assert_stage(&p, ":2:added", ours.as_bytes());
+        assert_stage(&p, ":3:added", theirs.as_bytes());
+    }
+}
+
+#[test]
+fn existing_unmerged_index_blocks_an_unrelated_publication_before_writes() {
+    let p = Project::new();
+    let root = &p.0;
+    let first = p.run("first");
+    let other = p.run("other");
+    start(&first, root, true).unwrap();
+    start(&other, root, true).unwrap();
+    fs::write(workspace(&first).unwrap().join("collision"), "agent\n").unwrap();
+    fs::write(workspace(&other).unwrap().join("clean"), "new\n").unwrap();
+    fs::write(root.join("collision"), "mine\n").unwrap();
+    assert!(apply(&first).unwrap_err().message.contains("conflict"));
+    assert_eq!(publication_status(&first), "conflicted");
+    assert!(ensure_pending(&first).is_err());
+    let index = fs::read(root.join(".git/index")).unwrap();
+    let markers = fs::read(root.join("collision")).unwrap();
+    assert!(apply(&other).is_err());
+    assert_eq!(publication_status(&other), "pending");
+    assert!(!root.join("clean").exists());
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read(root.join("collision")).unwrap(), markers);
+    fs::write(root.join("collision"), "resolved\n").unwrap();
+    p.git(&["add", "collision"]);
+    apply(&other).unwrap();
+    assert_eq!(fs::read(root.join("clean")).unwrap(), b"new\n");
+}
+
+#[test]
+fn reapply_does_not_merge_new_independent_edits() {
+    let p = Project::new();
+    let run = p.run("reapply");
+    let file = p.0.join("story");
+    fs::write(&file, "first\nmiddle\nlast\n").unwrap();
+    start(&run, &p.0, true).unwrap();
+    fs::write(
+        workspace(&run).unwrap().join("story"),
+        "first\nmiddle\nagent\n",
+    )
+    .unwrap();
+    apply(&run).unwrap();
+    rollback(&run).unwrap();
+    fs::write(&file, "mine\nmiddle\nlast\n").unwrap();
+    assert!(apply(&run).unwrap_err().message.contains("conflict"));
+    assert_eq!(publication_status(&run), "rolled_back");
+    assert_eq!(fs::read(&file).unwrap(), b"mine\nmiddle\nlast\n");
 }
 
 #[test]

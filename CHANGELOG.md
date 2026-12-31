@@ -37,6 +37,14 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
+- The first `dfl apply ID` and automatic publication now merge isolated edits
+  with the current worktree on the original branch, using the launch snapshot
+  as the base. Clean merges leave the Git index untouched. Rollback and reapply
+  still check the exact published changes without merging again.
+  **A nonzero exit can now mean changes were published.** If publication is
+  `conflicted`, DFL published all changes and reported `apply_conflict`.
+  [Resolve unmerged paths in Git](docs/runtime.md#resolve-a-published-conflict)
+  rather than retrying. That run cannot be rolled back, reapplied or resumed.
 - The dashboard now has four tabs: `[1] Workflow`, `[2] Result`,
   `[3] Changes` and `[4] Artifacts`. `[Tab]` cycles through them. In Workflow, `[v]` switches
   between Tree and Graph without changing selection or follow mode. The view

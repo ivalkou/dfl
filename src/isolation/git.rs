@@ -43,7 +43,7 @@ pub(super) fn git(dir: &Path) -> Command {
     cmd
 }
 
-fn execute(cmd: &mut Command, input: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn execute(cmd: &mut Command, input: &[u8]) -> Result<Vec<u8>> {
     execute_with_status(cmd, input, false)
 }
 
@@ -101,7 +101,7 @@ pub(super) fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn id(bytes: Vec<u8>) -> Result<String> {
+pub(super) fn id(bytes: Vec<u8>) -> Result<String> {
     let val = String::from_utf8(bytes).map_err(error)?.trim().to_owned();
     check_id(&val)?;
     Ok(val)
@@ -859,7 +859,7 @@ fn check_target(name: &str, target: &Path) -> Result<()> {
 // A Git index cannot represent an empty directory. Build real trees
 // bottom-up instead, batching all directories of a depth in one command.
 #[derive(Default)]
-struct Trees(BTreeMap<usize, BTreeMap<String, String>>);
+pub(super) struct Trees(BTreeMap<usize, BTreeMap<String, String>>);
 
 impl Trees {
     fn directory(&mut self, dir: &str) -> &mut String {
@@ -870,13 +870,13 @@ impl Trees {
             .or_default()
     }
 
-    fn insert(&mut self, path: &str, mode: &str, kind: &str, hash: &str) {
+    pub(super) fn insert(&mut self, path: &str, mode: &str, kind: &str, hash: &str) {
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
         self.directory(parent)
             .push_str(&format!("{mode} {kind} {hash}\t{name}\0"));
     }
 
-    fn write(mut self, run: &Path, scratch: Option<&Path>) -> Result<String> {
+    pub(super) fn write(mut self, run: &Path, scratch: Option<&Path>) -> Result<String> {
         self.directory("");
         while let Some((_, level)) = self.0.pop_last() {
             let mut input = String::new();
