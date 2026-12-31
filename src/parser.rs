@@ -618,6 +618,7 @@ fn parse_agent(items: &[Sexp], span: Span, resource: &mut ResourceReader<'_>) ->
         instructions: instructions.transpose()?,
         restrictions: restrictions.transpose()?,
         model,
+        resolved_profile: None,
         vars: AgentVars::default(),
         workspace,
         reads: Vec::new(),

@@ -1692,11 +1692,12 @@ fn exec_run(
     spec.step_addr = addr.to_owned();
     let owner = spec.model_owner();
     let explicit_model = spec.model.as_ref();
+    let profile = explicit_model
+        .map(|model| model.name.as_str())
+        .or(ctx.default_vars.model.as_deref());
     let (vars, warning) = resolve_vars(
         &owner,
-        explicit_model
-            .map(|model| model.name.as_str())
-            .or(ctx.default_vars.model.as_deref()),
+        profile,
         explicit_model.and_then(|model| model.thinking.as_deref()),
         ctx.default_vars.thinking.as_deref(),
         ctx.models,
@@ -1706,6 +1707,7 @@ fn exec_run(
     if let Some(warning) = warning.filter(|_| !ctx.runner.is_mock()) {
         report::stderr_line(&report::stderr_warning_line(&warning));
     }
+    spec.resolved_profile = profile.filter(|_| vars.model.is_some()).map(str::to_owned);
     spec.vars = vars;
     if let Some(restrictions) = spec.restrictions.take() {
         let instructions = spec.instructions.get_or_insert_with(String::new);

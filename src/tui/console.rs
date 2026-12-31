@@ -122,6 +122,7 @@ struct Activity {
     id: u64,
     step: usize,
     agent: String,
+    profile: Option<String>,
     model: Option<String>,
     started: Instant,
 }
@@ -215,19 +216,30 @@ pub(crate) fn echo_step_stderr(
 }
 
 /// Registers a running agent activity. The returned guard removes it on drop.
-pub fn start_activity(step: usize, agent: &str, model: Option<&str>) -> ActivityGuard {
-    live_agent(step, agent, model);
-    register_activity(step, agent, model)
+pub fn start_activity(
+    step: usize,
+    agent: &str,
+    profile: Option<&str>,
+    model: Option<&str>,
+) -> ActivityGuard {
+    live_agent(step, agent, profile.or(model));
+    register_activity(step, agent, profile, model)
 }
 
-pub(crate) fn register_activity(step: usize, agent: &str, model: Option<&str>) -> ActivityGuard {
+pub(crate) fn register_activity(
+    step: usize,
+    agent: &str,
+    profile: Option<&str>,
+    model: Option<&str>,
+) -> ActivityGuard {
     let id = NEXT_ACTIVITY.fetch_add(1, Ordering::Relaxed);
     let mut state = lock_stdout_state();
     state.activities.push(Activity {
         id,
         step,
         agent: agent.to_string(),
-        model: model.filter(|value| !value.is_empty()).map(str::to_string),
+        profile: profile.map(live::plain).filter(|s| !s.is_empty()),
+        model: model.map(live::plain).filter(|s| !s.is_empty()),
         started: Instant::now(),
     });
     if spinner_enabled() {
@@ -551,16 +563,20 @@ fn render_activity(activity: &Activity, parallel: bool, tools: Option<&str>) -> 
     if let Some(tools) = tools {
         // Keep the tool next to its step when a long model is clipped on the right.
         line.push_str(tools);
-        line.push_str("  ·");
+        if activity.profile.is_some() || activity.model.is_some() {
+            line.push_str("  ·");
+        }
+    }
+    if let Some(profile) = &activity.profile {
+        line.push_str(&format!("  {}", cyan(profile)));
     }
     if let Some(model) = &activity.model {
-        line.push_str(&format!("  {}", cyan(model)));
+        line.push_str(&format!("  {}", dim(model)));
     }
-    line.push_str(&format!(
-        "  {}",
+    format!(
+        "{} {line}",
         format_elapsed_short(activity.started.elapsed())
-    ));
-    line
+    )
 }
 
 fn render_spinner_line(state: &StdoutState) -> String {
@@ -893,12 +909,18 @@ impl Backend for ConsoleBackend {
         clear_status_footer();
     }
 
-    fn start_activity(&self, step: usize, agent: &str, model: Option<&str>) -> Box<dyn Any> {
-        Box::new(start_activity(step, agent, model))
+    fn start_activity(
+        &self,
+        step: usize,
+        agent: &str,
+        profile: Option<&str>,
+        model: Option<&str>,
+    ) -> Box<dyn Any> {
+        Box::new(start_activity(step, agent, profile, model))
     }
 
     fn register_activity(&self, step: usize, agent: &str, model: Option<&str>) -> Box<dyn Any> {
-        Box::new(register_activity(step, agent, model))
+        Box::new(register_activity(step, agent, None, model))
     }
 
     fn external(&self, line: &str) -> Box<dyn Any> {
@@ -928,7 +950,7 @@ mod tests {
     use dfl::style::{color_for, decorations_for, final_response_block_with, title_enabled_for};
     use dfl::text::paint;
 
-    fn strip_sgr(text: &str) -> String {
+    pub(super) fn strip_sgr(text: &str) -> String {
         let mut out = String::new();
         let mut chars = text.chars().peekable();
         while let Some(ch) = chars.next() {
@@ -1138,6 +1160,7 @@ mod tests {
                 id: 1,
                 step: 1,
                 agent: "writer".to_string(),
+                profile: Some("smart · high".into()),
                 model: Some("deepseek-v4.1-flash".to_string()),
                 started: Instant::now(),
             }],
@@ -1162,7 +1185,10 @@ mod tests {
         let spinner = strip_sgr(&lines[0]);
         assert!(spinner.contains("step 1"), "{spinner:?}");
         assert!(spinner.contains("writer"), "{spinner:?}");
-        assert!(spinner.contains("deepseek-v4.1-flash"), "{spinner:?}");
+        assert!(
+            spinner.ends_with("writer  smart · high  deepseek-v4.1-flash"),
+            "{spinner:?}"
+        );
         let footer = strip_sgr(&lines[1]);
         assert!(footer.contains("[Ctrl+C] interrupt"), "{footer:?}");
         assert!(footer.contains("~/code/dfl  main"), "{footer:?}");
@@ -1181,6 +1207,7 @@ mod tests {
             id: 2,
             step: 2,
             agent: "reviewer".into(),
+            profile: None,
             model: None,
             started: Instant::now(),
         });
@@ -1189,7 +1216,7 @@ mod tests {
         let spinner = strip_sgr(&lines[0]);
         assert_eq!(spinner.lines().count(), 1);
         assert!(
-            spinner.contains("1 writer") && spinner.contains(" · 2 reviewer"),
+            spinner.contains("1 writer") && spinner.contains(" · 0s 2 reviewer"),
             "{spinner:?}"
         );
     }
@@ -1213,6 +1240,7 @@ mod tests {
                 id: 1,
                 step: 2,
                 agent: "writer".to_string(),
+                profile: None,
                 model: None,
                 started: Instant::now(),
             }],
@@ -1224,7 +1252,7 @@ mod tests {
             title_run_id: None,
         };
         let line = strip_sgr(&render_spinner_line(&state));
-        assert!(line.contains("step 2  writer  0s"), "{line:?}");
+        assert!(line.ends_with("0s step 2  writer"), "{line:?}");
     }
 
     #[test]

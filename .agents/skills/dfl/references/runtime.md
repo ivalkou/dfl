@@ -948,11 +948,17 @@ libraries, resource locators or resource-located children changed, launch the
 workflow again from the CLI.
 To resume after exiting, use `dfl resume <run_id>`. Statistics stay above the
 keyboard hints while you scroll or switch views. Above the statistics, each
-running agent, shell or script has its own row with the step number and name.
-Active tools appear next, before the model (when available) and elapsed time,
-so a long model name cannot push them off the right edge. New activity does
-not evict a running tool from the row. Selecting another step does not
-change these rows. The dashboard keeps at least half
+running agent, shell or script has its own row with the elapsed time followed
+by the step number and name.
+A named `run` shows the call name followed by the agent in parentheses, as in
+`audit (reviewer)  smart · high`. An unnamed `run` shows just the agent name
+before the settings, as in `reviewer  smart · high`. The settings show the DFL
+profile alias (`smart`) and the effective thinking level (`high`). DFL omits
+unavailable settings. When known, the resolved model name appears in dim text
+at the very end of the row, after the alias and thinking level. Active tools
+appear immediately after the step name so long model names cannot push them
+off the right edge. New activity does not evict a running tool from the row.
+Selecting another step does not change these rows. The dashboard keeps at least half
 the remaining space for the selected view. If not all steps fit, the last
 available status row shows how many are hidden. The rows update as steps
 finish or you resize the terminal.

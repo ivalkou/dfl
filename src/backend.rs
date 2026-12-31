@@ -68,7 +68,13 @@ pub trait Backend: Send + Sync {
     );
     fn set_status_usage(&self, usage: StatusUsage);
     fn clear_status_footer(&self);
-    fn start_activity(&self, step: usize, agent: &str, model: Option<&str>) -> Box<dyn Any>;
+    fn start_activity(
+        &self,
+        step: usize,
+        agent: &str,
+        profile: Option<&str>,
+        model: Option<&str>,
+    ) -> Box<dyn Any>;
     fn register_activity(&self, step: usize, agent: &str, model: Option<&str>) -> Box<dyn Any>;
     fn external(&self, line: &str) -> Box<dyn Any>;
     fn live_summary(&self, text: String, stats: String, resume_line: Option<String>);
@@ -191,7 +197,13 @@ impl Backend for DefaultBackend {
 
     fn clear_status_footer(&self) {}
 
-    fn start_activity(&self, _step: usize, _agent: &str, _model: Option<&str>) -> Box<dyn Any> {
+    fn start_activity(
+        &self,
+        _step: usize,
+        _agent: &str,
+        _profile: Option<&str>,
+        _model: Option<&str>,
+    ) -> Box<dyn Any> {
         Box::new(())
     }
 

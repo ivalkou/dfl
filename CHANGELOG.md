@@ -24,6 +24,11 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
+- Active agent rows at the bottom of the dashboard show `call (agent)` for
+  named runs and just the agent name for unnamed runs. They include the DFL
+  profile alias and effective thinking level when available, as in
+  `audit (reviewer)  smart · high`. When known, the resolved model name
+  appears in dim text at the end of the row.
 - The dashboard now shows `Run: <id>` first in the metadata row on every tab,
   including Changes, during execution and after completion.
 - For isolated runs, the dashboard shows the original project workspace and

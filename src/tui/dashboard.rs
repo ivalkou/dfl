@@ -1200,31 +1200,40 @@ fn result_follows_until_scrolled_up_and_resumes_at_the_end() {
 #[test]
 fn narrow_status_keeps_tools_ahead_of_long_models() {
     let model = "provider/very-long-model-name-with-a-version";
+    let label = dfl::text::agent_label("draft", "writer");
+    let width = 38;
     let (narrow, wide, single) = console::with_live_test(|| {
         let mut screen = test_dashboard();
         screen.key(&Key::Char('3'));
         let _scope = console::track_begin("root/4:test");
-        let _writer = console::start_activity(7, "writer", Some(model));
-        let other = console::register_activity(8, "shell build", None);
+        let _writer = console::start_activity(7, &label, Some("smart · high"), Some(model));
+        let other = console::register_activity(8, "shell build", None, None);
         console::begin_tool_line("run:7:writer:call", "▸ edit draft.md");
-        let narrow = screen.lines(16, 28);
-        let wide = screen.lines(16, 100);
+        let narrow = screen.lines(16, width);
+        let medium = screen.lines(16, 62);
+        assert!(
+            medium
+                .iter()
+                .any(|row| row.contains("smart · high") && !row.contains(model)),
+            "{medium:?}"
+        );
+        let wide = screen.lines(16, 120);
         drop(other);
-        (narrow, wide, screen.lines(16, 28))
+        (narrow, wide, screen.lines(16, width))
     });
     for frame in [&narrow, &single] {
-        assert!(frame.iter().all(|row| console::visible_width(row) <= 28));
+        assert!(frame.iter().all(|row| console::visible_width(row) <= width));
         assert!(
             frame
                 .iter()
-                .any(|row| row.contains("writer") && row.contains("▸ edit")),
+                .any(|row| row.contains("draft (writer)") && row.contains("▸ edit")),
             "{frame:?}"
         );
         assert!(!frame
             .iter()
             .any(|row| row.contains("shell") && row.contains("edit")));
     }
-    assert!(wide.iter().any(|row| row.contains("writer")
+    assert!(wide.iter().any(|row| row.contains("draft (writer)")
         && row.contains("▸ edit draft.md")
         && row.contains(model)));
 }
@@ -1251,7 +1260,7 @@ fn parallel_status_recounts_hidden_steps_on_resize_and_completion() {
         let mut active: Vec<_> = labels
             .iter()
             .enumerate()
-            .map(|(i, label)| console::register_activity(i + 1, label, None))
+            .map(|(i, label)| console::register_activity(i + 1, label, None, None))
             .collect();
         let mut frames = Vec::new();
         for (h, w, count) in [

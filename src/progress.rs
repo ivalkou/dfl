@@ -68,8 +68,13 @@ pub(crate) fn clear_status_footer() {
     backend().clear_status_footer()
 }
 
-pub(crate) fn start_activity(step: usize, agent: &str, model: Option<&str>) -> Box<dyn Any> {
-    backend().start_activity(step, agent, model)
+pub(crate) fn start_activity(
+    step: usize,
+    agent: &str,
+    profile: Option<&str>,
+    model: Option<&str>,
+) -> Box<dyn Any> {
+    backend().start_activity(step, agent, profile, model)
 }
 
 pub(crate) fn register_activity(step: usize, agent: &str, model: Option<&str>) -> Box<dyn Any> {

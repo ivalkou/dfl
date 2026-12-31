@@ -499,6 +499,8 @@ pub struct AgentSpec {
     pub restrictions: Option<String>,
     /// Authored model reference (profile name and optional thinking override).
     pub model: Option<ModelRef>,
+    /// Selected profile alias, including inherited defaults, if resolution succeeded.
+    pub resolved_profile: Option<String>,
     /// Resolved runtime variables (concrete model and thinking), filled by the interpreter.
     pub vars: AgentVars,
     /// Agent working directory relative to the program working directory.

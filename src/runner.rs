@@ -29,6 +29,13 @@ use crate::report::{
     self, json_optional_list, json_optional_string, json_string, json_string_array, OutputFormat,
 };
 
+fn activity_profile(agent: &AgentSpec) -> Option<String> {
+    match (&agent.resolved_profile, &agent.vars.thinking) {
+        (Some(profile), Some(thinking)) => Some(format!("{profile} · {thinking}")),
+        (profile, thinking) => profile.as_ref().or(thinking.as_ref()).cloned(),
+    }
+}
+
 pub struct DryRunRunner {
     pub pi_tokens: Option<Vec<String>>,
     codex_tokens: Option<Vec<String>>,
@@ -2205,7 +2212,8 @@ impl AgentRunner for SubprocessRunner {
                     let _activity = if self.output_format.is_text() {
                         Some(progress::start_activity(
                             step,
-                            &agent.name,
+                            &label,
+                            activity_profile(agent).as_deref(),
                             agent.vars.model.as_deref(),
                         ))
                     } else {
@@ -2781,6 +2789,56 @@ fn unix_millis() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_keeps_profile_and_effective_thinking_separate_from_provider_id() {
+        struct Probe;
+        impl AgentRunner for Probe {
+            fn run(&self, agent: &AgentSpec, _: &Path) -> Result<Option<String>> {
+                assert_eq!(agent.vars.model.as_deref(), Some("provider/shared"));
+                assert_eq!(
+                    activity_profile(agent).as_deref(),
+                    Some(agent.prompt.as_str())
+                );
+                Ok(None)
+            }
+        }
+        let root = status_test_dir("activity-profile");
+        let cfg = config::parse_config(
+            r#"(dfl 1)
+            (set :models ((fast "provider/shared") (default "provider/shared")
+                          (smart "provider/shared" "high")))
+            (set :agent-vars (model "default" thinking "low"))"#,
+        )
+        .unwrap();
+        let cfg = config::evaluate(&cfg).unwrap();
+        let source = r#"(dfl 1)
+            (agent inherited) (agent reviewer :model smart) (agent custom :model ("smart" "max"))
+            (parallel (run inherited "default · low") (run audit reviewer "smart · high")
+                      (run verify reviewer "smart · high") (run custom "smart · max"))"#;
+        let file = root.join("activity.dfl");
+        fs::write(&file, source).unwrap();
+        let mut program = crate::check_source(source).unwrap();
+        crate::interp::run_program_from_file_with_config(
+            &program,
+            &root,
+            &mut Probe,
+            None,
+            &file,
+            &cfg.models,
+            &cfg.agent_vars,
+        )
+        .unwrap();
+        fs::remove_dir_all(root).unwrap();
+
+        let agent = &mut program.agents[0];
+        assert_eq!(activity_profile(agent), None);
+        agent.resolved_profile = Some("fast".into());
+        assert_eq!(activity_profile(agent).as_deref(), Some("fast"));
+        agent.resolved_profile = None;
+        agent.vars.thinking = Some("off".into());
+        assert_eq!(activity_profile(agent).as_deref(), Some("off"));
+    }
 
     #[test]
     fn gate_status_is_specific_to_the_invocation() {

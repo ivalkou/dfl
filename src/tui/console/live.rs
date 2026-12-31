@@ -140,7 +140,7 @@ fn safe_block(text: &str, mut remaining: usize) -> String {
     out
 }
 
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     let mut chars = text.chars().peekable();
     let mut line = String::new();
     let mut count = 0;
@@ -357,7 +357,7 @@ pub fn live_status() -> Option<String> {
             for (key, tool) in &entry.activity {
                 if key.is_some() {
                     let previews = tools.entry(step).or_default();
-                    previews.push_str("  ");
+                    previews.push(' ');
                     previews.push_str(tool.lines().next().unwrap_or_default());
                 }
             }
@@ -370,7 +370,6 @@ pub fn live_status() -> Option<String> {
             status.push('\n');
         }
         activity.agent = plain(&activity.agent);
-        activity.model = activity.model.as_deref().map(plain);
         status.push_str(&super::cyan(super::spinner_frame(
             activity.started.elapsed(),
         )));
@@ -654,14 +653,72 @@ mod tests {
     }
 
     #[test]
+    fn parallel_calls_keep_their_names_when_tools_start_and_finish() {
+        let (before, during, after) = with_live_test(|| {
+            let mut guards = Vec::new();
+            for (step, name) in [(1, "audit"), (2, "verify"), (3, "reviewer")] {
+                let scope = track_begin(&format!("root/8:branch:{step}"));
+                let label = dfl::text::agent_label(name, "reviewer");
+                let activity = super::super::start_activity(
+                    step,
+                    &label,
+                    Some("smart · high"),
+                    Some(&format!("\x1b[31mprovider/model-{step}\x1b[0m\n")),
+                );
+                guards.push((scope, activity));
+            }
+            let before = live_status().unwrap();
+            live_tool("run:2:reviewer:t", "read-doc", false);
+            let during = live_status().unwrap();
+            live_tool("run:2:reviewer:t", "done", true);
+            let after = live_status().unwrap();
+            for (scope, activity) in guards.into_iter().rev() {
+                drop(activity);
+                track_end(scope, TrackOutcome::Done);
+            }
+            (before, during, after)
+        });
+        for raw in [&before, &during, &after] {
+            assert!(!raw.contains("\x1b[31m"), "{raw:?}");
+            if color_out() {
+                for step in 1..=3 {
+                    let suffix = format!("\x1b[2mprovider/model-{step}\x1b[0m");
+                    assert!(raw.lines().any(|line| line.ends_with(&suffix)), "{raw:?}");
+                }
+            }
+        }
+        let [before, during, after] =
+            [before, during, after].map(|s| super::super::tests::strip_sgr(&s));
+        for status in [before, after] {
+            for (step, label) in [
+                (1, "1 audit (reviewer)"),
+                (2, "2 verify (reviewer)"),
+                (3, "3 reviewer"),
+            ] {
+                assert!(
+                    status.contains(&format!("{label}  smart · high  provider/model-{step}")),
+                    "{status}"
+                );
+            }
+            assert!(!status.contains("read-doc"));
+            assert_eq!(status.lines().count(), 3);
+        }
+        assert!(
+            during.contains("2 verify (reviewer) read-doc  ·  smart · high  provider/model-2"),
+            "{during}"
+        );
+        assert_eq!(during.matches("read-doc").count(), 1);
+    }
+
+    #[test]
     fn parallel_status_pairs_tools_by_step_not_registration_order() {
         use crate::tui::console::start_activity;
 
         let (both, remaining, finished) = with_live_test(|| {
             let first = track_begin("root/8:branch:0");
-            let writer = start_activity(42, "writer", Some("draft-model"));
+            let writer = start_activity(42, "writer", None, Some("draft-model"));
             let second = track_begin("root/8:branch:1");
-            let reviewer = start_activity(17, "reviewer", None);
+            let reviewer = start_activity(17, "reviewer", None, None);
             let both = thread::spawn(|| {
                 live_tool("run:17:reviewer:t", "check-doc", false);
                 live_tool("run:42:writer:t", "edit-doc\nsecond line", false);
@@ -703,7 +760,7 @@ mod tests {
     fn active_tool_survives_history_eviction_until_it_finishes() {
         let (running, crowded, finished, history) = with_live_test(|| {
             let scope = track_begin("root/4:test");
-            let writer = crate::tui::console::start_activity(7, "writer", None);
+            let writer = crate::tui::console::start_activity(7, "writer", None, None);
             let key = "run:7:writer:long";
             live_tool(key, "long-running", false);
             for i in 0..MAX_ACTIVITY {
@@ -834,10 +891,14 @@ mod tests {
             thread::scope(|scope| {
                 scope.spawn(|| {
                     live_track("root/4:test/6:iter:1/8:branch:0", || {
-                        let _writer =
-                            crate::tui::console::start_activity(54321, "writer", Some("model"));
+                        let _writer = crate::tui::console::start_activity(
+                            54321,
+                            "writer",
+                            None,
+                            Some("model"),
+                        );
                         let _other =
-                            crate::tui::console::register_activity(54322, "bash build", None);
+                            crate::tui::console::register_activity(54322, "bash build", None, None);
                         thread::spawn(|| {
                             live_tool("run:54321:writer:t", "working", false);
                             let line = live_status().unwrap();
