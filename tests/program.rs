@@ -5865,9 +5865,8 @@ fn mcp_with_no_extensions_is_rejected() {
 }
 
 #[cfg(unix)]
-#[test]
-fn cli_precedence_test_ignores_inherited_adapter() {
-    let temp = TempDir::new("cli-precedence-adapter");
+fn assert_ignores_inherited_adapter(test: &str) {
+    let temp = TempDir::new(&format!("inherited-adapter-{test}"));
     let called = temp.path.join("adapter-called");
     let stub = temp.path.join("unexpected-adapter");
     write_executable(
@@ -5875,24 +5874,51 @@ fn cli_precedence_test_ignores_inherited_adapter() {
         &format!("#!/bin/sh\n: > {}\nexit 1\n", shell_path(&called)),
     );
 
-    // Set the parent environment of both CLI calls without affecting other tests.
+    // Set the CLI's parent environment without affecting other tests.
     for adapter in ["pi", "codex"] {
         let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "cli_flags_env_and_config_precedence"])
+            .args(["--exact", test])
             .env("DFL_ADAPTER", adapter)
             .env("DFL_PI_CMD", shell_path(&stub))
             .env("DFL_CODEX_CMD", &stub)
             .env("CODEX_HOME", &temp.path)
             .output()
             .unwrap();
-        assert!(!called.exists(), "unexpected adapter call: {adapter}");
+        assert!(
+            !called.exists(),
+            "{test}: unexpected adapter call: {adapter}"
+        );
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed"),
-            "DFL_ADAPTER={adapter}: {stdout}\n{}",
+            "{test} with DFL_ADAPTER={adapter}: {stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_precedence_test_ignores_inherited_adapter() {
+    assert_ignores_inherited_adapter("cli_flags_env_and_config_precedence");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_hint_test_ignores_inherited_adapter() {
+    assert_ignores_inherited_adapter("cli_failed_run_shows_resume_command_only_when_needed");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_parallel_pi_tools_test_ignores_inherited_adapter() {
+    assert_ignores_inherited_adapter("cli_parallel_pi_tools_live_blocks_stay_grouped_in_pty");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_long_bash_input_test_ignores_inherited_adapter() {
+    assert_ignores_inherited_adapter("cli_long_bash_input_wraps_in_pty");
 }
 
 #[cfg(unix)]
@@ -9377,7 +9403,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
 "#;
     write_executable(&stub, script);
     let command =
-        "stty cols 80 rows 24; exec </dev/null \"$DFL_BIN\" run task.dfl --config init.dfl --pi-command ./fake-pi";
+        "stty cols 80 rows 24; exec </dev/null \"$DFL_BIN\" run task.dfl --config init.dfl --adapter pi --pi-command ./fake-pi";
     let output = Command::new("script")
         .arg("-qefc")
         .arg(command)
@@ -9448,7 +9474,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     .replace("@COMMAND@", &command);
     write_executable(&stub, &script);
     let script_command =
-        "stty cols 80 rows 24; exec </dev/null \"$DFL_BIN\" run task.dfl --config init.dfl --pi-command ./fake-pi";
+        "stty cols 80 rows 24; exec </dev/null \"$DFL_BIN\" run task.dfl --config init.dfl --adapter pi --pi-command ./fake-pi";
     let output = Command::new("script")
         .arg("-qefc")
         .arg(script_command)
@@ -9678,6 +9704,7 @@ fn cli_failed_run_shows_resume_command_only_when_needed() {
         .arg("--agent-command")
         .arg("exit 3")
         .current_dir(&space_dir)
+        .env_remove("DFL_ADAPTER")
         .output()
         .unwrap();
     assert!(!from_cwd.status.success());
@@ -9699,6 +9726,7 @@ fn cli_failed_run_shows_resume_command_only_when_needed() {
         .arg("--workspace")
         .arg(&space_dir)
         .current_dir(&temp.path)
+        .env_remove("DFL_ADAPTER")
         .output()
         .unwrap();
     assert!(!from_elsewhere.status.success());
