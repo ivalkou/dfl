@@ -621,9 +621,57 @@ fn isolation_rejects_escaping_workspace_links() {
     for target in ["../file", "/tmp/file"] {
         symlink(target, &path).unwrap();
         assert!(diff(&run).unwrap_err().message.contains("unsafe symlink"));
+        assert!(external_diff(&run)
+            .unwrap_err()
+            .message
+            .contains("unsafe symlink"));
         assert!(apply(&run).is_err());
         assert!(!exists(&p.0.join("bad")));
         fs::remove_file(&path).unwrap();
+    }
+}
+
+#[test]
+fn external_diff_exports_only_changed_blobs_and_cleans_up() {
+    for isolated in [false, true] {
+        let p = Project::new();
+        let run = p.run("review");
+        let changed = "dir/file with\ttab\nand newline";
+        fs::create_dir(p.0.join("dir")).unwrap();
+        fs::write(p.0.join(changed), b"launch\0\xff").unwrap();
+        fs::write(p.0.join("unchanged"), "not exported").unwrap();
+        fs::write(p.0.join("script"), "mode only").unwrap();
+        fs::write(p.0.join("removed"), "gone").unwrap();
+        fs::write(p.0.join(".gitignore"), "ignored\n").unwrap();
+        symlink("unchanged", p.0.join("link")).unwrap();
+        start(&run, &p.0, isolated).unwrap();
+        let work = workspace(&run).unwrap();
+        fs::remove_file(work.join("removed")).unwrap();
+        fs::set_permissions(work.join("script"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_file(work.join("link")).unwrap();
+        symlink("added", work.join("link")).unwrap();
+        fs::write(work.join("added"), "new").unwrap();
+        fs::write(work.join("ignored"), "ignored").unwrap();
+        fs::write(work.join(changed), b"changed\0\xfe").unwrap();
+        let snapshot = external_diff(&run).unwrap();
+        let root = snapshot.root.clone();
+        assert_eq!(fs::metadata(&root).unwrap().mode() & 0o777, 0o700);
+        fs::write(work.join(changed), "later").unwrap();
+        let (before, after) = (&snapshot.before, &snapshot.after);
+        for dir in [before, after] {
+            assert_eq!(fs::read_dir(dir).unwrap().count(), 4);
+            let script = fs::metadata(dir.join("script")).unwrap();
+            assert_eq!(script.mode() & 0o100 != 0, dir == after);
+            assert!(!dir.join("link").is_symlink());
+        }
+        assert_eq!(fs::read(before.join("link")).unwrap(), b"unchanged");
+        assert_eq!(fs::read(after.join("link")).unwrap(), b"added");
+        assert_eq!(fs::read(before.join(changed)).unwrap(), b"launch\0\xff");
+        assert_eq!(fs::read(after.join(changed)).unwrap(), b"changed\0\xfe");
+        assert_eq!(fs::read(before.join("removed")).unwrap(), b"gone");
+        assert_eq!(fs::read(after.join("added")).unwrap(), b"new");
+        drop(snapshot);
+        assert!(!exists(&root));
     }
 }
 
@@ -637,6 +685,7 @@ fn live_diff_does_not_accumulate_private_objects() {
     for text in ["one", "two"] {
         fs::write(run.join("workspace/new"), text).unwrap();
         assert!(diff(&run).unwrap().contains(text));
+        drop(external_diff(&run).unwrap());
         assert_eq!(count(), before);
     }
 }
@@ -760,6 +809,9 @@ fn legacy_run_data_is_not_recaptured_or_published_as_a_deletion() {
     assert!(!files.contains_key(name));
     assert!(!files.contains_key(linked));
     assert!(diff(&run).unwrap().is_empty());
+    let snapshot = external_diff(&run).unwrap();
+    assert_eq!(fs::read_dir(&snapshot.before).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&snapshot.after).unwrap().count(), 0);
     fs::write(work.join("result"), "publish").unwrap();
     apply(&run).unwrap();
     assert_eq!(fs::read(&log).unwrap(), b"private");
@@ -931,6 +983,15 @@ fn publication_merges_independent_edits_but_diff_keeps_the_launch_baseline() {
     assert_eq!(publication_status(&run), "applied");
     assert_eq!(fs::read(&file).unwrap(), b"mine\nmiddle\nagent\n");
     assert_eq!(diff(&run).unwrap(), patch);
+    let snapshot = external_diff(&run).unwrap();
+    assert_eq!(
+        fs::read(snapshot.before.join("story")).unwrap(),
+        b"first\nmiddle\nlast\n"
+    );
+    assert_eq!(
+        fs::read(snapshot.after.join("story")).unwrap(),
+        b"first\nmiddle\nagent\n"
+    );
     assert!(apply(&run).is_err());
 }
 

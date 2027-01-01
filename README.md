@@ -104,6 +104,7 @@ results and verdicts always leads to the same retry decisions.
 | Wait for an external decision | A [gate](docs/gates.md) pauses the workflow until a person or an external system approves, requests changes or rejects the step. |
 | See what happened | In **[1] Workflow**, press `[v]` to switch between Tree and Graph. Open **[2] Result** for [saved output](docs/running.md#interrupt-resume-or-inspect-a-run). |
 | Inspect run artifacts | Open **[4] Artifacts** in the [dashboard or gate](docs/runtime.md#artifacts-tab). Press Enter for full-width text or `e` to edit a writable file. |
+| Compare all changed files externally | Configure [`:diff-command`](docs/runtime.md#changes-tab) in `init.dfl`, then press **[o] Open external** in **[3] Changes** on the dashboard or at a gate. DFL never writes viewer edits back. |
 | Review edits before applying them | Use [`dfl run --isolate --no-auto-apply`](docs/running.md#review-isolated-changes) in a Git project. Review the diff since launch in **[3] Changes**, then [apply or discard](docs/runtime.md#changes-tab). |
 | Require an execution mode | Use [`(dfl 1 :isolate #t)`](examples/isolated.dfl) for a private Git snapshot or `:isolate #f` to work in place. Omit the key to allow either. [Conflicting mode choices](docs/runtime.md#run-isolation) stop execution. |
 | Publish on success | Use `dfl run --auto-apply`. DFL [merges private edits once](docs/runtime.md#recover-or-publish-isolated-work). Review the result in Git. |

@@ -1,5 +1,6 @@
 //! The terminal monitor owns the alternate screen. Workers only publish progress.
 mod changes;
+pub(crate) use changes::finish_viewers;
 mod publication;
 pub mod summary;
 use publication::Operation;
@@ -147,7 +148,7 @@ pub(crate) fn review_changes(
         frame
             .draw(&mut io::stdout().lock(), &lines, size)
             .map_err(|e| dfl::Error::runtime(format!("gate display: {e}"), None))?;
-        let key = if changes.waiting() {
+        let key = if changes.needs_poll() {
             tty.tick_key()?
         } else {
             tty.view_key(size)?
@@ -438,7 +439,7 @@ impl Dashboard {
             self.frame
                 .draw(&mut io::stdout().lock(), &lines, size)
                 .map_err(|e| dfl::Error::runtime(format!("terminal output: {e}"), None))?;
-            let key = if (changes || self.workflow_graph()) && self.changes.waiting() {
+            let key = if (changes || self.workflow_graph()) && self.changes.needs_poll() {
                 tty.tick_key()?
             } else if publication {
                 loop {
@@ -526,7 +527,13 @@ impl Dashboard {
     }
     fn hints(&self, actions: &str) -> String {
         let nav = match self.mode() {
-            "Changes" => self.changes.hints(),
+            "Changes" => {
+                return format!(
+                    "{}{}  {actions}",
+                    self.changes.external_hint(),
+                    self.changes.hints()
+                )
+            }
             "Artifacts" => "[↑/↓] navigate  [Enter] full view  [Esc] back",
             "Tree" => "[↑/↓] step  [Enter] details  [Space] fold  [v] Graph",
             "Graph" => "[↑/↓] step  [Enter] details  [←/→] pan  [v] Tree",

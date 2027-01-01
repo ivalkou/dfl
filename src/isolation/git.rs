@@ -1103,8 +1103,65 @@ pub(super) fn blobs<'a>(
 
 pub(super) fn restore(run: &Path, root: &Path, tree: &str) -> Result<()> {
     let files = tree_entries(run, tree, true)?;
-    let db = store(run);
-    let mut child = git(&db)
+    restore_files(
+        run,
+        None,
+        files.into_iter().map(|(name, entry)| (root, name, entry)),
+    )
+}
+
+pub(super) fn export_changes(
+    run: &Path,
+    scratch: &Path,
+    raw: &[u8],
+    snapshot: &DiffSnapshot,
+) -> Result<()> {
+    // With renames disabled each raw record has one NUL-delimited path.
+    let mut records = std::str::from_utf8(raw)
+        .map_err(error)?
+        .split_terminator('\0');
+    let mut files = Vec::new();
+    while let Some(header) = records.next() {
+        let bad = || error("invalid snapshot diff record");
+        let mut fields = header.strip_prefix(':').ok_or_else(bad)?.split(' ');
+        let old_mode = fields.next().ok_or_else(bad)?;
+        let new_mode = fields.next().ok_or_else(bad)?;
+        let name = records.next().ok_or_else(bad)?;
+        check_path(name)?;
+        for (root, mode) in [(&snapshot.before, old_mode), (&snapshot.after, new_mode)] {
+            let hash = fields.next().ok_or_else(bad)?;
+            check_id(hash)?;
+            if mode == "000000" {
+                continue;
+            }
+            if !matches!(mode, "100644" | "100755" | "120000") {
+                return Err(bad());
+            }
+            files.push((
+                root.as_path(),
+                name.to_owned(),
+                Entry {
+                    mode: mode.into(),
+                    hash: hash.into(),
+                },
+            ));
+        }
+    }
+    restore_files(run, Some(scratch), files)
+}
+
+fn restore_files<'a>(
+    run: &Path,
+    scratch: Option<&Path>,
+    files: impl IntoIterator<Item = (&'a Path, String, Entry)>,
+) -> Result<()> {
+    let mut cmd = git(&store(run));
+    if let Some(dir) = scratch {
+        // Read both live and retained blobs without writing to either store.
+        cmd.env("GIT_OBJECT_DIRECTORY", dir)
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", "objects");
+    }
+    let mut child = cmd
         .args(["--git-dir=.", "cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1114,9 +1171,13 @@ pub(super) fn restore(run: &Path, root: &Path, tree: &str) -> Result<()> {
     let result = (|| {
         let mut input = child.stdin.take().unwrap();
         let mut data = io::BufReader::new(child.stdout.take().unwrap());
-        for (name, entry) in files {
+        for (root, name, entry) in files {
             parents(root, &name)?;
             let path = root.join(&name);
+            if scratch.is_some() {
+                // The export contains changed leaves only, not tree entries.
+                fs::create_dir_all(path.parent().unwrap()).map_err(error)?;
+            }
             if entry.mode == "040000" {
                 private_dir(&path)?;
                 continue;
@@ -1132,7 +1193,8 @@ pub(super) fn restore(run: &Path, root: &Path, tree: &str) -> Result<()> {
                 .parse()
                 .map_err(error)?;
             let mut bytes = data.by_ref().take(len);
-            if entry.mode == "120000" {
+            // An external viewer must see the link text, never a live link.
+            if entry.mode == "120000" && scratch.is_none() {
                 if len > 65536 {
                     return Err(bad());
                 }
@@ -1153,7 +1215,9 @@ pub(super) fn restore(run: &Path, root: &Path, tree: &str) -> Result<()> {
                 if io::copy(&mut bytes, &mut file).map_err(error)? != len {
                     return Err(bad());
                 }
-                file.sync_all().map_err(error)?;
+                if scratch.is_none() {
+                    file.sync_all().map_err(error)?;
+                }
             }
             let mut end = [0];
             data.read_exact(&mut end).map_err(error)?;

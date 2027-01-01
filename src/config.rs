@@ -18,6 +18,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::adapters::pi::{parse_command_line, validate_pi_command};
@@ -49,6 +50,7 @@ pub struct Config {
     pub adapter: Option<String>,
     pub pi_command: Option<String>,
     pub agent_command: Option<String>,
+    pub diff_command: Option<Vec<String>>,
     pub log_dir: Option<PathBuf>,
     /// None lets the root workflow choose the mode.
     pub isolate: Option<bool>,
@@ -69,6 +71,7 @@ impl Default for Config {
             adapter: None,
             pi_command: None,
             agent_command: None,
+            diff_command: None,
             log_dir: None,
             isolate: None,
             auto_apply: false,
@@ -90,6 +93,7 @@ pub enum ConfigKey {
     Adapter,
     PiCommand,
     AgentCommand,
+    DiffCommand,
     LogDir,
     Isolate,
     AutoApply,
@@ -107,6 +111,7 @@ impl ConfigKey {
             "adapter" => Some(ConfigKey::Adapter),
             "pi-command" => Some(ConfigKey::PiCommand),
             "agent-command" => Some(ConfigKey::AgentCommand),
+            "diff-command" => Some(ConfigKey::DiffCommand),
             "log-dir" => Some(ConfigKey::LogDir),
             "isolate" => Some(ConfigKey::Isolate),
             "auto-apply" => Some(ConfigKey::AutoApply),
@@ -122,7 +127,7 @@ impl ConfigKey {
             ConfigKey::PiSection | ConfigKey::CodexSection => "adapter section",
             ConfigKey::FormatWidth => "a positive integer",
             ConfigKey::Isolate | ConfigKey::AutoApply => "a boolean (#t or #f)",
-            ConfigKey::PiFlags => "list of strings",
+            ConfigKey::PiFlags | ConfigKey::DiffCommand => "list of strings",
             ConfigKey::Models => "list of profiles ((name \"model\" [\"thinking\"]) ...)",
             ConfigKey::AgentVars => "list (model \"profile\" thinking \"level\")",
             ConfigKey::Adapter
@@ -353,7 +358,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :log-dir, :isolate, :auto-apply, :format-width, :agent-timeout, :bash-timeout"
+                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :diff-command, :log-dir, :isolate, :auto-apply, :format-width, :agent-timeout, :bash-timeout"
                 ),
                 Some(kw_sexp.span),
             )
@@ -374,6 +379,11 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
                 ConfigValue::Width(usize::try_from(*n).map_err(|_| {
                     Error::config("key :format-width is too large", Some(value_sexp.span))
                 })?)
+            }
+            (ConfigKey::DiffCommand, SexpKind::List(_)) => {
+                let argv = crate::parser::parse_string_list(value_sexp, "set :diff-command")?;
+                validate_diff_command(&argv, value_sexp.span)?;
+                ConfigValue::Strings(argv)
             }
             (ConfigKey::PiFlags, SexpKind::List(_)) => {
                 let flags = crate::parser::parse_string_list(value_sexp, "set :pi-flags")?;
@@ -430,6 +440,39 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
     Ok(())
 }
 
+fn validate_diff_command(argv: &[String], span: Span) -> Result<()> {
+    let error = |message| Error::config(format!("set :diff-command: {message}"), Some(span));
+    let Some((program, args)) = argv.split_first() else {
+        return Err(error("expected an executable and arguments"));
+    };
+    if program.trim().is_empty() || program.contains("{{") || program.contains("}}") {
+        return Err(error("expected a nonblank literal executable"));
+    }
+    if argv.iter().any(|arg| arg.contains('\0')) {
+        return Err(error("arguments must not contain NUL"));
+    }
+    let mut before = false;
+    let mut after = false;
+    for arg in args {
+        match arg.as_str() {
+            "{{before}}" => before = true,
+            "{{after}}" => after = true,
+            _ if arg.contains("{{") || arg.contains("}}") => {
+                return Err(error(
+                    "only standalone {{before}} and {{after}} placeholders are allowed",
+                ));
+            }
+            _ => {}
+        }
+    }
+    if !before || !after {
+        return Err(error(
+            "expected both {{before}} and {{after}} as standalone arguments",
+        ));
+    }
+    Ok(())
+}
+
 /// Executes config actions top to bottom and returns the resulting config.
 pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
     let mut config = Config::default();
@@ -467,6 +510,9 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
             (ConfigKey::PiCommand, ConfigValue::Str(s)) => config.pi.command = Some(s.clone()),
             (ConfigKey::AgentCommand, ConfigValue::Str(s)) => {
                 config.agent_command = Some(s.clone())
+            }
+            (ConfigKey::DiffCommand, ConfigValue::Strings(argv)) => {
+                config.diff_command = Some(argv.clone())
             }
             (ConfigKey::LogDir, ConfigValue::Str(s)) => config.log_dir = Some(expand_tilde(s)),
             (ConfigKey::FormatWidth, ConfigValue::Width(width)) => config.format_width = *width,
@@ -528,7 +574,26 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
     Ok(config)
 }
 
+// The foreground CLI has one viewer preference, independent of saved run settings.
+static DIFF_COMMAND: OnceLock<Option<Vec<String>>> = OnceLock::new();
+
+/// Standalone review can use the current user preference, but an absent or
+/// broken default config must not block recovery of an existing run.
+pub fn diff_command() -> Option<Vec<String>> {
+    DIFF_COMMAND
+        .get_or_init(|| {
+            let path = resolve_config_path(None).0?;
+            load_file(&path).ok()?.diff_command
+        })
+        .clone()
+}
+
 impl Config {
+    /// Pin even an absent preference so an explicit config never falls back to another file.
+    pub fn install_diff_command(&self) {
+        let _ = DIFF_COMMAND.set(self.diff_command.clone());
+    }
+
     /// Resolve adapter-local settings without changing the configured adapter preference.
     pub fn for_adapter(&self, name: &str) -> Config {
         let mut selected = self.clone();
@@ -608,6 +673,7 @@ fn config_key_name(key: ConfigKey) -> &'static str {
         ConfigKey::Adapter => "adapter",
         ConfigKey::PiCommand => "pi-command",
         ConfigKey::AgentCommand => "agent-command",
+        ConfigKey::DiffCommand => "diff-command",
         ConfigKey::LogDir => "log-dir",
         ConfigKey::Isolate => "isolate",
         ConfigKey::AutoApply => "auto-apply",
@@ -718,6 +784,46 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diff_command_preserves_literal_argv() {
+        assert_eq!(Config::default().diff_command, None);
+        let actions = parse_config(
+            r#"(dfl 1)
+            (set :diff-command ("opendiff" "{{before}}" "{{after}}"))
+            (set :diff-command ("/path with spaces/tool" "$HOME;*" "{{after}}" "{{before}}"))"#,
+        )
+        .unwrap();
+        let config = evaluate(&actions).unwrap().for_adapter("codex");
+        assert_eq!(
+            config.diff_command.unwrap(),
+            [
+                "/path with spaces/tool",
+                "$HOME;*",
+                "{{after}}",
+                "{{before}}"
+            ]
+        );
+    }
+
+    #[test]
+    fn diff_command_requires_literal_executable_and_standalone_paths() {
+        for value in [
+            r#""opendiff {{before}} {{after}}""#,
+            "()",
+            r#"("  " "{{before}}" "{{after}}")"#,
+            r#"("{{before}}" "{{before}}" "{{after}}")"#,
+            r#"("tool" "{{after}}")"#,
+            r#"("tool" "{{before}}")"#,
+            r#"("tool" "--left={{before}}" "{{after}}")"#,
+            r#"("tool" "{{before}}" "{{after}}" "{{other}}")"#,
+            r#"("tool" "{{before}}" "{{after}}" "\0")"#,
+            r#"("tool" "{{before}}" "{{after}}" 1)"#,
+        ] {
+            let err = parse_config(&format!("(dfl 1) (set :diff-command {value})")).unwrap_err();
+            assert!(err.message.contains(":diff-command"), "{err}");
+        }
+    }
 
     #[test]
     fn isolation_requires_a_boolean_and_defaults_to_off() {

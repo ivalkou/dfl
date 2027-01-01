@@ -243,7 +243,9 @@ impl Changes {
             return vec![fit("Discarded · run workspace no longer available", width)];
         }
         let mut lines = vec![];
-        if rows >= 2 || !self.fullscreen() {
+        if let Some(error) = &self.external.error {
+            lines.push(fit(&console::diagnostic_text(error), width));
+        } else if rows >= 2 || !self.fullscreen() {
             let summary = if self.fresh {
                 self.patch.summary.as_str()
             } else {

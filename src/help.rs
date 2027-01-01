@@ -178,6 +178,8 @@ In Workflow, [v] (v/V or м/М) switches between Tree and Graph. The view,
 selected step and follow setting persist across tabs.
 A dot marks an unread result. In Changes, use [↑/↓] to preview a file.
 [Enter] opens its full diff; [Esc] goes back.
+With :diff-command in init.dfl, [o] Open external (o/O or щ/Щ) compares
+all changed files in either view. Edits to temporary copies are not saved.
 After an isolated run, press [p] on any tab outside the full diff, then [Enter]
 to apply. If you quit with pending edits, press [3] to review or [q] to leave
 without applying. In Changes, [d] discards the isolated workspace without
@@ -254,6 +256,8 @@ Use [↑/↓] to scroll, [←/→] to switch documents, [d] for details,
 [a] to approve, [c] to request changes, [r] to reject, [e] to edit,
 [f] to refresh or [q] to suspend.
 Press [3] for read-only Changes. Press [Esc] or [3] to return to review.
+With :diff-command in init.dfl, [o] Open external compares all changed files
+from the list or full diff. DFL never writes viewer edits back.
 Press [4] for Artifacts. [e] edits only files declared writable at this gate.
 Use --output jsonl for noninteractive inspection. Explicit actions never prompt.
 Use --request to bind the action to the reviewed revision. Supply a comment

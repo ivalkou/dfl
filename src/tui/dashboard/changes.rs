@@ -1,6 +1,8 @@
 //! Graph, Changes and the exit warning use the same full-run comparison.
 //! Git and patch layout never run on the terminal thread or under the live
 //! console lock. Resizing and file selection only reflow the cached patch.
+mod external;
+pub(crate) use external::finish_viewers;
 mod patch;
 mod render;
 #[cfg(test)]
@@ -50,6 +52,7 @@ pub(super) struct Changes {
     scroll: usize,
     page: usize,
     preview: render::Preview,
+    external: external::Viewer,
 }
 
 impl Changes {
@@ -132,6 +135,10 @@ impl Changes {
         self.pending.is_some() || self.preview.waiting()
     }
 
+    pub fn needs_poll(&self) -> bool {
+        self.waiting() || self.external.waiting()
+    }
+
     fn accept(&mut self, patch: Arc<Patch>) {
         if !Arc::ptr_eq(&self.patch, &patch) {
             // A live edit can insert files before the cursor. Keep following the
@@ -155,6 +162,7 @@ impl Changes {
     }
 
     pub fn refresh(&mut self, width: usize, running: bool) {
+        self.external.poll();
         self.preview.poll();
         if self.run.is_none() || self.publication == Some("discarded") {
             self.pending = None;
@@ -209,7 +217,27 @@ impl Changes {
             Focus::Diff => "[↑/↓] scroll  [Space]/[Backspace] page  [←/→] file  [Enter] files",
             Focus::Files => self.hints(),
         };
-        console::shortcut_rows(&format!("[3]/[Esc] review  {hints}"), width, 3)
+        console::shortcut_rows(
+            &format!("[3]/[Esc] review  {}{hints}", self.external_hint()),
+            width,
+            3,
+        )
+    }
+
+    pub fn external_hint(&self) -> &'static str {
+        if self.run.is_some()
+            && self.publication != Some("discarded")
+            && !self.patch.files.is_empty()
+            && dfl::config::diff_command().is_some()
+        {
+            if self.external.waiting() {
+                "External viewer active  "
+            } else {
+                "[o] Open external  "
+            }
+        } else {
+            ""
+        }
     }
 
     pub fn hints(&self) -> &'static str {
@@ -224,7 +252,15 @@ impl Changes {
 
     pub fn key(&mut self, key: &Key) {
         let count = self.patch.files.len();
+        if *key != Key::Other {
+            self.external.error = None;
+        }
         match (self.focus, key) {
+            (_, Key::Char('o')) if count > 0 && self.publication != Some("discarded") => {
+                if let (Some(run), Some(argv)) = (&self.run, dfl::config::diff_command()) {
+                    self.external.open(run.clone(), argv);
+                }
+            }
             (Focus::Files, Key::Enter) if count > 0 => self.focus = Focus::Diff,
             (Focus::Files, Key::Up) | (Focus::Diff, Key::Left) if self.file > 0 => {
                 self.file -= 1;

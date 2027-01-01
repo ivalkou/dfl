@@ -186,6 +186,9 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    and follow setting persist across tabs.
    `[Tab]` cycles forward and `[Shift+Tab]` backward. In [Changes](references/runtime.md#changes-tab),
    use `[↑/↓]` to preview a file and `[Enter]` to open its diff full screen.
+   With `:diff-command` configured in `init.dfl`, `[o]` opens temporary copies
+   of all changes in an external viewer, including at gates. DFL never writes
+   viewer edits back.
    In the other tabs, `[Enter]` opens Details. Press `[l]` to toggle the log.
    `[Esc]` closes Details. `[Ctrl+C]` interrupts work. Press `[r]` to resume
    after interruption or retry after failure. `[Ctrl+R]` opens the rerun menu

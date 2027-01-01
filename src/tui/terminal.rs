@@ -31,6 +31,7 @@ impl Key {
             'к' | 'К' => 'r',
             'г' | 'Г' => 'u',
             'з' | 'З' => 'p',
+            'щ' | 'Щ' => 'o',
             'х' | 'Х' | '{' => '[',
             'ъ' | 'Ъ' | '}' => ']',
             'ф' | 'Ф' => 'a',
@@ -51,9 +52,9 @@ impl Key {
 
 #[test]
 fn russian_shortcuts_preserve_control_keys_and_unrelated_text() {
-    for (ru, en) in "йукгзфваолдечсмхъё"
+    for (ru, en) in "йукгзщфваолдечсмхъё"
         .chars()
-        .zip("qerupadfjkltxcv[]/".chars())
+        .zip("qerupoadfjkltxcv[]/".chars())
     {
         for input in [
             ru,

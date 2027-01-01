@@ -26,6 +26,12 @@ logs, JSONL, adapters, and the picker.
   Show direct or isolated execution and the isolated publication policy in
   the gate header. Use **[3] Changes** consistently across the dashboard and
   gate review. Keep gate review read-only (↑/↓ scroll, Esc or `3` returns).
+  In Changes (dashboard and gate, including full screen), **[o] Open external**
+  (`o/O`, `щ/Щ`) requires `(set :diff-command ("opendiff" "{{before}}" "{{after}}"))`
+  or another waiting viewer in `init.dfl`. No default or shell. Require both
+  placeholders as standalone arguments. Wait for comparison (including the
+  `opendiff` stdout pipe). Export only changed paths from the launch and current
+  snapshots, with symlink targets as text. Never write viewer edits back.
   Use **[4] Artifacts** across the dashboard and gate. At gates, allow editing
   only declared writable files. Do not offer apply or discard in gate review.
 - **English only.** Use English for all error messages, logs, CLI usage text,
@@ -314,7 +320,7 @@ Each file starts with `(dfl 1)`. The header can include options:
 
 - The configuration is also a DFL file: `(dfl 1)` followed by `set` and
   `adapter` forms. The `set` keys are `:format-width`, `:log-dir`, `:isolate`, `:auto-apply`,
-  `:agent-timeout`, `:bash-timeout`, `:models`, `:agent-vars`,
+  `:diff-command`, `:agent-timeout`, `:bash-timeout`, `:models`, `:agent-vars`,
   `:adapter`, `:pi-command`, `:pi-flags`, and `:agent-command`. The configuration
   does not support `:workspace` or `:dry-run`. Set the workspace with
   `--workspace`, the header, or the agent. Dry runs are CLI-only.

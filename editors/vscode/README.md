@@ -59,7 +59,8 @@ Run `dfl version` in the integrated terminal to check the CLI on `PATH`.
 Run `dfl help fmt` to see formatter options.
 
 The grammar highlights `:isolate` in workflow headers and `init.dfl`.
-`:auto-apply` is config-only. Highlighting does not check where an option is valid.
+`:auto-apply` and `:diff-command` are config-only. The grammar highlights
+`{{before}}` and `{{after}}` as placeholders but does not check option scope.
 Use `dfl check init.dfl` to validate configuration.
 Run `dfl view FILE` in the terminal to open a flowchart.
 Press `v` to switch between Graph and Tree.

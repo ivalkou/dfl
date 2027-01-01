@@ -83,6 +83,7 @@ wrong value types, and empty strings for string-valued keys are errors.
 | `:agent-command` | string | External command run through `sh -c` when no adapter is selected explicitly. Not parsed by DFL; non-empty string required. |
 | `:isolate` | boolean | Select a [private Git snapshot](#run-isolation) (`#t`) or direct execution (`#f`). Default: unspecified. |
 | `:auto-apply` | boolean | Publish changes after successful execution. Implies isolation. Default: `#f`. |
+| `:diff-command` | list of strings | Enable [Open external](#changes-tab) with an executable and arguments. No default. |
 | `:format-width` | positive integer | Target columns for [`dfl fmt`](#dfl-fmt). Default: `80`. The last value wins. |
 | `:agent-timeout` | duration string | Wall-clock limit per Pi, Codex or external invocation. Default: `30m` (1800 seconds). |
 | `:bash-timeout` | duration string | Wall-clock limit per `shell` or `run-script` step. Default: `5m` (300 seconds). The key keeps its legacy name. |
@@ -1120,9 +1121,32 @@ can show `+0 -0` for a binary edit or a permission change.
 - **Full-screen diff:** Scroll with `[↑/↓]`, page down with `[Space]` or up with
   `[Backspace]`, and switch files with `[←/→]`. Press `[Esc]` to return to **FILES**.
 
+**[o] Open external** is optional. To enable it, configure a graphical
+directory diff viewer in `init.dfl`. For example, on macOS with Xcode:
+
+```scheme
+(set :diff-command ("opendiff" "{{before}}" "{{after}}"))
+```
+
+DFL runs the executable directly, without a shell. Supply `{{before}}` and
+`{{after}}` as separate, complete arguments, not embedded in flags or paths.
+There is no default command. Use a command that waits until you finish
+comparing: DFL removes the temporary directories afterward. For `opendiff`,
+DFL waits for the stdout pipe to close. The terminal stays interactive
+while the viewer is open. Close the comparison to refresh it with `[o]`
+or to let DFL exit and remove the copies. The viewer has no terminal input.
+
+Press `o`/`O` or `щ`/`Щ` in the dashboard or at a gate, from the file list
+or the full-screen diff. The viewer compares **all changed files**, not just
+the selection. The two directories contain only those paths, as they were
+at launch and when you opened the comparison. Added files appear only in
+`after`, deleted files only in `before`. Symlinks appear as text containing
+their targets. The comparison does not refresh as work continues. DFL never
+copies edits from these directories back to the workspace.
+
 The dashboard shows publication status separately from execution status.
-After an isolated run stops, **Changes** offers only the actions available
-for that status. Read-only history and the full-screen diff have no actions.
+After an isolated run stops, **Changes** offers only the publication actions
+available for that status. History and the full-screen diff have none.
 **Selecting a file never limits an action to that file.** Review the target
 and effect, then press `[Enter]` to confirm or `[Esc]` to cancel.
 
@@ -1187,7 +1211,7 @@ reopen the gate before submitting a decision.
 | --- | --- |
 | `[↑/↓]` | Scroll the selected document. |
 | `[←/→]` or `[Tab]` | Switch between review materials. |
-| `[3]` | Open **[3] Changes**, a read-only workspace diff. Use `[↑/↓]` to select a file, `[Enter]` to open it and `[↑/↓]` to scroll the full diff. Return to review with `[Esc]` or `[3]`. |
+| `[3]` | Open **[3] Changes**, a read-only workspace diff. Use `[↑/↓]` to select a file, `[Enter]` to open it and `[↑/↓]` to scroll the full diff. With `:diff-command`, `[o]` [opens all changes externally](#changes-tab) in either view. Return to review with `[Esc]` or `[3]`. |
 | `[4]` | Open [Artifacts](#artifacts-tab). Press `[4]` or `[Esc]` from the tree to return to review. |
 | `[d]` | Toggle the full path and document contracts for the review. |
 | `[e]` | Edit the selected file if declared in `:writes`. DFL refreshes the request when the editor closes. |

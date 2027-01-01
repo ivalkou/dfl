@@ -28,7 +28,9 @@ use dfl::interp::AgentRunner;
 
 fn main() {
     console::install_backend();
-    if let Err(err) = run_cli() {
+    let result = run_cli();
+    dashboard::finish_viewers();
+    if let Err(err) = result {
         if err.is_interrupted() {
             console::stderr_line("Interrupted");
         } else if err.is_workflow_failure() {
@@ -382,6 +384,7 @@ fn run_cli() -> Result<()> {
 
     // The config is executed at startup for check and run.
     let config = load_startup_config(config_arg.as_deref())?;
+    config.install_diff_command();
 
     let env_adapter = env::var("DFL_ADAPTER")
         .ok()
@@ -769,6 +772,7 @@ fn exit_gate(terminal: Option<Terminal>, status: &str) -> ! {
 
 fn exit_reported(terminal: Option<Terminal>, code: i32) -> ! {
     drop(terminal);
+    dashboard::finish_viewers();
     std::process::exit(code);
 }
 

@@ -313,6 +313,47 @@ fn capture(run: &Path, work: &Path, directories: bool, scratch: Option<&Path>) -
 
 /// Compare current working files to the launch snapshot, never to a moving HEAD.
 pub fn diff(run: &Path) -> Result<String> {
+    compare(run, &[], |_, _, patch| {
+        Ok(String::from_utf8_lossy(patch).into_owned())
+    })
+}
+
+#[derive(Debug)]
+pub struct DiffSnapshot {
+    root: PathBuf,
+    pub before: PathBuf,
+    pub after: PathBuf,
+}
+
+impl Drop for DiffSnapshot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+pub fn external_diff(run: &Path) -> Result<DiffSnapshot> {
+    compare(run, &["--raw", "--no-abbrev", "-z"], |run, scratch, raw| {
+        let root = temporary(&fs::canonicalize(std::env::temp_dir()).map_err(error)?);
+        private_dir(&root)?;
+        let snapshot = DiffSnapshot {
+            before: root.join("before"),
+            after: root.join("after"),
+            root,
+        };
+        private_dir(&snapshot.before)?;
+        private_dir(&snapshot.after)?;
+        if !raw.is_empty() {
+            export_changes(run, scratch, raw, &snapshot)?;
+        }
+        Ok(snapshot)
+    })
+}
+
+fn compare<T>(
+    run: &Path,
+    format: &[&str],
+    render: impl FnOnce(&Path, &Path, &[u8]) -> Result<T>,
+) -> Result<T> {
     let (dir, work) = if isolated(run) {
         (run.to_owned(), workspace(run)?)
     } else {
@@ -323,39 +364,37 @@ pub fn diff(run: &Path) -> Result<String> {
     check_id(&base)?;
     let scratch = temporary(run);
     private_dir(&scratch)?;
-    let result = capture(run, &work, false, Some(&scratch))
-        .and_then(|current| patch_paths(run, &base, &current, &scratch, &work));
+    let result = capture(run, &work, false, Some(&scratch)).and_then(|current| {
+        let mut args = vec![
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            &base,
+            &current,
+            "--",
+        ];
+        args.extend(RUN_EXCLUDES);
+        // Legacy snapshots can still contain files behind nested .dfl links.
+        let mut list = args.clone();
+        list.splice(1..1, ["--name-only", "-z"]);
+        let raw = objects(run, Some(&scratch), &list, &[])?;
+        if raw.is_empty() {
+            return render(run, &scratch, &[]);
+        }
+        let names = std::str::from_utf8(&raw)
+            .map_err(error)?
+            .split_terminator('\0');
+        let exclusions: Vec<String> = run_aliases(&work, names)
+            .into_iter()
+            .map(|dir| format!(":(exclude,literal){}", dir.display()))
+            .collect();
+        args.extend(exclusions.iter().map(String::as_str));
+        args.splice(1..1, format.iter().copied());
+        let data = objects(run, Some(&scratch), &args, &[])?;
+        render(run, &scratch, &data)
+    });
     let _ = fs::remove_dir_all(scratch);
     result
-}
-
-fn patch_paths(run: &Path, a: &str, b: &str, scratch: &Path, work: &Path) -> Result<String> {
-    let mut args = vec![
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-renames",
-        a,
-        b,
-        "--",
-    ];
-    args.extend(RUN_EXCLUDES);
-    // Legacy snapshots can still contain files behind nested .dfl links.
-    let mut list = args.clone();
-    list.splice(1..1, ["--name-only", "-z"]);
-    let raw = objects(run, Some(scratch), &list, &[])?;
-    if raw.is_empty() {
-        return Ok(String::new());
-    }
-    let names = std::str::from_utf8(&raw)
-        .map_err(error)?
-        .split_terminator('\0');
-    let exclusions: Vec<String> = run_aliases(work, names)
-        .into_iter()
-        .map(|dir| format!(":(exclude,literal){}", dir.display()))
-        .collect();
-    args.extend(exclusions.iter().map(String::as_str));
-    let patch = objects(run, Some(scratch), &args, &[])?;
-    Ok(String::from_utf8_lossy(&patch).into_owned())
 }
