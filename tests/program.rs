@@ -1782,6 +1782,119 @@ fn cli_test_discovers_project_suites_in_path_order_and_combines_results() {
 }
 
 #[test]
+fn cli_run_named_workflows_resolve_from_launch_directory_and_home() {
+    let temp = TempDir::new("run-name");
+    let home = temp.path.join("home");
+    let project = temp.path.join(".dfl/workflows");
+    let user = home.join(".dfl/workflows");
+    let workspace = temp.path.join("work");
+    for dir in [&project, &user, &workspace.join(".dfl/workflows")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    for (path, marker) in [
+        (project.join("local.dfl"), "project-only"),
+        (user.join("shared.dfl"), "user-only"),
+        (project.join("same.dfl"), "project-choice"),
+        (user.join("same.dfl"), "user-choice"),
+        (workspace.join(".dfl/workflows/local.dfl"), "wrong-root"),
+        (temp.path.join("same.dfl"), "explicit-file"),
+        (temp.path.join("work/local.dfl"), "explicit-path"),
+        (temp.path.join("local"), "extensionless-path"),
+    ] {
+        fs::write(path, format!(r#"(dfl 1) (log "{marker}")"#)).unwrap();
+    }
+    fs::write(
+        user.join("internal.dfl"),
+        r#"(dfl 1 :hidden #t :name "Display title") (log "hidden-workflow")"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        suite_cli(&temp)
+            .env("HOME", &home)
+            .arg("run")
+            .args(args)
+            .args(["--workspace", "work", "--output", "jsonl"])
+            .output()
+            .unwrap()
+    };
+    for (args, marker) in [
+        (&["local"][..], "project-only"),
+        (&["shared"], "user-only"),
+        (&["internal"], "hidden-workflow"),
+        (&["same", "--scope", "project"], "project-choice"),
+        (&["same", "--scope", "user"], "user-choice"),
+        (&["same.dfl"], "explicit-file"),
+        (&["./same.dfl"], "explicit-file"),
+        (&["work/local.dfl"], "explicit-path"),
+        (&["./local"], "extensionless-path"),
+    ] {
+        let output = run(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(&format!(r#""message":"{marker}""#)),
+            "{args:?}: {stdout}"
+        );
+    }
+
+    let conflict = run(&["same"]);
+    assert!(!conflict.status.success(), "{conflict:?}");
+    let stderr = String::from_utf8_lossy(&conflict.stderr);
+    for hint in ["same", "--scope project", "--scope user"] {
+        assert!(stderr.contains(hint), "{stderr}");
+    }
+    assert!(conflict.stdout.is_empty(), "{conflict:?}");
+}
+
+#[test]
+fn cli_run_named_workflows_reject_missing_names_and_invalid_scopes() {
+    let temp = TempDir::new("run-name-errors");
+    let home = temp.path.join("home");
+    let project = temp.path.join(".dfl/workflows");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(home.join(".dfl/workflows")).unwrap();
+    let workflow = r#"(dfl 1) (log "must-not-run")"#;
+    fs::write(
+        project.join("local.dfl"),
+        r#"(dfl 1 :name "alias") (log "must-not-run")"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join("library.dfl"),
+        "(dfl 1 :type library) (agent a)",
+    )
+    .unwrap();
+    fs::write(home.join(".dfl/workflows/shared.dfl"), workflow).unwrap();
+    fs::write(temp.path.join("file.dfl"), workflow).unwrap();
+    for args in [
+        &["missing"][..],
+        &["alias"],
+        &["library"],
+        &["local.dfl"],
+        &["./local"],
+        &["local", "--scope", "user"],
+        &["shared", "--scope", "project"],
+        &["local", "--scope"],
+        &["local", "--scope", "all"],
+        &["local", "--scope", "global"],
+        &["local", "--scope", "project", "--scope", "project"],
+        &["file.dfl", "--scope", "project"],
+        &["./file.dfl", "--scope", "user"],
+        &["--scope", "project"],
+    ] {
+        let output = suite_cli(&temp)
+            .env("HOME", &home)
+            .arg("run")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}: {output:?}");
+    }
+    assert!(!temp.path.join(".dfl/runs").exists());
+}
+
+#[test]
 fn cli_test_scopes_select_suites_and_resolve_workflows_by_origin() {
     let temp = TempDir::new("suite-scopes");
     let home = temp.path.join("home");

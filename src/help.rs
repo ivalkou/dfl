@@ -7,7 +7,7 @@ pub fn overview() {
 Usage: dfl <command> [options]
 
 Commands:
-  run        Run a workflow or select one interactively.
+  run        Run a workflow by path or name, or select one interactively.
   exec       Run a workflow and print only its return value.
   resume     Continue a run or browse saved sessions.
   gate       List, inspect or answer pending review requests.
@@ -159,8 +159,14 @@ Example: dfl info examples/feature-with-review.dfl"
         }
         "run" => {
             "Usage: dfl run [<file.dfl>] [options]
+       dfl run NAME [--scope project|user] [options]
 
-Run a workflow. Omit the file to choose from .dfl/workflows/ in the current
+NAME is the filename without .dfl, not the display title. DFL looks in
+.dfl/workflows/ (project) and ~/.dfl/workflows/ (user), including hidden files.
+Use --scope to search just one directory. If both match, choose interactively
+or specify --scope. Arguments containing / or ending in .dfl are file paths.
+
+Omit the target to choose from .dfl/workflows/ in the current
 directory and ~/.dfl/workflows/ (requires a terminal on stdin and stderr).
 Use [/] to search, [↑/↓] to select, [Enter] to confirm and [Esc] to cancel.
 Simple terminals use a numbered prompt instead.

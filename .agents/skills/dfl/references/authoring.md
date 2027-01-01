@@ -549,8 +549,13 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
 
 - For static analysis, `dfl view brief.dfl --output json` exports one document.
   Match `step_id` with agent, shell and script events in JSONL. See the [schema](runtime.md#workflow-json-schema).
+- `dfl run brief --scope project` selects `<cwd>/.dfl/workflows/brief.dfl`;
+  `--scope user` selects `~/.dfl/workflows/brief.dfl`. Use the filename stem,
+  not `:name`. `--workspace` changes the execution base, not the lookup root.
+  Without a scope, two matches require a terminal choice or fail in scripts.
+  Pass required inputs explicitly, just as for a file path.
 - For scripts, `dfl run brief.dfl --param topic=DFL --output jsonl` emits
-  one event per stdout line. Interactive `dfl run` without a file lists
+  one event per stdout line. Interactive `dfl run` without a target lists
   workflows from `<cwd>/.dfl/workflows` and `~/.dfl/workflows` on stderr.
   It requires terminal stdin and stderr, asks for a number and missing
   parameters, and cancels on `q` or EOF.

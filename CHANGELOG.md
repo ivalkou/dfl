@@ -6,6 +6,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- [Run a workflow by filename stem](docs/runtime.md#dfl-run) with `dfl run NAME`.
+  Use `--scope project` or `--scope user` to select a specific workflow directory.
+  **Compatibility:** to run a local extensionless file, use `dfl run ./review`
+  instead of `dfl run review`, which now looks up `review.dfl`.
 - Codex now receives names and descriptions alongside explicit skill paths
   so it can choose which files to read on demand. DFL checks that selected
   Codex skill files are readable UTF-8, including during dry runs.

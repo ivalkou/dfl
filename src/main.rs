@@ -111,6 +111,7 @@ fn run_cli() -> Result<()> {
     }
 
     let mut file: Option<PathBuf> = None;
+    let mut run_scope = None;
     let mut workspace_arg: Option<PathBuf> = None;
     let mut config_arg: Option<PathBuf> = None;
     let mut adapter_arg: Option<String> = None;
@@ -130,6 +131,16 @@ fn run_cli() -> Result<()> {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--scope" if command == "run" => {
+                i += 1;
+                let scope = take_arg(&args, i, "--scope")?;
+                if !matches!(scope.as_str(), "project" | "user") {
+                    return Err(Error::parse("--scope expects project or user", None));
+                }
+                if run_scope.replace(scope).is_some() {
+                    return Err(Error::parse("duplicate --scope", None));
+                }
+            }
             "--workspace" => {
                 i += 1;
                 workspace_arg = Some(config::expand_tilde(&take_arg(&args, i, "--workspace")?));
@@ -228,6 +239,12 @@ fn run_cli() -> Result<()> {
         i += 1;
     }
 
+    if run_scope.is_some() && file.as_deref().and_then(workflows::workflow_name).is_none() {
+        return Err(Error::parse(
+            "--scope requires a workflow name, not a file path: dfl run NAME --scope project|user",
+            None,
+        ));
+    }
     console::set_verbose(verbose_arg);
 
     if command == "doctor" {
@@ -490,7 +507,23 @@ fn run_cli() -> Result<()> {
                 emit_warning(warning);
             }
             let (file, program, run_params, source_fingerprint) = match file {
-                Some(file) => {
+                Some(mut file) => {
+                    if let ("run", Some(name)) = (command, workflows::workflow_name(&file)) {
+                        let mut paths = workflows::named_workflow_paths(
+                            &launch_dir,
+                            name,
+                            run_scope.as_deref(),
+                        )?;
+                        let index = if paths.len() == 1 {
+                            0
+                        } else if let Some(index) = launch::pick_matches(&paths)? {
+                            index
+                        } else {
+                            console::stderr_line("Cancelled.");
+                            return Ok(());
+                        };
+                        file = paths.swap_remove(index);
+                    }
                     let source = fs::read_to_string(&file).map_err(|err| {
                         Error::runtime(format!("failed to read '{}': {err}", file.display()), None)
                     })?;

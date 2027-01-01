@@ -1,11 +1,11 @@
 //! Full-screen workflow selection on stderr. Parameter input stays line-based.
 use crate::tui::console;
-use crate::tui::terminal::Key;
+use crate::tui::terminal::{Key, Terminal};
 use crate::tui::workflow_picker::escape_info_value;
 use dfl::error::{Error, Result};
 use dfl::workflows::WorkflowCandidate;
-use std::io::Write;
-use std::path::Path;
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 
 fn clean(value: &str) -> String {
     escape_info_value(value).replace(char::is_control, "�")
@@ -21,6 +21,18 @@ struct Entry {
 }
 
 impl Entry {
+    fn named_match(index: usize, scope: &str, path: &Path) -> Self {
+        let source = clean(&path.to_string_lossy());
+        Self {
+            index,
+            name: scope.into(),
+            description: source.clone(),
+            search: format!("{scope}\n{source}").to_lowercase(),
+            source,
+            params: String::new(),
+        }
+    }
+
     fn new(index: usize, item: &WorkflowCandidate, local: &Path) -> Self {
         let scope = if item.path.parent() == Some(local) {
             "local"
@@ -138,6 +150,57 @@ fn render(
         .join("\n")
 }
 
+/// Choose between explicit name matches (project first, user second), even if
+/// hidden. Only the caller loads the chosen workflow and handles parameters.
+pub fn pick_matches(paths: &[PathBuf]) -> Result<Option<usize>> {
+    let [project, user] = paths else {
+        return Err(Error::runtime(
+            "expected project and user workflow paths",
+            None,
+        ));
+    };
+    let entries = [
+        Entry::named_match(0, "project", project),
+        Entry::named_match(1, "user", user),
+    ];
+    let stdin = io::stdin();
+    let stderr = io::stderr();
+    if !stdin.is_terminal() || !stderr.is_terminal() {
+        return Err(Error::runtime(
+            format!(
+                "ambiguous workflow name: {} and {}; select one with --scope project or --scope user",
+                entries[0].source, entries[1].source
+            ),
+            None,
+        ));
+    }
+    let mut writer = stderr.lock();
+    if let Some(mut terminal) = Terminal::open_keys()? {
+        let choice = pick_entries("Run workflow", &entries, || terminal.key(), &mut writer)?;
+        if dfl::cancel::stopping() {
+            return Err(Error::interrupted("workflow selection interrupted"));
+        }
+        Ok(choice)
+    } else {
+        for entry in &entries {
+            writeln!(
+                writer,
+                "  {}  {}  {}",
+                entry.index + 1,
+                entry.name,
+                entry.source
+            )
+            .map_err(|err| Error::runtime(format!("failed to write prompt: {err}"), None))?;
+        }
+        super::workflow_picker::select_number(
+            entries.len(),
+            &mut stdin.lock(),
+            &mut writer,
+            console::stderr_colors_enabled(),
+        )
+    }
+}
+
 pub fn pick(
     items: &[WorkflowCandidate],
     local: &Path,
@@ -151,7 +214,7 @@ pub fn pick_for(
     title: &str,
     items: &[WorkflowCandidate],
     local: &Path,
-    mut key: impl FnMut() -> Result<Key>,
+    key: impl FnMut() -> Result<Key>,
     writer: &mut impl Write,
 ) -> Result<Option<usize>> {
     let entries: Vec<_> = items
@@ -159,6 +222,15 @@ pub fn pick_for(
         .enumerate()
         .map(|(i, item)| Entry::new(i, item, local))
         .collect();
+    pick_entries(title, &entries, key, writer)
+}
+
+fn pick_entries(
+    title: &str,
+    entries: &[Entry],
+    mut key: impl FnMut() -> Result<Key>,
+    writer: &mut impl Write,
+) -> Result<Option<usize>> {
     let mut query = None::<String>;
     let mut selected = 0usize;
     struct Screen<'a>(&'a mut dyn Write);
@@ -240,6 +312,27 @@ mod tests {
             )
             .unwrap(),
         }
+    }
+
+    #[test]
+    fn named_matches_show_both_scopes_and_keep_path_order() {
+        let entries = [
+            Entry::named_match(0, "project", Path::new("/repo/hidden.dfl")),
+            Entry::named_match(1, "user", Path::new("/home/hidden.dfl")),
+        ];
+        let mut output = Vec::new();
+        let mut keys = [Key::Down, Key::Enter].into_iter();
+        let choice = pick_entries(
+            "Run workflow",
+            &entries,
+            || Ok(keys.next().unwrap()),
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(choice, Some(1));
+        let screen = String::from_utf8(output).unwrap();
+        assert!(screen.contains("project") && screen.contains("user"));
+        assert!(screen.contains("/repo/hidden.dfl") && screen.contains("/home/hidden.dfl"));
     }
 
     #[test]

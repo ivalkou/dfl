@@ -140,9 +140,28 @@ pub fn select_workflow<R: BufRead, W: Write>(
         return Err(Error::runtime("no workflows available to select", None));
     }
 
-    let style = PickerStyle::new(styled);
     write_workflow_list(candidates, writer, styled)?;
-    let choices = selection_choices(candidates.len());
+    let Some(selected_index) = select_number(candidates.len(), reader, writer, styled)? else {
+        return Ok(SelectionOutcome::Cancelled);
+    };
+    prompt_params(
+        &candidates[selected_index],
+        selected_index,
+        initial_params,
+        reader,
+        writer,
+        styled,
+    )
+}
+
+pub(super) fn select_number(
+    count: usize,
+    reader: &mut impl BufRead,
+    writer: &mut impl Write,
+    styled: bool,
+) -> Result<Option<usize>> {
+    let style = PickerStyle::new(styled);
+    let choices = selection_choices(count);
     let selected_index = loop {
         write_prompt(
             writer,
@@ -154,7 +173,7 @@ pub fn select_workflow<R: BufRead, W: Write>(
         )?;
         flush_prompt(writer)?;
         let Some(line) = read_input_line(reader)? else {
-            return Ok(SelectionOutcome::Cancelled);
+            return Ok(None);
         };
         let trimmed = line.trim();
         if trimmed.is_empty()
@@ -163,10 +182,10 @@ pub fn select_workflow<R: BufRead, W: Write>(
                 .is_ok_and(|ch| Key::Char(ch).shortcut() == Key::Char('q'))
             || trimmed.eq_ignore_ascii_case("quit")
         {
-            return Ok(SelectionOutcome::Cancelled);
+            return Ok(None);
         }
         match trimmed.parse::<usize>() {
-            Ok(number) if (1..=candidates.len()).contains(&number) => break number - 1,
+            Ok(number) if (1..=count).contains(&number) => break number - 1,
             _ => {
                 write_prompt(
                     writer,
@@ -181,15 +200,7 @@ pub fn select_workflow<R: BufRead, W: Write>(
             }
         }
     };
-
-    prompt_params(
-        &candidates[selected_index],
-        selected_index,
-        initial_params,
-        reader,
-        writer,
-        styled,
-    )
+    Ok(Some(selected_index))
 }
 
 pub fn prompt_params<R: BufRead, W: Write>(

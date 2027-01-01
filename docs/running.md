@@ -105,7 +105,7 @@ mv feature.dfl .dfl/workflows/
 dfl run
 ```
 
-Run `dfl run` **without a filename** from the project root. Press `[/]` to
+Run `dfl run` **without a path or name** from the project root. Press `[/]` to
 search by name, description, file, author or parameter. Use `[↑/↓]`
 to select a workflow and `[Enter]` to confirm. `[Esc]` clears the search or closes
 the picker. Simple terminals use a numbered list. DFL lists local workflows
@@ -114,8 +114,12 @@ it easy to recognize in the list.
 
 The [picker](runtime.md#interactive-workflow-picker) looks directly in
 those two directories, not in subdirectories. The local search starts where
-you launch `dfl`, not at `--workspace`. For scripts or CI, skip the picker
-and pass the path directly: `dfl run .dfl/workflows/feature.dfl`.
+you launch `dfl`, not at `--workspace`. To skip the picker, use the
+[filename without `.dfl`](runtime.md#dfl-run): `dfl run feature`. If both
+directories contain `feature.dfl`, DFL asks which copy to use or fails without
+a terminal. For scripts or CI, use `dfl run feature --scope project`,
+`dfl run feature --scope user` or an explicit path such as
+`dfl run .dfl/workflows/feature.dfl`. Pass required inputs with `--param`.
 
 ## Review isolated changes
 

@@ -47,6 +47,65 @@ fn global_workflows_dir_from(home: Option<OsString>) -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".dfl").join("workflows"))
 }
 
+/// A bare run target without the .dfl suffix denotes a workflow name.
+pub fn workflow_name(target: &Path) -> Option<&str> {
+    target.to_str().filter(|name| {
+        !matches!(*name, "" | "." | "..") && !name.contains('/') && !name.ends_with(".dfl")
+    })
+}
+
+/// Look up a filename without loading either candidate. Explicit names include
+/// hidden workflows, and only the selected source should produce diagnostics.
+pub fn named_workflow_paths(
+    cwd: &Path,
+    name: &str,
+    scope: Option<&str>,
+) -> crate::Result<Vec<PathBuf>> {
+    if workflow_name(Path::new(name)).is_none() {
+        return Err(crate::Error::parse("expected a bare workflow name", None));
+    }
+    let dirs = match scope {
+        Some("project") => vec![cwd.join(".dfl/workflows")],
+        Some("user") => vec![global_workflows_dir().ok_or_else(|| {
+            crate::Error::runtime("cannot resolve --scope user: HOME is not set", None)
+        })?],
+        None => default_workflow_dirs(cwd),
+        Some(_) => return Err(crate::Error::parse("--scope expects project or user", None)),
+    };
+    let mut paths = Vec::new();
+    for dir in &dirs {
+        let path = dir.join(format!("{name}.dfl"));
+        if workflow_entry_type(dir)?.is_some_and(|kind| kind.is_dir())
+            && workflow_entry_type(&path)?.is_some_and(|kind| kind.is_file())
+        {
+            paths.push(path);
+        }
+    }
+    if paths.is_empty() {
+        let searched = dirs
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(crate::Error::runtime(
+            format!("workflow '{name}' not found; searched for '{name}.dfl' in: {searched}"),
+            None,
+        ));
+    }
+    Ok(paths)
+}
+
+fn workflow_entry_type(path: &Path) -> crate::Result<Option<fs::FileType>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata.file_type())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(crate::Error::runtime(
+            format!("failed to inspect '{}': {err}", path.display()),
+            None,
+        )),
+    }
+}
+
 /// Scans the given directories for regular `*.dfl` files without recursion
 /// and without following symlinks. Missing directories are ignored.
 pub fn scan_workflow_dirs(dirs: &[PathBuf]) -> ScanResult {

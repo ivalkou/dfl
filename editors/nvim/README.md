@@ -43,6 +43,9 @@ Formatting on save is off by default. The command sends the buffer to
 
 ## Sessions
 
+From the project root, `:terminal dfl run review --scope project` launches
+`.dfl/workflows/review.dfl`. Save the buffer first.
+
 On supported macOS and Linux systems, use `:terminal dfl resume` to browse sessions in the current workspace.
 Press `i` to send keys to DFL. Use the arrow keys to select a run and Enter
 to open it. To return to Neovim's Normal mode, press `Ctrl+\` followed by `Ctrl+N`.

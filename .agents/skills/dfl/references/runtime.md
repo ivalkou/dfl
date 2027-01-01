@@ -215,8 +215,8 @@ Commands:
 - [`dfl test [<file.dfl> | --scope project|user|all] [--integration]`](#dfl-test) — run workflow tests.
 - [dfl view](#dfl-view) — inspect a workflow as a tree, flowchart or [JSON document](#workflow-json-schema).
 - `dfl info <file.dfl>` — show source type, metadata and workflow visibility and parameters.
-- `dfl run [<file.dfl>] ...` — run a workflow, or with no file start the
-  interactive workflow picker.
+- [`dfl run [<file.dfl> | NAME [--scope project|user]] ...`](#dfl-run) — run a
+  workflow by path or name, or omit the target to open the workflow picker.
 - `dfl exec <file.dfl> ...` — execute a workflow and print only its root
   `return` value on stdout.
 - [`dfl gate`](#dfl-gate) — list, inspect, refresh or answer pending requests.
@@ -252,6 +252,7 @@ Flag applicability (see [`doctor`](#dfl-doctor) for its separate flag list;
 | `--codex-command <exe>` | Accepted, ignored | Codex executable override | Codex executable override | Rejected | Rejected |
 | `--pi-command <cmd>` | Accepted, ignored | Pi command override | Pi command override | Rejected | Rejected |
 | `--agent-command <cmd>` | Accepted, ignored | External command override | External command override | Rejected | Rejected |
+| `--scope <project\|user>` | Rejected | Name lookup only | Rejected | Rejected | Rejected |
 | `--log-dir <dir>` | Accepted, ignored | Log root override | Log root override | Rejected | Rejected |
 | `--prompt <text>` | Accepted/validated, ignored | Sets `prompt` param | Sets `prompt` param | Rejected | Rejected |
 | `--param <name=value>` | Accepted/validated, ignored | Repeatable param | Repeatable param | Rejected | Rejected |
@@ -264,8 +265,8 @@ Flag applicability (see [`doctor`](#dfl-doctor) for its separate flag list;
 | `--output <text\|jsonl>` | Rejected | Output format | Rejected | Rejected | Output format |
 
 `info` accepts only the workflow or library file (plus help); any other flag is an error.
-`check`, `exec`, and `info` require a file argument; `run` requires one unless
-it starts the interactive workflow picker. `resume` requires a `<run_id>`
+`check`, `exec`, and `info` require a file argument; `run` accepts a file or
+name and opens the interactive workflow picker if neither is given. `resume` requires a `<run_id>`
 unless it starts the session picker. `exec` works in place only.
 `--output` is supported by `run`, `resume`, `apply`,
 `discard` and `doctor`; its default is `text`, and `jsonl` selects
@@ -640,6 +641,34 @@ line `params:` followed by one line per parameter in declaration order.
 
 ### `dfl run`
 
+```sh
+dfl run review                    # Look for review.dfl in both workflow directories
+dfl run review --scope project    # <launch_cwd>/.dfl/workflows/review.dfl
+dfl run review --scope user       # $HOME/.dfl/workflows/review.dfl
+dfl run review.dfl                # Explicit file in the launch directory
+dfl run                           # Browse visible workflows
+```
+
+A bare `NAME` matches the filename without `.dfl`, not the header's `:name`.
+DFL checks only regular files named `NAME.dfl` directly in the two directories
+above, skipping symlinked files. Without a nonempty `HOME`, unscoped lookup
+checks only the project and `--scope user` fails. `--workspace` changes the
+execution base, not where DFL looks. An argument ending in `.dfl`
+or containing `/` is a path, with no fallback to name lookup. Use `./review`
+for an extensionless file in the current directory.
+
+- One match runs directly, even with `:hidden #t`. No match is an error.
+- If both match, DFL asks which path to run (project first, user second) on
+  stderr when stdin and stderr are terminals. Otherwise it fails and suggests
+  both scope options. Neither copy takes precedence. DFL loads and validates
+  only the selected file.
+- For scripts, pin the directory with `--scope project` or `--scope user`.
+  DFL never falls back to the other directory. `run` rejects `--scope` with a
+  path or no target, repeated scopes and `--scope all`.
+
+A named launch uses the same parameter checks as an explicit path. Even when
+choosing between two matches, supply required inputs with `--param` or `--prompt`.
+
 `run`, `exec` and `run-file` accept explicit hidden workflows but reject libraries,
 including during dry runs. Each workflow loads its own declarations before
 its first step. Includes, libraries, resource locators and loaded resources
@@ -658,10 +687,9 @@ before run directories are created; `:params ()` rejects any parameter;
 without `:params`, open mode applies. `run-file` applies the child's contract
 before the child body and reports child errors through `:on-fail` if present.
 
-With no file, `run` enters the interactive picker described below before any
-interpreter execution. All other `run` flags (workspace, config, adapter,
-commands, log-dir, prompt, params, isolation, automatic publication, dry-run,
-verbose, output) remain available. The selected workflow uses the same base
+With no target, `run` enters the interactive picker described below before any
+interpreter execution. All `run` flags except `--scope` remain available.
+The selected workflow uses the same base
 workspace (`cwd`/`--workspace`), not the
 workflow file's directory, unless the header/agent changes it.
 
@@ -670,7 +698,7 @@ workflow file's directory, unless the header/agent changes it.
 A dry run uses the original workspace even with `--isolate` or `--auto-apply`.
 It creates no snapshot and never publishes changes.
 
-`dfl run <file.dfl> --dry-run` follows control flow and checks effective
+`dfl run <file.dfl> --dry-run` or `dfl run NAME --dry-run` follows control flow and checks effective
 parameters, workspaces, model references, required reads, prompt templates,
 static resource locators and skills. It creates the run directory with
 `artifacts/` and `tmp/` but no logs or journal. It does not launch agents,
@@ -907,7 +935,7 @@ output is text (the default), stdin and stdout are both TTYs, and `TERM` is
 not `dumb`. These controls do not apply to `--dry-run`, `--output jsonl` or
 `dfl exec`. Outside this mode, execution never waits for a session key.
 The [workflow picker](#interactive-workflow-picker) for `dfl run` without a
-filename has separate terminal requirements. For review keys when a workflow
+target has separate terminal requirements. For review keys when a workflow
 suspends, see [`dfl gate`](#dfl-gate).
 
 **Shortcut notation.** Brackets name keys: `[Enter]` means press Enter,
@@ -2588,7 +2616,7 @@ Dry-run does not execute the command and sets JSONL `dry_run.argv` to `null`.
 
 ## Interactive workflow picker
 
-`dfl run` without a file argument uses the picker. It requires stdin and
+`dfl run` without a path or name uses the picker. It requires stdin and
 stderr to be terminals; if either is not a TTY it fails immediately with a
 message asking for an explicit file and does not read stdin. The entire dialog
 (list, warnings, prompts, invalid input, cancellation) is written to stderr,

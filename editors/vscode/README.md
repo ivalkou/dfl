@@ -66,6 +66,8 @@ Press `v` to switch between Graph and Tree.
 Use `dfl view FILE --output graph` to print the flowchart and exit.
 Use `dfl view FILE --output json` for structured data with source locations.
 Run `dfl doctor` there to check the local setup without running a workflow.
+From the project root, `dfl run review --scope project` launches the saved
+`.dfl/workflows/review.dfl`, regardless of the active editor tab.
 
 Make sure the VS Code extension host can find `dfl` on its PATH. In a trusted
 workspace, use **Format Document** to run `dfl fmt --stdin` on the current text.

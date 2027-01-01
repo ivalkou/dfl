@@ -89,7 +89,7 @@ Unknown keys, duplicate keys and missing values are parse errors.
 | --- | --- |
 | `:type` | Symbol `workflow` (default), `library` or `test`. The header determines the type, not the file name or location. |
 | `:hidden` | Boolean `#t` or `#f` (default). `#t` hides a workflow from the launch picker only. |
-| `:name`, `:description`, `:author` | Nonblank strings shown by `dfl info` and the picker. No expansion or effect on execution. |
+| `:name`, `:description`, `:author` | Nonblank strings shown by `dfl info` and the picker. No expansion or effect on execution. [`dfl run NAME`](runtime.md#dfl-run) uses the filename stem, not `:name`. |
 | `:isolate` | Workflows only. Require a private Git snapshot (`#t`) or direct execution (`#f`). Omit to allow either mode. |
 | `:params` | A list of `(name [:default "value"] [:description "text"])` declarations. Omit for open mode. |
 | `:workspace` | Existing directory relative to the base workspace. See [Paths](#paths-and-workspaces). |

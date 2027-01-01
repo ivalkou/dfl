@@ -199,7 +199,10 @@ on a conflict to avoid mixing incompatible versions. Ask before replacing
 anything. Do not run workflows during installation.
 
 Tell the user to run `dfl run` in their project root. Suggest **Research a
-codebase** first. **Review local changes** needs Git. The other two workflows
+codebase** first. To launch the installed starter directly, suggest
+`dfl run research --scope user --param 'question=How is config loaded?'`.
+The scope selects `~/.dfl/workflows/research.dfl` even if the project has
+its own `research.dfl`. **Review local changes** needs Git. The other two workflows
 edit files and can leave changes even on failure. Use only a trusted shell
 command for `check` (required for features, optional for bugs). It runs on
 the host, once per attempt, up to three times. Review the working tree before

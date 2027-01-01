@@ -1,5 +1,5 @@
 ;; From the affected project after installation (edits project files):
-;; dfl run ~/.dfl/workflows/fix-bug.dfl \
+;; dfl run fix-bug --scope user \
 ;;   --param 'bug=CSV export creates empty files for paths with spaces'
 ;; A real run can edit files. An optional check runs as a trusted Bash command.
 (dfl 1

@@ -33,6 +33,9 @@ logs, adapter behavior and recovery. No repository checkout is required.
   workflow from the launch picker. Omit `:isolate` unless the workflow
   requires a private Git snapshot (`#t`) or direct execution (`#f`). Child
   workflows must accept the inherited mode. `exec` is direct only.
+- **Launch by name:** `dfl run NAME` uses the filename without `.dfl`, not
+  `:name`. Pin the intended copy with `--scope project` or `--scope user`.
+  Use an explicit path to run the exact file you edited.
 - **Test a workflow:** Write a separate [test suite](references/language.md#test-suites).
   Use `dfl test` for project suites, `--scope user` for user suites or
   `--scope all` for both. No suites is not an error.

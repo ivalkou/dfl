@@ -1,5 +1,5 @@
 ;; From a clean Rust checkout after installation (edits project files):
-;; dfl run ~/.dfl/workflows/implement-feature.dfl \
+;; dfl run implement-feature --scope user \
 ;;   --param 'task=Reject empty names and test it' --param 'check=cargo test'
 ;; A real run edits files and executes your trusted command on each attempt.
 (dfl 1

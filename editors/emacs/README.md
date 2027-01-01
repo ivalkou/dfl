@@ -19,3 +19,6 @@ init file:
 
 Formatting on save is off by default. The mode replaces the buffer only
 when `dfl fmt --stdin` succeeds. It does not run the workflow.
+
+From `M-x shell` in the project root, `dfl run review --scope project`
+launches the saved `.dfl/workflows/review.dfl`, not the current buffer.

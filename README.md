@@ -212,7 +212,12 @@ Codex reasoning summaries. Only checked answers appear in Result.
 If the agent already installed the starters, skip `make install-workflows`.
 Otherwise, run it from the DFL checkout. Then run `dfl run` in your
 project root, or `dfl run --adapter codex` for Codex. Select a workflow and
-answer the prompts.
+answer the prompts. To skip the picker, use the [filename without `.dfl`](docs/runtime.md#dfl-run),
+not the display title. For example, to run the installed user copy:
+
+```sh
+dfl run research --scope user --param 'question=How is config loaded?'
+```
 
 ![Workflow picker with four starters, a description and the parameters for the selected workflow.](docs/assets/picker.png)
 
