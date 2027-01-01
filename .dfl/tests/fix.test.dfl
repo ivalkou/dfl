@@ -317,7 +317,9 @@
   (mock-shell :output "verified")
   (mock-run
     final-review
-    :outputs ("REVISE: Нет проверки." "PASS:" "PASS: Проверено."))
+    :outputs ("REVISE: {\"DFL-001\":\"Нет проверки.\"}"
+              "PASS:"
+              "PASS: Проверено."))
   (mock-script automatic-before :output "snapshot")
   (mock-run final-fix :outputs ("Added check" "Fixed test"))
   (mock-script final-guard :output "guard")
@@ -378,13 +380,15 @@
   (expect :calls "run-file:final-review.dfl" 3)
   (expect
     :prompt-contains "run:final-fix"
-    "Initial review: REVISE: Нет проверки.")
+    "Initial review: REVISE: {\"DFL-001\":\"Нет проверки.\"}")
   (expect
     :prompt-contains "run:final-fix"
     "BUILD: Verification failed: test.rs")
   (expect :prompt-contains "run:final-fix" "Previous correction: Added check")
   (expect :args "run-script:final-guard" ("guard"))
-  (expect :prompt-contains "run:final-review" "REVISE: Нет проверки.")
+  (expect
+    :prompt-contains "run:final-review"
+    "REVISE: {\"DFL-001\":\"Нет проверки.\"}")
   (expect
     :prompt-contains "run:final-review"
     "Latest correction notes: Fixed test")
@@ -717,8 +721,8 @@
   (expect :absent (artifact "repairs.json")))
 
 (test
-  "Three failed final repairs record the original and latest defects without \
-   approval"
+  "A third REVISE reaches finish with a partial summary and no credit for the \
+   unresolved ID"
   :workflow "fix.dfl"
   (fixture "AGENTS.md" "rules")
   (mock-script
@@ -778,36 +782,42 @@
   (mock-shell :output "verified")
   (mock-run
     final-review
-    :outputs ("REVISE: Parser"
-              "REVISE: CLI"
-              "REVISE: Tests"
-              "REVISE: Regression"))
+    :outputs ("REVISE: {\"DFL-001\":\"Разбор.\"}"
+              "REVISE: {\"DFL-001\":\"Интерфейс.\"}"
+              "REVISE: {\"DFL-001\":\"Тесты.\"}"
+              "REVISE: {\"DFL-001\":\"Регрессия.\"}"))
   (mock-script review-before :output "snapshot")
-  (mock-script result-status :output "REVISE")
+  (mock-script
+    result-status
+    :responses ((:output "REVISE")
+                (:output "REVISE")
+                (:output "REVISE")
+                (:output "REVISE"
+                 :writes (((artifact "repairs.pending") "[]")
+                          ((artifact "fix-result.md")
+                           """
+                           # Результаты исправления DFL
+                           ## Что изменилось
+                           Не решено: DFL-001
+                           """)))))
   (mock-script automatic-before :output "snapshot")
   (expect :calls "run-script:automatic-before" 3)
   (mock-run final-fix :outputs ("first" "second" "third"))
-  (mock-script final-guard :output "guard")
+  (mock-script final-guard :outputs ("1" "2" "3"))
   (mock-shell final-checks :output "PASS")
-  (mock-script final-failure :output "recorded")
-  (expect :error "Final repairs exhausted.")
+  (mock-gate finish :decision reject)
+  (expect :status rejected)
   (expect :calls "run:final-fix" 3)
   (expect :calls "run-script:final-guard" 3)
   (expect :calls "shell:final-checks" 3)
   (expect :calls "run:final-review" 4)
   (expect
     :prompt-contains "run:final-fix"
-    "Latest review or failed verification: REVISE: Tests")
-  (expect :args "run-script:final-failure" ("failed"))
-  (expect
-    :env "run-script:final-failure"
-    "FAILURE"
-    """
-    REVISE: Parser
-    REVISE: Regression
-    """)
-  (expect :env "run-script:final-failure" "CHANGES" "third")
-  (expect :calls "gate:finish" 0)
+    "Latest review or failed verification: REVISE: {\"DFL-001\":\"Тесты.\"}")
+  (expect :env "run-script:result-status" "FINAL_ROUND" "3")
+  (expect :env "run-script:result-status" "CHANGES" "third")
+  (expect :calls "run-script:final-failure" 0)
+  (expect :calls "gate:finish" 1)
   (expect :absent (artifact "repairs.json")))
 
 (test

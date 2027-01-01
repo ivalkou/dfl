@@ -23,7 +23,8 @@
       """
       Address the user's requested changes to the combined repairs. Inspect the
       previous summary and actual sources. Apply decisions.md before ordinary
-      feedback. Preserve active fixes. Do not implement skipped, blocked or
+      feedback. Revisit outstanding final review objections in fix-result.md;
+      those repairs are still active. Do not implement skipped, blocked or
       excluded findings. Add focused tests where appropriate. Explain actual
       edits, limitations and any unmet requests.
       Read user-feedback.json in chronological order. Preserve all earlier
@@ -51,21 +52,27 @@
     (equal? (output "followup") "PASS")
     :max 3
     :on-limit
-      (seq
-        (run-script final-failure
-          #"fix.py"
-          :interpreter "python3"
-          :args ("failed")
-          :env (("FAILURE"
-                 """
-                 {{output:initial}}
-                 {{output:followup}}
-                 """)
-                ("CHANGES" "{{output?:final-fix}}")
-                ("FEEDBACK" "{{feedback}}")))
+      (if
+        (starts-with? (output "followup") "REVISE:")
+        (log
+          "Final review still requests changes. Review unresolved findings at \
+           finish.")
+        (seq
+          (run-script final-failure
+            #"fix.py"
+            :interpreter "python3"
+            :args ("failed")
+            :env (("FAILURE"
+                   """
+                   {{output:initial}}
+                   {{output:followup}}
+                   """)
+                  ("CHANGES" "{{output?:final-fix}}")
+                  ("FEEDBACK" "{{feedback}}")))
 
-        (fail
-          "Final repairs exhausted. Inspect fix-result.md and isolated changes."))
+          (fail
+            "Final repairs exhausted. Inspect fix-result.md and isolated \
+             changes.")))
 
     (run-script automatic-before
       #"fix.py"
@@ -75,6 +82,7 @@
     (run final-fix engineer
       """
       Correct only outstanding final review defects and verification failures.
+      Address GENERAL objections even when no active finding IDs remain.
       Recheck decisions.md; do not reinstate suppressed repairs. Preserve active
       repairs. Do not implement skipped, blocked or excluded findings.
       Remove any partial edits from skipped tasks. Add focused tests
@@ -110,6 +118,7 @@
       #"final-review.dfl"
       :feedback "{{feedback}}"
       :revision "{{output:initial}}"
+      :round "{{output:final-guard}}"
       :changes "{{output?:final-fix}}"))
   (if
     (not (equal? (output "initial") "PASS"))

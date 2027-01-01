@@ -5,6 +5,12 @@
 ;; Requires the local audit report, Python 3, Git, Make and Rust.
 ;; The selected adapter must permit editing the isolated workspace.
 ;; Work proceeds automatically until the final review. Inspect Changes there.
+;; Three automatic corrections per cycle. A last ID-only REVISE keeps edits and
+;; reports unresolved IDs at finish. A task counts as unresolved if any of
+;; its active IDs remain open. Approval omits just those IDs from repairs.json,
+;; not other fixes in the same task. Only the last review's JSON keys count.
+;; Approved unresolved IDs override older receipts for the same issue digest.
+;; Request changes for a fresh cycle. A last BUILD or GENERAL defect is fatal.
 (dfl 1
   :isolate #t
   :name "Fix audit findings"
@@ -60,7 +66,8 @@
   Review the summary and Changes. To request changes, give ordinary feedback
   and/or put one command per line: ignore ID [reason], defer ID [reason],
   or unignore ID [reason]. Unignore restores eligibility for the next run only.
-  Approval finishes the run; publication is separate.
+  Approval retains all edits, including partial fixes. Unresolved findings
+  remain eligible for the next run. Publication is separate.
   """
   :reads ((artifact "fix-result.md" :spec result))
   :on-revise

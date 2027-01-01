@@ -5,6 +5,7 @@
   :description "Verify final corrections and review the combined audit repairs."
   :params ((feedback :default "" :description "Current user request")
            (changes :default "" :description "Latest final correction")
+           (round :default "0" :description "Automatic correction number")
            (revision :default "" :description "Initial request for corrections")))
 
 (include
@@ -48,7 +49,7 @@
 
       (fail "Invalid final review format."))
 
-  ;; Journal the reviewed state so resume cannot pair a saved PASS with later edits.
+  ;; Bind both clean and partial results to the workspace seen by the analyst.
   (run-script review-before
     #"fix.py"
     :interpreter "python3"
@@ -64,10 +65,21 @@
     regressions. Skipped tasks are unresolved; require no partial edits, not a
     solution. Do not implement anything. Start with PASS: only if all active
     completed repairs pass and current decisions are satisfied.
-    Otherwise start with REVISE: and identify
-    concrete defects, locations and required corrections. Use Russian prose.
-    Give a concise summary of evidence and remaining limitations.
-    Read final-rounds.json if present and verify all prior objections were resolved.
+    Otherwise return REVISE: followed only by a nonempty JSON object, e.g.
+    REVISE: {"DFL-001":"В parser.rs:7 отсутствует проверка пустой строки."}
+    Use one key per still unresolved finding from active completed tasks.
+    List every affected ID, including shared defects and dependent regressions.
+    Omit resolved IDs, even within a mixed task. Never use skipped, excluded
+    or suppressed IDs. Use the reserved key GENERAL for any other defect,
+    alone or alongside active IDs, even when no active IDs remain. Examples:
+    leftover skipped edits, incomplete removal of ignored repairs or unmet
+    feedback unrelated to active IDs. GENERAL prevents partial approval.
+    For each key give a single-line Russian reason with
+    evidence, location and required correction. No duplicate keys or fences.
+    Use Russian prose. Give concise evidence and remaining limitations.
+    Read final-rounds.json and the previous finish summary in fix-result.md
+    if present. Recheck all prior objections against the current files; do not
+    carry forward IDs that have since been resolved or suppressed.
     Read user-feedback.json if present. Independently verify every user request
     against edits and tests unless superseded by decisions.md or a later request.
     Require REVISE for unmet in-scope requests. Explain how feedback was addressed.
@@ -79,6 +91,7 @@
     :reads ((artifact "decisions.md")
             (optional (artifact "user-feedback.json"))
             (optional (artifact "final-rounds.json"))
+            (optional (artifact "fix-result.md" :spec result))
             (artifact "fix-plan.md" :spec fix-plan)
             (artifact "progress.json" :spec progress)
             (artifact "audit.md" :spec audit-report)
@@ -90,8 +103,13 @@
     :args ("result")
     :env (("REVIEWED_WORKSPACE" "{{output:review-before}}")
           ("FINAL" "{{output?:final-review}}")
+          ("FINAL_ROUND" "{{round}}")
           ("CHANGES" "{{changes}}")
           ("FEEDBACK" "{{feedback}}")))
+
+  (if
+    (equal? (output "result-status") "BLOCKED")
+    (return (concat "BLOCKED: " (output "final-review"))))
 
   (if
     (equal? (output "result-status") "REVISE")

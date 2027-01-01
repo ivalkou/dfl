@@ -234,9 +234,77 @@ class FinalRepairTest(unittest.TestCase):
 
     def test_invalid_and_revise_verdicts_do_not_stage_success(self):
         self.assertIn('Expected PASS: or REVISE:', self.action('result', FINAL='PASS:'))
-        self.assertEqual(self.action('result', FINAL='REVISE: Исправьте индекс.'), 'REVISE')
+        for payload in ('Исправьте DFL-001.', '{}', '[]', '{"DFL-002":"Пропущено."}',
+                        '{"DFL-999":"Неизвестно."}', '{"DFL-001":null}',
+                        '{"DFL-001":"Ошибка.","DFL-001":"Повтор."}'):
+            with self.subTest(payload=payload):
+                self.assertIn('Expected', self.action('result', FINAL='REVISE: ' + payload))
+        final = 'REVISE: ' + json.dumps({'DFL-001': 'Исправьте индекс.'})
+        self.assertEqual(self.action('result', FINAL=final), 'REVISE')
+        with self.assertRaisesRegex(ValueError, 'Unexpected final repair round'):
+            self.action('result', FINAL=final, FINAL_ROUND='3')
         self.assertFalse(self.report.exists())
         self.assertFalse(self.pending.exists())
+        self.assertFalse(self.approved.exists())
+
+    def test_suppressed_id_cannot_be_charged_to_an_active_repair(self):
+        self.action('result', FINAL='PASS: Проверено')
+        self.assertEqual(self.action('decide', FEEDBACK='ignore DFL-001'), 'OK')
+        self.action('revise', FEEDBACK=self.action('feedback'))
+        result = self.action('result', FINAL='REVISE: {"DFL-001":"Ошибка."}')
+        self.assertIn('Not an active completed ID', result)
+        self.assertFalse(self.pending.exists())
+
+    def test_general_revise_with_no_active_ids_can_be_corrected(self):
+        self.action('result', FINAL='PASS: Проверено')
+        self.assertEqual(self.action('decide', FEEDBACK='ignore DFL-001'), 'OK')
+        self.action('revise', FEEDBACK=self.action('feedback'))
+        final = 'REVISE: {"GENERAL":"Не удалена правка исключённой задачи."}'
+        self.assertEqual(self.action('result', FINAL=final), 'REVISE')
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.action('result', FINAL='PASS: Правка удалена.'), 'PASS')
+        self.assertEqual(json.loads(self.pending.read_text()), [])
+
+    def test_approved_objection_blocks_only_older_receipts_for_same_digest(self):
+        older = self.approved.parents[2] / 'zzz/artifacts/repairs.json'
+        older.parent.mkdir(parents=True)
+        issues = {key: fix.issue_digest(item) for key, item in self.findings.items()}
+        older.write_text(json.dumps([dict(issues=issues, files={'shared.rs': 'final'})]))
+        os.utime(older, ns=(1, 1))
+        for prior in ('', '1', '2'):
+            self.action('guard', PRIOR_ROUND=prior, REASON='Ошибка', CORRECTION='Попытка')
+        self.action('result', FINAL='REVISE: {"DFL-001":"Нет проверки."}', FINAL_ROUND='3')
+        self.assertFalse(fix.pending(self.approved.parent, self.findings))
+        self.action('approved')
+        self.assertEqual(json.loads(self.approved.read_text()), [])
+        self.assertEqual(set(fix.pending(self.approved.parent, self.findings)), {'DFL-001'})
+        newer = self.approved.parents[2] / 'aaa/artifacts/repairs.json'
+        newer.parent.mkdir(parents=True)
+        newer.write_bytes(older.read_bytes())
+        later = self.approved.stat().st_mtime_ns + 2_000_000_000
+        os.utime(newer, ns=(later, later))
+        self.assertFalse(fix.pending(self.approved.parent, self.findings))
+
+    def test_exhausted_review_checks_workspace_and_pending_receipts_even_when_empty(self):
+        for prior in ('', '1', '2'):
+            self.action('guard', PRIOR_ROUND=prior, REASON='Ошибка', CORRECTION='Попытка')
+        env = dict(FINAL='REVISE: {"DFL-001":"Неверный индекс."}', FINAL_ROUND='3',
+                   REVIEWED_WORKSPACE=self.action('fingerprint'))
+        self.files['other.rs'] = 'edited'
+        with self.assertRaisesRegex(ValueError, 'Files changed during review'):
+            self.action('result', **env)
+        del self.files['other.rs']
+        self.assertEqual(self.action('result', **env), 'REVISE')
+        self.assertIn('Выполнено задач: 0. Не решено: 2.', self.report.read_text())
+        self.assertIn('Не решено (DFL-001): Неверный индекс.', self.report.read_text())
+        self.assertEqual(json.loads(self.pending.read_text()), [])
+        self.files['other.rs'] = 'edited'
+        with self.assertRaisesRegex(ValueError, 'Files changed during review'):
+            self.action('approved')
+        del self.files['other.rs']
+        self.pending.write_text('[{}]')
+        with self.assertRaisesRegex(ValueError, 'Files changed during review'):
+            self.action('approved')
         self.assertFalse(self.approved.exists())
 
     def test_failure_retains_diagnostic_and_changes_without_receipts(self):

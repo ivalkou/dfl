@@ -77,16 +77,24 @@ def pending(artifacts, findings):
     if not remaining:
         return remaining
     actual = workspace()
+    approvals = []
     for run in artifacts.parent.parent.iterdir():
         folder = run / 'artifacts'
         receipt = folder / 'repairs.json'
-        if run.is_symlink() or folder.is_symlink() or not receipt.is_file():
-            continue
+        if not run.is_symlink() and not folder.is_symlink() and receipt.is_file():
+            approvals.append((receipt.stat().st_mtime_ns, receipt))
+    # An approved objection invalidates older post-images for this digest only.
+    blocked = set()
+    for _, receipt in sorted(approvals, reverse=True):
+        unresolved = receipt.with_name('repairs-unresolved.json')
+        if unresolved.exists() or unresolved.is_symlink():
+            blocked.update(json.loads(read(unresolved)).items())
         for entry in json.loads(read(receipt)):
             files = entry['files']
             if files and all(actual.get(name) == value for name, value in files.items()):
                 for key, fingerprint in entry['issues'].items():
-                    if key in remaining and issue_digest(remaining[key]) == fingerprint:
+                    if (key in remaining and (key, fingerprint) not in blocked
+                            and issue_digest(remaining[key]) == fingerprint):
                         del remaining[key]
     return remaining
 
@@ -293,8 +301,22 @@ def instructions(actions):
     return '\n'.join(lines) + '\n'
 
 
-def result_text(plan, completed, final_paths, evidence, failed=False, actions=None, findings=None):
+def review_issues(issues, completed, actions, *, allow_general=False):
+    active = {key for record in completed if 'skipped' not in record
+              for key in record['ids'] if key not in actions}
+    if allow_general:
+        active.add('GENERAL')
+    require(isinstance(issues, dict) and issues, 'Expected a nonempty reason object')
+    for key, reason in issues.items():
+        require(key in active, f'Not an active completed ID: {key[:32]}')
+        russian(reason, key)
+    return issues
+
+
+def result_text(plan, completed, final_paths, evidence, failed=False, actions=None, findings=None,
+                issues=None):
     actions = actions or {}
+    issues = issues or {}
 
     def label(key):
         title = (findings or {}).get(key, {}).get('title')
@@ -304,11 +326,15 @@ def result_text(plan, completed, final_paths, evidence, failed=False, actions=No
                 for record in completed]
     included = [entry for entry in included if entry[1]]
     excluded = [item for item in plan['excluded'] if item['id'] not in actions]
-    skipped = sum('skipped' in record for record, _ in included)
+    unresolved = sum('skipped' in record or any(key in issues for key in ids)
+                     for record, ids in included)
+    status = 'Итоговая проверка не пройдена.' if failed else 'Проверки пройдены.'
+    if issues:
+        status = (f'Сборка и тесты пройдены. После трёх раундов ревью осталось замечаний: {len(issues)}. '
+                  'Правки сохранены. Нерешённые замечания вернутся при следующем запуске.')
     lines = ['# Результаты исправления DFL', '',
-             f"Выполнено задач: {len(included) - skipped}. Не решено: {skipped}. "
-             f"Вне плана: {len(excluded)}. "
-             + ('Итоговая проверка не пройдена.' if failed else 'Проверки пройдены.'),
+             f"Выполнено задач: {len(included) - unresolved}. Не решено: {unresolved}. "
+             f"Вне плана: {len(excluded)}. {status}",
              '', '## Что изменилось', '']
     if actions:
         labels = {'ignore': 'Игнорировать', 'defer': 'Отложить',
@@ -328,6 +354,13 @@ def result_text(plan, completed, final_paths, evidence, failed=False, actions=No
         lines.extend(f'- {label(key)}' for key in ids[1:])
         if 'skipped' in record:
             lines.extend([f"- Не решено: {record['skipped']}", ''])
+        elif any(key in issues for key in ids):
+            for key in ids:
+                if key in issues:
+                    lines.append(f'- Не решено ({key}): {issues[key]}')
+                else:
+                    lines.append(f'- {key}: замечаний по итогам ревью нет.')
+            lines.append('')
         elif ids != record['ids']:
             # The original review described the entire task, not the retained subset.
             lines.extend(['Состав задачи изменён. См. итоговую проверку и изменения файлов.', ''])
@@ -494,7 +527,7 @@ def main(action):
         # Invalidate the previous pass before editing. Keep the original baseline
         # so receipts cover the cumulative result across all user decisions.
         (artifacts / 'repairs.pending').unlink(missing_ok=True)
-        # Replay from the last PASS, not the in-progress request list.
+        # Replay from the last reviewed result, including partial results.
         requests = json.loads(read(passed))['requests'] + [os.environ['FEEDBACK']]
         write(feedback, json_text(requests))
         write(history, json_text([]))
@@ -603,26 +636,43 @@ def main(action):
         print('PASS')
     elif action in ('result', 'failed', 'approved'):
         require(n == len(tasks), 'Unfinished repair tasks')
+        issues = {}
         if action == 'result':
             final = os.environ['FINAL']
-            if not final.startswith(('PASS:', 'REVISE:')) or not re.search('[А-Яа-яЁё]', final):
+            if not (final.startswith('REVISE:') or
+                    (final.startswith('PASS:') and re.search('[А-Яа-яЁё]', final))):
                 print('Expected PASS: or REVISE: followed by Russian details')
                 return
             if final.startswith('REVISE:'):
-                print('REVISE')
-                return
+                try:
+                    issues = review_issues(json.loads(final[7:], object_pairs_hook=unique_fields),
+                                           completed, actions, allow_general=True)
+                except ValueError as error:
+                    print(f'Expected REVISE: {{"active ID or GENERAL":"Russian reason"}}: {error}')
+                    return
+                if os.environ.get('FINAL_ROUND') != '3':
+                    print('REVISE')
+                    return
+                rounds = json.loads(read(history))
+                require(isinstance(rounds, list) and len(rounds) == 3, 'Unexpected final repair round')
+                if 'GENERAL' in issues:
+                    print('BLOCKED')
+                    return
+        elif action == 'approved':
+            reviewed = json.loads(read(passed), object_pairs_hook=unique_fields)
+            if 'unresolved' in reviewed:
+                issues = review_issues(reviewed['unresolved'], completed, actions)
         after = workspace()
         final_paths = changed_paths(json.loads(read(baseline)), after)
         if action == 'failed':
             write(result, result_text(plan, completed, final_paths, os.environ['FAILURE'],
                                       failed=True, actions=actions, findings=findings))
             return
-        entries = receipts(completed, findings, after, final_paths, actions)
+        entries = receipts(completed, findings, after, final_paths, actions.keys() | issues.keys())
         expected = json_text(entries, sort_keys=True)
         pending_file = artifacts / 'repairs.pending'
         fingerprint = audit.digest(sorted(after.items()))
         if action == 'approved':
-            reviewed = json.loads(read(passed))
             # Older gates staged compact, ASCII-escaped receipts.
             pending_text = read(pending_file)
             require((pending_text == expected or pending_text == json.dumps(entries, sort_keys=True))
@@ -632,19 +682,28 @@ def main(action):
             with decisions.lock(reports):
                 require(read(reports / name) == report, 'Audit changed during approval')
                 decisions.save(reports, registry, updated)
+                if issues:
+                    digests = {key: issue_digest(findings[key]) for key in issues}
+                    write(artifacts / 'repairs-unresolved.json', json_text(digests))
+                # Publish the approval marker last, even for an empty receipt list.
                 write(artifacts / 'repairs.json', expected)
             if 'summary' in reviewed:
                 write(result, reviewed['summary'])
         else:
             require(os.environ.get('REVIEWED_WORKSPACE') == fingerprint, 'Files changed during review')
-            summary = result_text(plan, completed, final_paths, verdict(final)[5:].strip(),
-                                  actions=actions, findings=findings)
+            evidence = ('REVISE: см. нерешённые замечания выше.' if issues
+                        else verdict(final)[5:].strip())
+            summary = result_text(plan, completed, final_paths, evidence,
+                                  actions=actions, findings=findings, issues=issues)
             write(result, summary)
             requests = json.loads(read(feedback)) if os.environ.get('FEEDBACK') else []
-            write(passed, json_text(dict(workspace=fingerprint, requests=requests, summary=summary,
-                                         commands=commands, registry=updated)))
+            reviewed = dict(workspace=fingerprint, requests=requests, summary=summary,
+                            commands=commands, registry=updated)
+            if issues:
+                reviewed['unresolved'] = issues
+            write(passed, json_text(reviewed))
             write(pending_file, expected)
-            print('PASS')
+            print('REVISE' if issues else 'PASS')
     elif action != 'guard':
         raise ValueError('Expected init, plan, next, retry, attempt, skip, complete, decide, feedback, revise, automatic, fingerprint, result, failed, approved or guard')
 

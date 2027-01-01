@@ -52,18 +52,24 @@ elif 'User feedback: round-' in prompt:
     path = Path(request + '.txt')
     if combined:
         assert os.environ['DFL_AGENT_NAME'] == 'analyst'
-        answer = ('REVISE: Исправьте черновик.' if path.read_text() == 'draft'
+        answer = ('REVISE: {"GENERAL":"Исправьте черновик."}' if path.read_text() == 'draft'
                   else 'PASS: Проверен файл ' + request)
     else:
         assert 'Correct only outstanding final review defects' in prompt
-        assert ('REVISE: Исправьте черновик.' in prompt or 'BUILD: Verification failed:' in prompt)
+        assert ('Исправьте черновик.' in prompt or 'BUILD: Verification failed:' in prompt)
         path.write_text('final')
         answer = 'Исправлен файл ' + request
 elif 'Correct only outstanding final review defects' in prompt:
     Path('final.txt').write_text('corrected')
     answer = 'Исправлена итоговая ошибка.'
 elif combined and Path('case-final').exists() and not Path('final.txt').exists():
-    answer = 'REVISE: Исправьте итоговую ошибку.'
+    answer = 'REVISE: {"DFL-001":"Исправьте итоговую ошибку."}'
+elif combined and Path('case-general').exists():
+    answer = 'REVISE: {"GENERAL":"Остались посторонние правки.","DFL-001":"Нет теста."}'
+elif combined and Path('case-partial').exists():
+    rounds = json.loads((artifacts / 'final-rounds.json').read_text())
+    answer = ('REVISE: {"DFL-002":"В отличие от DFL-001, отсутствует тест."}' if len(rounds) == 3
+              else 'REVISE: {"DFL-001":"Ошибка разбора."}')
 elif combined and 'Previous format error: Expected' not in prompt:
     answer = 'PASS:'
 elif '"tasks":[' in prompt:
@@ -277,6 +283,52 @@ class FixTest(unittest.TestCase):
         self.assertFalse((artifacts / 'repairs.json').exists())
         self.gate('approve', code=0)
         self.assertIn('final.txt', json.loads((artifacts / 'repairs.json').read_text())[0]['files'])
+
+    def test_general_revise_exhaustion_blocks_partial_approval(self):
+        self.prepare('pi')
+        (self.root / 'case-general').touch()
+        self.cli(*self.start, '--isolate', code=1)
+        result, = (self.root / '.dfl/runs').glob('*/artifacts/fix-result.md')
+        self.assertIn('Остались посторонние правки.', result.read_text())
+        self.assertEqual(len(json.loads((result.parent / 'final-rounds.json').read_text())), 3)
+        self.assertFalse((result.parent / 'repairs.pending').exists())
+        self.assertFalse((result.parent / 'repairs.json').exists())
+
+    def test_final_revise_keeps_edits_and_retries_only_last_unresolved_id(self):
+        self.prepare('pi')
+        (self.root / 'case-partial').touch()
+        (self.root / 'case-mixed').touch()
+        self.cli(*self.start, '--isolate')
+        artifacts = self.run_dir / 'artifacts'
+        self.assertEqual(len(json.loads((artifacts / 'final-rounds.json').read_text())), 3)
+        self.assertEqual((self.run_dir / 'workspace/final.txt').read_text(), 'corrected')
+        summary = (artifacts / 'fix-result.md').read_text()
+        self.assertIn('Выполнено задач: 0. Не решено: 1.', summary)
+        self.assertIn('Не решено (DFL-002): В отличие от DFL-001, отсутствует тест.', summary)
+        self.assertNotIn('Ошибка разбора', summary)
+        self.assertNotIn('Проверки пройдены.', summary)
+        self.assertFalse((artifacts / 'repairs.json').exists())
+        self.gate('approve', code=0)
+        receipt, = json.loads((artifacts / 'repairs.json').read_text())
+        self.assertEqual(list(receipt['issues']), ['DFL-001'])
+        self.command('dfl', 'apply', self.run_dir.name)
+        (self.root / 'case-partial').unlink()
+        self.cli(*self.start, '--isolate')
+        snapshot = (self.run_dir / 'artifacts/audit.md').read_text()
+        self.assertEqual(list(audit.records(snapshot)), ['DFL-002'])
+        self.gate('reject', code=4)
+
+    def test_feedback_after_exhaustion_can_resolve_the_previous_objection(self):
+        self.prepare('pi')
+        (self.root / 'case-partial').touch()
+        self.cli(*self.start, '--isolate')
+        artifacts = self.run_dir / 'artifacts'
+        self.assertIn('Выполнено задач: 1. Не решено: 1.', (artifacts / 'fix-result.md').read_text())
+        self.gate('revise', 'round-1')
+        self.assertEqual(len(json.loads((artifacts / 'final-rounds.json').read_text())), 1)
+        self.assertIn('Выполнено задач: 2. Не решено: 0.', (artifacts / 'fix-result.md').read_text())
+        self.gate('approve', code=0)
+        self.assertEqual(len(json.loads((artifacts / 'repairs.json').read_text())), 2)
 
     def test_four_user_revisions_get_fresh_reviews_and_cumulative_receipts(self):
         self.prepare('pi')
