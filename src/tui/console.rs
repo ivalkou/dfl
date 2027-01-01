@@ -619,7 +619,33 @@ fn render_spinner_line(state: &StdoutState) -> String {
     format!("{frame} {}", parts.join(&dim(" · ")))
 }
 
-fn render_footer_line(footer: &StatusFooter) -> String {
+fn render_usage(usage: StatusUsage, width: usize) -> String {
+    let mut cost = if usage.cost_reported {
+        format_cost(usage.cost_total)
+    } else {
+        String::new()
+    };
+    if usage.total_tokens == 0 {
+        return cost;
+    }
+    if !cost.is_empty() {
+        cost.insert_str(0, "  ");
+    }
+    let total = format!("{} tok", format_count(usage.total_tokens));
+    let detailed = format!(
+        "{total} (in {}, out {}, cache {}){cost}",
+        format_count(usage.input_tokens),
+        format_count(usage.output_tokens),
+        format_count(usage.cache_read_tokens),
+    );
+    if visible_width(&detailed) <= width {
+        detailed
+    } else {
+        format!("{total}{cost}")
+    }
+}
+
+fn render_footer_line(footer: &StatusFooter, width: usize) -> String {
     let separator = format!("  {}  ", dim("·"));
     let mut line = dim("[Ctrl+C] interrupt");
     let mut location = footer.workspace.clone();
@@ -634,14 +660,21 @@ fn render_footer_line(footer: &StatusFooter) -> String {
         line.push_str(&location);
     }
     line.push_str(&separator);
-    line.push_str(&format_elapsed_short(footer.started.elapsed()));
-    if footer.usage.total_tokens > 0 {
-        line.push_str(&separator);
-        line.push_str(&format!("{} tok", format_count(footer.usage.total_tokens)));
-    }
-    if footer.usage.cost_reported {
-        line.push_str(&separator);
-        line.push_str(&format_cost(footer.usage.cost_total));
+    let elapsed = format_elapsed_short(footer.started.elapsed());
+    line.push_str(&elapsed);
+    let remaining = width.saturating_sub(visible_width(&line) + visible_width(&separator));
+    let usage = render_usage(footer.usage, remaining);
+    if !usage.is_empty() {
+        if visible_width(&usage) <= remaining {
+            line.push_str(&separator);
+            line.push_str(&usage);
+        } else {
+            // Drop the location before clipping the total or reported cost.
+            line = format!("{}  {elapsed}  {usage}", dim("[Ctrl+C] interrupt"));
+            if visible_width(&line) > width {
+                line = format!("{elapsed}  {usage}");
+            }
+        }
     }
     line
 }
@@ -649,7 +682,8 @@ fn render_footer_line(footer: &StatusFooter) -> String {
 fn render_status_lines(state: &StdoutState) -> Vec<String> {
     let mut lines = vec![fit_output_line(&render_spinner_line(state))];
     if let Some(footer) = &state.footer {
-        lines.push(fit_output_line(&render_footer_line(footer)));
+        let width = terminal_width(1).unwrap_or(usize::MAX).saturating_sub(1);
+        lines.push(fit_output_line(&render_footer_line(footer, width)));
     }
     lines
 }
@@ -1201,6 +1235,9 @@ mod tests {
                 branch: Some("main".to_string()),
                 started: Instant::now() - Duration::from_secs(134),
                 usage: StatusUsage {
+                    input_tokens: 10_000,
+                    output_tokens: 300,
+                    cache_read_tokens: 2_000,
                     total_tokens: 12_300,
                     cost_total: 0.0123,
                     cost_reported: true,
@@ -1251,6 +1288,30 @@ mod tests {
     }
 
     #[test]
+    fn footer_reserves_cost_before_selecting_token_detail() {
+        let mut footer = StatusFooter {
+            workspace: "project".into(),
+            branch: None,
+            started: Instant::now(),
+            usage: StatusUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cache_read_tokens: 20,
+                total_tokens: 35,
+                ..StatusUsage::default()
+            },
+        };
+        let wide = render_footer_line(&footer, 100);
+        assert!(wide.ends_with("35 tok (in 10, out 5, cache 20)"));
+        footer.usage.cost_reported = true;
+        let compact = render_footer_line(&footer, visible_width(&wide));
+        assert!(compact.ends_with("35 tok  $0"));
+        assert!(render_footer_line(&footer, 100).ends_with("cache 20)  $0"));
+        let narrow = render_footer_line(&footer, 24);
+        assert!(visible_width(&narrow) <= 24 && narrow.ends_with("35 tok  $0"));
+    }
+
+    #[test]
     fn footer_omits_missing_branch_and_usage() {
         let footer = StatusFooter {
             workspace: "~/code/dfl".to_string(),
@@ -1258,7 +1319,7 @@ mod tests {
             started: Instant::now(),
             usage: StatusUsage::default(),
         };
-        let line = strip_sgr(&render_footer_line(&footer));
+        let line = strip_sgr(&render_footer_line(&footer, 80));
         assert_eq!(line, "[Ctrl+C] interrupt  ·  ~/code/dfl  ·  0s");
     }
 

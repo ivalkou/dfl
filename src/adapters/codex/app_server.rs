@@ -110,12 +110,29 @@ struct Exchange<'a> {
     prompt: &'a str,
     pending: u64,
     history: HashSet<String>,
+    latest_history: Option<String>,
     turn: Option<String>,
-    baseline: Usage,
+    baseline: Option<Usage>,
     usage: Option<Usage>,
 }
 
 impl Exchange<'_> {
+    // Overlay the cumulative snapshot on tool stats only for callbacks. The
+    // normalized turn.completed event remains the sole source of final usage.
+    fn live_stats(&self) -> PiStats {
+        let mut stats = self.stream.stats().clone();
+        if self.stream.phase == Phase::Turn {
+            // Never report a resumed thread's history while waiting for replay.
+            if let (Some(total), Some(baseline)) = (self.usage, self.baseline) {
+                if let Ok(u) = total.since(baseline) {
+                    // Validate strictly at completion, not during late replay.
+                    let _ = stats.set_codex_usage(u.input, u.cached, u.output);
+                }
+            }
+        }
+        stats
+    }
+
     fn send(&self, line: String) -> Result<()> {
         self.tx
             .as_ref()
@@ -196,11 +213,16 @@ impl Exchange<'_> {
                 }
                 if self.resume.is_some() {
                     if let Some(turns) = thread.get("turns") {
-                        for turn in turns
+                        let turns = turns
                             .as_array()
-                            .ok_or_else(|| protocol("invalid history"))?
-                        {
+                            .ok_or_else(|| protocol("invalid history"))?;
+                        for turn in turns {
                             self.history.insert(required(turn, "id")?.to_owned());
+                        }
+                        if let Some(last) = turns.last() {
+                            self.latest_history = Some(required(last, "id")?.to_owned());
+                        } else {
+                            self.baseline = Some(Usage::default());
                         }
                     }
                 }
@@ -268,12 +290,16 @@ impl Exchange<'_> {
             )?;
             // Replay can arrive even after the new turn's first cumulative update.
             // Older servers can omit thread.turns on resume.
-            if self.resume.is_some() && self.history.is_empty() && self.turn.is_none() {
+            if self.baseline.is_none() && self.history.is_empty() && self.turn.is_none() {
                 self.history.insert(id.to_owned());
+                self.latest_history = Some(id.to_owned());
             }
             if self.history.contains(id) {
-                if total.since(self.baseline).is_ok() {
-                    self.baseline = total;
+                // An older turn's subtotal would inflate the live and final delta.
+                if self.latest_history.as_deref() == Some(id)
+                    && total.since(self.baseline.unwrap_or_default()).is_ok()
+                {
+                    self.baseline = Some(total);
                 }
                 return Ok(());
             }
@@ -317,7 +343,11 @@ impl Exchange<'_> {
                     "interrupted" => return Err(protocol("turn interrupted")),
                     _ => return Err(protocol("turn failed")),
                 }
-                let usage = self.usage.map(|u| u.since(self.baseline)).transpose()?;
+                let usage = self
+                    .usage
+                    .zip(self.baseline)
+                    .map(|(total, baseline)| total.since(baseline))
+                    .transpose()?;
                 let usage = usage.map(|u| format!(
                     r#","usage":{{"input_tokens":{},"cached_input_tokens":{},"output_tokens":{}}}"#,
                     u.input, u.cached, u.output
@@ -446,8 +476,9 @@ pub(super) fn run(
         prompt,
         pending: 1,
         history: HashSet::new(),
+        latest_history: None,
         turn: None,
-        baseline: Usage::default(),
+        baseline: resume.is_none().then(Usage::default),
         usage: None,
     };
     let mut reader = BufReader::new(&capture.reader);
@@ -459,6 +490,7 @@ pub(super) fn run(
         ))?;
         let mut line = Vec::new();
         let mut shutdown = None;
+        let mut reported = rpc.stream.stats().clone();
         loop {
             deadline.check()?;
             if shutdown.is_some_and(|start: Instant| start.elapsed() > Duration::from_secs(3)) {
@@ -479,13 +511,14 @@ pub(super) fn run(
                     return Err(protocol("JSONL record too large"));
                 }
                 if line.ends_with(b"\n") {
-                    let before = rpc.stream.stats().clone();
                     rpc.receive(
                         std::str::from_utf8(&line).map_err(|_| protocol("invalid UTF-8"))?,
                     )?;
-                    if rpc.stream.stats() != &before {
-                        if let Some(callback) = on_stats {
-                            callback(rpc.stream.stats());
+                    if let Some(callback) = on_stats {
+                        let stats = rpc.live_stats();
+                        if stats != reported {
+                            callback(&stats);
+                            reported = stats;
                         }
                     }
                     if rpc.tx.is_none() {

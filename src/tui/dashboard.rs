@@ -696,7 +696,6 @@ impl Dashboard {
         self.observe(w, true);
         let mode = self.mode();
         let mut lines = Vec::new();
-        let usage = console::live_usage();
         let reviewing = matches!(self.view, View::Changes | View::Artifacts);
         if h >= 4 {
             let tick = if mode == "Result" {
@@ -764,10 +763,15 @@ impl Dashboard {
         if h >= 3 {
             lines.resize(h - footer - panel, String::new());
             let mut heading = format!(
-                " {}  {}  {usage}",
+                " {}  {}  ",
                 console::bold_cyan("stats"),
                 console::format_elapsed_short(self.started.elapsed())
             );
+            let remaining = w.saturating_sub(console::visible_width(&heading));
+            let usage = console::live_usage(remaining);
+            if console::visible_width(&usage) <= remaining {
+                heading.push_str(&usage);
+            }
             Self::inline_rule(&mut heading, w);
             lines.push(heading);
             if panel > 0 {
@@ -1533,7 +1537,7 @@ fn running_stats_show_whole_seconds_and_total_hours() {
 
 #[test]
 fn long_running_stats_keep_hints_and_restore_usage_on_resize() {
-    let widths = [79, 24, 79];
+    let widths = [79, 48, 30, 24, 79];
     let frames = console::with_live_test(|| {
         let mut screen = test_dashboard();
         screen.started = Instant::now() - std::time::Duration::from_secs(90_123);
@@ -1542,6 +1546,9 @@ fn long_running_stats_keep_hints_and_restore_usage_on_resize() {
             None,
             screen.started,
             console::StatusUsage {
+                input_tokens: 10_000,
+                output_tokens: 300,
+                cache_read_tokens: 2_000,
                 total_tokens: 12_300,
                 cost_total: 1.25,
                 cost_reported: true,
@@ -1559,7 +1566,14 @@ fn long_running_stats_keep_hints_and_restore_usage_on_resize() {
             .unwrap();
         assert!(lines[stats].contains("25h02m03s"), "{lines:?}");
         if w == 79 {
+            assert!(
+                lines[stats].contains("12.3k tok (in 10k, out 300, cache 2k)  $1.25"),
+                "{lines:?}"
+            );
+        } else if w == 48 {
             assert!(lines[stats].contains("12.3k tok  $1.25"), "{lines:?}");
+        } else if w == 30 {
+            assert!(lines[stats].contains("12.3k tok"), "{lines:?}");
         }
         let hints = lines[stats + 1..].join("\n");
         for hint in [

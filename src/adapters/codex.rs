@@ -737,17 +737,29 @@ impl PiStats {
                 None if key == "cached_input_tokens" => Ok(0),
                 _ => Err(format!("invalid codex usage field '{key}'")),
             };
-            let input = tokens("input_tokens")?;
-            let cached = tokens("cached_input_tokens")?;
-            let output = tokens("output_tokens")?;
-            stats.input_tokens = input
-                .checked_sub(cached)
-                .ok_or("codex cached tokens exceed input")?;
-            stats.total_tokens = input.checked_add(output).ok_or("codex usage overflow")?;
-            stats.output_tokens = output;
-            stats.cache_read_tokens = cached;
+            stats.set_codex_usage(
+                tokens("input_tokens")?,
+                tokens("cached_input_tokens")?,
+                tokens("output_tokens")?,
+            )?;
         }
         Ok(stats)
+    }
+
+    fn set_codex_usage(
+        &mut self,
+        input: u64,
+        cached: u64,
+        output: u64,
+    ) -> std::result::Result<(), &'static str> {
+        let uncached = input
+            .checked_sub(cached)
+            .ok_or("codex cached tokens exceed input")?;
+        self.total_tokens = input.checked_add(output).ok_or("codex usage overflow")?;
+        self.input_tokens = uncached;
+        self.output_tokens = output;
+        self.cache_read_tokens = cached;
+        Ok(())
     }
 }
 
@@ -1083,6 +1095,65 @@ exit "$EXIT_CODE"
 
     #[cfg(unix)]
     #[test]
+    fn live_usage_replaces_snapshots_across_tool_updates_without_logging_them() {
+        let root = Scratch::create(&std::env::temp_dir()).unwrap();
+        let mut command = Command::new("sh");
+        command.arg("-ec").arg(r#"
+read -r init; echo '{"id":1,"result":{}}'
+read -r ready; read -r thread; echo '{"id":2,"result":{"thread":{"id":"t"}}}'
+read -r start; echo '{"id":3,"result":{"turn":{"id":"u"}}}'
+usage() {
+  printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"%s","turnId":"u","tokenUsage":{"total":{"inputTokens":%s,"cachedInputTokens":%s,"outputTokens":%s}}}}\n' "$@"
+}
+usage nested 100 0 5
+usage t 6 4 1
+usage t 6 4 1
+echo '{"method":"item/completed","params":{"threadId":"t","turnId":"u","item":{"id":"c","type":"commandExecution","status":"failed"}}}'
+usage t 10 8 3
+echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}'
+"#);
+        let mut stream = stream(&root.0);
+        let log = root.0.join("events");
+        let updates = std::cell::RefCell::new(Vec::new());
+        app_server::run(
+            command,
+            &root.0,
+            fs::File::create(&log).unwrap(),
+            &AgentDeadline::new("test", Duration::from_secs(5)),
+            &mut stream,
+            "start".into(),
+            None,
+            "",
+            Some(&|s| updates.borrow_mut().push(s.clone())),
+        )
+        .unwrap();
+        let updates = updates.into_inner();
+        assert_eq!(updates.len(), 4);
+        let mut expected = PiStats {
+            input_tokens: 2,
+            cache_read_tokens: 4,
+            output_tokens: 1,
+            total_tokens: 7,
+            ..PiStats::default()
+        };
+        assert_eq!(updates[0], expected);
+        expected.tools = 1;
+        expected.tool_errors = 1;
+        assert_eq!(updates[1], expected);
+        expected.cache_read_tokens = 8;
+        expected.output_tokens = 3;
+        expected.total_tokens = 13;
+        assert_eq!(updates[2], expected);
+        expected.turns = 1;
+        assert_eq!(updates[3], expected);
+        assert_eq!(stream.stats(), &expected);
+        let events = fs::read_to_string(log).unwrap();
+        assert_eq!(events.lines().count(), 4);
+        assert_eq!(events.lines().last(), Some(END));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn resume_matches_early_start_and_subtracts_late_history_once() {
         let root = Scratch::create(&std::env::temp_dir()).unwrap();
         let run = |case: &str| {
@@ -1097,22 +1168,31 @@ case "$CASE" in
 esac
 echo '{"id":1,"result":{}}'
 read -r ready; read -r resume
-echo '{"id":2,"result":{"thread":{"id":"t","turns":[{"id":"old"},{"id":"last"}]}}}'
+usage() {
+  printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":"%s","tokenUsage":{"total":{"inputTokens":%s,"cachedInputTokens":%s,"outputTokens":%s}}}}\n' "$@"
+}
+case "$CASE" in
+  empty) echo '{"id":2,"result":{"thread":{"id":"t","turns":[]}}}' ;;
+  legacy*) echo '{"id":2,"result":{"thread":{"id":"t"}}}' ;;
+  *) echo '{"id":2,"result":{"thread":{"id":"t","turns":[{"id":"old"},{"id":"last"}]}}}' ;;
+esac
 read -r start
+if [ "$CASE" = legacy ]; then usage last 20 4 6; fi
 if [ "$CASE" = stale ]; then echo '{"id":3,"result":{"turn":{"id":"old"}}}'; exit; fi
 echo '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"new"}}}'
 if [ "$CASE" = mismatch ]; then echo '{"id":3,"result":{"turn":{"id":"other"}}}'; exit; fi
 echo '{"id":3,"result":{"turn":{"id":"new"}}}'
-usage() {
-  printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":"%s","tokenUsage":{"total":{"inputTokens":%s,"cachedInputTokens":%s,"outputTokens":%s}}}}\n' "$@"
-}
 usage new 30 12 9
-usage last 20 4 6
-usage last 20 4 6
-usage old 10 2 3
+case "$CASE" in
+  old-first) usage old 10 2 3; usage last 20 4 6 ;;
+  partial) usage old 10 2 3 ;;
+  missing|empty|legacy*) ;;
+  *) usage last 20 4 6; usage last 20 4 6; usage old 10 2 3 ;;
+esac
 echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"new","status":"completed"}}}'
 "#);
             let mut stream = stream(&root.0);
+            let updates = std::cell::RefCell::new(Vec::new());
             app_server::run(
                 command,
                 &root.0,
@@ -1122,10 +1202,35 @@ echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"new","st
                 "resume".into(),
                 Some("t"),
                 "",
-                None,
+                Some(&|s| {
+                    updates
+                        .borrow_mut()
+                        .push((s.turns, s.total_tokens, s.cache_read_tokens))
+                }),
             )?;
+            let updates = updates.into_inner();
+            match case {
+                "partial" | "missing" | "legacy-missing" => {
+                    assert_eq!(updates, [(1, 0, 0)], "{case}");
+                    assert!(!fs::read_to_string(root.0.join("events"))
+                        .unwrap()
+                        .contains("usage"));
+                }
+                "empty" => assert_eq!(updates, [(0, 39, 12), (1, 39, 12)]),
+                _ => assert_eq!(updates, [(0, 13, 8), (1, 13, 8)], "{case}"),
+            }
             Ok::<_, Error>(stream)
         };
+        for case in [
+            "old-first",
+            "partial",
+            "missing",
+            "empty",
+            "legacy",
+            "legacy-missing",
+        ] {
+            run(case).unwrap();
+        }
         let resumed = run("normal").unwrap();
         assert_eq!(resumed.stats().total_tokens, 13);
         assert_eq!(resumed.stats().cache_read_tokens, 8);

@@ -6,6 +6,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- Live `stats` and the console footer show input, output and cached tokens
+  for Pi and Codex when space permits. Codex updates counts during a turn.
+
 - Interactive foreground runs now [notify you](docs/runtime.md#interactive-notifications)
   when a gate needs input or a workflow succeeds or fails. Configure
   `:notifications` and `:bell` in `init.dfl`. By default, Orca handles its

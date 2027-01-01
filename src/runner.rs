@@ -784,6 +784,9 @@ impl SubprocessRunner {
             }
         }
         report::StatusUsage {
+            input_tokens: stats.input_tokens,
+            output_tokens: stats.output_tokens,
+            cache_read_tokens: stats.cache_read_tokens,
             total_tokens: stats.total_tokens,
             cost_total: stats.cost_total,
             cost_reported: stats.cost_reported,
@@ -2364,16 +2367,14 @@ impl AgentRunner for SubprocessRunner {
                         None
                     };
                     let on_stats = |stats: &PiStats| {
-                        let usage = {
-                            let mut state = self
-                                .state
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            state.live_stats.insert(step, stats.clone());
-                            Self::status_usage_from(&state)
-                        };
+                        let mut state = self
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        state.live_stats.insert(step, stats.clone());
+                        // Publish under the runner lock so parallel updates cannot overtake us.
                         if self.output_format.is_text() {
-                            progress::set_status_usage(usage);
+                            progress::set_status_usage(Self::status_usage_from(&state));
                         }
                     };
                     let result_label = report::agent_result_label(name, &agent.name);
@@ -2457,10 +2458,8 @@ impl AgentRunner for SubprocessRunner {
                     duration,
                     pi_step_stats.as_ref().filter(|_| !stats_rejected),
                 );
-            let usage = Self::status_usage_from(&state);
-            drop(state);
             if self.output_format.is_text() {
-                progress::set_status_usage(usage);
+                progress::set_status_usage(Self::status_usage_from(&state));
             }
         }
         let log_result = self.log_step_end(
@@ -3292,6 +3291,36 @@ esac
             assert!(!discover(path).status.success(), "{}", path.display());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_usage_combines_committed_and_active_token_breakdowns() {
+        let mut state = RunnerState::default();
+        state.pi_stats.input_tokens = 20;
+        state.pi_stats.output_tokens = 2;
+        state.pi_stats.cache_read_tokens = 8;
+        state.pi_stats.total_tokens = 30;
+        state.live_stats.insert(
+            1,
+            PiStats {
+                input_tokens: 10,
+                output_tokens: 4,
+                cache_read_tokens: 5,
+                total_tokens: 19,
+                ..PiStats::default()
+            },
+        );
+        let usage = SubprocessRunner::status_usage_from(&state);
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cache_read_tokens
+            ),
+            (30, 6, 13)
+        );
+        assert_eq!(usage.total_tokens, 49);
+        assert!(!usage.cost_reported);
     }
 
     #[test]

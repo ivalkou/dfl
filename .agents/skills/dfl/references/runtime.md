@@ -2225,8 +2225,11 @@ characters. The branch, tokens, and cost segments are omitted when
 unavailable (non-Git workspace, external adapter, or no usage yet). The
 footer elapsed time is the total workflow time since the start of the
 current invocation, updated live; token and cost usage is accumulated across
-built-in steps. Pi reports usage on `turn_end`; DFL records Codex tokens
-on `turn.completed`, without cost. On resume the footer
+built-in steps. When space permits, the dashboard `stats` line and console
+footer show uncached input, output and cache reads beside the total. Pi
+reports usage on `turn_end`. Codex updates the live counts on
+`thread/tokenUsage/updated` and records the final counts once on
+`turn.completed`, without cost. On resume the footer
 covers the current invocation. The terminal cursor is hidden while
 the status area is drawn and restored when it is cleared. The status area is
 cleared before any other console output and when the step ends; it is never
@@ -2652,8 +2655,9 @@ numeric `exit_code`, also increments `tool_errors` and sets `tool.ok` to
 `false`. This alone does not fail the turn.
 
 **Usage.** DFL takes the latest cumulative `thread/tokenUsage/updated` totals
-and subtracts replayed prior usage on resume. A completed turn counts even
-without `usage`. When present in the normalized `turn.completed` event,
+and subtracts replayed prior usage on resume. If Codex does not replay the
+latest historical total, DFL omits usage for that resumed turn rather than
+counting the whole thread again. A completed turn counts even without `usage`. When present in the normalized `turn.completed` event,
 `usage` must contain unsigned integer `input_tokens` and `output_tokens`.
 `cached_input_tokens` defaults to zero and cannot exceed the input count.
 DFL rejects overflow. It reports uncached input and cache reads separately:

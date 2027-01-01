@@ -15,6 +15,9 @@ use crate::style::ReportBlock;
 /// Token and cost usage displayed in the live status footer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StatusUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
     pub total_tokens: u64,
     pub cost_total: f64,
     pub cost_reported: bool,

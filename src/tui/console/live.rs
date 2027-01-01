@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use dfl::backend::TrackOutcome;
 use dfl::style::{color_out, output_wrap_width, ReportBlock};
-use dfl::text::{collect_escape_sequence, format_cost, format_count, skip_escape};
+use dfl::text::{collect_escape_sequence, skip_escape};
 
 #[derive(Clone, Debug)]
 pub struct LiveStep {
@@ -395,19 +395,18 @@ pub fn live_status() -> Option<String> {
     Some(status)
 }
 
-pub fn live_usage() -> String {
+pub fn live_usage(width: usize) -> String {
     let stdout = super::lock_stdout_state();
     let Some(footer) = &stdout.footer else {
         return String::new();
     };
-    let mut usage = String::new();
-    if footer.usage.total_tokens > 0 {
-        usage = format!("{} tok", format_count(footer.usage.total_tokens));
+    let mut usage = footer.usage;
+    let rendered = super::render_usage(usage, width);
+    if usage.cost_reported && super::visible_width(&rendered) > width {
+        usage.cost_reported = false;
+        return super::render_usage(usage, width);
     }
-    if footer.usage.cost_reported {
-        usage.push_str(&format!("  {}", format_cost(footer.usage.cost_total)));
-    }
-    usage
+    rendered
 }
 
 // Keep worker events separate by runtime address. The static tree has one
