@@ -384,6 +384,9 @@ impl Terminal {
                         }
                         Ok(Key::Other) => {}
                         Ok(key) => {
+                            if key == Key::Esc {
+                                super::console::program_status::navigation_escape();
+                            }
                             next = std::time::Instant::now();
                             if let Some(view) = screen.as_deref_mut() {
                                 view.key(&key.shortcut())

@@ -8,6 +8,8 @@ struct Status {
     workflow: String,
     last: String,
     last_gate: String,
+    working_title: Option<String>,
+    expanded: bool,
     orca: bool,
     notifications: String,
     bell: bool,
@@ -97,6 +99,22 @@ impl Drop for RunningKeys {
     }
 }
 
+// Orca may still see a plain Esc and infer cancellation if the status
+// stays unchanged for 500 ms. It deduplicates identical OSC reports, so
+// alternate two descriptions of the same activity without changing OSC 2.
+pub fn navigation_escape() {
+    let mut current = CURRENT.lock().unwrap();
+    let Some(status) = current.as_mut() else {
+        return;
+    };
+    let Some(title) = &status.working_title else {
+        return;
+    };
+    status.expanded = !status.expanded;
+    let prefix = if status.expanded { "Running: " } else { "" };
+    console::write_stdout_raw(report("working", &format!("{prefix}{title}")).as_bytes());
+}
+
 pub fn activity(label: &str) {
     update("working", label);
 }
@@ -140,7 +158,9 @@ fn update(state: &str, label: &str) {
 impl Status {
     fn publish(&mut self, state: &str, label: &str, repeated: bool) {
         let key = if self.orca {
-            packet(&self.workflow, state, label)
+            let title = activity_title(&self.workflow, label);
+            self.working_title = (state == "working").then(|| title.clone());
+            packet(state, &title)
         } else {
             state.to_owned()
         };
@@ -148,6 +168,7 @@ impl Status {
             return;
         }
         if self.orca {
+            self.expanded = false;
             console::write_stdout_raw(key.as_bytes());
         }
         self.last = key;
@@ -163,10 +184,17 @@ impl Status {
     }
 }
 
-fn packet(workflow: &str, state: &str, label: &str) -> String {
-    let title = console::sanitize_title(&format!("DFL · {workflow} · {label}"));
-    let msg = base64(title.as_bytes());
-    format!("\x1b]7501;state={state}:app=dfl:msg={msg}\x1b\\\x1b]2;{title}\x1b\\")
+fn activity_title(workflow: &str, label: &str) -> String {
+    console::sanitize_title(&format!("DFL · {workflow} · {label}"))
+}
+
+fn report(state: &str, message: &str) -> String {
+    let msg = base64(message.as_bytes());
+    format!("\x1b]7501;state={state}:app=dfl:msg={msg}\x1b\\")
+}
+
+fn packet(state: &str, title: &str) -> String {
+    format!("{}\x1b]2;{title}\x1b\\", report(state, title))
 }
 
 // OSC 7501 encodes UTF-8 message bytes as standard base64.
@@ -213,9 +241,8 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         let packet = packet(
-            "fix\x07",
             "blocked:kind=permission",
-            &format!("\x1b]2;bad{}", "😃".repeat(500)),
+            &activity_title("fix\x07", &format!("\x1b]2;bad{}", "😃".repeat(500))),
         );
         assert!(packet.starts_with("\x1b]7501;state=blocked:kind=permission:app=dfl:msg="));
         assert_eq!(packet.matches('\x1b').count(), 4);

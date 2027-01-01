@@ -123,8 +123,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Fixed
 
-- DFL requests disambiguated keyboard input during Orca runs so pressing Esc
-  to leave a dashboard view does not signal a user interruption to Orca.
+- DFL requests disambiguated keyboard input during Orca runs and confirms
+  the active step after navigation Esc to prevent false interruption reports.
 - Isolated runs stop before the next step if the private `.git` directory
   has been replaced with a symlink or a `gitdir:` file.
 - Resource scripts can use relative imports, helpers and data files in any

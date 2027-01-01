@@ -499,9 +499,16 @@ with Session("run", "keys.dfl", "--config", "init.dfl", extra_env=pane) as tty:
     assert b"\x1b[>1u" in tty.output
     tty.send(b"\r")
     tty.expect("[Esc] back")
-    tty.send(b"\x1b[27u")
-    tty.expect("[Enter] details")
-    assert b"state=idle" not in tty.output and b"\x1b[<u" not in tty.output
+    reports = []
+    for key in (b"\x1b[27u", b"\x1b", b"\x1b"):
+        tty.send(key)
+        tty.expect("7501;state=working:app=dfl:msg=")
+        if not reports:
+            tty.expect("[Enter] details")
+        reports.append(re.search(rb"7501;state=working:app=dfl:msg=([^\x1b]+)", tty.output)[1])
+        assert b"state=idle" not in tty.output and b"\x1b[<u" not in tty.output
+        assert not titles(tty)
+    assert reports[0] != reports[1] and reports[1] != reports[2]
     tty.send(b"\x1b[99;5u")
     tty.expect("Workflow interrupted", "[r] resume")
     assert b"\x1b[<u" in tty.output and b"state=idle" in tty.output
