@@ -781,7 +781,7 @@ pub fn fit_diagnostic(line: &str) -> String {
 
 /// Format the CLI diagnostic only; keep the original error for logs and JSONL.
 pub fn compact_run_error(mut err: crate::error::Error) -> crate::error::Error {
-    if !compact_stderr() {
+    if err.is_workflow_failure() || !compact_stderr() {
         return err;
     }
     let message = std::mem::take(&mut err.message);

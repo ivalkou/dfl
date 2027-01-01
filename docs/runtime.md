@@ -932,8 +932,13 @@ separate controls for browsing files and managing isolated runs.
 On exit, the live dashboard prints a report in terminal scrollback. It lists
 calls and elapsed time by agent, reported tokens and cost, log and artifact
 paths, and the applicable recovery command. `dfl resume` opens completed runs
-read-only. Isolated runs show publication status separately and include the
-change summary when available.
+read-only. Isolated runs show **Publication** separately from the execution
+outcome and include the change summary when available.
+
+When `(fail "message")` stops a workflow, the report shows the message once
+as **Reason** below the title. Without a dashboard, DFL prints the message to
+stderr. Both paths exit with code 1. Runtime errors still include their phase
+and source location when available.
 
 The report covers the current invocation, including retries and work on both
 sides of a foreground gate. A fresh run or a separate `dfl resume` starts new

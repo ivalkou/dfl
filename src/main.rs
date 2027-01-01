@@ -31,6 +31,10 @@ fn main() {
     if let Err(err) = run_cli() {
         if err.is_interrupted() {
             console::stderr_line("Interrupted");
+        } else if err.is_workflow_failure() {
+            for line in err.message.lines() {
+                console::stderr_line(&console::stderr_red(&console::diagnostic_text(line)));
+            }
         } else {
             console::stderr_line(&console::stderr_error_line(&err.to_string()));
         }
@@ -615,6 +619,7 @@ fn run_cli() -> Result<()> {
                         None,
                     ),
                     LaunchResult::ReviewError(error) => Err(error),
+                    LaunchResult::ReportedFailure => exit_reported(terminal, 1),
                     LaunchResult::Stopped(status) => exit_gate(terminal, status),
                     LaunchResult::Done => Ok(()),
                 }
@@ -719,15 +724,19 @@ fn saved_run_command(command: &str, args: &[String]) -> Result<()> {
 
 enum LaunchResult {
     Done,
+    ReportedFailure,
     ReviewError(Error),
     Next(String),
     Stopped(&'static str),
 }
 
 fn exit_gate(terminal: Option<Terminal>, status: &str) -> ! {
-    // Restore the terminal before reporting a non-error stop to the caller.
+    exit_reported(terminal, if status == "waiting" { 3 } else { 4 });
+}
+
+fn exit_reported(terminal: Option<Terminal>, code: i32) -> ! {
     drop(terminal);
-    std::process::exit(if status == "waiting" { 3 } else { 4 });
+    std::process::exit(code);
 }
 
 enum LogPolicy {
@@ -858,7 +867,9 @@ impl Launch {
                     screen.changes_summary(),
                 ) {
                     console::live_exit_report(report);
+                    return true;
                 }
+                false
             };
             if cancel::stopping() {
                 if let Some(screen) = &screen {
@@ -893,11 +904,14 @@ impl Launch {
             }
             if let Some(mut screen) = screen {
                 let action = screen.finish(tty, &result, &self.program, &self.params);
-                if !matches!(action, Ok(dashboard::Action::Resume)) {
-                    save_report(tty, &screen);
-                }
+                let reported =
+                    !matches!(action, Ok(dashboard::Action::Resume)) && save_report(tty, &screen);
                 match action? {
-                    dashboard::Action::Exit => {}
+                    dashboard::Action::Exit => {
+                        if reported && result.as_ref().is_err_and(Error::is_workflow_failure) {
+                            return Ok(LaunchResult::ReportedFailure);
+                        }
+                    }
                     dashboard::Action::Resume => {
                         *resume_screen = Some(screen);
                         return Ok(runner
@@ -1079,6 +1093,7 @@ fn run_resume(
                 notice = error.message;
                 continue;
             }
+            LaunchResult::ReportedFailure => exit_reported(terminal, 1),
             LaunchResult::Stopped(status) => exit_gate(terminal, status),
             LaunchResult::Done => return Ok(()),
         };

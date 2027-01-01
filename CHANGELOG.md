@@ -41,6 +41,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
+- The dashboard exit report shows an explicit `(fail ...)` message once as
+  **Reason** below the title and labels isolated publication state **Publication**.
+  Without a dashboard, the message goes to stderr without a runtime prefix.
 - **Breaking CLI change:** Removed `dfl fork`, `dfl rollback`, `dfl diff --step`
   and `dfl diff --applied`. Runs no longer save per-step checkpoints or emit
   checkpoint or rollback events. Use `dfl diff ID` or **[3] Changes** for the

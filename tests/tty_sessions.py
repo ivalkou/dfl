@@ -958,15 +958,18 @@ Path("failure.dfl").write_text('(dfl 1)\n(fail "intro\nFatal: problem\nA1\nA2\nA
 with Session("run", "failure.dfl", "--config", "init.dfl") as tty:
     tty.expect("Failed", "Tree")
     tty.send(b"\t")
-    tty.expect("Fatal: problem", "A4", "3 more lines")
+    tty.expect("Reason", "intro", "Fatal: problem", "A6")
     tty.close_result(1)
     summary = tty.output.split(b"\x1b[?1049l")[-1]
-    assert b"A5" not in summary and b"intro" not in summary
+    assert b"Reason      intro" in summary and b"A6" in summary
+    assert b"runtime:" not in summary and b"error:" not in summary
     assert summary.count(b"Fatal: problem") == 1
     failure_id = re.search(rb"dfl resume ([0-9-]+)", tty.output)[1].decode()
 with Session("resume", failure_id, "--verbose") as tty:
     tty.expect("Fatal: problem", "intro", "A6")
     tty.finish(1)
+    assert tty.output.count(b"Fatal: problem") == 1
+    assert b"runtime:" not in tty.output and b"error:" not in tty.output
 
 # The oldest session is reachable only through its locator. No workflow,
 # configuration, or writable journal should be needed to inspect it.

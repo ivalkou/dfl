@@ -1414,7 +1414,9 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             }
             Ok(Flow::Return(output))
         }
-        StmtKind::Fail { message } => Err(Error::runtime(message.clone(), Some(stmt.span))),
+        StmtKind::Fail { message } => {
+            Err(Error::workflow_failure(message.clone(), Some(stmt.span)))
+        }
         StmtKind::Seq { body } => exec_body(body, addr, ctx),
         StmtKind::Parallel { body } => {
             progress::activity(&format!("Parallel: {} branches", body.len()));
@@ -2926,6 +2928,22 @@ impl AgentRunner for CountingRunner {
 mod tests {
     use super::*;
     use crate::parser::parse_program;
+
+    #[test]
+    fn explicit_failure_keeps_its_diagnostic_through_parallel_and_run_file() {
+        let workspace = env::temp_dir().join(format!("dfl-fail-{}", new_run_id()));
+        fs::create_dir(&workspace).unwrap();
+        fs::write(workspace.join("child.dfl"), "(dfl 1)\n(fail \"stop\")").unwrap();
+        let program = parse_program(r#"(dfl 1) (parallel (run-file "child.dfl"))"#).unwrap();
+        let err = run_program(&program, &workspace, &mut NoopRunner).unwrap_err();
+        fs::remove_dir_all(&workspace).unwrap();
+
+        assert!(err.is_workflow_failure());
+        assert!(!err.is_interrupted());
+        assert!(!err.is_publication_failure());
+        assert_eq!(err.to_string(), "2:1: runtime: stop");
+        assert!(!Error::runtime("stop", err.span).is_workflow_failure());
+    }
 
     #[test]
     fn library_execution_fails_before_creating_a_run() {

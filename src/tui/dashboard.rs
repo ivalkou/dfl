@@ -271,12 +271,19 @@ impl Dashboard {
             return Ok(Action::Exit);
         };
         if let Some(err) = result.as_ref().err().filter(|_| failed) {
-            report.extend(
-                err.to_string()
-                    .lines()
-                    .map(console::red)
-                    .map(console::ReportBlock::Text),
-            );
+            if err.is_workflow_failure() {
+                report.push(console::ReportBlock::Text(console::bold("Reason")));
+                report.extend(err.message.lines().map(|line| {
+                    console::ReportBlock::Text(console::red(&console::diagnostic_text(line)))
+                }));
+            } else {
+                report.extend(
+                    err.to_string()
+                        .lines()
+                        .map(console::red)
+                        .map(console::ReportBlock::Text),
+                );
+            }
         }
         let _title = console::begin_run_title(
             console::title_enabled(true),

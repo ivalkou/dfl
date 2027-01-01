@@ -21,13 +21,20 @@ impl fmt::Display for Phase {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureKind {
+    Other,
+    Workflow,
+    Publication,
+}
+
 #[derive(Debug, Clone)]
 pub struct Error {
     pub phase: Phase,
     pub message: String,
     pub span: Option<Span>,
     pub interrupted: bool,
-    publication_failure: bool,
+    failure: FailureKind,
 }
 
 impl Error {
@@ -37,7 +44,7 @@ impl Error {
             message: message.into(),
             span,
             interrupted: false,
-            publication_failure: false,
+            failure: FailureKind::Other,
         }
     }
 
@@ -47,7 +54,7 @@ impl Error {
             message: message.into(),
             span,
             interrupted: false,
-            publication_failure: false,
+            failure: FailureKind::Other,
         }
     }
 
@@ -57,7 +64,7 @@ impl Error {
             message: message.into(),
             span,
             interrupted: false,
-            publication_failure: false,
+            failure: FailureKind::Other,
         }
     }
 
@@ -67,7 +74,7 @@ impl Error {
             message: message.into(),
             span,
             interrupted: false,
-            publication_failure: false,
+            failure: FailureKind::Other,
         }
     }
 
@@ -77,8 +84,20 @@ impl Error {
             message: message.into(),
             span: None,
             interrupted: true,
-            publication_failure: false,
+            failure: FailureKind::Other,
         }
+    }
+
+    pub fn workflow_failure(message: impl Into<String>, span: Option<Span>) -> Self {
+        Self {
+            failure: FailureKind::Workflow,
+            ..Self::runtime(message, span)
+        }
+    }
+
+    /// True only for an explicit `(fail ...)` statement.
+    pub fn is_workflow_failure(&self) -> bool {
+        self.failure == FailureKind::Workflow
     }
 
     pub fn publication_failure(message: String) -> Self {
@@ -86,12 +105,12 @@ impl Error {
             format!("workflow completed; auto-apply failed: {message}"),
             None,
         );
-        err.publication_failure = true;
+        err.failure = FailureKind::Publication;
         err
     }
 
     pub fn is_publication_failure(&self) -> bool {
-        self.publication_failure
+        self.failure == FailureKind::Publication
     }
 
     pub fn is_interrupted(&self) -> bool {

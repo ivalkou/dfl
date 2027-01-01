@@ -108,9 +108,53 @@ fn table(stats: &ExitStats) -> Vec<String> {
                 }
             })
             .collect::<Vec<_>>();
-        lines.push(format!("  {}", cells.join("   ")));
+        let row = cells.join("   ");
+        let row = if i == 0 {
+            bold_cyan(&row)
+        } else if i == rows.len() - 1 {
+            bold(&row)
+        } else {
+            row
+        };
+        lines.push(format!("  {row}"));
     }
     lines
+}
+
+const LABEL_WIDTH: usize = "Publication".len();
+
+fn prefix(key: &str) -> String {
+    format!("  {} ", bold(&format!("{key:<LABEL_WIDTH$}")))
+}
+
+fn field(key: &str, value: &str) -> String {
+    let text = diagnostic_text(value);
+    let text = match key {
+        "Apply" | "Diff" => cyan(&text),
+        "Publication" => match value {
+            "applied" => green(&text),
+            "pending" => yellow(&text),
+            "conflicted" => red(&text),
+            _ => dim(&text),
+        },
+        _ => text,
+    };
+    format!("{}{text}", prefix(key))
+}
+
+fn reason_lines(message: &str, width: usize) -> Vec<String> {
+    let label = prefix("Reason");
+    let indent = " ".repeat(visible_width(&label));
+    let available = width.saturating_sub(indent.len()).max(1);
+    message
+        .lines()
+        .flat_map(|line| wrap_visible_words(&diagnostic_text(line), available))
+        .enumerate()
+        .map(|(i, line)| {
+            let start = if i == 0 { &label } else { &indent };
+            format!("{start}{}", red(&line))
+        })
+        .collect()
 }
 
 pub fn render(
@@ -126,20 +170,21 @@ pub fn render(
     let id = run.file_name()?.to_str()?;
     let (status, label) = Status::outcome(result);
     let label = gate.unwrap_or(label);
-    let marker = match (gate, status) {
-        (Some("waiting"), _) | (_, Status::Interrupted) => yellow("■"),
-        (None, Status::Completed | Status::AutoApplyFailed) => green("✓"),
-        _ => red("✗"),
+    let (marker, label) = match (gate, status) {
+        (Some("waiting"), _) | (_, Status::Interrupted) => (yellow("■"), bold_yellow(label)),
+        (None, Status::Completed) => (green("✓"), bold_green(label)),
+        (None, Status::AutoApplyFailed) => (green("✓"), bold_yellow(label)),
+        _ => (red("✗"), bold_red(label)),
     };
     let name = diagnostic_text(&file.file_name()?.to_string_lossy());
-    let mut lines = vec![format!("{marker} {}  ·  {label}\n", bold(&name))];
-    let field = |key: &str, value: &str| {
-        format!(
-            "  {} {}",
-            bold(&format!("{key:<10}")),
-            diagnostic_text(value)
-        )
-    };
+    let mut lines = vec![format!("{marker} {}  ·  {label}", bold(&name))];
+    if let Err(err) = result {
+        if err.is_workflow_failure() {
+            lines.push(String::new());
+            lines.extend(reason_lines(&err.message, terminal_width(1).unwrap_or(80)));
+        }
+    }
+    lines.push(String::new());
     lines.push(field("Run", id));
     if let Some(project) = stats.workspace.as_ref().and_then(|p| p.file_name()) {
         lines.push(field("Project", &project.to_string_lossy()));
@@ -209,7 +254,7 @@ pub fn render(
     }
     if setup.isolate {
         let publication = isolation::publication_status(run);
-        lines.push(field("Status", publication));
+        lines.push(field("Publication", publication));
         if publication == "pending" && gate.is_none() && changes != Some("No changes") {
             lines.push(field("Apply", &recovery_command("apply", id, base)));
             lines.push(field("Diff", &recovery_command("diff", id, base)));
@@ -230,6 +275,66 @@ pub fn render(
 mod tests {
     use super::*;
     use dfl::runner::AgentExitStats;
+
+    #[test]
+    fn reason_wraps_sanitized_lines_at_the_value_column() {
+        let lines = reason_lines("bad 界 test\r\n\x1b[2J", 20);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], format!("{}{}", prefix("Reason"), red("bad 界")));
+        assert_eq!(lines[1], format!("              {}", red("test")));
+        assert_eq!(lines[2], format!("              {}", red("^[[2J")));
+        assert!(lines.iter().all(|line| visible_width(line) <= 20));
+        assert_eq!(visible_width(&prefix("Publication")), 14);
+        assert_eq!(visible_width(&prefix("Run")), 14);
+    }
+
+    #[test]
+    fn only_explicit_failure_shows_reason_under_title() {
+        let stats = ExitStats {
+            run_dir: Some("runs/example".into()),
+            ..Default::default()
+        };
+        let setup = JournalSetup {
+            isolate: true,
+            auto_apply: false,
+            root_fingerprint: String::new(),
+            log_root: None,
+            log_base: None,
+            pi_tokens: None,
+            codex_tokens: None,
+            agent_command: None,
+            agent_timeout: Default::default(),
+            bash_timeout: Default::default(),
+        };
+        let report = |result| {
+            render(
+                &stats,
+                Path::new("demo.dfl"),
+                Path::new("."),
+                &setup,
+                &result,
+                None,
+                Some("No changes"),
+            )
+            .unwrap()
+        };
+        let failed = report(Err(dfl::Error::workflow_failure("blocked", None)));
+        let mut lines = failed.lines();
+        assert!(lines.next().unwrap().contains("failed"));
+        assert_eq!(lines.next(), Some(""));
+        assert_eq!(
+            lines.next().unwrap(),
+            format!("{}{}", prefix("Reason"), red("blocked"))
+        );
+        assert!(failed.contains("Publication"));
+        assert!(!failed.contains("Status"));
+        if !dfl::style::color_out() {
+            assert!(!failed.contains('\x1b'));
+            assert!(failed.contains("  Reason      blocked\n\n  Run         example"));
+        }
+        assert!(!report(Err(dfl::Error::runtime("blocked", None))).contains("Reason"));
+        assert!(!report(Ok(())).contains("Reason"));
+    }
 
     #[test]
     fn retry_combines_usage_but_rerun_starts_fresh() {
@@ -254,7 +359,9 @@ mod tests {
         for row in [&lines[2], &lines[4]] {
             let cells: Vec<_> = row.split_whitespace().collect();
             assert_eq!(cells[1], "2");
-            assert_eq!(&cells[3..], &["100", "$0.500"]);
+            assert_eq!(cells[3], "100");
+            assert!(cells[4].starts_with("$0.500"));
+            assert_eq!(visible_width(cells[4]), 6);
         }
         stats.pi_stats.total_tokens = u64::MAX;
         accumulate(&mut stats, segment.clone());

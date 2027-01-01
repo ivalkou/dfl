@@ -15619,7 +15619,15 @@ fn cli_exec_keeps_stdout_clean_for_agents_and_errors() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty(), "{:?}", output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("runtime: boom"), "{stderr}");
+    assert_eq!(
+        stderr.lines().filter(|line| *line == "boom").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("runtime:") && !stderr.contains("error:"),
+        "{stderr}"
+    );
 
     for (args, expected) in [
         (
