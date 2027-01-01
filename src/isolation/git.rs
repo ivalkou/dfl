@@ -122,45 +122,6 @@ pub(super) fn init(dir: &Path, bare: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn copy_store(parent: &Path, run: &Path) -> Result<()> {
-    private_dir(&store(run))?;
-    execute(
-        git(run)
-            .args(["clone", "--mirror", "--no-hardlinks", "--template=", "--"])
-            .arg(store(parent))
-            .arg(store(run)),
-        &[],
-    )?;
-    repo(run, &["config", "--remove-section", "remote.origin"], &[])?;
-    // A mirror clone does not include the non-versioned launch metadata.
-    let from = store(parent);
-    let to = store(run);
-    copy_ignore_case(&from, run)?;
-    for name in ["info/exclude", "dfl-excludes", "dfl-deleted"] {
-        copy_rule(&from.join(name), &to.join(name))?;
-    }
-    let rules = from.join("dfl-rules");
-    if exists(&rules) {
-        directory(&rules)?;
-        copy_ignored_rules(run, &rules, &baseline(parent)?)?;
-        for name in deleted_paths(parent)?.split_terminator('\0') {
-            if Path::new(name).ends_with(".gitignore") && !exists(&to.join("dfl-rules").join(name))
-            {
-                parents(&rules, name)?;
-                copy_rule(&rules.join(name), &to.join("dfl-rules").join(name))?;
-            }
-        }
-    }
-    if let Some(prefix) = nested_prefix(parent)? {
-        for i in 0..prefix.components().count() {
-            let name = format!("dfl-ignore-{i}");
-            copy_rule(&from.join(&name), &to.join(name))?;
-        }
-        create(&to.join("dfl-prefix"), prefix.as_os_str().as_bytes())?;
-    }
-    Ok(())
-}
-
 pub(super) fn seed(run: &Path, work: &Path, tree: &str) -> Result<()> {
     // Only the selected tree enters the agent's repository. No alternates,
     // remotes, hooks, user configuration or hard links to the original.
@@ -1182,7 +1143,7 @@ pub(super) fn restore(run: &Path, root: &Path, tree: &str) -> Result<()> {
                 symlink(target, path).map_err(error)?;
             } else {
                 // Git records executability, not who may read the file. Keep
-                // restored workspace and artifact contents private from creation.
+                // restored workspace files private from creation.
                 let mut file = OpenOptions::new()
                     .mode(if entry.mode == "100755" { 0o700 } else { 0o600 })
                     .create_new(true)
@@ -1260,24 +1221,26 @@ fn scratch_reuses_retained_blobs_without_touching_them() {
 }
 
 #[test]
-fn fork_restores_owner_only_files_and_executables() {
+fn checkout_restores_owner_only_files_and_executables() {
     let root = temporary(&fs::canonicalize(std::env::temp_dir()).unwrap());
     init(&root, false).unwrap();
-    let parent = root.join(".dfl/runs/parent");
-    let fork = root.join(".dfl/runs/fork");
-    fs::create_dir_all(parent.join("artifacts")).unwrap();
-    fs::create_dir(&fork).unwrap();
-    start(&parent, &root, true).unwrap();
-    let files = [("workspace/secret", 0o600), ("artifacts/script", 0o700)];
+    let run = root.join(".dfl/runs/test");
+    fs::create_dir_all(&run).unwrap();
+    let files = [("secret", 0o600), ("script", 0o700)];
     for (name, mode) in files {
-        let path = parent.join(name);
+        let path = root.join(name);
         fs::write(&path, "private").unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
-    let (work, artifacts) = snapshot(&parent).unwrap();
-    branch(&parent, &fork, &work, &artifacts).unwrap();
+    start(&run, &root, true).unwrap();
     for (name, mode) in files {
-        assert_eq!(fs::metadata(fork.join(name)).unwrap().mode() & 0o777, mode);
+        assert_eq!(
+            fs::metadata(run.join("workspace").join(name))
+                .unwrap()
+                .mode()
+                & 0o777,
+            mode
+        );
     }
     fs::remove_dir_all(root).unwrap();
 }

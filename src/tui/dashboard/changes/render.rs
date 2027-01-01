@@ -149,50 +149,10 @@ fn window(cursor: usize, len: usize, rows: usize) -> std::ops::Range<usize> {
 }
 
 impl Changes {
-    fn comparison(&self) -> String {
-        match self.range {
-            Range::All => "All changes".into(),
-            Range::Live => format!("Live since #{}", self.data.steps.last().map_or(0, |s| s.0)),
-            Range::Step(0) => "#0 Initial".into(),
-            Range::Step(n) => format!("#{} → #{n}", n - 1),
-        }
-    }
-
-    fn checkpoints(&self, rows: usize, width: usize, pane: &Live) -> Vec<String> {
-        let active = self.focus() == Focus::Checkpoints;
-        let mut lines = vec![];
-        if rows > 1 {
-            lines.push(heading("CHECKPOINTS", active));
-        }
-        let cursor = self.range.index();
-        for i in window(cursor, self.data.steps.len() + 2, rows - lines.len()) {
-            let mut counts = "";
-            let label = match i {
-                0 => "All changes".to_owned(),
-                1 => "Live".to_owned(),
-                2 => "#0 Initial".to_owned(),
-                _ => {
-                    let (n, addr) = &self.data.steps[i - 2];
-                    let id = journal::static_step_id(addr);
-                    counts = match self.totals.get(n) {
-                        None => "…",
-                        Some(Totals::Empty) => "No changes",
-                        Some(Totals::Counts(text)) => text,
-                        Some(Totals::Unavailable) => "Unavailable",
-                    };
-                    format!("#{n} {}", plain(pane.step_title(&id).unwrap_or(&id)))
-                }
-            };
-            lines.push(item(&label, counts, width, cursor == i, active));
-        }
-        lines.resize(rows, String::new());
-        lines
-    }
-
     fn file_list(&self, rows: usize, width: usize) -> Vec<String> {
-        let active = self.focus() == Focus::Files;
+        let active = self.focus == Focus::Files;
         let mut lines = vec![];
-        let files = self.files();
+        let files = &self.patch.files;
         if rows > 1 {
             let label = if files.is_empty() {
                 "FILES".into()
@@ -202,9 +162,9 @@ impl Changes {
             lines.push(heading(&label, active));
         }
         if files.is_empty() {
-            let empty = if self.displayed != Some(self.range) {
+            let empty = if !self.fresh {
                 "Loading…"
-            } else if self.data.patch.error.is_some() {
+            } else if self.patch.error.is_some() {
                 "Unavailable"
             } else {
                 "No changes"
@@ -230,15 +190,15 @@ impl Changes {
     fn diff(&mut self, rows: usize, width: usize) -> Vec<String> {
         let mut lines = vec![];
         if rows > 1 {
-            let title = match self.files().get(self.file) {
+            let title = match self.patch.files.get(self.file) {
                 Some(f) => format!("DIFF  {} {}", f.status, f.name),
                 None => "DIFF".into(),
             };
             lines.push(heading(&title, self.fullscreen()));
         }
         self.page = rows - lines.len();
-        let patch = &self.data.patch;
-        if self.displayed != Some(self.range) {
+        let patch = &self.patch;
+        if !self.fresh {
             lines.push("Loading…".into());
         } else if let Some(error) = &patch.error {
             lines.extend(
@@ -246,9 +206,7 @@ impl Changes {
                     .into_iter()
                     .take(self.page),
             );
-        } else if self.range == Range::Step(0) {
-            lines.push("Initial snapshot · no earlier checkpoint".into());
-        } else if self.files().is_empty() {
+        } else if patch.files.is_empty() {
             lines.push("No changes".into());
         } else if let Some(content) = self
             .preview
@@ -274,7 +232,7 @@ impl Changes {
         lines
     }
 
-    pub fn lines(&mut self, rows: usize, width: usize, pane: &Live) -> Vec<String> {
+    pub fn lines(&mut self, rows: usize, width: usize) -> Vec<String> {
         if rows == 0 || width == 0 {
             return vec![];
         }
@@ -286,8 +244,8 @@ impl Changes {
         }
         let mut lines = vec![];
         if rows >= 2 || !self.fullscreen() {
-            let summary = if self.fresh && self.displayed == Some(self.range) {
-                self.data.patch.summary.as_str()
+            let summary = if self.fresh {
+                self.patch.summary.as_str()
             } else {
                 "Loading…"
             };
@@ -297,27 +255,19 @@ impl Changes {
                 ""
             };
             lines.push(console::bold_cyan(&format!(
-                " {}  ·  {summary}{context}",
-                self.comparison()
+                " All changes  ·  {summary}{context}"
             )));
         }
         let body = rows - lines.len();
-        let isolated = self.isolated();
         if body == 0 {
             return vec![fit(&lines[0], width)];
         }
         if self.fullscreen() {
             lines.extend(self.diff(body, width));
-        } else if width >= 64 && body >= if isolated { 4 } else { 2 } {
+        } else if width >= 64 && body >= 2 {
             let left = (width * 2 / 5).clamp(28, 54);
             let right = width - left - 3;
-            let checkpoints = if isolated {
-                (self.data.steps.len() + 3).min((body + 1) / 2).max(2)
-            } else {
-                0
-            };
-            let mut side = self.checkpoints(checkpoints, left, pane);
-            side.extend(self.file_list(body - checkpoints, left));
+            let side = self.file_list(body, left);
             let mut preview = self.diff(body, right);
             preview.resize(body, String::new());
             let separator = console::dim(" │ ");
@@ -327,21 +277,11 @@ impl Changes {
         } else {
             // Stack narrow panes. Shrink the lists first; never spend the last
             // row on a header instead of the current selection or preview.
-            let cp = if isolated && body >= 3 {
-                (body / 3).clamp(1, 5)
-            } else {
-                0
-            };
-            let files = if body > 1 {
-                ((body - cp) / 2).clamp(1, 5)
-            } else {
-                0
-            };
-            lines.extend(self.checkpoints(cp, width, pane));
+            let files = if body > 1 { (body / 2).clamp(1, 5) } else { 0 };
             if files > 0 {
                 lines.extend(self.file_list(files, width));
             }
-            lines.extend(self.diff(body - cp - files, width));
+            lines.extend(self.diff(body - files, width));
         }
         lines.into_iter().map(|line| fit(&line, width)).collect()
     }

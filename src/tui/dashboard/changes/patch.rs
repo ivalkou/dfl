@@ -51,7 +51,6 @@ pub(super) struct File {
 pub(super) struct Patch {
     pub files: Vec<File>,
     pub summary: String,
-    pub totals: String,
     pub error: Option<String>,
     pub raw: String,
 }
@@ -123,8 +122,7 @@ impl Patch {
             };
         } else {
             let unit = if n == 1 { "file" } else { "files" };
-            patch.totals = format!("+{added} -{removed}");
-            patch.summary = format!("{n} {unit}  {}", patch.totals);
+            patch.summary = format!("{n} {unit}  +{added} -{removed}");
         }
         patch
     }

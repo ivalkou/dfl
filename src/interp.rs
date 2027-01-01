@@ -235,7 +235,7 @@ pub fn run_program_with_params(
         None,
         &models,
         &defaults,
-        CheckpointMode::None,
+        JournalMode::None,
     )
     .map(|_| ())
 }
@@ -309,7 +309,7 @@ pub fn run_program_from_file_with_config_and_params(
         Some(source_file),
         models,
         default_vars,
-        CheckpointMode::None,
+        JournalMode::None,
     )
     .map(|_| ())
 }
@@ -334,7 +334,7 @@ pub fn run_program_from_file_with_config_and_params_captured(
         Some(source_file),
         models,
         default_vars,
-        CheckpointMode::None,
+        JournalMode::None,
     )
 }
 
@@ -359,7 +359,7 @@ pub fn run_program_from_file_with_config_and_params_and_journal(
         Some(source_file),
         models,
         default_vars,
-        CheckpointMode::Fresh(setup),
+        JournalMode::Fresh(setup),
     )
     .map(|_| ())
 }
@@ -386,12 +386,12 @@ pub fn resume_program_from_file(
         Some(&meta.root),
         &meta.models,
         &meta.agent_vars,
-        CheckpointMode::Resume(Box::new(journal)),
+        JournalMode::Resume(Box::new(journal)),
     )
     .map(|_| ())
 }
 
-enum CheckpointMode {
+enum JournalMode {
     None,
     Fresh(JournalSetup),
     Resume(Box<Journal>),
@@ -453,7 +453,7 @@ fn run_program_with_source(
     source_file: Option<&Path>,
     models: &ModelProfiles,
     default_vars: &AgentVars,
-    checkpoint: CheckpointMode,
+    journal_mode: JournalMode,
 ) -> Result<Option<String>> {
     if program.library {
         return Err(Error::runtime(
@@ -461,10 +461,10 @@ fn run_program_with_source(
             Some(program.span),
         ));
     }
-    let mode = match &checkpoint {
-        CheckpointMode::Fresh(setup) => Some(setup.isolate),
-        CheckpointMode::Resume(journal) => Some(journal.isolated()),
-        CheckpointMode::None => None,
+    let mode = match &journal_mode {
+        JournalMode::Fresh(setup) => Some(setup.isolate),
+        JournalMode::Resume(journal) => Some(journal.isolated()),
+        JournalMode::None => None,
     };
     check_isolation(program, mode, runner)?;
     let isolated = mode.unwrap_or(false);
@@ -510,7 +510,7 @@ fn run_program_with_source(
     }
     // Validate ownership before creating directories, repairing the tail or
     // writing a PID into a different run's lock file.
-    if let CheckpointMode::Resume(journal) = &checkpoint {
+    if let JournalMode::Resume(journal) = &journal_mode {
         journal.check_log_dir(&run_dir)?;
         let expected_journal = fs::canonicalize(run_dir.join(JOURNAL_FILE)).map_err(|err| {
             Error::runtime(
@@ -553,7 +553,7 @@ fn run_program_with_source(
     )?;
     let canonical_source = source_file
         .map(|source| {
-            if matches!(&checkpoint, CheckpointMode::Resume(journal) if journal.has_snapshots()) {
+            if matches!(&journal_mode, JournalMode::Resume(journal) if journal.has_snapshots()) {
                 return Ok(source.to_owned());
             }
             fs::canonicalize(source).map_err(|err| {
@@ -568,10 +568,9 @@ fn run_program_with_source(
         })
         .transpose()?;
     let mut execution_workspace = program_workspace.clone();
-    let fresh = matches!(checkpoint, CheckpointMode::Fresh(_));
-    let (mut journal, _run_lock): (Option<Journal>, Option<RunLock>) = match checkpoint {
-        CheckpointMode::None => (None, None),
-        CheckpointMode::Fresh(setup) => {
+    let (journal, _run_lock): (Option<Journal>, Option<RunLock>) = match journal_mode {
+        JournalMode::None => (None, None),
+        JournalMode::Fresh(setup) => {
             let root = canonical_source.clone().ok_or_else(|| {
                 Error::runtime("a resumable run requires a workflow source file", None)
             })?;
@@ -624,11 +623,10 @@ fn run_program_with_source(
             isolation::start(&canonical_run_dir, &program_workspace, setup.isolate)?;
             if setup.isolate {
                 execution_workspace = crate::recovery::execution_workspace(&run_dir, &journal)?;
-                journal.checkpoint("root")?;
             }
             (Some(journal), Some(lock))
         }
-        CheckpointMode::Resume(journal) => {
+        JournalMode::Resume(journal) => {
             let lock = journal.lock_run()?;
             // Another invocation may have advanced the journal since selection.
             let mut journal = journal.reload_for_resume()?;
@@ -681,12 +679,6 @@ fn run_program_with_source(
                     None,
                 ));
             }
-            if journal.isolated() && journal.checkpoints().is_empty() {
-                return Err(Error::runtime(
-                    "isolated run has no initial checkpoint",
-                    None,
-                ));
-            }
             execution_workspace = crate::recovery::execution_workspace(&run_dir, &journal)?;
             journal.verify_sources()?;
             journal.ensure_dependencies(&program.dependencies)?;
@@ -715,11 +707,6 @@ fn run_program_with_source(
             runner.finish_run(&Err(err.clone()));
         }
         return Err(err);
-    }
-    if runner.output_format().is_jsonl() {
-        if let Some(journal) = &mut journal {
-            journal.enable_checkpoint_events(fresh);
-        }
     }
     // The root workflow is loaded from its declaring location. If it is
     // inside the checkout, recognize references to its isolated copy too.
@@ -1078,8 +1065,16 @@ fn exec_body(body: &[Stmt], prefix: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow>
     Ok(Flow::Continue)
 }
 
+fn check_step_dirs(ctx: &ExecCtx<'_>, cwd: &Path) -> Result<()> {
+    if ctx.journal.is_some_and(Journal::isolated) {
+        isolation::check_step_dirs(&ctx.run_dirs.run_dir, cwd)?;
+    }
+    Ok(())
+}
+
 fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
     check_cancel()?;
+    check_step_dirs(ctx, ctx.workspace)?;
     progress::track(
         addr,
         || exec_stmt_inner(stmt, addr, ctx),
@@ -1114,11 +1109,13 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                     };
                     if let Some(journal) = journal {
                         match &result {
-                            Ok(output) => journal.record_success(
-                                addr,
-                                output.as_deref().filter(|s| !s.trim().is_empty()),
-                                !ctx.in_parallel && matches!(stmt.kind, StmtKind::Run { .. }),
-                            )?,
+                            Ok(output) => {
+                                check_step_dirs(ctx, ctx.workspace)?;
+                                journal.record_leaf_ok(
+                                    addr,
+                                    output.as_deref().filter(|s| !s.trim().is_empty()),
+                                )?;
+                            }
                             Err(err) if err.is_interrupted() => return Err(err.clone()),
                             Err(err) if on_fail.is_some() || turn.is_some() => {
                                 journal.record_leaf_failed(addr, &err.message)?
@@ -1171,11 +1168,8 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                                 stop => return Ok(stop),
                             };
                             if let Some(journal) = journal {
-                                journal.record_success(
-                                    addr,
-                                    output.as_deref(),
-                                    !ctx.in_parallel,
-                                )?;
+                                check_step_dirs(ctx, ctx.workspace)?;
+                                journal.record_leaf_ok(addr, output.as_deref())?;
                             }
                             Ok(output)
                         }
@@ -1240,7 +1234,8 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                         stmt.span,
                     ) {
                         Ok(output) => {
-                            journal.record_success(addr, output.as_deref(), !ctx.in_parallel)?;
+                            check_step_dirs(ctx, ctx.workspace)?;
+                            journal.record_leaf_ok(addr, output.as_deref())?;
                             record_output(output, ctx);
                             Ok(())
                         }
@@ -1312,7 +1307,8 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                         stmt.span,
                     ) {
                         Ok(output) => {
-                            journal.record_success(addr, output.as_deref(), !ctx.in_parallel)?;
+                            check_step_dirs(ctx, ctx.workspace)?;
+                            journal.record_leaf_ok(addr, output.as_deref())?;
                             record_output(output, ctx);
                             Ok(())
                         }
@@ -1545,9 +1541,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             match interrupted_error.or(first_error) {
                 Some(err) => Err(err),
                 None => {
-                    if let Some(journal) = journal.filter(|_| !ctx.in_parallel) {
-                        journal.checkpoint(addr)?;
-                    }
+                    check_step_dirs(ctx, ctx.workspace)?;
                     for (name, output) in merged {
                         insert_output(&name, output, ctx);
                     }
@@ -1847,6 +1841,9 @@ fn exec_run(
     let _indent_guard = report::set_indent(ctx.indent);
     loop {
         check_cancel()?;
+        if turn.as_ref().is_some_and(|t| t.feedback.is_some()) {
+            check_step_dirs(ctx, &agent_workspace)?;
+        }
         let description = checks.before(reads, writes)?;
         if *retries > 0 && !ctx.runner.is_dry_run() && turn.is_none() {
             let initial = RetryTurn::create(ctx.run_dirs, &agent_workspace, *retries)?;
@@ -2391,7 +2388,7 @@ fn exec_run_file(
             json_string(label),
         )
     });
-    // Keep length-prefixed addresses stable across independent forks.
+    // Keep child addresses compatible with existing journals.
     let address_path = child_address_path(ctx, &full);
     let child_prefix = extend_addr(addr, &format!("child:{}", address_path.display()));
     exec_program(
@@ -3035,6 +3032,67 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn isolated_steps_reject_replaced_directories_before_success_or_fallback() {
+        struct Worker(&'static str);
+        impl AgentRunner for Worker {
+            fn run_id(&self) -> Option<&str> {
+                Some(self.0)
+            }
+            fn run(&self, _: &AgentSpec, _: &Path) -> Result<Option<String>> {
+                panic!("must not launch an agent after redirection")
+            }
+        }
+        let workspace = env::temp_dir().join(format!("dfl-step-dirs-{}", new_run_id()));
+        fs::create_dir_all(workspace.join("sub")).unwrap();
+        assert!(std::process::Command::new("git")
+            .current_dir(&workspace)
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap())
+            .args(["init", "-q", "--template="])
+            .status()
+            .unwrap()
+            .success());
+        fs::write(
+            workspace.join("child.dfl"),
+            r#"(dfl 1 :workspace "sub") (agent next)
+               (shell "cd .. && mv sub old && ln -s .. sub") (run next "stop")"#,
+        )
+        .unwrap();
+        fs::write(workspace.join("sub/input"), "").unwrap();
+        for (id, body, expected) in [
+            (
+                "replace",
+                r#"(shell "cd .. && mv workspace old && mkdir workspace")"#,
+                "mismatched",
+            ),
+            (
+                "fallback",
+                r#"(shell "cd .. && mv workspace old && ln -s .. workspace && exit 1" :on-fail (run next "stop"))"#,
+                "unsafe directory",
+            ),
+            (
+                "parallel",
+                r#"(parallel (shell "cd .. && mv artifacts old && ln -s workspace artifacts") (log "other"))"#,
+                "unsafe directory",
+            ),
+            ("child", r#"(run-file "child.dfl")"#, "unsafe directory"),
+        ] {
+            let source = format!("(dfl 1 :isolate #t) (agent next) {body}");
+            let err = start_journal_test(&source, &workspace, &mut Worker(id)).unwrap_err();
+            assert!(err.message.contains(expected), "{id}: {err}");
+            let path = workspace.join(".dfl/runs").join(id).join(JOURNAL_FILE);
+            let (journal, _) = Journal::inspect_snapshot(&path).unwrap();
+            let mut addr = extend_addr("root", "stmt:0");
+            if id == "parallel" {
+                addr = extend_addr(&addr, "branch:0");
+            }
+            assert!(!matches!(journal.leaf(&addr), Some(LeafOutcome::Ok { .. })));
+        }
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
     // Inject an I/O failure at the spawn boundary only on this test's caller thread.
     thread_local! {
         static FAIL_PARALLEL_SPAWN_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -3052,7 +3110,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn parallel_spawn_failure_joins_started_branches_without_checkpointing() {
+    fn parallel_spawn_failure_joins_started_branches_and_preserves_progress() {
         struct Worker(&'static str);
         impl AgentRunner for Worker {
             fn run_id(&self) -> Option<&str> {
@@ -3089,7 +3147,7 @@ mod tests {
             FAIL_PARALLEL_SPAWN_AT.with(|target| target.set(None));
             let err = result.unwrap_err();
             let path = workspace.join(".dfl/runs").join(mode).join(JOURNAL_FILE);
-            let journal = Journal::load(&path).unwrap();
+            let (journal, raw) = Journal::inspect_snapshot(&path).unwrap();
             assert_eq!(err.phase, crate::error::Phase::Runtime);
             assert_eq!(err.is_interrupted(), mode == "interrupt", "{err}");
             assert_eq!(
@@ -3101,9 +3159,7 @@ mod tests {
                 }
             );
             assert_eq!(journal.leaf(&extend_addr(&block, "branch:1")), None);
-            let checkpoints = journal.checkpoints();
-            assert_eq!(checkpoints.len(), 1, "{checkpoints:?}");
-            assert_eq!(checkpoints[0].stmt, "root");
+            assert!(!raw.contains("\"checkpoint\""));
             match mode {
                 "success" => {
                     assert!(err.message.contains("branch 2"), "{err}");

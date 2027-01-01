@@ -89,7 +89,6 @@ pub struct Dashboard {
 pub enum Action {
     Exit,
     Resume,
-    Fork(String),
     Rerun(dfl::ast::Params),
 }
 
@@ -118,7 +117,6 @@ pub(crate) fn review_changes(
     tty: &mut crate::tui::terminal::Terminal,
     frame: &mut Frame,
     run: &Path,
-    pane: &Live,
     policy: &str,
 ) -> dfl::Result<()> {
     let mut changes = Changes::default();
@@ -140,7 +138,7 @@ pub(crate) fn review_changes(
         }
         let hints = changes.review_hints(w);
         let body = h.saturating_sub(lines.len() + hints.len());
-        lines.extend(changes.lines(body, w, pane));
+        lines.extend(changes.lines(body, w));
         lines.resize(h.saturating_sub(hints.len()), String::new());
         lines.extend(hints.iter().map(|line| console::dim(line)));
         for line in &mut lines {
@@ -797,7 +795,7 @@ impl Dashboard {
         }
         if mode == "Changes" {
             self.pane.refresh(steps);
-            return self.changes.lines(body, w, &self.pane);
+            return self.changes.lines(body, w);
         }
         let side = w >= 119 && mode == "Tree" && body >= 4;
         let activity = if side || mode == "Details" {
@@ -846,8 +844,7 @@ impl Dashboard {
         let slots = room - count - usize::from(count > 0);
         let mut heading = console::bold_cyan(" Activity");
         if mode == "Graph" {
-            let addr = selected.and_then(|step| step.live_addr.as_deref());
-            heading.push_str(&self.changes.summary(addr));
+            heading.push_str(&self.changes.summary());
         }
         let mut recent = vec![heading];
         let start = content.len().saturating_sub(slots);
@@ -1078,10 +1075,7 @@ fn wrapped_pending_metadata_leaves_room_for_completed_and_live_results() {
 #[test]
 fn publication_shortcuts_and_private_status_fit_standard_width() {
     assert_eq!(Operation::Apply.hint(), "[p] Apply to workspace");
-    assert_eq!(Operation::Reapply.hint(), "[p] Reapply to workspace");
-    assert_eq!(Operation::Rollback.hint(), "[u] Rollback");
-    assert_eq!(Operation::Discard.hint(), "[x] Discard");
-    assert_eq!(Operation::Fork(0).hint(), "[f] Fork");
+    assert_eq!(Operation::Discard.hint(), "[d] Discard");
     for (auto, policy) in [(true, "on"), (false, "off")] {
         let label = publication_label("pending", Some(auto));
         assert_eq!(
@@ -1144,7 +1138,6 @@ fn activity_and_details_show_latest_events() {
         steps.insert(
             id.clone(),
             console::LiveStep {
-                live_addr: None,
                 status: "running",
                 elapsed: Default::default(),
                 order: 1,

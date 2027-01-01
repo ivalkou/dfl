@@ -148,6 +148,14 @@ pub(super) fn capture(root: &Path, expected: &str, paths: &[String]) -> Result<S
 }
 
 pub(super) fn verify(root: &Path, saved: &str, paths: &[String]) -> Result<()> {
+    verify_checkout(root, saved, paths, false)
+}
+
+pub(super) fn verify_recovery(root: &Path, saved: &str, paths: &[String]) -> Result<()> {
+    verify_checkout(root, saved, paths, true)
+}
+
+fn verify_checkout(root: &Path, saved: &str, paths: &[String], recovery: bool) -> Result<()> {
     let invalid = || conflict("invalid publication guard");
     let (expected, rest) = saved.split_once('/').ok_or_else(invalid)?;
     let (old, staged) = rest.split_once('/').ok_or_else(invalid)?;
@@ -161,8 +169,11 @@ pub(super) fn verify(root: &Path, saved: &str, paths: &[String]) -> Result<()> {
     if current == old {
         return Ok(());
     }
+    if !recovery {
+        return Err(conflict("HEAD changed during publication"));
+    }
     let range = if old == "unborn" {
-        current
+        current.clone()
     } else {
         if !matches!(old.len(), 40 | 64) || !old.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid());
@@ -176,9 +187,8 @@ pub(super) fn verify(root: &Path, saved: &str, paths: &[String]) -> Result<()> {
         }
         format!("{old}..{current}")
     };
-    // Walk every side of merges, compare merges against each parent, and
-    // include root commits for an initially unborn branch. A tip-to-tip diff
-    // would miss a change followed by a revert.
+    // Compare every parent of merges and include root commits for an unborn
+    // branch. A tip-to-tip diff would miss a change followed by a revert.
     for batch in paths.chunks(32) {
         let touched = read(
             root,
@@ -202,6 +212,10 @@ pub(super) fn verify(root: &Path, saved: &str, paths: &[String]) -> Result<()> {
         if !touched.is_empty() {
             return Err(conflict("intervening commit touched a published path"));
         }
+    }
+    // The history walk can take time. Pin the tip we actually inspected.
+    if capture(root, expected, paths)? != format!("{expected}/{current}/{staged}") {
+        return Err(conflict("checkout changed during publication recovery"));
     }
     Ok(())
 }
@@ -245,6 +259,9 @@ mod tests {
             verify(&sub, &saved, &paths).unwrap();
             commit(&sub, "other", "unrelated");
             assert_eq!(initial(&sub).unwrap(), start);
+            assert!(verify(&sub, &saved, &paths).is_err());
+            verify_recovery(&sub, &saved, &paths).unwrap();
+            let saved = capture(&sub, &start, &paths).unwrap();
             fs::write(sub.join("other"), "staged").unwrap();
             run(&sub, &["add", "other"]);
             let index = root.join(".git/index");
@@ -257,6 +274,24 @@ mod tests {
                 .unwrap_err()
                 .message
                 .contains("index"));
+        });
+    }
+
+    #[test]
+    fn recovery_checks_intervening_commits_even_after_a_revert() {
+        repository(|root| {
+            let paths = ["file".to_owned()];
+            commit(root, "file", "base");
+            let saved = capture(root, &initial(root).unwrap(), &paths).unwrap();
+            commit(root, "other", "unrelated");
+            verify_recovery(root, &saved, &paths).unwrap();
+            assert!(verify(root, &saved, &paths).is_err());
+            commit(root, "file", "changed");
+            commit(root, "file", "base");
+            assert!(verify_recovery(root, &saved, &paths)
+                .unwrap_err()
+                .message
+                .contains("intervening commit"));
         });
     }
 
@@ -289,24 +324,6 @@ mod tests {
                 .unwrap_err()
                 .message
                 .contains("index changed"));
-        });
-    }
-
-    #[test]
-    fn unborn_history_includes_root_and_empty_publications_ignore_all_paths() {
-        repository(|root| {
-            let start = initial(root).unwrap();
-            let paths = ["file".to_owned()];
-            let saved = capture(root, &start, &paths).unwrap();
-            let empty = capture(root, &start, &[]).unwrap();
-            commit(root, "file", "first");
-            run(root, &["rm", "file"]);
-            run(root, &["commit", "-qm", "delete"]);
-            verify(root, &empty, &[]).unwrap();
-            assert!(verify(root, &saved, &paths)
-                .unwrap_err()
-                .message
-                .contains("intervening commit"));
         });
     }
 
@@ -354,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn branch_detached_and_rewritten_history() {
+    fn branch_and_detached_head_during_publication() {
         repository(|root| {
             let paths = ["file".to_owned()];
             commit(root, "file", "base");
@@ -373,33 +390,10 @@ mod tests {
             assert_eq!(saved_branch(&detached).as_deref(), Some("detached"));
             let first = capture(root, &detached, &paths).unwrap();
             commit(root, "unrelated", "second");
-            verify(root, &first, &paths).unwrap();
-            let second = capture(root, &detached, &paths).unwrap();
-            run(root, &["checkout", "-q", "HEAD^"]);
-            assert!(verify(root, &second, &paths)
+            assert!(verify(root, &first, &paths)
                 .unwrap_err()
                 .message
-                .contains("ancestor"));
-        });
-    }
-
-    #[test]
-    fn merge_does_not_hide_reverted_changes() {
-        repository(|root| {
-            let paths = ["file".to_owned()];
-            commit(root, "file", "base");
-            let saved = capture(root, &initial(root).unwrap(), &paths).unwrap();
-            run(root, &["checkout", "-qb", "side"]);
-            commit(root, "file", "different");
-            commit(root, "file", "base");
-            run(root, &["checkout", "-q", "trunk"]);
-            commit(root, "unrelated", "other");
-            verify(root, &saved, &paths).unwrap();
-            run(root, &["merge", "-q", "--no-edit", "side"]);
-            assert!(verify(root, &saved, &paths)
-                .unwrap_err()
-                .message
-                .contains("intervening commit"));
+                .contains("HEAD changed"));
         });
     }
 }

@@ -5737,9 +5737,6 @@ fn development_guide_selects_starter_workflow_tests() {
         );
     }
     assert!(section.contains("fix-bug.dfl"), "both starters are tested");
-    if names.contains("run_isolation::patch_workflows_fork_") {
-        assert!(section.contains("Git"), "the fork test requires Git");
-    }
 }
 
 #[test]
@@ -15718,13 +15715,13 @@ mod run_isolation {
         String::from_utf8(out.stdout).unwrap()
     }
 
-    fn refused(cmd: &mut Command) {
+    pub(super) fn refused(cmd: &mut Command) {
         let out = cmd.output().unwrap();
         assert!(matches!(out.status.code(), Some(1 | 2)), "{cmd:?}: {out:?}");
         assert!(!out.stderr.is_empty(), "{cmd:?}: {out:?}");
     }
 
-    fn git(root: &Path, args: &[&str]) -> String {
+    pub(super) fn git(root: &Path, args: &[&str]) -> String {
         success(
             Command::new("git")
                 .current_dir(root)
@@ -15786,6 +15783,48 @@ mod run_isolation {
         fs::read_to_string(path).unwrap()
     }
 
+    fn assert_redirected_private_git_stops_execution(name: &str, redirect: &str) {
+        let temp = repo(name);
+        let root = &temp.path;
+        let index = fs::read(root.join(".git/index")).unwrap();
+        let steps = format!(
+            r#"(shell """
+              set -e
+              mv .git "$DFL_RUN_DIR/saved.git"
+              original="$DFL_RUN_DIR/../../../.git"
+              {redirect}
+              touch redirected
+              """)
+            (shell "touch second && git add draft")"#
+        );
+        let out = workflow(root, "", &steps)
+            .arg("--isolate")
+            .output()
+            .unwrap();
+        let work = only_run_dir(root).join("workspace");
+        assert!(work.join("redirected").exists(), "{out:?}");
+        let second_ran = work.join("second").exists();
+        let index_changed = fs::read(root.join(".git/index")).unwrap() != index;
+        assert!(
+            !second_ran && !index_changed,
+            "second shell ran: {second_ran}, original index changed: {index_changed}"
+        );
+        assert!(!out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn redirected_private_git_symlink_stops_next_shell() {
+        assert_redirected_private_git_stops_execution("git-symlink", r#"ln -s "$original" .git"#);
+    }
+
+    #[test]
+    fn redirected_private_git_gitdir_file_stops_next_shell() {
+        assert_redirected_private_git_stops_execution(
+            "git-redirect-file",
+            r#"printf 'gitdir: %s\n' "$original" >.git"#,
+        );
+    }
+
     #[test]
     fn configured_snapshot_shares_dirty_inputs_and_applies_only_safe_changes() {
         let temp = repo("isolation-apply");
@@ -15812,15 +15851,10 @@ echo edited >>draft"#,
         assert_eq!(read(work.join("result")), "working\nedited\n");
         assert_eq!(read(root.join("draft")), "working\n");
         assert!(!root.join("result").exists());
-        let first = success(action(&run, "diff").args(["--step", "1"]));
+        let patch = success(&mut action(&run, "diff"));
         assert!(
-            first.contains("+edited") && !first.contains("result"),
-            "{first}"
-        );
-        let second = success(action(&run, "diff").args(["--step", "2"]));
-        assert!(
-            second.contains("-untracked") && second.contains("result"),
-            "{second}"
+            patch.contains("+edited") && patch.contains("-untracked") && patch.contains("result"),
+            "{patch}"
         );
 
         // A conflict must not replace the independently staged version of draft.
@@ -15839,12 +15873,6 @@ echo edited >>draft"#,
         assert_eq!(read(root.join("other")), "keep");
         assert!(!root.join("notes").exists());
         assert!(!root.join("deleted").exists());
-        assert_eq!(git(root, &["ls-files", "--stage"]), index);
-        success(&mut action(&run, "rollback"));
-        assert_eq!(read(root.join("draft")), "working\n");
-        assert_eq!(read(root.join("notes")), "untracked\n");
-        assert!(!root.join("result").exists());
-        assert_eq!(read(root.join("other")), "keep");
         assert_eq!(git(root, &["ls-files", "--stage"]), index);
     }
 
@@ -15976,9 +16004,7 @@ echo edited >>draft"#,
                 "{name}"
             );
             let kinds = event_types(&events);
-            if isolated {
-                assert!(kinds.contains(&"checkpoint"), "{kinds:?}");
-            }
+            assert!(!kinds.contains(&"checkpoint"), "{kinds:?}");
             for kind in ["apply_start", "apply_done"] {
                 assert_eq!(
                     events_of(&events, kind).len(),
@@ -15987,11 +16013,8 @@ echo edited >>draft"#,
                 );
             }
             if published {
-                assert_eq!(
-                    event_types(&jsonl(&mut action(&run, "rollback"), 0)),
-                    ["rollback_start", "rollback_done"]
-                );
-                assert!(!root.join("result").exists());
+                refused(&mut action(&run, "apply"));
+                assert_eq!(read(root.join("result")), "new\n");
             }
         }
     }
@@ -16026,7 +16049,7 @@ echo edited >>draft"#,
     }
 
     #[test]
-    fn first_apply_merges_independent_edits_and_freezes_the_actual_delta() {
+    fn apply_merges_independent_edits_without_changing_the_index_or_launch_diff() {
         for auto in [false, true] {
             let temp = repo("publication-merge");
             let root = &temp.path;
@@ -16037,7 +16060,6 @@ echo edited >>draft"#,
                 root,
                 &["commit", "--no-gpg-sign", "-qm", "story", "--", "story"],
             );
-            let before = "mine\nmiddle\nlast\n";
             let after = "mine\nmiddle\nagent\n";
             // Simulate a concurrent edit while the workflow runs. For manual
             // publication, also commit that edit before applying the run.
@@ -16072,21 +16094,14 @@ echo edited >>draft"#,
             let run = only_run_dir(root);
             assert_eq!(read(&file), after);
             assert_eq!(index(), original_index);
-            let patch = success(action(&run, "diff").arg("--applied"));
+            let patch = success(&mut action(&run, "diff"));
             assert!(
-                patch.contains(" mine\n")
+                patch.contains(" first\n")
                     && patch.contains("-last\n")
-                    && patch.contains("+agent\n"),
+                    && patch.contains("+agent\n")
+                    && !patch.contains("mine"),
                 "{patch}"
             );
-            fs::write(run.join("workspace/story"), "changed privately\n").unwrap();
-            success(&mut action(&run, "rollback"));
-            assert_eq!(read(&file), before);
-            assert_eq!(index(), original_index);
-            success(&mut action(&run, "apply"));
-            assert_eq!(read(&file), after);
-            assert_eq!(index(), original_index);
-            assert_eq!(success(action(&run, "diff").arg("--applied")), patch);
         }
     }
 
@@ -16230,7 +16245,6 @@ echo edited >>draft"#,
         assert!(git(root, &["ls-files", "-u"]).is_empty());
         refused(action(&run, "apply").arg("--continue"));
         refused(&mut action(&run, "apply"));
-        refused(&mut action(&run, "rollback"));
         assert_eq!(dfl::isolation::publication_status(&run), "conflicted");
         assert_eq!(git(root, &["show", ":result"]), "resolved\n");
         assert_eq!(read(root.join("draft")), "changed\n");
@@ -16275,19 +16289,16 @@ echo edited >>draft"#,
     }
 
     #[test]
-    fn rollback_and_reapply_use_only_the_frozen_published_files() {
-        let temp = repo("publication-frozen");
+    fn manual_apply_is_one_shot_but_diff_tracks_later_private_edits() {
+        let temp = repo("publication-once");
         let root = &temp.path;
         let mut cmd = workflow(root, "", r#"(shell "echo new >draft; echo same >skipped")"#);
         success(cmd.arg("--isolate"));
         let run = only_run_dir(root);
         fs::write(root.join("skipped"), "same\n").unwrap();
         success(action(&run, "apply").args(["--output", "text"]));
-        let patch = success(action(&run, "diff").arg("--applied"));
-        assert!(
-            patch.contains("+new") && !patch.contains("skipped"),
-            "{patch}"
-        );
+        assert_eq!(read(root.join("draft")), "new\n");
+        assert_eq!(read(root.join("skipped")), "same\n");
         fs::write(run.join("workspace/draft"), "later").unwrap();
         fs::write(run.join("workspace/other"), "private").unwrap();
         fs::write(root.join("skipped"), "mine").unwrap();
@@ -16305,15 +16316,16 @@ echo edited >>draft"#,
         );
         let head = git(root, &["rev-parse", "HEAD"]);
         let index = git(root, &["ls-files", "--stage"]);
-        success(&mut action(&run, "rollback"));
-        assert_eq!(read(root.join("draft")), "working\n");
-        assert_eq!(read(root.join("skipped")), "mine");
-        assert_eq!(success(action(&run, "diff").arg("--applied")), patch);
-        assert_eq!(
-            event_types(&jsonl(&mut action(&run, "rollback"), 1)),
-            ["rollback_start", "rollback_error"]
+        let patch = success(&mut action(&run, "diff"));
+        assert!(
+            patch.contains("-working\n+later\n")
+                && patch.contains("+same\n")
+                && patch.contains("+private\n")
+                && !patch.contains("+new\n"),
+            "{patch}"
         );
-        success(&mut action(&run, "apply"));
+        refused(&mut action(&run, "apply"));
+        assert_eq!(dfl::isolation::publication_status(&run), "applied");
         assert_eq!(read(root.join("draft")), "new\n");
         assert_eq!(read(root.join("skipped")), "mine");
         assert!(!root.join("other").exists());
@@ -16322,84 +16334,46 @@ echo edited >>draft"#,
     }
 
     #[test]
-    fn rollback_preflights_every_path_and_refuses_git_conflicts() {
-        for conflict in ["worktree", "index", "branch", "rewritten", "reverted"] {
-            let temp = repo(&format!("rollback-{conflict}"));
-            let root = &temp.path;
-            if matches!(conflict, "rewritten" | "reverted") {
-                git(root, &["commit", "--no-gpg-sign", "-qm", "staged"]);
-            }
-            let mut cmd = workflow(root, "", r#"(shell "echo first >aaa; echo new >zzz")"#);
-            success(cmd.arg("--auto-apply"));
-            let run = only_run_dir(root);
-            match conflict {
-                "worktree" => fs::write(root.join("zzz"), "user edit").unwrap(),
-                "index" => {
-                    git(root, &["add", "zzz"]);
-                }
-                "branch" => {
-                    git(root, &["checkout", "-qb", "other-branch"]);
-                }
-                "rewritten" => {
-                    git(root, &["reset", "--soft", "HEAD^"]);
-                }
-                "reverted" => {
-                    git(root, &["add", "zzz"]);
-                    git(
-                        root,
-                        &["commit", "--no-gpg-sign", "-qm", "add", "--", "zzz"],
-                    );
-                    git(
-                        root,
-                        &["-c", "commit.gpgSign=false", "revert", "--no-edit", "HEAD"],
-                    );
-                    // Restore the exact publication state. Only history reveals the conflict.
-                    fs::write(root.join("zzz"), "new\n").unwrap();
-                }
-                _ => unreachable!(),
-            }
-            let head = git(root, &["rev-parse", "HEAD"]);
-            let index = git(root, &["ls-files", "--stage"]);
-            let last = read(root.join("zzz"));
-            assert_eq!(
-                event_types(&jsonl(&mut action(&run, "rollback"), 1)),
-                ["rollback_start", "rollback_conflict"],
-                "{conflict}"
+    fn removed_publication_commands_and_diff_ranges_are_rejected() {
+        let temp = repo("removed-publication-commands");
+        let root = &temp.path;
+        success(workflow(root, "", r#"(shell "echo written >result")"#).arg("--auto-apply"));
+        let run = only_run_dir(root);
+        for (command, args, rejected) in [
+            ("fork", &["--from", "0"][..], "unknown command 'fork'"),
+            ("rollback", &[], "unknown command 'rollback'"),
+            ("reapply", &[], "unknown command 'reapply'"),
+            ("diff", &["--step", "1"], "--step"),
+            ("diff", &["--applied"], "--applied"),
+        ] {
+            let out = action(&run, command).args(args).output().unwrap();
+            assert!(!out.status.success(), "{command} {args:?}: {out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(rejected),
+                "{out:?}"
             );
-            assert_eq!(read(root.join("aaa")), "first\n");
-            assert_eq!(read(root.join("zzz")), last);
-            assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
-            assert_eq!(git(root, &["ls-files", "--stage"]), index);
         }
+        assert_eq!(only_run_dir(root), run);
+        assert_eq!(read(root.join("result")), "written\n");
     }
 
     #[test]
-    fn forks_are_manual_by_default_and_discard_does_not_change_publication() {
-        for (rollback, flags) in [
-            (false, &[][..]),
-            (true, &["--no-auto-apply"][..]),
-            (true, &["--auto-apply"][..]),
-        ] {
-            let temp = repo("publication-fork");
+    fn discard_does_not_change_publication() {
+        for flag in ["--isolate", "--auto-apply"] {
+            let temp = repo("publication-discard");
             let root = &temp.path;
-            let mut cmd = workflow(root, "", r#"(shell "echo written >result")"#);
-            success(cmd.arg("--auto-apply"));
+            success(workflow(root, "", r#"(shell "echo written >result")"#).arg(flag));
             let run = only_run_dir(root);
-            if rollback {
-                success(&mut action(&run, "rollback"));
-            }
-            let events = jsonl(action(&run, "fork").args(["--from", "0"]).args(flags), 0);
-            let automatic = flags.contains(&"--auto-apply");
-            assert_eq!(event_types(&events).contains(&"apply_done"), automatic);
-            assert_eq!(root.join("result").exists(), !rollback || automatic);
+            let log = read(run.join("logs/run.jsonl"));
             assert_eq!(
                 event_types(&jsonl(&mut action(&run, "discard"), 0)),
                 ["discard"]
             );
             assert!(!run.join("workspace").exists());
-            assert_eq!(root.join("result").exists(), !rollback || automatic);
-            refused(&mut action(&run, "rollback"));
-            refused(action(&run, "fork").args(["--from", "0"]));
+            assert!(read(run.join("logs/run.jsonl")).starts_with(&log));
+            assert_eq!(root.join("result").exists(), flag == "--auto-apply");
+            refused(&mut action(&run, "apply"));
+            refused(&mut action(&run, "workspace"));
         }
     }
 
@@ -16431,7 +16405,7 @@ echo edited >>draft"#,
             ]
         );
         // Live Changes receives the lexical run path, unlike CLI lookup.
-        assert_eq!(dfl::recovery::diff(&run, None).unwrap(), patch);
+        assert_eq!(dfl::isolation::diff(&run).unwrap(), patch);
         let baseline = read(run.join("baseline"));
         let files = git(
             &run.join("snapshots.git"),
@@ -16477,7 +16451,7 @@ echo edited >>draft"#,
         for name in ["workspace", "diff"] {
             refused(&mut action(&alias, name));
         }
-        assert!(dfl::recovery::diff(&alias, None).is_err());
+        assert!(dfl::isolation::diff(&alias).is_err());
 
         // The parent can locate the run, but does not own it.
         fs::rename(root.join(".dfl"), temp.path.join(".dfl")).unwrap();
@@ -16487,7 +16461,7 @@ echo edited >>draft"#,
             refused(&mut action(&run, name));
             refused(&mut action(&moved, name));
         }
-        assert!(dfl::recovery::diff(&run, None).is_err());
+        assert!(dfl::isolation::diff(&run).is_err());
     }
 
     #[test]
@@ -16503,9 +16477,7 @@ echo edited >>draft"#,
         success(&mut workflow(root, "", r#"(shell "echo revised > draft")"#));
         let run = only_run_dir(root);
         let original = run.canonicalize().unwrap();
-        assert!(dfl::recovery::diff(&run, None)
-            .unwrap()
-            .contains("+revised"));
+        assert!(dfl::isolation::diff(&run).unwrap().contains("+revised"));
 
         symlink(root.join("state"), outside.path.join("back")).unwrap();
         fs::remove_file(root.join(".dfl")).unwrap();
@@ -16514,8 +16486,8 @@ echo edited >>draft"#,
         for name in ["workspace", "diff"] {
             refused(&mut action(&run, name));
         }
-        assert!(dfl::recovery::diff(&run, None).is_err());
-        assert!(dfl::recovery::diff(&original, None).is_err());
+        assert!(dfl::isolation::diff(&run).is_err());
+        assert!(dfl::isolation::diff(&original).is_err());
         assert!(dfl::runner::run_location(&original, false, false)
             .0
             .is_empty());
@@ -16532,7 +16504,7 @@ echo edited >>draft"#,
         for name in ["workspace", "diff"] {
             refused(&mut action(&run, name));
         }
-        assert!(dfl::recovery::diff(&run, None).is_err());
+        assert!(dfl::isolation::diff(&run).is_err());
     }
 
     #[test]
@@ -16769,19 +16741,17 @@ echo '{"type":"agent_settled","aborted":false}'
     }
 
     #[test]
-    fn patch_workflows_fork_from_the_completed_review_without_parent_logs() {
-        // Fork immediately after the first reviewer, not after a later step.
-        for (workflow, request, check, result, checkpoint) in [
+    fn isolated_patch_workflows_pass_check_results_to_the_reviewer() {
+        for (workflow, request, check, result) in [
             (
                 "implement-feature.dfl",
                 "task=Feature",
                 "check=true",
                 "PASS",
-                "6",
             ),
-            ("fix-bug.dfl", "bug=Bug", "check=", "SKIPPED", "5"),
+            ("fix-bug.dfl", "bug=Bug", "check=", "SKIPPED"),
         ] {
-            let temp = repo(&format!("fork-{workflow}"));
+            let temp = repo(&format!("isolated-{workflow}"));
             let root = &temp.path;
             let config = root.join("init.dfl");
             fs::write(&config, "(dfl 1)\n").unwrap();
@@ -16804,17 +16774,12 @@ esac"#;
                     .arg(agent)
                     .env("EXPECTED_CHECK", result),
             );
-            let parent = only_run_dir(root);
-            let events = jsonl(action(&parent, "fork").args(["--from", checkpoint]), 0);
-            assert_eq!(events_of(&events, "done")[0].str_field("status"), "ok");
-            assert!(events_of(&events, "step_start").is_empty(), "{workflow}");
-            assert!(events_of(&events, "bash_start").is_empty(), "{workflow}");
         }
     }
 
     #[test]
-    fn fork_replays_outputs_restores_artifacts_and_checkpoints_parallel_once() {
-        let temp = repo("isolation-fork");
+    fn isolated_resume_replays_outputs_and_skips_completed_parallel_steps_without_checkpoints() {
+        let temp = repo("isolation-resume-outputs");
         let root = &temp.path;
         fs::write(root.join("child.dfl"), r#"(dfl 1) (return "child")"#).unwrap();
         let mut cmd = workflow(
@@ -16823,16 +16788,17 @@ esac"#;
             r#"
 (shell token """
   set -e
-  echo prefix >>"$DFL_RUN_DIR/../effects"
+  echo prefix >>"$DFL_TMP_DIR/effects"
   cp notes seed
   cp seed "$DFL_ARTIFACTS_DIR/input"
   echo initial >prefix
   printf saved
   """)
 (run-file answer "child.dfl")
-(parallel (shell "cp seed left") (shell "cp seed right"))
+(parallel (shell "cat seed >> left") (shell "cat seed >> right"))
 (shell """
   set -e
+  test -f progress || { touch progress; exit 1; }
   cmp left right
   cmp seed "$DFL_ARTIFACTS_DIR/input"
   echo {{output:token}}-{{output:answer}} >result
@@ -16840,82 +16806,34 @@ esac"#;
   echo changed >"$DFL_ARTIFACTS_DIR/input"
   """)"#,
         );
-        success(cmd.arg("--isolate"));
-        let parent = only_run_dir(root);
-        let parallel = success(action(&parent, "diff").args(["--step", "3"]));
-        assert!(
-            parallel.contains("left") && parallel.contains("right"),
-            "{parallel}"
-        );
-        let last = success(action(&parent, "diff").args(["--step", "4"]));
-        assert!(
-            last.contains("+saved-child") && !last.contains("left"),
-            "{last}"
-        );
-        refused(action(&parent, "diff").args(["--step", "5"]));
-        let original = read(parent.join("journal.jsonl"));
-        fs::write(parent.join("workspace/result"), "parent only").unwrap();
+        let mut events = jsonl(cmd.arg("--isolate"), 1);
+        let run = only_run_dir(root);
         fs::write(root.join("notes"), "later").unwrap();
-        success(action(&parent, "fork").args(["--from", "2"]));
-        let runs = parent.parent().unwrap();
-        let fork = fs::read_dir(runs)
-            .unwrap()
-            .map(|d| d.unwrap().path())
-            .find(|p| p.is_dir() && *p != parent)
-            .unwrap();
-        assert_eq!(read(runs.join("effects")), "prefix\n");
-        assert_eq!(read(fork.join("workspace/left")), "untracked\n");
-        assert_eq!(read(fork.join("workspace/result")), "saved-child\n");
-        assert_eq!(read(parent.join("workspace/result")), "parent only");
-        assert_eq!(read(parent.join("journal.jsonl")), original);
+        events.extend(jsonl(&mut action(&run, "resume"), 0));
+        assert!(!event_types(&events).contains(&"checkpoint"));
+        let journal = parse_jsonl_stdout(&read(run.join("journal.jsonl")));
+        assert!(!event_types(&journal).contains(&"checkpoint"));
+        for record in journal {
+            let TestJson::Object(fields) = record else {
+                panic!("expected a journal object")
+            };
+            for (key, _) in fields {
+                assert!(key != "checkpoint" && !key.ends_with("_tree"), "{key}");
+            }
+        }
+        assert_eq!(read(run.join("tmp/effects")), "prefix\n");
+        assert_eq!(read(run.join("workspace/left")), "untracked\n");
+        assert_eq!(read(run.join("workspace/result")), "saved-child\n");
         assert_eq!(read(root.join("notes")), "later");
-        let patch = success(&mut action(&fork, "diff"));
-        assert!(
-            patch.contains("+initial") && patch.contains("+changed"),
-            "{patch}"
-        );
-        let log = read(parent.join("logs/run.jsonl"));
-        success(&mut action(&parent, "discard"));
-        assert!(!parent.join("workspace").exists());
-        assert!(read(parent.join("logs/run.jsonl")).starts_with(&log));
-        assert_eq!(read(fork.join("workspace/result")), "saved-child\n");
-        refused(&mut action(&parent, "apply"));
-        refused(&mut action(&parent, "workspace"));
+        let patch = success(&mut action(&run, "diff"));
+        for change in ["+initial", "+changed", "b/left", "b/right", "+saved-child"] {
+            assert!(patch.contains(change), "{patch}");
+        }
     }
 
     #[test]
-    fn fork_rebases_returned_artifact_paths() {
-        let temp = repo("isolation-path-output");
-        let root = &temp.path;
-        fs::write(
-            root.join("child.dfl"),
-            r#"(dfl 1) (return (artifact "result"))"#,
-        )
-        .unwrap();
-        let mut cmd = workflow(
-            root,
-            "",
-            r#"
-(run-file answer "child.dfl")
-(shell "echo written > '{{output:answer}}'")"#,
-        );
-        success(cmd.arg("--isolate"));
-        let parent = only_run_dir(root);
-        refused(action(&parent, "diff").args(["--step", "0"]));
-        fs::write(parent.join("artifacts/result"), "parent").unwrap();
-        success(action(&parent, "fork").args(["--from", "1"]));
-        let fork = fs::read_dir(parent.parent().unwrap())
-            .unwrap()
-            .map(|d| d.unwrap().path())
-            .find(|p| p.is_dir() && *p != parent)
-            .unwrap();
-        assert_eq!(read(parent.join("artifacts/result")), "parent");
-        assert_eq!(read(fork.join("artifacts/result")), "written\n");
-    }
-
-    #[test]
-    fn fork_rebases_missing_paths_with_spaces_before_writing() {
-        let temp = repo("isolation-fork-missing-paths");
+    fn isolated_resume_preserves_returned_paths_with_spaces() {
+        let temp = repo("isolation-resume-paths");
         let root = &temp.path;
         fs::write(
             root.join("child.dfl"),
@@ -16932,7 +16850,7 @@ esac"#;
   (shell scratch "echo \"$DFL_TMP_DIR/tmp draft.md\""))
 (shell """
   set -e
-  test -f "$DFL_RUN_DIR/fork-origin" || exit 0
+  test -f ready || { touch ready; exit 1; }
   printf written > "$ANSWER"
   printf written > "$WORK"
   printf written > "$SCRATCH"
@@ -16941,70 +16859,20 @@ esac"#;
         ("WORK" "{{output:work}}")
         ("SCRATCH" "{{output:scratch}}")))"#,
         );
-        success(cmd.arg("--isolate"));
-        let parent = only_run_dir(root);
+        refused(cmd.arg("--isolate"));
+        let run = only_run_dir(root);
         let paths = [
             "artifacts/final draft.md",
             "workspace/work draft.md",
             "tmp/tmp draft.md",
         ];
         for path in paths {
-            assert!(!parent.join(path).exists(), "{path}");
+            assert!(!run.join(path).exists(), "{path}");
         }
-        success(action(&parent, "fork").args(["--from", "2"]));
-        let fork = fs::read_dir(parent.parent().unwrap())
-            .unwrap()
-            .map(|d| d.unwrap().path())
-            .find(|p| p.is_dir() && *p != parent)
-            .unwrap();
+        success(&mut action(&run, "resume"));
         for path in paths {
-            assert!(!parent.join(path).exists(), "fork wrote to parent: {path}");
-            assert_eq!(read(fork.join(path)), "written", "{path}");
+            assert_eq!(read(run.join(path)), "written", "{path}");
         }
-    }
-
-    #[test]
-    fn fork_rebases_existing_paths_but_preserves_external_paths_and_prose() {
-        let temp = repo("isolation-fork-whole-paths");
-        let root = &temp.path;
-        let mut cmd = workflow(
-            root,
-            "",
-            r#"
-(parallel
-  (shell existing "touch 'saved draft.md' && echo \"$DFL_WORKSPACE/saved draft.md\"")
-  (shell external "echo \"$DFL_RUN_DIR-other/artifacts/result\"")
-  (shell logs "echo \"$DFL_RUN_DIR/logs/run.jsonl\"")
-  (shell traversal "echo \"$DFL_TMP_DIR/../logs/run.jsonl\"")
-  (shell prose "echo \"See $DFL_ARTIFACTS_DIR/final draft.md for details\"")
-  (shell multiline "printf '%s\\n%s' \"$DFL_ARTIFACTS_DIR/result\" 'More text'"))
-(shell """
-  printf '%s' "$EXISTING" > existing
-  printf '%s\n' "$EXTERNAL" "$LOGS" "$TRAVERSAL" "$PROSE" "$MULTILINE" > unchanged
-  """
-  :env (("EXISTING" "{{output:existing}}")
-        ("EXTERNAL" "{{output:external}}")
-        ("LOGS" "{{output:logs}}")
-        ("TRAVERSAL" "{{output:traversal}}")
-        ("PROSE" "{{output:prose}}")
-        ("MULTILINE" "{{output:multiline}}")))"#,
-        );
-        success(cmd.arg("--isolate"));
-        let parent = only_run_dir(root);
-        success(action(&parent, "fork").args(["--from", "1"]));
-        let fork = fs::read_dir(parent.parent().unwrap())
-            .unwrap()
-            .map(|d| d.unwrap().path())
-            .find(|p| p.is_dir() && *p != parent)
-            .unwrap();
-        assert_eq!(
-            Path::new(&read(fork.join("workspace/existing"))),
-            fork.join("workspace/saved draft.md")
-        );
-        assert_eq!(
-            read(fork.join("workspace/unchanged")),
-            read(parent.join("workspace/unchanged"))
-        );
     }
 
     #[test]
@@ -17030,7 +16898,9 @@ esac"#;
 
 #[cfg(unix)]
 mod gates {
-    use super::run_isolation::{action, jsonl, read, repo, workflow, workflow_with_header};
+    use super::run_isolation::{
+        action, git, jsonl, read, refused, repo, workflow, workflow_with_header,
+    };
     use super::*;
 
     fn gate(root: &Path, args: &[&str]) -> Command {
@@ -17248,17 +17118,6 @@ emit "$here/../data/input.bin" > result
             };
             jsonl(&mut decide(root, pending(&events), "approve"), 0);
             assert_eq!(fs::read(work.join("result")).unwrap(), b"\x00\xffinput");
-            if mode == "--isolate" {
-                let events = jsonl(action(&run, "fork").args(["--from", "0"]), 3);
-                let request = pending(&events);
-                let fork = root.join(".dfl/runs").join(request.str_field("run_id"));
-                fs::remove_dir_all(run.join("sources")).unwrap();
-                jsonl(&mut decide(root, request, "approve"), 0);
-                assert_eq!(
-                    fs::read(fork.join("workspace/result")).unwrap(),
-                    b"\x00\xffinput"
-                );
-            }
         }
     }
 
@@ -17560,8 +17419,8 @@ if secret.exists() or secret.is_symlink():
     }
 
     #[test]
-    fn fork_owns_its_source_snapshots_even_when_checkpoint_lacks_originals() {
-        let temp = repo("fork-sources");
+    fn isolated_gate_resumes_when_both_workspaces_lose_the_original_sources() {
+        let temp = repo("isolated-gate-sources");
         let root = &temp.path;
         fs::write(
             root.join("child.dfl"),
@@ -17576,23 +17435,17 @@ if secret.exists() or secret.is_symlink():
 (run-file #"child.dfl")"#,
         );
         let events = jsonl(cmd.arg("--isolate"), 3);
-        let parent = only_run_dir(root);
-        jsonl(&mut decide(root, pending(&events), "approve"), 0);
+        let run = only_run_dir(root);
         fs::remove_file(root.join("task.dfl")).unwrap();
         fs::remove_file(root.join("child.dfl")).unwrap();
-        let events = jsonl(action(&parent, "fork").args(["--from", "1"]), 3);
-        let request = pending(&events);
-        let fork = root.join(".dfl/runs").join(request.str_field("run_id"));
-        assert_ne!(fork, parent);
-        assert!(!fork.join("workspace/continued").exists());
-        fs::remove_dir_all(parent.join("sources")).unwrap();
-        jsonl(&mut decide(root, request, "approve"), 0);
-        assert!(fork.join("workspace/continued").is_file());
+        assert!(!run.join("workspace/continued").exists());
+        jsonl(&mut decide(root, pending(&events), "approve"), 0);
+        assert!(run.join("workspace/continued").is_file());
     }
 
     #[test]
-    fn fork_rebases_only_whole_private_paths_in_inherited_gate_comments() {
-        let temp = repo("isolation-fork-gate-comments");
+    fn isolated_gate_comments_preserve_paths_and_prose_across_pauses() {
+        let temp = repo("isolation-gate-comments");
         let root = &temp.path;
         let mut cmd = workflow(
             root,
@@ -17608,7 +17461,6 @@ if secret.exists() or secret.is_symlink():
 (shell "echo original > 'work draft.md'")
 (shell """
   set -e
-  test -f "$DFL_RUN_DIR/fork-origin" || exit 0
   printf written > "$WORK"
   printf written > "$RESULT"
   printf written > "$SCRATCH"
@@ -17618,52 +17470,33 @@ if secret.exists() or secret.is_symlink():
         ("SCRATCH" "{{output:scratch}}")))"#,
         );
         let mut events = jsonl(cmd.arg("--isolate"), 3);
-        let parent = only_run_dir(root);
+        let run = only_run_dir(root);
         let paths = [
             "workspace/work draft.md",
             "artifacts/final draft.md",
             "tmp/tmp draft.md",
         ];
-        for path in paths {
-            events = jsonl(
-                decide(root, pending(&events), "approve").arg(parent.join(path)),
-                3,
-            );
-        }
-        for comment in [
-            format!("{}-other/artifacts/result", parent.display()),
-            format!("See {}/workspace/work draft.md", parent.display()),
-            format!("{}/artifacts/result\nMore text", parent.display()),
-        ] {
+        let mut comments = paths
+            .map(|path| run.join(path).display().to_string())
+            .to_vec();
+        comments.extend([
+            format!("{}-other/artifacts/result", run.display()),
+            format!("See {}/workspace/work draft.md", run.display()),
+            format!("{}/artifacts/result\nMore text", run.display()),
+        ]);
+        for comment in &comments {
             events = jsonl(decide(root, pending(&events), "approve").arg(comment), 3);
         }
         jsonl(&mut decide(root, pending(&events), "approve"), 0);
-        let original = read(parent.join("journal.jsonl"));
-        let events = jsonl(action(&parent, "fork").args(["--from", "1"]), 0);
-        let fork = root
-            .join(".dfl/runs")
-            .join(events_of(&events, "done")[0].str_field("run_id"));
-        assert_eq!(read(parent.join("journal.jsonl")), original);
-        assert_eq!(read(parent.join(paths[0])), "original\n");
-        assert!(!parent.join(paths[1]).exists());
-        assert!(!parent.join(paths[2]).exists());
-
-        let before = parse_jsonl_stdout(&original);
-        let after = parse_jsonl_stdout(&read(fork.join("journal.jsonl")));
-        let decisions = events_of(&before, "gate_decision");
-        let inherited = events_of(&after, "gate_decision");
+        let journal = parse_jsonl_stdout(&read(run.join("journal.jsonl")));
+        let decisions = events_of(&journal, "gate_decision");
         assert_eq!(decisions.len(), 7);
         assert_eq!(decisions[6].get("comment"), Some(&TestJson::Null));
-        assert_eq!(inherited[paths.len()..], decisions[paths.len()..]);
-        for (i, path) in paths.iter().enumerate() {
-            for field in ["request_id", "action", "ts"] {
-                assert_eq!(inherited[i].get(field), decisions[i].get(field));
-            }
-            assert_eq!(
-                Path::new(inherited[i].str_field("comment")),
-                fork.join(path)
-            );
-            assert_eq!(read(fork.join(path)), "written", "{path}");
+        for (decision, expected) in decisions.iter().zip(comments) {
+            assert_eq!(decision.str_field("comment"), expected);
+        }
+        for path in paths {
+            assert_eq!(read(run.join(path)), "written", "{path}");
         }
     }
 
@@ -18288,6 +18121,36 @@ if secret.exists() or secret.is_symlink():
             let events = jsonl(&mut workflow(root, "", &sequential), 3);
             assert_eq!(pending(&events).str_field("gate"), "review");
         }
+    }
+
+    #[test]
+    fn manual_partial_apply_requires_the_launch_branch_and_does_not_approve_a_gate() {
+        let temp = repo("partial-apply");
+        let root = &temp.path;
+        let branch = git(root, &["symbolic-ref", "--short", "HEAD"]);
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(shell "echo partial >result")
+(gate review "Review.")
+(shell "echo approved >>result")"#,
+        );
+        let start = jsonl(cmd.arg("--auto-apply"), 3);
+        let run = only_run_dir(root);
+        git(root, &["checkout", "-qb", "other-branch"]);
+        refused(&mut action(&run, "apply"));
+        assert!(!root.join("result").exists());
+        assert_eq!(dfl::isolation::publication_status(&run), "pending");
+        git(root, &["checkout", "-q", branch.trim()]);
+        jsonl(&mut action(&run, "apply"), 0);
+        assert_eq!(read(root.join("result")), "partial\n");
+        refused(&mut action(&run, "resume"));
+        refused(&mut decide(root, pending(&start), "approve"));
+        refused(&mut action(&run, "apply"));
+        assert_eq!(read(run.join("workspace/result")), "partial\n");
+        assert_eq!(read(root.join("result")), "partial\n");
+        let journal = parse_jsonl_stdout(&read(run.join("journal.jsonl")));
+        assert!(events_of(&journal, "gate_decision").is_empty());
     }
 
     #[test]

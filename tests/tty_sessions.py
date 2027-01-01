@@ -18,13 +18,13 @@ import time
 
 
 class Session:
-    def __init__(self, *args, term="xterm", colors=False, editor=None, path="/usr/bin:/bin"):
+    def __init__(self, *args, term="xterm", colors=False, editor=None):
         self.args = args
         self.output = b""
         self.pid, self.fd = pty.fork()
         if not self.pid:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
-            env = dict(PATH=path, HOME=os.getcwd(), TERM=term, NO_COLOR="1")
+            env = dict(PATH="/usr/bin:/bin", HOME=os.getcwd(), TERM=term, NO_COLOR="1")
             if colors:
                 del env["NO_COLOR"]
             if editor:
@@ -1052,11 +1052,12 @@ git("add", "alpha.txt", "init.dfl", "edit.dfl")
 git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial")
 index = Path(".git/index").read_bytes()
 runs = Path(".dfl/runs")
-down, right, left = b"\x1b[B", b"\x1b[C", b"\x1b[D"
+down, left = b"\x1b[B", b"\x1b[D"
 with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.expect("[Ctrl+C] interrupt")
     tty.send(b"3")
-    tty.expect("▶ [3] Changes", "Checkpoints", "Files", "Diff", "+intermediate")
+    tty.expect("▶ [3] Changes", "All changes", "Files", "Diff", "+intermediate")
+    assert b"checkpoints" not in tty.output.lower()
     parent, = runs.iterdir()
     tty.send(b"p1")  # Running edits are never publishable from the dashboard.
     tty.expect("▶ [1] Workflow")
@@ -1065,27 +1066,13 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.expect("▶ [3] Changes", "+intermediate")
     (parent / "tmp/release").touch()
     tty.expect("Completed", "Private", "+published", "beta.txt")
-    expect_change_row(tty, "#1 shell prepare", "+1 -1")
-    expect_change_row(tty, "#2 shell finish", "+2 -1")
+    tty.expect("[d] Discard", "All changes  ·  2 files  +2 -1")
     expect_change_row(tty, "M alpha.txt", "+1 -1")
     expect_change_row(tty, "A beta.txt", "+1 -0")
     assert alpha.read_text() == "original\n" and not beta.exists()
 
-    # All → Live → Initial → first completed step. Fork the saved intermediate
-    # state, not the current workspace. Only the second step can finish unaided.
-    tty.send(down * 3)
-    tty.expect("+intermediate")
-    tty.send("а".encode())  # Russian F
-    tty.expect("Fork from checkpoint #1?")
-    tty.send(b"\r")
-    tty.wait(lambda: len(list(runs.glob("*/journal.jsonl"))) == 2, "forked run")
-    child, = set(runs.iterdir()) - {parent}
-    assert (child / "fork-origin").read_text().split() == [parent.name, "1"]
-    tty.wait(lambda: b'"status":"done"' in (child / "journal.jsonl").read_bytes(), "completed fork")
-    tty.expect("Completed", "Private", "[r] rerun")
-    tty.send(b"13")  # Re-enter even if the child kept the Changes tab.
-    tty.expect("▶ [3] Changes", "All changes", "alpha.txt", "beta.txt", "+1 -1", "+1 -0", "+published")
-    tty.send(right + down)
+    # File navigation starts immediately, without a comparison selector.
+    tty.send(down)
     tty.expect("+companion")
     tty.send(b"\r")
     tty.expect("[Esc] back", "+companion")
@@ -1093,7 +1080,7 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.expect("+published")
     assert b"Apply changes?" not in tty.output
     tty.send(b"\x1b")
-    tty.expect("Checkpoints", "Files", "beta.txt")
+    tty.expect("Files", "beta.txt")
     tty.send(down)
     tty.expect("+companion")
 
@@ -1108,11 +1095,11 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.send(b"\x1b")
     tty.expect("Private", "Files")
     assert alpha.read_text() == "original\n" and not beta.exists()
-    tty.send(b"exit\r")  # The trailing pasted newline must not confirm discard.
+    tty.send(b"discard\r")  # The trailing pasted newline must not confirm discard.
     tty.expect("Discard run data?")
     tty.send(b"\x1b")
     tty.expect("Private", "Files")
-    assert (child / "workspace").is_dir()
+    assert (parent / "workspace").is_dir()
     # An unsafe destination still refuses the entire publication.
     alpha.unlink()
     alpha.mkdir()
@@ -1125,97 +1112,64 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     alpha.write_text("original\n")
     tty.send(b"\x1b")
     tty.expect("Private", "Files")
-    for key, question, status, published in [
-        ("з", "Apply changes?", "Applied", True),
-        ("Г", "Rollback changes?", "Rolled back", False),
-        ("p", "Reapply changes?", "Applied", True),
-        ("ч", "Discard run data?", "Discarded", True),
-    ]:
-        snapshot_files = (alpha.read_bytes(), beta.read_bytes() if beta.exists() else None)
-        tty.send(key.encode())
-        tty.expect(question)
-        assert (child / "workspace").is_dir()
-        assert (alpha.read_bytes(), beta.read_bytes() if beta.exists() else None) == snapshot_files
-        tty.send(b"\r")
-        tty.expect(status)
-        assert alpha.read_text() == ("published\n" if published else "original\n")
-        if published:
-            assert beta.read_text() == "companion\n"
-        else:
-            assert not beta.exists()
-    assert not (child / "workspace").exists()
+    tty.send("з".encode())  # Russian P
+    tty.expect("Apply changes?")
+    assert alpha.read_text() == "original\n" and not beta.exists()
+    tty.send(b"\r")
+    tty.expect("Applied", "[d] Discard", "+companion")
+    assert b"[p]" not in tty.output and b"[u]" not in tty.output
+    tty.send(b"pufx1")
+    tty.expect("▶ [1] Workflow")
+    assert b"changes?" not in tty.output and b"Discard run data?" not in tty.output
+    assert alpha.read_text() == "published\n" and beta.read_text() == "companion\n"
     assert (parent / "workspace").is_dir()
     assert Path(".git/index").read_bytes() == index
     tty.send(b"q")
     tty.finish()
 
-# Count one name scan per retained tree pair, including empty comparisons.
-# All and Live use a scratch object directory and must not enter this count.
-probe = Path("../checkpoint-probe").resolve()
-probe.mkdir()
-(probe / "git").write_text(r'''#!/bin/sh
-case " $* " in
-    *" diff --name-only "*)
-        if test -z "$GIT_OBJECT_DIRECTORY"; then
-            echo "$*" >> "${0%/*}/scans"
-        fi ;;
-esac
-PATH=/usr/bin:/bin exec git "$@"
-''')
-(probe / "git").chmod(0o755)
+# A later step can undo an edit. Changes must follow the net run diff.
 Path("undo.dfl").write_text(r'''(dfl 1)
 (shell add "printf 'one\\ntwo\\nthree\\n' > transient.txt")
 (shell undo "until test -f \"$DFL_TMP_DIR/undo\"; do (( SECONDS < 30 )) || exit 1; sleep 0.05; done; rm transient.txt")
 (shell idle "until test -f \"$DFL_TMP_DIR/done\"; do (( SECONDS < 30 )) || exit 1; sleep 0.05; done")
 ''')
 prior = set(runs.iterdir())
-with Session("run", "undo.dfl", "--config", "init.dfl", "--isolate", path=f"{probe}:/usr/bin:/bin") as tty:
+with Session("run", "undo.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.expect("[Ctrl+C] interrupt")
     tty.send(b"3")
-    tty.expect("▶ All changes", "1 file  +3 -0")
+    tty.expect("All changes", "1 file  +3 -0")
     expect_change_row(tty, "A transient.txt", "+3 -0")
-    expect_change_row(tty, "#1 shell add", "+3 -0")
     run, = set(runs.iterdir()) - prior
+    tty.output = b""
     (run / "tmp/undo").touch()
-    # Stay on All while the workflow is still running and #2 becomes visible.
-    expect_change_row(tty, "#2 shell undo", "+0 -3")
     tty.expect("All changes  ·  No changes")
     (run / "tmp/done").touch()
     tty.expect("Completed")
-    expect_change_row(tty, "#3 shell idle", "No changes")
     # Force a fresh frame: earlier output cannot satisfy the final assertions.
     tty.send(b"1")
     tty.expect("▶ [1] Workflow")
     tty.send(b"3")
-    tty.expect("▶ All changes", "All changes  ·  No changes")
-    expect_change_row(tty, "#1 shell add", "+3 -0")
-    expect_change_row(tty, "#2 shell undo", "+0 -3")
-    expect_change_row(tty, "#3 shell idle", "No changes")
+    tty.expect("▶ [3] Changes", "All changes  ·  No changes")
     assert b"A transient.txt" not in tty.output
     tty.send(b"q")
     tty.finish()
-scans = (probe / "scans").read_text().splitlines()
-assert len(scans) == len(set(scans)) == 3, scans
 
-# Graph keeps the run totals but must not attribute iteration one's checkpoint
-# to a branch skipped in iteration two. Only artifacts change in this run.
-Path("loop-checkpoints.dfl").write_text(r'''(dfl 1)
+# Graph shows run totals only, even when the selected step was skipped.
+Path("loop-changes.dfl").write_text(r'''(dfl 1)
 (until (exists? (artifact "done")) :max 5
   (if (not (exists? (artifact "seen")))
       (shell once "touch \"$DFL_ARTIFACTS_DIR/seen\"")
       (shell twice "touch \"$DFL_ARTIFACTS_DIR/done\"")))
 ''')
-with Session("run", "loop-checkpoints.dfl", "--config", "init.dfl", "--isolate") as tty:
+with Session("run", "loop-changes.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.expect("Completed", "Private", "2/5")
     tty.send(b"\x1b[A" * 4 + down * 2 + b"\r")
     tty.expect("Details", "shell once", "Not visited")
     tty.send(b"\x1b")
     tty.expect("[v] Graph", "Not visited")
     tty.send(b"v")
-    tty.expect("[v] Tree", "○ shell once", "Not visited", "Changes: No changes", "latest #2")
-    os.write(tty.fd, down)  # Keep both Activity headings in the capture.
-    tty.expect("selected #2")
-    assert b"selected #1" not in tty.output
+    tty.expect("[v] Tree", "○ shell once", "Not visited", "Changes: No changes")
+    assert b"latest #" not in tty.output and b"selected #" not in tty.output
     tty.send(b"q")
     tty.finish()
 
@@ -1245,13 +1199,12 @@ before = snapshot()
 with Session("resume", parent.name) as tty:
     tty.expect("Read only")
     tty.send(b"3")
-    tty.expect("Checkpoints", "Files", "+published")
-    tty.send(down * 3)
-    tty.expect("+intermediate")
-    tty.send(b"puxf1")
+    tty.expect("All changes", "Files", "+published")
+    tty.send(down)
+    tty.expect("+companion")
+    tty.send(b"pduxf1")
     tty.expect("▶ [1] Workflow")
     assert b"changes?" not in tty.output and b"Discard run data?" not in tty.output
-    assert b"Fork from checkpoint" not in tty.output
     tty.send(b"q")
     tty.finish()
 after = snapshot()
@@ -1263,7 +1216,7 @@ with Session("run", "edit.dfl", "--config", "init.dfl", "--isolate") as tty:
     tty.expect("+intermediate")
     tty.send(b"\x03")
     tty.expect("Interrupted", "[r] resume")
-    tty.send(b"x")
+    tty.send("в".encode())  # Russian D
     tty.expect("Discard run data?")
     tty.send(b"\r")
     tty.expect("Discarded", "[Ctrl+R] rerun")
@@ -1305,7 +1258,7 @@ with Session("resume", gated.name, "--no-auto-apply") as tty:
     tty.send(b"3")
     tty.expect("[3] Changes", "Read only", "+proposal", "alpha.txt")
     assert b"Apply to workspace" not in tty.output
-    tty.send(b"pauxf3")
+    tty.send(b"paduxf3")
     tty.expect("[a] Approve step", "Review the change.")
     assert b"Apply changes?" not in tty.output and b"Discard run data?" not in tty.output
     tty.send(b"A")
@@ -1345,8 +1298,8 @@ with Session(*quick) as tty:
     tty.expect(warning)
     tty.send(b"3")
     tty.expect("▶ [3] Changes", "All changes", "+private")
-    tty.send(down * 2)  # Initial has no diff; exit must still check the whole run.
-    tty.expect("Initial snapshot", "Checkpoints")
+    tty.send(b"\r")
+    tty.expect("[Esc] back", "+private")
     tty.send(b"q")
     tty.expect(warning)
     tty.send(b"q")

@@ -369,7 +369,7 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   With no explicit mode, `run` follows the root requirement. A conflicting
   mode fails rather than overriding the workflow. `--no-auto-apply` alone
   does not select a mode. Never put `:auto-apply` in a workflow.
-  Never apply, roll back or discard a run as an installation check. Manual
+  Never apply or discard a run as an installation check. Manual
   and automatic publication can leave [unmerged paths](docs/runtime.md#resolve-a-published-conflict)
   in the original Git index even when the command exits nonzero. Do not retry
   a `conflicted` publication.

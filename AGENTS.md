@@ -27,7 +27,7 @@ logs, JSONL, adapters, and the picker.
   the gate header. Use **[3] Changes** consistently across the dashboard and
   gate review. Keep gate review read-only (↑/↓ scroll, Esc or `3` returns).
   Use **[4] Artifacts** across the dashboard and gate. At gates, allow editing
-  only declared writable files. Do not offer apply, rollback or discard in gate review.
+  only declared writable files. Do not offer apply or discard in gate review.
 - **English only.** Use English for all error messages, logs, CLI usage text,
   dry-run output, source comments, parser, validator, and interpreter messages,
   and script prompts and instructions. Write all project instructions and user
@@ -238,25 +238,23 @@ Each file starts with `(dfl 1)`. The header can include options:
   or config. Keep `exec` direct. Never publish dry runs. Only explicit
   manual apply may publish partial edits from stopped runs. `dfl apply ID`
   prevents resume and does not approve a pending gate. Use `p` (з) for
-  dashboard Apply and Reapply and for Apply in the exit warning.
-- All steps share the private workspace. Checkpoint successful agent, Bash
-  and child calls, or the whole parallel block. Resume keeps partial edits
-  and saves publication overrides. Fork from a checkpoint with manual
-  publication by default, even after apply or rollback. Discard ends recovery.
-- Separate execution and publication status. First apply (manual or automatic)
+  dashboard Apply and for Apply in the exit warning, and `d` (в) for Discard.
+- All steps share the private workspace. Keep a single launch baseline for
+  `dfl diff ID` and Changes, not per-step Git checkpoints. Resume uses the
+  journal, keeps partial edits and saves publication overrides. Discard ends
+  recovery without undoing published changes.
+- Separate execution and publication status. One-time apply (manual or automatic)
   requires the original repository and branch. Three-way merge the launch
   snapshot, current worktree (ours) and isolated result (theirs). Check all
   paths before writing. Refuse unsafe paths, an already unmerged index or loss
   of unique staged changes on conflicting paths.
-- Clean publication leaves the index untouched. Freeze actual before/after
-  states for `diff --applied`, rollback and reapply, excluding skipped files.
-  Never merge again during rollback or reapply. Preserve unrelated commits
-  and reject changes to published paths, even in reverted commits.
+- Clean publication leaves the index untouched. Keep interrupted publication
+  recoverable. Published changes are managed externally through Git. Never
+  republish a run, including an older run whose publication was undone.
 - On merge conflicts, publish all changes, write unmerged Git stages only for
   conflicting paths and report `apply_conflict` with a nonzero exit. Mark text
   conflicts, keep the modified side for delete/modify and ours for binary.
-  `conflicted` remains terminal after Git resolution: no rollback, reapply or
-  resume. See [publication rules](docs/runtime.md#recover-or-publish-isolated-work).
+  `conflicted` remains terminal after Git resolution: no apply or resume. See [publication rules](docs/runtime.md#recover-or-publish-isolated-work).
 
 ## Working directories and logs
 
@@ -280,7 +278,7 @@ Each file starts with `(dfl 1)`. The header can include options:
   `<run_dir>/sources/` indexed by `journal.jsonl`. Snapshot the root and all
   transitive static dependencies at startup, including `run-script #"…"` and
   `run-file #"…"`. Snapshot workspace and artifact `run-file` children and
-  their static dependencies on first load. Resume, gate, Retry and fork reuse
+  their static dependencies on first load. Resume, gate and Retry reuse
   saved sources; Rerun loads fresh sources. Keep live checks for workspace and
   artifact scripts and preserve the original checks for older journals.
 - `dfl resume <run_id> [--workspace <dir>] [--output ...] [--auto-apply|--no-auto-apply]` restores the

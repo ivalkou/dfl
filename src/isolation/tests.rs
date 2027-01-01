@@ -68,7 +68,7 @@ fn global_excludes_are_used_without_importing_user_commands() {
     assert!(!work.join("private").exists());
     assert!(!p.0.join("unsafe").exists());
     fs::write(work.join("other.secret"), "skip").unwrap();
-    assert!(diff(&run, None).unwrap().is_empty());
+    assert!(diff(&run).unwrap().is_empty());
 
     // No local rules: global patterns still start at the repository root.
     let repo = Project::new();
@@ -79,28 +79,21 @@ fn global_excludes_are_used_without_importing_user_commands() {
     start(&run, &app.0, true).unwrap();
     let work = workspace(&run).unwrap();
     fs::write(work.join("private.token"), "skip").unwrap();
-    assert!(diff(&run, None).unwrap().is_empty());
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    assert_eq!(tree, baseline(&run).unwrap());
-    let fork = app.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    let child = workspace(&fork).unwrap();
-    assert!(!child.join("private.token").exists());
-    fs::write(child.join("private.token"), "skip").unwrap();
-    fs::write(child.join("root.only"), "keep").unwrap();
-    apply(&fork).unwrap();
+    assert!(diff(&run).unwrap().is_empty());
+    fs::write(work.join("root.only"), "keep").unwrap();
+    apply(&run).unwrap();
     assert!(!app.0.join("private.token").exists());
     assert_eq!(fs::read(app.0.join("root.only")).unwrap(), b"keep");
 }
 
 #[test]
-fn snapshots_and_forks_freeze_default_excludes_even_when_missing() {
+fn isolation_freezes_default_excludes_even_when_missing() {
     if std::env::var_os("DFL_DEFAULT_EXCLUDES_CHILD").is_none() {
         let home = Project::new();
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "isolation::tests::snapshots_and_forks_freeze_default_excludes_even_when_missing",
+                "isolation::tests::isolation_freezes_default_excludes_even_when_missing",
             ])
             .env("DFL_DEFAULT_EXCLUDES_CHILD", "1")
             .env("HOME", &home.0)
@@ -128,27 +121,22 @@ fn snapshots_and_forks_freeze_default_excludes_even_when_missing() {
             create(&rules, b"*.secret\n").unwrap();
         }
         fs::write(work.0.join("first.secret"), "first").unwrap();
-        assert_eq!(diff(&run, None).unwrap().is_empty(), present);
-        let (tree, artifacts) = snapshot(&run).unwrap();
-        assert_eq!(tree == baseline(&run).unwrap(), present);
+        assert_eq!(diff(&run).unwrap().is_empty(), present);
         fs::remove_file(&rules).unwrap();
 
-        let fork = p.run("fork");
-        branch(&run, &fork, &tree, &artifacts).unwrap();
-        let child = Project(workspace(&fork).unwrap());
-        assert_eq!(child.0.join("first.secret").exists(), !present);
-        fs::write(child.0.join(".git/override"), "*.txt\n").unwrap();
-        child.git(&["config", "core.excludesFile", ".git/override"]);
-        fs::write(child.0.join("second.secret"), "second").unwrap();
-        fs::write(child.0.join("keep.txt"), "keep").unwrap();
-        apply(&fork).unwrap();
+        fs::write(work.0.join(".git/override"), "*.txt\n").unwrap();
+        work.git(&["config", "core.excludesFile", ".git/override"]);
+        fs::write(work.0.join("second.secret"), "second").unwrap();
+        fs::write(work.0.join("keep.txt"), "keep").unwrap();
+        apply(&run).unwrap();
+        assert_eq!(p.0.join("first.secret").exists(), !present);
         assert_eq!(p.0.join("second.secret").exists(), !present);
         assert_eq!(fs::read(p.0.join("keep.txt")).unwrap(), b"keep");
     }
 }
 
 #[test]
-fn ignored_gitignore_files_still_control_new_paths_in_snapshots_and_forks() {
+fn ignored_gitignore_files_still_control_new_paths_in_isolation() {
     let p = Project::new();
     fs::create_dir_all(p.0.join(".git/info")).unwrap();
     fs::write(p.0.join(".git/info/exclude"), ".gitignore\n*.local\n").unwrap();
@@ -173,11 +161,9 @@ fn ignored_gitignore_files_still_control_new_paths_in_snapshots_and_forks() {
     ] {
         fs::write(work.join(name), "new").unwrap();
     }
-    let patch = diff(&run, None).unwrap();
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    let files = entries(&run, &tree).unwrap();
+    let patch = diff(&run).unwrap();
     for name in ["keep.local", "sub/allowed.local"] {
-        assert!(patch.contains(name) && files.contains_key(name), "{name}");
+        assert!(patch.contains(name), "{name}");
     }
     for name in [
         "skip.local",
@@ -185,23 +171,18 @@ fn ignored_gitignore_files_still_control_new_paths_in_snapshots_and_forks() {
         ".gitignore",
         "sub/.gitignore",
     ] {
-        assert!(!patch.contains(name) && !files.contains_key(name), "{name}");
+        assert!(!patch.contains(name), "{name}");
     }
-    let fork = p.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    let child = workspace(&fork).unwrap();
-    assert!(!child.join(".gitignore").exists());
-    fs::write(child.join("next.local"), "next").unwrap();
-    fs::write(child.join("sub/keep.local"), "ignored").unwrap();
-    assert!(diff(&fork, None).unwrap().contains("next.local"));
+    fs::write(work.join("next.local"), "next").unwrap();
+    assert!(diff(&run).unwrap().contains("next.local"));
     // A private rule replaces the saved one at the same depth, but a
     // saved descendant can still override it.
-    fs::write(child.join(".gitignore"), "!other.local\n*.tmp\n").unwrap();
-    fs::write(child.join("other.local"), "other").unwrap();
-    fs::write(child.join("sub/extra.tmp"), "allowed").unwrap();
-    fs::write(child.join("skip.tmp"), "ignored").unwrap();
-    apply(&fork).unwrap();
-    assert_eq!(fs::read(p.0.join("keep.local")).unwrap(), b"new");
+    fs::write(work.join(".gitignore"), "!other.local\n*.tmp\n").unwrap();
+    fs::write(work.join("other.local"), "other").unwrap();
+    fs::write(work.join("sub/extra.tmp"), "allowed").unwrap();
+    fs::write(work.join("skip.tmp"), "ignored").unwrap();
+    apply(&run).unwrap();
+    assert!(!p.0.join("keep.local").exists());
     assert_eq!(fs::read(p.0.join("sub/allowed.local")).unwrap(), b"new");
     assert_eq!(fs::read(p.0.join("other.local")).unwrap(), b"other");
     assert!(!p.0.join("next.local").exists());
@@ -229,19 +210,16 @@ fn unreadable_rules_are_irrelevant_only_below_excluded_directories() {
     if fs::read(&rule).is_ok() {
         return; // Privileged users can bypass mode bits.
     }
-    let (tree, _) = snapshot(&run).unwrap();
-    assert!(!entries(&run, &tree).unwrap().contains_key("cache/sub/file"));
-    assert!(!diff(&run, None).unwrap().contains("cache/sub/file"));
+    assert!(!diff(&run).unwrap().contains("cache/sub/file"));
     fs::rename(work.join("cache"), work.join("visible")).unwrap();
-    assert!(snapshot(&run).is_err());
+    assert!(diff(&run).is_err());
 }
 
 #[test]
-fn snapshots_and_forks_reject_redirected_store_info() {
+fn diff_and_apply_reject_redirected_store_info() {
     let p = Project::new();
     let run = p.run("source");
     start(&run, &p.0, true).unwrap();
-    let (tree, artifacts) = snapshot(&run).unwrap();
     let info = store(&run).join("info");
     if info.exists() {
         fs::remove_dir_all(&info).unwrap();
@@ -250,17 +228,13 @@ fn snapshots_and_forks_reject_redirected_store_info() {
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("exclude"), "hidden\n").unwrap();
     symlink(outside, &info).unwrap();
-    let fork = p.run("fork");
-    for err in [
-        snapshot(&run).unwrap_err(),
-        branch(&run, &fork, &tree, &artifacts).unwrap_err(),
-    ] {
+    for err in [diff(&run).unwrap_err(), apply(&run).unwrap_err()] {
         assert!(err.to_string().contains("snapshots.git/info"));
     }
 }
 
 #[test]
-fn isolation_preserves_ignore_case_in_snapshots_and_forks() {
+fn isolation_preserves_ignore_case() {
     let p = Project::new();
     p.git(&["config", "core.ignoreCase", "true"]);
     check_local_excludes(
@@ -300,12 +274,12 @@ fn isolation_follows_the_source_info_exclude_link_only_at_launch() {
         &["allowed.local"],
     );
     assert_eq!(fs::read_link(link).unwrap(), Path::new("../local-rules"));
-    let copy = p.0.join(".dfl/runs/fork/workspace/.git/info/exclude");
+    let copy = p.0.join(".dfl/runs/source/workspace/.git/info/exclude");
     assert!(fs::symlink_metadata(copy).unwrap().is_file());
 }
 
 #[test]
-fn nested_forks_keep_repository_configured_excludes_at_their_original_priority() {
+fn nested_workspaces_keep_repository_configured_excludes_at_their_original_priority() {
     let repo = Project::new();
     let app = Project(repo.0.join("app"));
     let run = app.run("source");
@@ -320,20 +294,12 @@ fn nested_forks_keep_repository_configured_excludes_at_their_original_priority()
     assert!(!work.join("existing.local").exists());
     fs::remove_file(rules).unwrap();
     fs::write(work.join("hidden.local"), "private").unwrap();
-    assert!(diff(&run, None).unwrap().is_empty());
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    assert_eq!(tree, baseline(&run).unwrap());
-
-    let fork = app.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    let child = workspace(&fork).unwrap();
-    assert!(!child.join("hidden.local").exists());
-    fs::write(child.join("hidden.local"), "private").unwrap();
+    assert!(diff(&run).unwrap().is_empty());
     let allowed = ["allowed.local", "override.local", "root-only"];
     for name in allowed {
-        fs::write(child.join(name), "keep").unwrap();
+        fs::write(work.join(name), "keep").unwrap();
     }
-    apply(&fork).unwrap();
+    apply(&run).unwrap();
     assert!(!app.0.join("hidden.local").exists());
     for name in allowed {
         assert_eq!(fs::read(app.0.join(name)).unwrap(), b"keep");
@@ -341,7 +307,7 @@ fn nested_forks_keep_repository_configured_excludes_at_their_original_priority()
 }
 
 #[test]
-fn root_forks_use_launch_excludes_even_if_the_agent_removes_or_replaces_them() {
+fn isolation_uses_launch_excludes_even_if_the_agent_removes_or_replaces_them() {
     let p = Project::new();
     let run = p.run("source");
     fs::create_dir_all(p.0.join(".git/info")).unwrap();
@@ -353,24 +319,16 @@ fn root_forks_use_launch_excludes_even_if_the_agent_removes_or_replaces_them() {
     let work = workspace(&run).unwrap();
     fs::remove_file(work.join(".git/info/exclude")).unwrap();
     fs::write(work.join("private.local"), "ignored").unwrap();
-    assert!(diff(&run, None).unwrap().is_empty());
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    assert_eq!(tree, baseline(&run).unwrap());
-
-    let fork = p.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    let child = workspace(&fork).unwrap();
-    assert!(!child.join("private.local").exists());
-    assert!(!child.join("deleted.local").exists());
-    fs::write(child.join(".git/info/exclude"), "keep.local\n").unwrap();
-    fs::write(child.join("private.local"), "ignored").unwrap();
-    fs::write(child.join("keep.local"), "allowed").unwrap();
-    fs::write(child.join("deleted.local"), "restored").unwrap();
-    let patch = diff(&fork, None).unwrap();
+    assert!(diff(&run).unwrap().is_empty());
+    assert!(!work.join("deleted.local").exists());
+    fs::write(work.join(".git/info/exclude"), "keep.local\n").unwrap();
+    fs::write(work.join("keep.local"), "allowed").unwrap();
+    fs::write(work.join("deleted.local"), "restored").unwrap();
+    let patch = diff(&run).unwrap();
     assert!(!patch.contains("private.local"));
     assert!(patch.contains("keep.local"));
     assert!(patch.contains("deleted.local"));
-    apply(&fork).unwrap();
+    apply(&run).unwrap();
     assert!(!p.0.join("private.local").exists());
     assert_eq!(fs::read(p.0.join("keep.local")).unwrap(), b"allowed");
     assert_eq!(fs::read(p.0.join("deleted.local")).unwrap(), b"restored");
@@ -389,24 +347,15 @@ fn ignored_file_in_place_of_a_missing_tracked_parent_is_not_a_restoration() {
     start(&run, &p.0, true).unwrap();
     let work = workspace(&run).unwrap();
     fs::write(work.join("out"), "ignored").unwrap();
-    assert!(diff(&run, None).unwrap().is_empty());
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    assert_eq!(tree, baseline(&run).unwrap());
-
-    let fork = p.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    let child = workspace(&fork).unwrap();
-    assert!(!child.join("out").exists());
-    symlink(".git", child.join("out")).unwrap();
-    assert!(snapshot(&fork)
-        .unwrap_err()
-        .message
-        .contains("unsafe parent"));
-    fs::remove_file(child.join("out")).unwrap();
-    fs::create_dir(child.join("out")).unwrap();
-    fs::write(child.join("out/file"), "restored").unwrap();
-    assert!(diff(&fork, None).unwrap().contains("out/file"));
-    apply(&fork).unwrap();
+    assert!(diff(&run).unwrap().is_empty());
+    fs::remove_file(work.join("out")).unwrap();
+    symlink(".git", work.join("out")).unwrap();
+    assert!(diff(&run).unwrap_err().message.contains("unsafe parent"));
+    fs::remove_file(work.join("out")).unwrap();
+    fs::create_dir(work.join("out")).unwrap();
+    fs::write(work.join("out/file"), "restored").unwrap();
+    assert!(diff(&run).unwrap().contains("out/file"));
+    apply(&run).unwrap();
     assert_eq!(fs::read(p.0.join("out/file")).unwrap(), b"restored");
 }
 
@@ -481,32 +430,16 @@ fn check_local_excludes(
     for name in ignored {
         fs::write(work.join(name), "private").unwrap();
     }
-    let patch = diff(&run, None).unwrap();
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    let files = entries(&run, &tree).unwrap();
+    let patch = diff(&run).unwrap();
     for &name in ignored {
         assert!(!patch.contains(name), "{name}: {patch}");
-        assert!(!files.contains_key(name), "{name}");
     }
     for name in visible() {
         assert!(patch.contains(name), "{name}: {patch}");
-        assert!(files.contains_key(name), "{name}");
     }
-
-    let fork = project.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    let child = workspace(&fork).unwrap();
-    for root in [&work, &child] {
-        let config = fs::read_to_string(root.join(".git/config")).unwrap();
-        assert!(!config.contains("original-only"));
-    }
-    for name in ignored {
-        assert!(!child.join(name).exists(), "{name}");
-        fs::write(child.join(name), "private again").unwrap();
-    }
-    assert_eq!(diff(&fork, None).unwrap(), patch);
-    assert_eq!(snapshot(&fork).unwrap(), (tree, artifacts));
-    apply(&fork).unwrap();
+    let config = fs::read_to_string(work.join(".git/config")).unwrap();
+    assert!(!config.contains("original-only"));
+    apply(&run).unwrap();
     for name in ignored {
         assert!(!project.0.join(name).exists(), "{name}");
     }
@@ -543,37 +476,20 @@ fn ancestor_exclusions_filter_untracked_paths_before_snapshot_name_checks() {
     if byte_names {
         fs::create_dir(work.join("cache/empty").join(invalid)).unwrap();
     }
-    assert!(diff(&run, None).unwrap().is_empty());
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    assert_eq!(tree, baseline(&run).unwrap());
-
-    let fork = app.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    let child = workspace(&fork).unwrap();
-    assert!(!child.join("cache").exists());
-    fs::write(child.join("git~1"), "unsafe").unwrap();
-    assert!(diff(&fork, None)
+    assert!(diff(&run).unwrap().is_empty());
+    fs::write(work.join("git~1"), "unsafe").unwrap();
+    assert!(diff(&run)
         .unwrap_err()
         .message
         .contains("unsafe snapshot path"));
-    fs::remove_file(child.join("git~1")).unwrap();
-    fs::create_dir(child.join("git~1")).unwrap();
-    assert!(snapshot(&fork)
-        .unwrap_err()
-        .message
-        .contains("unsafe snapshot path"));
-    fs::remove_dir(child.join("git~1")).unwrap();
-    fs::create_dir(child.join("cache")).unwrap();
-    fs::write(child.join("cache/git~1"), "ignored again").unwrap();
+    fs::remove_file(work.join("git~1")).unwrap();
     if byte_names {
-        fs::write(child.join("cache").join(invalid), "ignored again").unwrap();
-        fs::write(child.join(invalid), "visible").unwrap();
-        assert!(snapshot(&fork).is_err());
-        fs::remove_file(child.join(invalid)).unwrap();
+        fs::write(work.join(invalid), "visible").unwrap();
+        assert!(diff(&run).is_err());
+        fs::remove_file(work.join(invalid)).unwrap();
     }
-    assert_eq!(snapshot(&fork).unwrap(), (tree, artifacts));
-    fs::write(child.join("result"), "publish").unwrap();
-    apply(&fork).unwrap();
+    fs::write(work.join("result"), "publish").unwrap();
+    apply(&run).unwrap();
     assert!(!app.0.join("cache").exists());
     assert_eq!(fs::read(app.0.join("result")).unwrap(), b"publish");
 }
@@ -592,18 +508,13 @@ fn sparse_parent_can_exclude_the_workspace_itself() {
     let work = workspace(&run).unwrap();
     assert!(work.join(".gitignore").is_file());
     fs::write(work.join("private"), "ignored").unwrap();
-    assert!(diff(&run, None).unwrap().is_empty());
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    let fork = app.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    let child = workspace(&fork).unwrap();
-    assert!(!child.join("private").exists());
-    fs::write(child.join("private"), "ignored again").unwrap();
-    assert_eq!(snapshot(&fork).unwrap(), (tree, artifacts));
+    assert!(diff(&run).unwrap().is_empty());
+    apply(&run).unwrap();
+    assert!(!app.0.join("private").exists());
 }
 
 #[test]
-fn sparse_ignore_rules_and_missing_tracked_paths_survive_forks() {
+fn sparse_ignore_rules_and_missing_tracked_paths_are_respected_at_publication() {
     let repo = Project::new();
     let project = Project(repo.0.join("packages/app"));
     let run = project.run("source");
@@ -630,25 +541,14 @@ fn sparse_ignore_rules_and_missing_tracked_paths_survive_forks() {
     for name in ["new.local", "keep.local", "new.tmp", "visible"] {
         fs::write(work.join(name), "new").unwrap();
     }
-    let patch = diff(&run, None).unwrap();
+    fs::write(work.join("tracked.local"), "restored").unwrap();
+    let patch = diff(&run).unwrap();
     assert!(!patch.contains("new.local"), "{patch}");
     assert!(!patch.contains("new.tmp"), "{patch}");
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    let fork = project.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    let child = workspace(&fork).unwrap();
-    assert!(!child.join("new.local").exists());
-    assert!(!child.join("new.tmp").exists());
-    assert!(!child.join(".gitignore").exists());
-    fs::write(child.join("fork.local"), "ignored").unwrap();
-    fs::write(child.join("fork.tmp"), "ignored").unwrap();
-    fs::write(child.join("tracked.local"), "restored").unwrap();
-    let patch = diff(&fork, None).unwrap();
     assert!(patch.contains("tracked.local"), "{patch}");
-    assert!(!patch.contains("fork.local"), "{patch}");
-    assert!(!patch.contains("fork.tmp"), "{patch}");
-    apply(&fork).unwrap();
-    assert!(!project.0.join("fork.local").exists());
+    apply(&run).unwrap();
+    assert!(!project.0.join("new.local").exists());
+    assert!(!project.0.join("new.tmp").exists());
     assert_eq!(
         fs::read(project.0.join("tracked.local")).unwrap(),
         b"restored"
@@ -660,7 +560,7 @@ fn sparse_ignore_rules_and_missing_tracked_paths_survive_forks() {
 }
 
 #[test]
-fn nested_forks_keep_launch_rules_but_read_private_ignore_edits() {
+fn nested_workspaces_keep_launch_rules_but_read_private_ignore_edits() {
     let repo = Project::new();
     let app = Project(repo.0.join("app"));
     let run = app.run("source");
@@ -674,23 +574,19 @@ fn nested_forks_keep_launch_rules_but_read_private_ignore_edits() {
     fs::write(work.0.join("cache/log"), "ignored").unwrap();
     fs::write(work.0.join("forced.local"), "tracked").unwrap();
     work.git(&["add", "-f", "forced.local"]);
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    let fork = app.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    let child = workspace(&fork).unwrap();
-    assert!(!child.join("cache").exists());
-    assert!(child.join("forced.local").is_file());
-    fs::create_dir(child.join("sub")).unwrap();
-    fs::write(child.join("sub/.gitignore"), "!keep.local\n").unwrap();
-    fs::write(child.join("sub/keep.local"), "allowed").unwrap();
-    fs::write(child.join("sub/skip.local"), "ignored").unwrap();
-    let patch = diff(&fork, None).unwrap();
+    fs::create_dir(work.0.join("sub")).unwrap();
+    fs::write(work.0.join("sub/.gitignore"), "!keep.local\n").unwrap();
+    fs::write(work.0.join("sub/keep.local"), "allowed").unwrap();
+    fs::write(work.0.join("sub/skip.local"), "ignored").unwrap();
+    let patch = diff(&run).unwrap();
+    assert!(!patch.contains("cache/log"));
+    assert!(patch.contains("forced.local"));
     assert!(patch.contains("sub/keep.local"));
     assert!(!patch.contains("sub/skip.local"));
 }
 
 #[test]
-fn empty_directories_survive_checkout_and_independent_forks() {
+fn empty_directories_survive_checkout() {
     let p = Project::new();
     let root = p.0.join("project");
     fs::create_dir_all(root.join("tracked/empty")).unwrap();
@@ -710,38 +606,24 @@ fn empty_directories_survive_checkout_and_independent_forks() {
         assert!(work.join(path).is_dir(), "{path}");
     }
     assert!(!work.join("new/ignored").exists());
-    let before = snapshot(&run).unwrap();
-    fs::create_dir_all(work.join("another/empty")).unwrap();
-    fs::create_dir_all(run.join("artifacts/another/empty")).unwrap();
-    fs::remove_dir(work.join("tracked/empty")).unwrap();
-    let after = snapshot(&run).unwrap();
-    assert_ne!(before.0, after.0);
-    assert_ne!(before.1, after.1);
-    let next = project.run("fork");
-    branch(&run, &next, &after.0, &after.1).unwrap();
-    assert!(next.join("artifacts/another/empty").is_dir());
-    assert!(next.join("workspace/another/empty").is_dir());
-    assert!(!next.join("workspace/tracked/empty").exists());
-    assert_eq!(snapshot(&next).unwrap(), after);
+    assert!(diff(&run).unwrap().is_empty());
 }
 
 #[test]
-fn checkpoints_reject_unrestorable_links_at_capture() {
+fn isolation_rejects_escaping_workspace_links() {
     let p = Project::new();
     let run = p.run("symlinks");
     symlink("file", p.0.join("link")).unwrap();
     start(&run, &p.0, true).unwrap();
     let work = workspace(&run).unwrap();
     assert_eq!(fs::read_link(work.join("link")).unwrap(), Path::new("file"));
-    for path in [work.join("bad"), run.join("artifacts/bad")] {
-        for target in ["../file", "/tmp/file"] {
-            symlink(target, &path).unwrap();
-            assert!(snapshot(&run)
-                .unwrap_err()
-                .message
-                .contains("unsafe symlink"));
-            fs::remove_file(&path).unwrap();
-        }
+    let path = work.join("bad");
+    for target in ["../file", "/tmp/file"] {
+        symlink(target, &path).unwrap();
+        assert!(diff(&run).unwrap_err().message.contains("unsafe symlink"));
+        assert!(apply(&run).is_err());
+        assert!(!exists(&p.0.join("bad")));
+        fs::remove_file(&path).unwrap();
     }
 }
 
@@ -754,7 +636,7 @@ fn live_diff_does_not_accumulate_private_objects() {
     let before = count();
     for text in ["one", "two"] {
         fs::write(run.join("workspace/new"), text).unwrap();
-        assert!(diff(&run, None).unwrap().contains(text));
+        assert!(diff(&run).unwrap().contains(text));
         assert_eq!(count(), before);
     }
 }
@@ -824,11 +706,7 @@ fn nested_dfl_link_excludes_physical_run_data_only() {
 
     fs::create_dir_all(work.join(".dfl/runs/new")).unwrap();
     fs::write(work.join(".dfl/runs/new/log"), "private").unwrap();
-    assert!(diff(&run, None).unwrap().is_empty());
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    let fork = p.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    assert!(!fork.join("workspace/sub/state/runs").exists());
+    assert!(diff(&run).unwrap().is_empty());
     fs::write(work.join("result"), "publish").unwrap();
     apply(&run).unwrap();
     assert_eq!(fs::read(sub.join("result")).unwrap(), b"publish");
@@ -840,24 +718,13 @@ fn nested_dfl_link_excludes_physical_run_data_only() {
 }
 
 #[test]
-fn new_run_data_stays_out_of_checkpoints_diff_and_publication() {
+fn new_run_data_stays_out_of_diff_and_publication() {
     let p = Project::new();
     let run = p.run("source");
     start(&run, &p.0, true).unwrap();
     let work = workspace(&run).unwrap();
     write_run_data(&work);
-    assert!(diff(&run, None).unwrap().is_empty());
-
-    let artifact = "artifacts/packages/app/.dfl/runs/report";
-    fs::create_dir_all(run.join(artifact).parent().unwrap()).unwrap();
-    fs::write(run.join(artifact), "user data").unwrap();
-    let (tree, artifacts) = snapshot(&run).unwrap();
-    let fork = p.run("fork");
-    branch(&run, &fork, &tree, &artifacts).unwrap();
-    for dir in RUN_DIRS {
-        assert!(!fork.join("workspace").join(dir).exists(), "{dir}");
-    }
-    assert_eq!(fs::read(fork.join(artifact)).unwrap(), b"user data");
+    assert!(diff(&run).unwrap().is_empty());
 
     fs::write(work.join("result"), "publish").unwrap();
     apply(&run).unwrap();
@@ -888,20 +755,16 @@ fn legacy_run_data_is_not_recaptured_or_published_as_a_deletion() {
 
     let work = workspace(&run).unwrap();
     fs::write(work.join(name), "changed").unwrap();
-    let (tree, _) = snapshot(&run).unwrap();
+    let tree = live(&run, true).unwrap();
     let files = entries(&run, &tree).unwrap();
     assert!(!files.contains_key(name));
     assert!(!files.contains_key(linked));
-    assert!(diff(&run, None).unwrap().is_empty());
-    assert!(diff(&run, Some((&base, &tree))).unwrap().is_empty());
+    assert!(diff(&run).unwrap().is_empty());
     fs::write(work.join("result"), "publish").unwrap();
     apply(&run).unwrap();
     assert_eq!(fs::read(&log).unwrap(), b"private");
     assert_eq!(fs::read(p.0.join(linked)).unwrap(), b"private");
-    assert!(applied_diff(&run).unwrap().contains("+publish"));
-    rollback(&run).unwrap();
-    assert!(!p.0.join("result").exists());
-    assert_eq!(fs::read(&log).unwrap(), b"private");
+    assert_eq!(fs::read(p.0.join("result")).unwrap(), b"publish");
 }
 
 #[test]
@@ -929,7 +792,7 @@ fn dirty_working_bytes_and_index_are_independent() {
         assert!(!work.join(path).exists());
     }
     assert!(!root.join("bad").exists());
-    assert!(diff(&run, None).unwrap().is_empty());
+    assert!(diff(&run).unwrap().is_empty());
     fs::write(work.join("tracked"), "agent").unwrap();
     fs::write(work.join("new"), "new").unwrap();
     fs::remove_file(work.join("a\n\"b")).unwrap();
@@ -949,14 +812,7 @@ fn dirty_working_bytes_and_index_are_independent() {
     assert!(!root.join("a\n\"b").exists());
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
     assert!(ensure_pending(&run).is_err());
-    let patch = applied_diff(&run).unwrap();
-    assert!(patch.contains("+agent"));
-    rollback(&run).unwrap();
-    assert_eq!(applied_diff(&run).unwrap(), patch);
-    assert_eq!(fs::read(root.join("tracked")).unwrap(), b"modified\r\n");
-    assert_eq!(fs::read(root.join("a\n\"b")).unwrap(), [0, 1, 2]);
-    assert!(!root.join("new").exists());
-    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read(root.join("new")).unwrap(), b"new");
 }
 
 fn assert_stage(p: &Project, object: &str, expected: &[u8]) {
@@ -1057,9 +913,9 @@ fn existing_unmerged_index_blocks_an_unrelated_publication_before_writes() {
 }
 
 #[test]
-fn reapply_does_not_merge_new_independent_edits() {
+fn publication_merges_independent_edits_but_diff_keeps_the_launch_baseline() {
     let p = Project::new();
-    let run = p.run("reapply");
+    let run = p.run("merge");
     let file = p.0.join("story");
     fs::write(&file, "first\nmiddle\nlast\n").unwrap();
     start(&run, &p.0, true).unwrap();
@@ -1068,12 +924,14 @@ fn reapply_does_not_merge_new_independent_edits() {
         "first\nmiddle\nagent\n",
     )
     .unwrap();
-    apply(&run).unwrap();
-    rollback(&run).unwrap();
+    let patch = diff(&run).unwrap();
+    assert!(patch.contains("-last") && patch.contains("+agent"));
     fs::write(&file, "mine\nmiddle\nlast\n").unwrap();
-    assert!(apply(&run).unwrap_err().message.contains("conflict"));
-    assert_eq!(publication_status(&run), "rolled_back");
-    assert_eq!(fs::read(&file).unwrap(), b"mine\nmiddle\nlast\n");
+    apply(&run).unwrap();
+    assert_eq!(publication_status(&run), "applied");
+    assert_eq!(fs::read(&file).unwrap(), b"mine\nmiddle\nagent\n");
+    assert_eq!(diff(&run).unwrap(), patch);
+    assert!(apply(&run).is_err());
 }
 
 #[test]
@@ -1096,27 +954,12 @@ fn content_only_publication_preserves_exact_permissions() {
     for (name, _) in files {
         fs::write(work.join(name), "new").unwrap();
     }
-    let check = |contents: &str| {
-        for (name, mode) in files {
-            let path = p.0.join(name);
-            assert_eq!(fs::read_to_string(&path).unwrap(), contents, "{name}");
-            assert_eq!(fs::metadata(path).unwrap().mode() & 0o7777, mode, "{name}");
-        }
-    };
     apply(&run).unwrap();
-    check("new");
-    rollback(&run).unwrap();
-    check("old");
-
-    // Git cannot see a change to just the group execute bit.
-    let path = p.0.join("owner-exec");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o754)).unwrap();
-    assert!(apply(&run).unwrap_err().message.contains("conflict"));
-    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o754);
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o744)).unwrap();
-    check("old");
-    apply(&run).unwrap();
-    check("new");
+    for (name, mode) in files {
+        let path = p.0.join(name);
+        assert_eq!(fs::read(&path).unwrap(), b"new", "{name}");
+        assert_eq!(fs::metadata(path).unwrap().mode() & 0o7777, mode, "{name}");
+    }
 }
 
 #[test]
@@ -1136,77 +979,56 @@ fn publication_honors_executable_changes_and_new_file_permissions() {
     fs::write(work.join("added"), "new").unwrap();
     fs::set_permissions(work.join("added"), fs::Permissions::from_mode(0o744)).unwrap();
     let mode = |name: &str| fs::metadata(p.0.join(name)).unwrap().mode() & 0o7777;
-    let check_published = || {
-        for (name, _, after) in changes {
-            assert_eq!(mode(name), after, "{name}");
-        }
-        assert_eq!(mode("added"), 0o744);
-    };
     apply(&run).unwrap();
-    check_published();
-    rollback(&run).unwrap();
-    for (name, before, _) in changes {
-        assert_eq!(mode(name), before, "{name}");
+    for (name, _, after) in changes {
+        assert_eq!(mode(name), after, "{name}");
     }
-    assert!(!p.0.join("added").exists());
-    apply(&run).unwrap();
-    check_published();
+    assert_eq!(mode("added"), 0o744);
 }
 
 #[test]
-fn rollback_preflights_every_path_and_excludes_skipped_edits() {
+fn publication_preflights_every_path_and_skips_matching_edits() {
     let p = Project::new();
-    let run = p.run("roundtrip");
+    let run = p.run("preflight");
     let root = &p.0;
-    fs::write(root.join("z"), "old").unwrap();
-    fs::set_permissions(root.join("z"), fs::Permissions::from_mode(0o640)).unwrap();
     start(&run, root, true).unwrap();
     let work = workspace(&run).unwrap();
-    fs::write(work.join("z"), "new").unwrap();
+    fs::create_dir(work.join("z")).unwrap();
+    fs::write(work.join("z/output"), "new").unwrap();
     fs::write(work.join("*"), "first").unwrap();
     fs::write(work.join("skip"), "matching").unwrap();
     fs::write(root.join("skip"), "matching").unwrap();
-    let (a, b) = snapshot(&run).unwrap();
-    apply(&run).unwrap();
-    let patch = applied_diff(&run).unwrap();
-    assert!(patch.contains("+first") && !patch.contains("matching"));
-    fs::write(root.join("skip"), "user").unwrap();
-    p.git(&["add", "skip"]);
-    let inode = fs::metadata(root.join("*")).unwrap().ino();
-    fs::set_permissions(root.join("z"), fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(rollback(&run).unwrap_err().message.contains("conflict"));
-    assert_eq!(fs::metadata(root.join("*")).unwrap().ino(), inode);
-    assert!(!run.join("apply.pending").exists());
-    fs::set_permissions(root.join("z"), fs::Permissions::from_mode(0o640)).unwrap();
-    rollback(&run).unwrap();
+    let inode = fs::metadata(root.join("skip")).unwrap().ino();
+    symlink(".git", root.join("z")).unwrap();
+    assert!(apply(&run).is_err());
+    assert_eq!(publication_status(&run), "pending");
     assert!(!root.join("*").exists());
-    assert_eq!(fs::read(root.join("z")).unwrap(), b"old");
-    assert_eq!(fs::read(root.join("skip")).unwrap(), b"user");
-    let child = p.run("child");
-    branch(&run, &child, &a, &b).unwrap();
-    assert_eq!(snapshot(&child).unwrap(), (a, b));
-    discard(&run).unwrap();
-    assert_eq!(publication_status(&run), "discarded");
+    assert!(!root.join(".git/output").exists());
+    assert!(!run.join("apply.pending").exists());
+
+    fs::remove_file(root.join("z")).unwrap();
+    apply(&run).unwrap();
+    assert_eq!(fs::read(root.join("*")).unwrap(), b"first");
+    assert_eq!(fs::read(root.join("z/output")).unwrap(), b"new");
+    assert_eq!(fs::metadata(root.join("skip")).unwrap().ino(), inode);
+    assert!(diff(&run).unwrap().contains("+matching"));
 }
 
 #[test]
-fn fork_restores_selected_files_and_keeps_original_baseline() {
+fn discard_removes_private_edits_without_publishing() {
     let p = Project::new();
     let run = p.run("source");
     start(&run, &p.0, true).unwrap();
     let work = workspace(&run).unwrap();
     fs::write(work.join("file"), "first").unwrap();
     fs::write(run.join("artifacts/file"), "artifact").unwrap();
-    let (a, b) = snapshot(&run).unwrap();
-    fs::write(work.join("file"), "later").unwrap();
-    let next = p.run("fork");
-    branch(&run, &next, &a, &b).unwrap();
-    assert_eq!(fs::read(next.join("artifacts/file")).unwrap(), b"artifact");
-    assert!(diff(&run, Some((&a, ""))).unwrap().contains("+later"));
     discard(&run).unwrap();
+    assert_eq!(publication_status(&run), "discarded");
     assert!(workspace(&run).is_err());
-    assert!(diff(&next, None).unwrap().contains("+first"));
-    assert_eq!(snapshot(&next).unwrap(), (a, b));
+    assert!(apply(&run).is_err());
+    assert!(!work.exists());
+    assert!(!p.0.join("file").exists());
+    assert_eq!(fs::read(run.join("artifacts/file")).unwrap(), b"artifact");
 }
 
 #[test]
@@ -1238,14 +1060,14 @@ fn ordinary_subdirectory_diff_and_non_git_fallback() {
     start(&run, &sub.0, false).unwrap();
     fs::write(sub.0.join("new"), "visible").unwrap();
     fs::write(p.0.join("outside"), "hidden").unwrap();
-    let patch = diff(&run, None).unwrap();
+    let patch = diff(&run).unwrap();
     assert!(patch.contains("+visible") && !patch.contains("hidden"));
     assert!(discard(&run).is_err());
     fs::remove_dir_all(p.0.join(".git")).unwrap();
     let run = p.run("plain");
     start(&run, &p.0, false).unwrap();
     assert_eq!(workspace(&run).unwrap(), p.0);
-    assert!(diff(&run, None).is_err());
+    assert!(diff(&run).is_err());
     let failed = p.run("isolated");
     assert!(start(&failed, &p.0, true).is_err());
     assert!(workspace(&failed).is_err());
@@ -1263,11 +1085,11 @@ fn private_git_hooks_and_redirects_cannot_reach_the_original() {
     fs::write(&hook, "#!/bin/sh\ntouch hook-ran\nexit 1\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(work.join("new"), "agent").unwrap();
-    snapshot(&run).unwrap();
+    live(&run, true).unwrap();
     assert!(!db.join("hook-ran").exists());
     fs::rename(db.join("objects"), db.join("old")).unwrap();
     symlink(p.0.join(".git/objects"), db.join("objects")).unwrap();
-    assert!(snapshot(&run).is_err());
+    assert!(live(&run, true).is_err());
     assert!(apply(&run).is_err());
     assert!(!p.0.join("new").exists());
     fs::remove_file(db.join("objects")).unwrap();

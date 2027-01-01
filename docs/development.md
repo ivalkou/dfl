@@ -33,7 +33,7 @@ for installation overrides and the equivalent Cargo commands.
 
 To test [Implement a feature](../examples/workflows/implement-feature.dfl) and
 [Investigate and fix a bug](../examples/workflows/fix-bug.dfl), run this command
-from the repository root on Unix with Cargo, Bash, `sh` and Git installed:
+from the repository root on Unix with Cargo, Bash and `sh` installed:
 
 ```sh
 cargo test --test program patch_workflows_
@@ -48,6 +48,3 @@ Two tests run `dfl exec` with a preset check exit status for each attempt.
 They verify that the check passes and the reviewer approves **on the same
 attempt**. They also cover the retry limit and blocked, invalid or missing
 reviews.
-
-A third test uses a temporary Git repository to verify that `dfl fork` can
-continue from a completed review in an isolated run without rerunning steps.

@@ -449,7 +449,6 @@ mod tests {
 
     fn step(status: &'static str, order: usize) -> LiveStep {
         LiveStep {
-            live_addr: None,
             status,
             elapsed: Duration::from_millis(1250),
             order,

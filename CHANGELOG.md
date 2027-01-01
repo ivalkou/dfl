@@ -11,7 +11,7 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - Press `t` in Details to show or hide available Pi thinking blocks and Codex
   reasoning summaries independently of the expanded log.
 - Direct and isolated runs now [save workflow sources](docs/runtime.md#source-snapshots)
-  under `sources/`. Resume, gate, Retry and fork reuse saved copies even if
+  under `sources/`. Resume, gate and Retry reuse saved copies even if
   originals change. Rerun reads fresh sources. Workspace and artifact scripts
   remain live, and older journals retain their original checks.
 - Gates can offer inline or JSON choices, recommended defaults, multiple
@@ -41,14 +41,21 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
-- The first `dfl apply ID` and automatic publication now merge isolated edits
-  with the current worktree on the original branch, using the launch snapshot
-  as the base. Clean merges leave the Git index untouched. Rollback and reapply
-  still check the exact published changes without merging again.
+- **Breaking CLI change:** Removed `dfl fork`, `dfl rollback`, `dfl diff --step`
+  and `dfl diff --applied`. Runs no longer save per-step checkpoints or emit
+  checkpoint or rollback events. Use `dfl diff ID` or **[3] Changes** for the
+  overall diff since launch. Use `dfl resume ID` or Retry to continue with
+  partial edits, or start a new run for a fresh attempt. Publication is now
+  one-time only, even for older runs: `dfl apply ID` cannot reapply a run
+  previously rolled back. Review and manage published changes in Git.
+  In the dashboard, Discard moved from `[x]` to `[d]`.
+- `dfl apply ID` and automatic publication now merge isolated edits with the
+  current worktree on the original branch, using the launch snapshot as the
+  base. Clean merges leave the Git index untouched.
   **A nonzero exit can now mean changes were published.** If publication is
   `conflicted`, DFL published all changes and reported `apply_conflict`.
   [Resolve unmerged paths in Git](docs/runtime.md#resolve-a-published-conflict)
-  rather than retrying. That run cannot be rolled back, reapplied or resumed.
+  rather than retrying. That run cannot be resumed.
 - The dashboard now has four tabs: `[1] Workflow`, `[2] Result`,
   `[3] Changes` and `[4] Artifacts`. `[Tab]` cycles through them. In Workflow, `[v]` switches
   between Tree and Graph without changing selection or follow mode. The view
@@ -79,8 +86,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Fixed
 
+- Isolated runs stop before the next step if the private `.git` directory
+  has been replaced with a symlink or a `gitdir:` file.
 - Resource scripts can use relative imports, helpers and data files in any
-  language after resume or fork. Runs under `.dfl/workflows/` now snapshot
+  language after resume. Runs under `.dfl/workflows/` now snapshot
   the entire workflow tree, including unused and Git-ignored regular files.
   Keep secrets outside it. Standalone workflows can use a dedicated script
   subdirectory without snapshotting the entire project.
@@ -117,9 +126,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - `check_source` and `check_source_for_adapter` now reject direct imports of
   workflows and count the first `include` toward the 16-edge limit, just as
   file-based checks do.
-- Isolated runs and forks preserve Git ignore rules from the original
+- Isolated runs preserve Git ignore rules from the original
   repository, including `.git/info/exclude` and parent `.gitignore` files.
-  Ignored files stay out of diffs, checkpoints and publication even when
+  Ignored files stay out of diffs and publication even when
   the workspace is a subdirectory.
 - Interactive screens now redraw in a single synchronized update on supported
   terminals to prevent flicker during navigation.
@@ -139,7 +148,7 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - The editor guides and `examples/parallel.dfl` now correctly identify `v`
   as the key to switch between Graph and Tree in interactive `dfl view`.
 - The [development guide](docs/development.md) now selects the integration
-  tests for both patch starters and lists Git as a requirement for the fork test.
+  tests for both patch starters.
 - `dfl resume` now rejects fractional journal versions such as `1.5` instead
   of truncating them to `1`.
 - `review-changes.dfl` and `param-fail.dfl` now reject isolated runs instead
@@ -150,9 +159,6 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   run's logs in a custom directory without hiding neighboring files.
 - `make install-vscode` now updates only registry entries that clearly match
   this checkout's versioned links, leaving other DFL installations untouched.
-- `dfl rollback` now reports a conflict if you manually undo a published
-  change. It leaves all files untouched and the run's publication status
-  `applied`.
 - DFL now rejects paths that leave the allowed directory, even within a
   chain of symlinks that leads back inside or when the final file does not
   exist. This also applies to imports and resources.
@@ -167,9 +173,6 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - If logging `step_end` fails during an interruption, `run`, `shell` and
   `run-script` now skip `:on-fail` and exit with code `130`. Resume retries
   the interrupted step, preserving the correction session and retry budget.
-- `dfl fork` now redirects inherited `gate` comments that consist of a single
-  absolute path under the parent's `workspace/`, `artifacts/` or `tmp/` to the
-  new run, just like other step outputs.
 - Named `shell` and `run-script` steps now reject replaced stdout logs instead
   of publishing the replacement's contents or saving them in the resume journal.
 - DFL now detects forbidden `..` components in literal and computed paths
@@ -186,14 +189,11 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - The dashboard now shows each running step and its active tools on the same
   row, with separate rows for parallel steps and a count of steps that do not fit.
   Long model names and a full activity history no longer hide active tools.
-- In isolated runs, **Changes** now shows added and removed line counts for
-  each completed checkpoint without requiring you to select it first.
 - **Graph** and **Changes** now show `No changes` for empty comparisons.
   Binary edits, mode changes and renames remain visible even at `+0 -0`.
 - Tree and Graph show the current `until` iteration and limit (for example,
   `2/5`). Steps not yet visited in that iteration no longer show status,
-  elapsed time, Activity or answers from the previous iteration. In isolated
-  runs, Graph no longer labels an earlier iteration's checkpoint as selected.
+  elapsed time, Activity or answers from the previous iteration.
 - Resume reserves distinct attempt log paths even after log cleanup, preventing
   patch workflows from accepting an earlier review as a fresh approval.
 - Isolation excludes run data reached through nested `.dfl` symlinks.
@@ -241,18 +241,15 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - The feature and bug-fix starters no longer accept an interrupted reviewer's
   approval on resume. External reviewers must include the current attempt's
   `DFL_STEP_LOG` on [line two of `review.md`](docs/running.md#ready-to-run-developer-workflows).
-  Forks from the review checkpoint reuse the verified report.
 - DFL now rechecks journal and log files before reopening them for writing,
   so a step cannot redirect later writes through a symlink or a changed
   parent directory. This also covers gate editing and Codex MCP discovery.
-  `resume` and `fork` reject redirected external log roots for new runs.
+  `resume` rejects redirected external log roots for new runs.
   `resume` checks the journal and per-run log directories independently,
   even when redirected within the same workspace or log root. On Unix,
   DFL refuses to write the PID to a hard-linked `.lock`.
 - `dfl gate` and terminal review now let you inspect and answer requests
   for direct runs when `.dfl` is a symlink inside the program workspace.
-- `dfl fork` now redirects saved paths with spaces to the new run even when
-  the file does not yet exist, so later writes do not affect the parent run.
 - `dfl resume` now detects retargeted symlinks for executed workspace and
   artifact scripts, even when the new target has identical contents.
 - The v1 schema and reference for `dfl view FILE --output json` now cover

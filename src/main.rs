@@ -90,10 +90,7 @@ fn run_cli() -> Result<()> {
     if command == "fmt" {
         return fmt_cli::run(&args[1..]);
     }
-    if matches!(
-        command,
-        "workspace" | "diff" | "apply" | "rollback" | "discard" | "fork"
-    ) {
+    if matches!(command, "workspace" | "diff" | "apply" | "discard") {
         return saved_run_command(command, &args[1..]);
     }
     if command != "doctor"
@@ -660,11 +657,7 @@ fn run_policy(
 fn saved_run_command(command: &str, args: &[String]) -> Result<()> {
     let mut id = None;
     let mut base = None;
-    let mut checkpoint = None;
-    let mut applied = false;
-    let mut auto_apply = None;
     let mut output = None;
-    let mut verbose = false;
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -675,34 +668,8 @@ fn saved_run_command(command: &str, args: &[String]) -> Result<()> {
         match arg {
             "-h" | "--help" => return help::show(command),
             "--workspace" if base.is_none() => base = Some(config::expand_tilde(value()?)),
-            "--applied" if command == "diff" && !applied && checkpoint.is_none() => applied = true,
-            "--auto-apply" | "--no-auto-apply" if command == "fork" => {
-                set_auto_apply(&mut auto_apply, arg)?;
-            }
-            "--output"
-                if matches!(command, "fork" | "apply" | "rollback" | "discard")
-                    && output.is_none() =>
-            {
+            "--output" if matches!(command, "apply" | "discard") && output.is_none() => {
                 output = Some(OutputFormat::parse(value()?)?);
-            }
-            "--verbose" if command == "fork" && !verbose => verbose = true,
-            "--step" | "--from"
-                if !applied
-                    && checkpoint.is_none()
-                    && matches!((command, arg), ("diff", "--step") | ("fork", "--from")) =>
-            {
-                let raw = value()?;
-                checkpoint = Some(
-                    raw.parse::<usize>()
-                        .ok()
-                        .filter(|_| raw.bytes().all(|b| b.is_ascii_digit()))
-                        .ok_or_else(|| {
-                            Error::parse(
-                                format!("{arg} expects a nonnegative checkpoint number"),
-                                None,
-                            )
-                        })?,
-                );
             }
             _ if !arg.starts_with('-') && id.is_none() => id = Some(arg),
             _ => {
@@ -714,9 +681,6 @@ fn saved_run_command(command: &str, args: &[String]) -> Result<()> {
         }
     }
     let id = id.ok_or_else(|| Error::parse(format!("{command} requires a run id"), None))?;
-    if command == "fork" && checkpoint.is_none() {
-        return Err(Error::parse("fork requires --from N", None));
-    }
     let base = base.unwrap_or_else(|| PathBuf::from("."));
     let run = journal::locate_run_dir(&base, id)?;
     let (journal, _) = Journal::inspect_snapshot(&run.join(journal::JOURNAL_FILE))?;
@@ -741,11 +705,7 @@ fn saved_run_command(command: &str, args: &[String]) -> Result<()> {
             return Ok(());
         }
         "diff" => {
-            let patch = if applied {
-                isolation::applied_diff(&run)?
-            } else {
-                recovery::diff(&run, checkpoint)?
-            };
+            let patch = isolation::diff(&run)?;
             if !patch.is_empty() {
                 console::stdout_unlimited_block(&patch);
             }
@@ -753,29 +713,8 @@ fn saved_run_command(command: &str, args: &[String]) -> Result<()> {
         }
         _ => {}
     }
-    let lock = journal::RunLock::acquire(&run, id)?;
-    match (command, checkpoint) {
-        ("apply" | "rollback" | "discard", None) => {
-            recovery::publish(&run, command, output.unwrap_or_default())
-        }
-        ("fork", Some(from)) => {
-            let output = output.unwrap_or_default();
-            console::set_verbose(verbose);
-            let terminal = Terminal::open(output)?;
-            let child = recovery::fork(&run, from)?;
-            drop(lock);
-            run_resume(
-                &child,
-                &base,
-                output,
-                verbose,
-                (terminal, None),
-                auto_apply,
-                None,
-            )
-        }
-        _ => unreachable!(),
-    }
+    let _lock = journal::RunLock::acquire(&run, id)?;
+    recovery::publish(&run, command, output.unwrap_or_default())
 }
 
 enum LaunchResult {
@@ -959,7 +898,6 @@ impl Launch {
                 }
                 match action? {
                     dashboard::Action::Exit => {}
-                    dashboard::Action::Fork(id) => return Ok(LaunchResult::Next(id)),
                     dashboard::Action::Resume => {
                         *resume_screen = Some(screen);
                         return Ok(runner
@@ -1475,26 +1413,12 @@ mod tests {
         for (command, args) in [
             ("workspace", ""),
             ("workspace", "id --workspace --verbose"),
-            ("diff", "id --step -1"),
-            ("diff", "id --step +2"),
-            ("diff", "id --step 1 --step 2"),
+            ("diff", "id --step 1"),
             ("diff", "id --from 0"),
-            ("diff", "id --applied --step 1"),
-            ("diff", "id --step 0 --applied"),
-            ("diff", "id --applied --applied"),
+            ("diff", "id --applied"),
             ("diff", "id --output jsonl"),
-            ("fork", "id --from 0 --auto-apply --no-auto-apply"),
-            ("fork", "id --from 0 --auto-apply --auto-apply"),
-            ("fork", "id --from 0 --no-isolate"),
-            ("fork", "id"),
-            ("fork", "id --step 0"),
-            ("fork", "id --from one"),
-            ("fork", "id --from 0 --from 1"),
             ("apply", "id --isolate"),
             ("apply", "id --output text --output jsonl"),
-            ("rollback", "id --force"),
-            ("rollback", "id --applied"),
-            ("rollback", "id --output json"),
             ("discard", "id --output"),
             ("discard", "id extra"),
         ] {

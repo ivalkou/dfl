@@ -13,7 +13,6 @@ use dfl::text::{collect_escape_sequence, format_cost, format_count, skip_escape}
 
 #[derive(Clone, Debug)]
 pub struct LiveStep {
-    pub live_addr: Option<Arc<str>>,
     pub status: &'static str,
     pub elapsed: Duration,
     pub order: usize,
@@ -27,7 +26,6 @@ const MAX_ACTIVITY: usize = 32;
 const MAX_CHARS: usize = 512;
 
 struct Entry {
-    addr: Arc<str>,
     status: &'static str,
     started: Instant,
     elapsed: Option<Duration>,
@@ -421,7 +419,6 @@ pub fn live_steps() -> HashMap<String, LiveStep> {
         .map(|(id, step)| {
             let elapsed = step.elapsed.unwrap_or_else(|| step.started.elapsed());
             let snapshot = LiveStep {
-                live_addr: Some(step.addr.clone()),
                 status: step.status,
                 elapsed,
                 answer: step.answer.clone(),
@@ -485,7 +482,6 @@ pub fn track_begin(addr: &str) -> Box<dyn std::any::Any> {
             restored = log.is_some();
             let (agent_log, elapsed) = log.unwrap_or_default();
             let entry = Entry {
-                addr: addr.into(),
                 status: "running",
                 started: Instant::now(),
                 elapsed: restored.then_some(elapsed),

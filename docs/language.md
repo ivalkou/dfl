@@ -1333,7 +1333,7 @@ syntax (`#"..."`) is not used in `:reads`, `:writes`, `validate`, `exists?`
 or `read-file` paths. `(optional path)` can wrap any `:reads` path once,
 including a [binding](#bindings).
 
-By default, DFL works in place. With [run isolation](runtime.md#run-isolation-and-checkpoints),
+By default, DFL works in place. With [run isolation](runtime.md#run-isolation),
 DFL resolves the program workspace first, then runs steps in a private Git
 snapshot of that directory. Agents, shell and script steps and child workflows share it,
 including parallel branches. Run data and artifacts stay under the original
@@ -1351,7 +1351,7 @@ Only the operator can enable automatic publication. `--auto-apply` or
 `--no-auto-apply` alone does not select a mode. `:auto-apply` is not a workflow
 header option. Manual and automatic publication both merge isolated edits
 into the current worktree on the original branch, using the launch snapshot
-as the base. [Published conflicts](runtime.md#resolve-a-published-conflict)
+as the base. Each run can publish only once. [Published conflicts](runtime.md#resolve-a-published-conflict)
 are resolved in Git, not by resuming the workflow.
 
 Three workspace levels are distinguished:
@@ -1427,13 +1427,10 @@ and exit code 130.
 
 ### Recovery
 
-To retry from a saved state instead of keeping partial writes, use
-`dfl fork ID --from N` on an isolated run. Checkpoint 0 is the initial state.
-Each successful `run`, `shell`, `run-script` and `run-file` saves a checkpoint. A `parallel`
-block saves one for the entire block. A fork does not undo external effects.
-Forks default to manual publication. You can fork even after `dfl apply ID`
-or `dfl rollback ID`, but not after `dfl discard ID`. See the
-[publication and recovery rules](runtime.md#recover-or-publish-isolated-work).
+Resume and Retry recover execution progress, not earlier file contents.
+For isolated runs, `dfl diff ID` shows the overall workspace changes since
+launch. [Publishing partial edits or discarding the private workspace](runtime.md#recover-or-publish-isolated-work)
+prevents resume.
 
 Real `dfl run` launches are resumable through an internal run journal (operational details in
 [dfl resume](runtime.md#dfl-resume)); `dfl exec` runs do not create a journal and are not
@@ -1463,8 +1460,8 @@ journal for replay.
 
 Direct and isolated runs save the root workflow and all transitive static
 dependencies at startup. A workspace or artifact `run-file` child and its
-static dependencies are saved on first load. Resume, gate decisions, Retry
-and fork reuse these [source snapshots](runtime.md#source-snapshots). Rerun
+static dependencies are saved on first load. Resume, gate decisions and Retry
+reuse these [source snapshots](runtime.md#source-snapshots). Rerun
 reads current sources. Runs launched under `.dfl/workflows/` save that whole
 workflow tree, including script helpers and data files. For standalone workflows,
 keep resource scripts and helpers together in a dedicated subdirectory.

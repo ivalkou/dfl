@@ -12,10 +12,8 @@ Commands:
   resume     Continue a run or browse saved sessions.
   gate       List, inspect or answer pending review requests.
   workspace  Print the working directory of a run.
-  diff       Show workspace changes for a run or checkpoint.
-  fork       Start a new run from an isolated checkpoint.
-  apply      Copy isolated changes to the original workspace.
-  rollback   Undo the changes published by a run.
+  diff       Show all workspace changes since launch.
+  apply      Merge isolated changes into the original workspace once.
   discard    Remove isolated work and keep the logs.
   check      Validate a workflow, library, test suite, or config.
   test       Run workflow tests, optionally including integration cases.
@@ -172,12 +170,12 @@ Live: [1] Workflow, [2] Result, [3] Changes, [4] Artifacts.
 [Tab] and [Shift+Tab] cycle tabs. In Artifacts: [Enter] full view, [e] edit after stopping.
 In Workflow, [v] (v/V or м/М) switches between Tree and Graph. The view,
 selected step and follow setting persist across tabs.
-A dot marks an unread result. In Changes, select a checkpoint with [↑/↓],
-then [→] to browse files. [Enter] opens the full diff; [Esc] goes back.
+A dot marks an unread result. In Changes, use [↑/↓] to preview a file.
+[Enter] opens its full diff; [Esc] goes back.
 After an isolated run, press [p] on any tab outside the full diff, then [Enter]
 to apply. If you quit with pending edits, press [3] to review or [q] to leave
-without applying. In Changes: [u] rollback, [p] reapply, [x] discard, [f] fork
-from a checkpoint. History is read-only.
+without applying. In Changes, [d] discards the isolated workspace without
+undoing published edits. History is read-only.
 In Tree and Graph: [↑/↓] select, [Enter] details, [Space] fold, [f] follow.
 Result and Details follow new output. Use [↑/↓] to scroll.
 In Details, press [l] to expand or collapse the log.
@@ -186,7 +184,7 @@ or retry after failure. [Ctrl+R] opens the rerun menu in either case.
 After success, [r] opens that menu. Confirm with [Enter]. Press [q] to exit.
 Use --verbose for streaming text.
 
-  --isolate               Run in a private Git snapshot with step checkpoints.
+  --isolate               Run in a private Git snapshot.
   --no-isolate            Work in place and disable automatic publication.
   --auto-apply            Isolate and publish changes after success.
   --no-auto-apply         Turn off publication but keep isolation settings.
@@ -195,8 +193,8 @@ Use --verbose for streaming text.
 CLI flags override :isolate and :auto-apply in init.dfl. A workflow header
 can require isolation (:isolate #t) or direct execution (:isolate #f).
 The requirement selects the mode if unspecified and rejects conflicts.
-Otherwise both settings default to off. If publication fails, the workflow
-is complete. Resolve conflicts and retry with 'dfl apply <run_id>'."
+Otherwise both settings default to off. If publication reports conflicts,
+resolve them in Git. The changes are already published; do not retry apply."
         }
         "exec" => {
             "Usage: dfl exec <file.dfl> [options]
@@ -215,47 +213,28 @@ Print the absolute working directory, including for a running workflow.
 Use --workspace to locate the run from its original base directory."
         }
         "diff" => {
-            "Usage: dfl diff <run_id> [--step N | --applied] [--workspace <dir>]
+            "Usage: dfl diff <run_id> [--workspace <dir>]
 
-Show a Git patch from the start of the run to the current working files.
-For isolated runs, --step N shows changes from checkpoint N-1 to N.
-Use --applied to show only changes DFL published, even after rollback.
+Show all changes since launch as a Git patch. For isolated runs, compare
+against the current private workspace, not the original worktree.
 Use --workspace to locate the run from its original base directory."
-        }
-        "fork" => {
-            "Usage: dfl fork <run_id> --from N [options]
-
-Start a new run with the isolated files, artifacts and progress saved at
-checkpoint N. Use 0 for the initial snapshot. A parallel block counts as
-one step. The source run stays intact. External effects are not undone.
-Publication is manual by default, regardless of the source run.
-
-  --auto-apply            Publish the new run after success.
-  --no-auto-apply         Keep publication manual.
-
-  --workspace <dir>       Locate the source run relative to this directory."
         }
         "apply" => {
             "Usage: dfl apply <run_id> [--workspace <dir>] [--output text|jsonl]
 
-Copy isolated changes to the original workspace without staging them.
-DFL refuses conflicting edits. Review the patch with 'dfl diff' first.
-After rollback, apply restores the recorded changes, not later workspace edits.
-Use --workspace to locate the run from its original base directory."
-        }
-        "rollback" => {
-            "Usage: dfl rollback <run_id> [--workspace <dir>] [--output text|jsonl]
-
-Undo only changes DFL published. Unrelated commits stay intact. DFL refuses
-conflicts, including later commits touching published paths.
-Review the changes with 'dfl diff <run_id> --applied'.
+Review 'dfl diff <run_id>' first. DFL performs a three-way merge of the launch
+snapshot, current original worktree and isolated changes on the original branch.
+A clean merge leaves the index untouched. On conflicts, DFL publishes all
+changes, marks conflicting paths unmerged and exits nonzero. Resolve them in Git.
+Publication is final: you cannot apply again or resume, even after a conflict.
+Applying partial edits does not approve a pending gate.
 Use --workspace to locate the run from its original base directory."
         }
         "discard" => {
             "Usage: dfl discard <run_id> [--workspace <dir>] [--output text|jsonl]
 
-Remove the isolated workspace and snapshots. Logs remain. This does not
-undo published changes. To undo them, use rollback before discard.
+Remove the isolated workspace and snapshots. Logs remain. Discard prevents
+resume and does not undo published changes.
 Use --workspace to locate the run from its original base directory."
         }
         "gate" => {
@@ -286,7 +265,7 @@ interactive text session, omit the ID to browse runs or open a completed run
 read-only in [1] Workflow with recorded steps and Activity. Press [v] to
 switch between Tree and Graph, [2] for Result, [3] for Changes or [4] for Artifacts.
 [Tab] and [Shift+Tab] cycle through tabs. Use [/] to search the session list.
-Resume keeps partial edits. Use fork for a saved checkpoint.
+Resume keeps partial edits. Published or discarded runs cannot resume.
 [Enter] opens step details. Result and Details follow new output.
 Use [↑/↓] to scroll. In Details, press [l] to expand or collapse the log.
 [Esc] closes Details. [Ctrl+C] interrupts. Press [r] to resume after interruption
@@ -311,7 +290,7 @@ Resume keeps the saved publication policy unless you override it.
     if matches!(command, "view" | "run" | "resume" | "gate") {
         println!("\nLetter shortcuts accept either case on English and Russian layouts.\nUse the same physical key, e.g. [q] or [й]. Text fields keep what you type.");
     }
-    if matches!(command, "run" | "resume" | "fork") {
+    if matches!(command, "run" | "resume") {
         println!("{OUTPUT}");
     }
     if matches!(command, "run" | "exec") {

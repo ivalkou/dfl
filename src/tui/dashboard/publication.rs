@@ -6,17 +6,14 @@ use crate::tui::terminal::{Frame, Key, Terminal};
 use dfl::{
     isolation,
     journal::{Journal, RunLock, JOURNAL_FILE},
-    recovery, Error, Result,
+    Error, Result,
 };
 use std::{io, path::Path};
 
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     Apply,
-    Reapply,
-    Rollback,
     Discard,
-    Fork(usize),
 }
 
 // The execution journal is append-only. A different length means another
@@ -29,8 +26,7 @@ pub(super) fn revision(run: &Path) -> Option<u64> {
     meta.is_file().then_some(meta.len())
 }
 
-// Never decide whether to warn from the selected checkpoint, a preview
-// truncated for display, or a cached diff from before the last edit.
+// Never decide whether to warn from a truncated preview or a stale diff.
 pub(super) fn exit_prompt(
     tty: &mut Terminal,
     frame: &mut Frame,
@@ -134,39 +130,29 @@ impl Operation {
         if changes.fullscreen() {
             return vec![];
         }
-        let primary = match changes.publication() {
-            Some("pending") => Some(Self::Apply),
-            Some("applied") => Some(Self::Rollback),
-            Some("rolled_back") => Some(Self::Reapply),
-            Some("conflicted") => None,
-            _ => return vec![],
-        };
-        let mut actions: Vec<_> = primary.into_iter().chain([Self::Discard]).collect();
-        if let Some(n) = changes.selected_checkpoint() {
-            actions.push(Self::Fork(n));
+        match changes.publication() {
+            Some("pending") => vec![Self::Apply, Self::Discard],
+            Some("applied" | "rolled_back" | "conflicted") => vec![Self::Discard],
+            _ => vec![],
         }
-        actions
     }
 
     pub fn binding(self) -> (char, &'static str) {
         match self {
             Self::Apply => ('p', "Apply"),
-            Self::Reapply => ('p', "Reapply"),
-            Self::Rollback => ('u', "Rollback"),
-            Self::Discard => ('x', "Discard"),
-            Self::Fork(_) => ('f', "Fork"),
+            Self::Discard => ('d', "Discard"),
         }
     }
 
     pub fn hint(self) -> String {
         let (key, verb) = self.binding();
         match self {
-            Self::Apply | Self::Reapply => format!("[{key}] {verb} to workspace"),
-            _ => format!("[{key}] {verb}"),
+            Self::Apply => format!("[{key}] {verb} to workspace"),
+            Self::Discard => format!("[{key}] {verb}"),
         }
     }
 
-    fn execute(self, run: &Path, expected: &str, observed: Option<u64>) -> Result<Option<Action>> {
+    fn execute(self, run: &Path, expected: &str, observed: Option<u64>) -> Result<()> {
         let changed = || {
             Error::runtime(
                 "Run changed since execution stopped. Reopen it before continuing.",
@@ -197,12 +183,9 @@ impl Operation {
             ));
         }
         match self {
-            Self::Apply | Self::Reapply => isolation::apply(run)?,
-            Self::Rollback => isolation::rollback(run)?,
-            Self::Discard => isolation::discard(run)?,
-            Self::Fork(n) => return recovery::fork(run, n).map(|id| Some(Action::Fork(id))),
+            Self::Apply => isolation::apply(run),
+            Self::Discard => isolation::discard(run),
         }
-        Ok(None)
     }
 
     pub fn confirm(
@@ -218,28 +201,22 @@ impl Operation {
         };
         let (_, verb) = self.binding();
         let mut title = match self {
-            Self::Fork(n) => format!("Fork from checkpoint #{n}?"),
-            Self::Discard => "Discard run data?".into(),
-            _ => format!("{verb} changes?"),
+            Self::Apply => String::from("Apply changes?"),
+            Self::Discard => String::from("Discard run data?"),
         };
         let explanation = match self {
-            Self::Apply if partial => "Merge all partial edits into the original workspace. This ends resume. Resolve conflicts in Git; rollback is unavailable after conflicts.",
-            Self::Apply => "Merge all private changes into the original workspace, not just the selection. Resolve conflicts in Git; rollback is unavailable after conflicts.",
-            Self::Reapply => "Reapply the entire saved publication to the original workspace, not later edits or the selection.",
-            Self::Rollback => "Undo the entire saved publication in the original project. Keep the run and checkpoints.",
-            Self::Discard => "Permanently remove this workspace and its checkpoints. Published changes stay in the project. You will lose rollback and fork.",
-            Self::Fork(_) => "Start an independent run after this checkpoint. The original run stays intact. Auto-apply is off.",
+            Self::Apply if partial => "Merge all partial edits into the original workspace. This ends resume. Resolve conflicts in Git.",
+            Self::Apply => "Merge all private changes into the original workspace, not just the selected file. Resolve conflicts in Git.",
+            Self::Discard => "Permanently remove the isolated workspace. This ends resume. Published changes stay in the project.",
         };
         let mut body = format!(
             "{explanation}\n\nRun: {}",
             run.file_name().unwrap_or_default().to_string_lossy()
         );
-        if !matches!(self, Self::Discard | Self::Fork(_)) {
+        if matches!(self, Self::Apply) {
             if let Some(root) = run.ancestors().nth(3) {
                 body.push_str(&format!("\nTarget: {}", root.display()));
             }
-        }
-        if matches!(self, Self::Apply) {
             if let Some(summary) = changes.all_summary() {
                 body.push_str(&format!("\n{summary}"));
             }
@@ -285,7 +262,7 @@ impl Operation {
                 Key::Exit => return Ok(Some(Action::Exit)),
                 Key::Esc => return Ok(None),
                 Key::Enter if fits && !failed => match self.execute(run, expected, observed) {
-                    Ok(action) => return Ok(action),
+                    Ok(()) => return Ok(None),
                     Err(e) => {
                         title = if matches!(self, Self::Apply)
                             && isolation::publication_status(run) == "conflicted"

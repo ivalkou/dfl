@@ -103,13 +103,6 @@ pub(crate) struct RetryTurn {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Checkpoint {
-    pub stmt: String,
-    pub workspace: String,
-    pub artifacts: String,
-}
-
-#[derive(Clone, Debug)]
 pub struct GateRequest {
     pub addr: String,
     pub request_id: String,
@@ -286,7 +279,6 @@ impl GateHistory {
 
 struct JournalInner {
     gates: GateHistory,
-    checkpoints: Vec<Checkpoint>,
     turns: HashMap<String, RetryTurn>,
     decisions: HashMap<String, bool>,
     leaves: HashMap<String, LeafOutcome>,
@@ -305,7 +297,6 @@ pub struct Journal {
     auto_apply: bool,
     policy_override: Option<bool>,
     gate_reply: Option<GateDecision>,
-    report_checkpoints: bool,
     path: PathBuf,
     dir: PinnedDir,
     log_root_target: Option<PathBuf>,
@@ -411,7 +402,6 @@ impl Journal {
             auto_apply: false,
             policy_override: None,
             gate_reply: None,
-            report_checkpoints: false,
             path: path.to_path_buf(),
             dir,
             log_root_target,
@@ -419,7 +409,6 @@ impl Journal {
             meta,
             inner: Mutex::new(JournalInner {
                 gates: GateHistory::default(),
-                checkpoints: Vec::new(),
                 turns: HashMap::new(),
                 decisions: HashMap::new(),
                 leaves: HashMap::new(),
@@ -476,12 +465,12 @@ impl Journal {
         let mut log_root_target = None;
         let mut log_dir_target = None;
         let mut saw_meta = false;
+        let mut next_checkpoint = 0_u64;
         let mut snapshots = false;
         let mut isolated = false;
         let mut auto_apply = false;
         let mut inner = JournalInner {
             gates: GateHistory::default(),
-            checkpoints: Vec::new(),
             turns: HashMap::new(),
             decisions: HashMap::new(),
             leaves: HashMap::new(),
@@ -550,27 +539,25 @@ impl Journal {
                 saw_meta = true;
                 continue;
             }
+            // Validate legacy Git checkpoints without retaining their trees for replay.
             if kind == "checkpoint" || value.get("checkpoint").is_some() {
                 let field = |key| {
                     required_str(&value, key)
                         .map_err(|message| journal_error(path, index, &message))
                 };
                 let stmt = field("stmt")?;
-                let n = inner.checkpoints.len();
                 if !isolated
-                    || value.get("checkpoint").and_then(Json::as_u64) != Some(n as u64)
-                    || (n == 0) != (stmt == "root")
+                    || value.get("checkpoint").and_then(Json::as_u64) != Some(next_checkpoint)
+                    || (next_checkpoint == 0) != (stmt == "root")
                     || !(kind == "checkpoint"
                         || (kind == "leaf"
                             && value.get("ok").and_then(Json::as_bool) == Some(true)))
                 {
                     return Err(journal_error(path, index, "invalid isolation checkpoint"));
                 }
-                inner.checkpoints.push(Checkpoint {
-                    stmt,
-                    workspace: field("workspace_tree")?,
-                    artifacts: field("artifacts_tree")?,
-                });
+                field("workspace_tree")?;
+                field("artifacts_tree")?;
+                next_checkpoint += 1;
             }
             match kind {
                 "checkpoint" => {}
@@ -847,7 +834,6 @@ impl Journal {
                 auto_apply,
                 policy_override: None,
                 gate_reply: None,
-                report_checkpoints: false,
                 path: path.to_path_buf(),
                 dir,
                 log_root_target,
@@ -868,7 +854,7 @@ impl Journal {
         self
     }
 
-    pub(crate) fn check_log_root(&self) -> Result<()> {
+    fn check_log_root(&self) -> Result<()> {
         if let (Some(root), Some(target)) = (&self.meta.log_root, &self.log_root_target) {
             if fs::canonicalize(root).ok().as_ref() != Some(target) {
                 return Err(Error::runtime(
@@ -982,40 +968,15 @@ impl Journal {
         Ok(())
     }
 
-    pub(crate) fn enable_checkpoint_events(&mut self, fresh: bool) {
-        self.report_checkpoints = true;
-        if fresh && self.isolated {
-            self.emit_checkpoint(0, "root");
-        }
-    }
-
-    fn emit_checkpoint(&self, n: usize, stmt: &str) {
-        crate::report::emit_jsonl(|| {
-            format!(
-                r#"{{"type":"checkpoint","run_id":{},"checkpoint":{n},"stmt":{}}}"#,
-                json_string(&self.meta.run_id),
-                json_string(stmt)
-            )
-        });
-    }
-
     pub fn isolated(&self) -> bool {
         self.isolated
-    }
-
-    pub(crate) fn checkpoints(&self) -> Vec<Checkpoint> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .checkpoints
-            .clone()
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    pub(crate) fn append_line(&self, line: &str) -> Result<()> {
+    fn append_line(&self, line: &str) -> Result<()> {
         let path = self.path();
         self.dir.check_file(path)?;
         let mut file = OpenOptions::new().append(true).open(path).map_err(|err| {
@@ -1212,61 +1173,6 @@ impl Journal {
     }
 
     pub fn record_leaf_ok(&self, key: &str, output: Option<&str>) -> Result<()> {
-        self.record_success(key, output, false)
-    }
-
-    // Keep progress and both tree IDs in the same durable record. A crash
-    // before the newline leaves neither a completed leaf nor a fork point.
-    fn append_checkpoint(
-        &self,
-        inner: &mut JournalInner,
-        key: &str,
-        mut line: String,
-    ) -> Result<()> {
-        self.dir.check_parent(&self.path)?;
-        let (workspace, artifacts) = crate::isolation::snapshot(self.path.parent().unwrap())?;
-        line.pop();
-        line.push_str(&format!(
-            r#","checkpoint":{},"workspace_tree":{},"artifacts_tree":{}}}"#,
-            inner.checkpoints.len(),
-            json_string(&workspace),
-            json_string(&artifacts)
-        ));
-        self.append_line(&line)?;
-        if self.report_checkpoints {
-            self.emit_checkpoint(inner.checkpoints.len(), key);
-        }
-        inner.checkpoints.push(Checkpoint {
-            stmt: key.to_owned(),
-            workspace,
-            artifacts,
-        });
-        Ok(())
-    }
-
-    // The initial snapshot and outer parallel joins have no output leaf.
-    pub(crate) fn checkpoint(&self, key: &str) -> Result<()> {
-        if !self.isolated {
-            return Ok(());
-        }
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.checkpoints.iter().any(|c| c.stmt == key) {
-            return Ok(());
-        }
-        let line = format!(
-            r#"{{"type":"checkpoint","ts":{},"stmt":{}}}"#,
-            unix_millis(),
-            json_string(key)
-        );
-        self.append_checkpoint(&mut inner, key, line)
-    }
-
-    pub(crate) fn record_success(
-        &self,
-        key: &str,
-        output: Option<&str>,
-        snapshot: bool,
-    ) -> Result<()> {
         let mut inner = self
             .inner
             .lock()
@@ -1277,11 +1183,7 @@ impl Journal {
             json_string(key),
             json_optional_string(output)
         );
-        if snapshot && self.isolated {
-            self.append_checkpoint(&mut inner, key, line)?;
-        } else {
-            self.append_line(&line)?;
-        }
+        self.append_line(&line)?;
         inner.turns.remove(key);
         inner.leaves.insert(
             key.to_string(),
@@ -2270,7 +2172,7 @@ mod tests {
     }
 
     #[test]
-    fn isolation_checkpoint_and_leaf_are_one_replay_boundary() {
+    fn legacy_isolated_journal_replays_complete_leaves_and_accepts_new_progress() {
         let temp = temp_dir("isolation-journal");
         let path = temp.join(JOURNAL_FILE);
         let journal = Journal::create_run(&path, meta_for(&temp), true, false).unwrap();
@@ -2280,19 +2182,42 @@ mod tests {
         write!(file, "{leaf}").unwrap();
         let (before, _) = Journal::inspect_snapshot(&path).unwrap();
         assert!(before.isolated());
-        assert_eq!(before.checkpoints().len(), 1);
         assert!(before.leaf("child").is_none());
         writeln!(file).unwrap();
         let after = Journal::load(&path).unwrap();
-        assert_eq!(after.checkpoints()[1].artifacts, "d");
         assert_eq!(
             after.leaf("child"),
             Some(LeafOutcome::Ok {
                 output: Some("done".into())
             })
         );
-        journal.append_line(leaf).unwrap();
-        assert!(Journal::load(&path).is_err());
+        after.record_leaf_ok("next", None).unwrap();
+        let (resumed, raw) = Journal::inspect_snapshot(&path).unwrap();
+        assert_eq!(resumed.leaf("child"), after.leaf("child"));
+        assert_eq!(resumed.leaf("next"), Some(LeafOutcome::Ok { output: None }));
+        let next = raw.lines().last().unwrap();
+        for field in ["checkpoint", "workspace_tree", "artifacts_tree"] {
+            assert!(!next.contains(field), "{next}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_legacy_checkpoints() {
+        let temp = temp_dir("invalid-legacy-checkpoints");
+        let path = temp.join(JOURNAL_FILE);
+        let journal = Journal::create_run(&path, meta_for(&temp), true, false).unwrap();
+        assert!(Journal::load(&path).is_ok());
+        journal.append_line(r#"{"type":"checkpoint","stmt":"root","checkpoint":0,"workspace_tree":"a","artifacts_tree":"b"}"#).unwrap();
+        let prefix = fs::read_to_string(&path).unwrap();
+        for record in [
+            r#"{"type":"checkpoint","stmt":"join","checkpoint":1,"workspace_tree":"c"}"#,
+            r#"{"type":"checkpoint","stmt":"root","checkpoint":1,"workspace_tree":"c","artifacts_tree":"d"}"#,
+            r#"{"type":"leaf","stmt":"child","ok":true,"output":"done","checkpoint":0,"workspace_tree":"c","artifacts_tree":"d"}"#,
+            r#"{"type":"leaf","stmt":"child","ok":true,"output":"done","checkpoint":1,"workspace_tree":null,"artifacts_tree":"d"}"#,
+        ] {
+            fs::write(&path, format!("{prefix}{record}\n")).unwrap();
+            assert!(Journal::load(&path).is_err(), "accepted {record}");
+        }
     }
 
     fn gate_request(id: &str) -> GateRequest {

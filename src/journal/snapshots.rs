@@ -235,7 +235,6 @@ impl Journal {
             .map_err(|e| failure(entry, e))?
             .components()
             .count();
-        // Anchor by copy number, not an absolute path, so forks can rebase sources.
         self.append_line(&format!(
             r#"{{"type":"source_tree","anchor":{anchor},"depth":{depth},"files":{files:?}}}"#
         ))?;
@@ -376,18 +375,6 @@ impl Journal {
             json_string(&snapshot.fingerprint), snapshot.copy, executable,
         ))?;
         inner.snapshots.insert(path.to_owned(), snapshot);
-        Ok(())
-    }
-
-    /// Only copy inputs visible at the selected checkpoint, never later children.
-    pub(crate) fn inherit_snapshots(&self, parent: &Journal) -> Result<()> {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        for snapshot in inner.snapshots.values() {
-            snapshot.write(
-                self.dir.canonical(),
-                &snapshot.read(parent.dir.canonical())?,
-            )?;
-        }
         Ok(())
     }
 

@@ -226,8 +226,8 @@ Place a [gate](language.md#gate) before the work that requires approval:
   write and refreshes afterward. `[f]` refreshes directly. Review the new request.
 - Check the header for direct or isolated execution and, if isolated, manual
   or automatic publication. **[3] Changes** opens a read-only workspace diff.
-  Scroll with `[↑/↓]`; press `[Esc]` or `[3]` to return. Gate review has no apply,
-  rollback or discard actions.
+  Scroll with `[↑/↓]`; press `[Esc]` or `[3]` to return. Gate review has no
+  apply or discard actions.
 - For [gate choices](language.md#gate-choices), use stable IDs, for example
   `:choices ((unit "Unit tests" :recommended #t) (docs "Documentation"))`.
   Alternatively use a workspace string or `(artifact "checks.json")` for a
@@ -537,8 +537,8 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   `:timeout` is validated by `dfl check`). Unhandled timeouts fail the run.
   Execution exits with code 0 on success, 1 on failure, 3 while waiting for
   a gate, 4 on rejection or 130 on interruption.
-- On supported macOS and Linux systems, foreground text `run`, `resume`
-  and `fork` sessions are interactive when stdin
+- On supported macOS and Linux systems, foreground text `run` and
+  `resume` sessions are interactive when stdin
   and stdout are terminals and `TERM` is not `dumb`. The header shows
   `[1] Workflow`, `[2] Result`, `[3] Changes` and `[4] Artifacts`.
   In Workflow, `[v]` switches between Tree and Graph. The view, selected step
@@ -547,8 +547,8 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   Letter commands accept either case on English and Russian layouts. In search,
   comments and rerun inputs, DFL preserves typed text. Ctrl shortcuts depend
   on the terminal sending the corresponding control code.
-  In [Changes](runtime.md#changes-tab), select a comparison for an isolated
-  run and press `[→]` to browse files. Direct runs start in the file list.
+  In [Changes](runtime.md#changes-tab), use `[↑/↓]` to browse files changed
+  since launch in either execution mode.
   `[Enter]` on a file opens its diff full screen. `[Esc]` returns to the list.
   After an isolated run stops, confirmed actions affect the run, not the
   selected file. History stays read-only.
@@ -578,24 +578,21 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   disables both. If either setting enables isolation, `exec` needs explicit
   `--no-isolate`. Isolation is not a sandbox.
   Inspect the workspace with `dfl workspace ID` and edits with `dfl diff ID`.
-  For isolated runs, `dfl diff ID --step N` shows one checkpoint's changes.
-  `dfl fork ID --from N` starts another run after that checkpoint (0 for a
-  fresh start). Forks default to manual publication. Resume remembers the
-  policy, including explicit overrides. If automatic publication fails,
-  execution is complete. Retry `dfl apply ID` only if publication is still
+  Resume remembers the publication policy, including explicit overrides.
+  If automatic publication fails, execution is complete. Retry `dfl apply ID`
+  only if publication is still
   `pending` and the cause has been addressed.
-- First apply (manual or automatic) merges the isolated result with the current
+- Manual or automatic apply merges the isolated result with the current
   worktree on the original branch, using the launch snapshot as the base.
-  Clean merges leave the Git index untouched. Rollback and reapply use the
-  exact before and after states without merging again. If publication is
-  `conflicted`, all changes were published despite a nonzero exit. Ask before
+  Clean merges leave the Git index untouched. A run can publish only once.
+  If publication is `conflicted`, all changes were published despite a nonzero
+  exit. Ask before
   [resolving unmerged paths in Git](runtime.md#resolve-a-published-conflict).
   Even after `git add` or `git rm`, the status stays `conflicted`; do not
-  retry, roll back, reapply or resume.
+  retry publication or resume.
 - In the foreground dashboard or exit warning, `[p]` (з) opens **Apply to
-  workspace**. After rollback, `[p]` opens **Reapply to workspace**.
-  Review `dfl diff ID --applied` before `dfl rollback ID`. Discard prevents
-  later rollback. Only [publish, roll back or discard](runtime.md#recover-or-publish-isolated-work)
+  workspace**. `dfl discard ID` removes the private workspace, prevents resume
+  and leaves published edits in place. Only [publish or discard](runtime.md#recover-or-publish-isolated-work)
   on request.
 - `dfl resume <run_id>` resumes an interrupted/failed real run from
   `.dfl/runs/<run_id>/journal.jsonl` without taking workflow or parameter
@@ -604,7 +601,7 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   step runs again. Direct and isolated runs save the root workflow and all
   static dependencies recursively at startup, including resource scripts and
   children. Workspace and artifact `run-file` children and their dependencies
-  are saved on first load. Resume, gate, Retry and fork reuse the
+  are saved on first load. Resume, gate and Retry reuse the
   [saved sources](runtime.md#source-snapshots); Rerun reads current sources.
   Launches under `.dfl/workflows/` capture the whole workflow directory,
   including Git-ignored files. Keep secrets elsewhere. For standalone workflows,

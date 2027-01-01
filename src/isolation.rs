@@ -17,9 +17,7 @@ mod publish;
 #[cfg(test)]
 mod tests;
 use git::*;
-pub use publish::{
-    applied_diff, apply, discard, publication_status, recover_publication, rollback,
-};
+pub use publish::{apply, discard, publication_status, recover_publication};
 
 fn error(message: impl std::fmt::Display) -> Error {
     Error::runtime(format!("run snapshot: {message}"), None)
@@ -142,6 +140,24 @@ pub fn workspace(run: &Path) -> Result<PathBuf> {
     if !isolated(run) {
         return direct_run(run).map(|(_, work)| work);
     }
+    let work = isolated_workspace(run)?;
+    check_checkout(&work, true)?;
+    Ok(work)
+}
+
+// Validate private Git paths between steps without spawning Git.
+pub(crate) fn check_step_dirs(run: &Path, cwd: &Path) -> Result<()> {
+    let work = isolated_workspace(run)?;
+    if cwd != work {
+        if !cwd.starts_with(&work) {
+            return Err(error("working directory outside isolated workspace"));
+        }
+        directory(cwd)?;
+    }
+    directory(&run.join("artifacts"))
+}
+
+fn isolated_workspace(run: &Path) -> Result<PathBuf> {
     let root = original(run)?;
     if exists(&run.join("discarded")) {
         return Err(error("isolated workspace was discarded"));
@@ -159,7 +175,6 @@ pub fn workspace(run: &Path) -> Result<PathBuf> {
     }
     private_git(&work.join(".git"))?;
     private_git(&store(run))?;
-    check_checkout(&work, true)?;
     Ok(work)
 }
 
@@ -211,13 +226,6 @@ pub fn ensure_pending(run: &Path) -> Result<()> {
         entries(run, &baseline(run)?)?;
     }
     Ok(())
-}
-
-fn pending(run: &Path) -> Result<()> {
-    if !isolated(run) {
-        return Err(error("requires an isolated run"));
-    }
-    ensure_pending(run)
 }
 
 pub fn start(run: &Path, original: &Path, isolate: bool) -> Result<()> {
@@ -303,60 +311,8 @@ fn capture(run: &Path, work: &Path, directories: bool, scratch: Option<&Path>) -
     save(run, work, paths, scratch)
 }
 
-pub fn snapshot(run: &Path) -> Result<(String, String)> {
-    pending(run)?;
-    let artifacts = run.join("artifacts");
-    directory(&artifacts)?;
-    let mut files = BTreeSet::new();
-    collect(&artifacts, &artifacts, &mut files)?;
-    Ok((live(run, true)?, save(run, &artifacts, files, None)?))
-}
-
-fn collect(root: &Path, dir: &Path, files: &mut BTreeSet<String>) -> Result<()> {
-    for item in fs::read_dir(dir).map_err(error)? {
-        let item = item.map_err(error)?;
-        let path = item.path();
-        let name = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_str()
-            .ok_or_else(|| error("non-UTF-8 artifact path"))?;
-        check_path(name)?;
-        if item.file_type().map_err(error)?.is_dir() {
-            files.insert(format!("{name}/"));
-            collect(root, &path, files)?;
-        } else {
-            files.insert(name.to_owned());
-        }
-    }
-    Ok(())
-}
-
-pub fn branch(parent: &Path, run: &Path, workspace_tree: &str, artifacts_tree: &str) -> Result<()> {
-    if !isolated(parent) {
-        return Err(error("fork requires an isolated run"));
-    }
-    workspace(parent)?;
-    if original(parent)? != original(run)? {
-        return Err(error("fork workspace mismatch"));
-    }
-    check_id(workspace_tree)?;
-    check_id(artifacts_tree)?;
-    copy_store(parent, run)?;
-    create(&run.join("baseline"), baseline(parent)?.as_bytes())?;
-    let artifacts = run.join("artifacts");
-    if !exists(&artifacts) {
-        fs::create_dir(&artifacts).map_err(error)?;
-    }
-    directory(&artifacts)?;
-    if fs::read_dir(&artifacts).map_err(error)?.next().is_some() {
-        return Err(error("fork artifacts must start empty"));
-    }
-    restore(run, &artifacts, artifacts_tree)?;
-    checkout(run, workspace_tree, &initial_guard(parent)?)
-}
-
-pub fn diff(run: &Path, range: Option<(&str, &str)>) -> Result<String> {
+/// Compare current working files to the launch snapshot, never to a moving HEAD.
+pub fn diff(run: &Path) -> Result<String> {
     let (dir, work) = if isolated(run) {
         (run.to_owned(), workspace(run)?)
     } else {
@@ -364,34 +320,16 @@ pub fn diff(run: &Path, range: Option<(&str, &str)>) -> Result<String> {
     };
     let run = dir.as_path();
     let base = baseline(run)?;
-    let (a, b) = range.unwrap_or((&base, ""));
-    check_id(a)?;
-    let scope = PatchScope::Workspace(&work);
-    if b.is_empty() {
-        let scratch = temporary(run);
-        private_dir(&scratch)?;
-        let result = capture(run, &work, false, Some(&scratch))
-            .and_then(|current| patch_paths(run, a, &current, Some(&scratch), scope));
-        let _ = fs::remove_dir_all(scratch);
-        result
-    } else {
-        check_id(b)?;
-        patch_paths(run, a, b, None, scope)
-    }
+    check_id(&base)?;
+    let scratch = temporary(run);
+    private_dir(&scratch)?;
+    let result = capture(run, &work, false, Some(&scratch))
+        .and_then(|current| patch_paths(run, &base, &current, &scratch, &work));
+    let _ = fs::remove_dir_all(scratch);
+    result
 }
 
-enum PatchScope<'a> {
-    Workspace(&'a Path),
-    Applied(&'a [String]),
-}
-
-fn patch_paths(
-    run: &Path,
-    a: &str,
-    b: &str,
-    scratch: Option<&Path>,
-    scope: PatchScope<'_>,
-) -> Result<String> {
+fn patch_paths(run: &Path, a: &str, b: &str, scratch: &Path, work: &Path) -> Result<String> {
     let mut args = vec![
         "diff",
         "--no-color",
@@ -402,32 +340,22 @@ fn patch_paths(
         b,
         "--",
     ];
-    let exclusions: Vec<String>;
-    match scope {
-        PatchScope::Workspace(work) => {
-            args.extend(RUN_EXCLUDES);
-            // Legacy snapshots can still contain files behind nested .dfl links.
-            let mut list = args.clone();
-            list.splice(1..1, ["--name-only", "-z"]);
-            let raw = objects(run, scratch, &list, &[])?;
-            if raw.is_empty() {
-                return Ok(String::new());
-            }
-            let names = std::str::from_utf8(&raw)
-                .map_err(error)?
-                .split_terminator('\0');
-            exclusions = run_aliases(work, names)
-                .into_iter()
-                .map(|dir| format!(":(exclude,literal){}", dir.display()))
-                .collect();
-            args.extend(exclusions.iter().map(String::as_str));
-        }
-        PatchScope::Applied(paths) => {
-            // Applied diffs use the exact paths recorded at publication time.
-            args.insert(0, "--literal-pathspecs");
-            args.extend(paths.iter().map(String::as_str));
-        }
+    args.extend(RUN_EXCLUDES);
+    // Legacy snapshots can still contain files behind nested .dfl links.
+    let mut list = args.clone();
+    list.splice(1..1, ["--name-only", "-z"]);
+    let raw = objects(run, Some(scratch), &list, &[])?;
+    if raw.is_empty() {
+        return Ok(String::new());
     }
-    let patch = objects(run, scratch, &args, &[])?;
+    let names = std::str::from_utf8(&raw)
+        .map_err(error)?
+        .split_terminator('\0');
+    let exclusions: Vec<String> = run_aliases(work, names)
+        .into_iter()
+        .map(|dir| format!(":(exclude,literal){}", dir.display()))
+        .collect();
+    args.extend(exclusions.iter().map(String::as_str));
+    let patch = objects(run, Some(scratch), &args, &[])?;
     Ok(String::from_utf8_lossy(&patch).into_owned())
 }

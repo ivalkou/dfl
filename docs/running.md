@@ -51,10 +51,6 @@ write the verdict on line one and `Review attempt: ` followed by the exact
 value of `DFL_STEP_LOG` on line two. The [attempt log path](runtime.md#attempt-logs)
 changes on retry even when `DFL_STEP` stays the same. A missing or mismatched
 line stops the workflow before it can accept the verdict or auto-apply edits.
-In isolated runs, the reviewer and the freshness check share a checkpoint.
-A [fork](runtime.md#recover-or-publish-isolated-work) from that checkpoint
-restores the checked report without rerunning the reviewer or needing the
-parent's attempt logs.
 
 ## Preview a workflow
 
@@ -126,17 +122,15 @@ and pass the path directly: `dfl run .dfl/workflows/feature.dfl`.
 Use `dfl run FILE --isolate --no-auto-apply` in a Git project.
 All steps work in one private copy of your current files, including
 uncommitted changes. Press `[3]` to open [Changes](runtime.md#changes-tab).
-Start with **All changes**, or use `[↓]` to see **Live** edits since the last
-checkpoint, **#0 Initial** and then each completed step. Press `[→]` to browse
-files. Use `[↑/↓]` to preview a file, `[Enter]` to read its diff full screen
+The file list shows all changes since launch, not changes against `HEAD`.
+Use `[↑/↓]` to preview a file, `[Enter]` to read its diff full screen
 and `[Esc]` to go back.
 
 After the run stops, press `[p]` (з) on the dashboard or in its exit warning
 for **Apply to workspace**. Press `[3]` in the warning to review changes instead.
-After rollback, `[p]` means **Reapply to workspace**.
-On the dashboard, press `[u]` to roll back, `[x]` to discard or `[f]` to fork
-from a numbered checkpoint. These actions affect the run, not just the selected
-file. Press `[Enter]` to confirm or `[Esc]` to cancel. Reopened history is read-only.
+In **Changes**, press `[d]` to discard the private copy. Apply and discard
+affect the whole run, not just the selected file. Press `[Enter]` to confirm
+or `[Esc]` to cancel. Reopened history is read-only.
 
 At a [gate](runtime.md#dfl-gate), `[3]` opens a read-only workspace diff.
 Scroll with `[↑/↓]` and return with `[Esc]` or `[3]`. `[a]` continues the workflow;
@@ -150,20 +144,16 @@ also use the following commands:
 - **Keep the edits:** After success, review `dfl diff ID`, then run
   `dfl apply ID` on the original branch. DFL merges the isolated edits with
   your current worktree using the launch snapshot as the base. A clean merge
-  leaves the Git index untouched.
-- **Undo a clean publication:** Review `dfl diff ID --applied`, then run
-  `dfl rollback ID`. Unrelated commits stay intact. A commit that touched
-  a published file blocks rollback, even if later reverted. After rollback,
-  `dfl apply ID` reapplies the saved edits.
-- **Try again:** Inspect a checkpoint with `dfl diff ID --step 2`. Use
-  `dfl fork ID --from 2` to continue from that state in a new run, or
-  `--from 0` to start at the beginning. The original run stays intact.
-  Forks do not publish automatically unless you pass `--auto-apply`.
-- **Remove the copy:** Use `dfl discard ID`. DFL keeps the logs. Discard
-  does not undo publication and prevents a later rollback.
+  leaves the Git index untouched. A run can publish only once. To publish
+  partial edits after failure or interruption, use the same command instead
+  of resuming. You cannot resume afterward.
+- **Continue unfinished work:** Before publication, use `dfl resume ID` or
+  dashboard Retry. Both skip completed work and keep partial edits in place.
+- **Remove the copy:** Use `dfl discard ID`. DFL keeps the logs and leaves
+  published edits in place. You can no longer resume or apply.
 
 To publish automatically after success, use `dfl run FILE --auto-apply`.
-This enables isolation and uses the same [merge and rollback checks](runtime.md#recover-or-publish-isolated-work).
+This enables isolation and uses the same [merge checks](runtime.md#recover-or-publish-isolated-work).
 If either kind of apply exits with an error, check publication status:
 
 - **Pending:** DFL has not published the changes. Fix the reported problem,
@@ -172,14 +162,14 @@ If either kind of apply exits with an error, check publication status:
   `git status`, resolve each unmerged file and use `git add -- PATH` or
   `git rm -- PATH`. There is no merge commit or `--continue` or `--abort`
   step. [The status remains conflicted](runtime.md#resolve-a-published-conflict)
-  after resolution. You cannot retry, roll back, reapply or resume that run.
+  after resolution. You cannot retry publication or resume that run.
 
-[Isolation](runtime.md#run-isolation-and-checkpoints) is not a security
+[Isolation](runtime.md#run-isolation) is not a security
 sandbox. Only run trusted commands.
 
 ## Interrupt, resume or inspect a run
 
-These controls work for foreground text `run`, `resume` and `fork` commands on macOS
+These controls work for foreground text `run` and `resume` commands on macOS
 and Linux (64-bit x86 and Arm, glibc or musl on Linux). Both stdin and stdout
 must be terminals and `TERM` must not be `dumb`.
 

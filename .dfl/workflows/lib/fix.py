@@ -151,26 +151,6 @@ def retry(previous, failure):
     return ('RETHINK:' if rethink else 'RETRY:') + json.dumps(state)
 
 
-def budget_checkpoint(run, reason, expected=None):
-    # This checkpoint contains the failed workspace. Forking it replays the
-    # final history write before restoration, not the failed repair.
-    journal = run / 'journal.jsonl'
-    if not journal.exists():
-        return None
-    require(not journal.is_symlink() and journal.is_file(), 'Unsafe run journal')
-    checkpoint = None
-    with journal.open(encoding='utf-8') as stream:
-        for line in stream:
-            record = json.loads(line)
-            if (isinstance(record, dict) and record.get('type') == 'leaf'
-                    and record.get('output') == reason and record.get('ok') is True
-                    and type(record.get('checkpoint')) is int):
-                checkpoint = record['checkpoint']
-                if checkpoint == expected:
-                    return checkpoint
-    return checkpoint
-
-
 def history_path(artifacts, report, issues):
     key = audit.digest(report, sorted(issues.items()))
     return artifacts / f'repair-history-{key}.json'
@@ -180,12 +160,15 @@ def exhausted(data, run_id, report, issues):
     if not isinstance(data, dict):
         return False
     checksum = data.pop('digest', None)
-    if (data.keys() != {'report', 'issues', 'run_id', 'checkpoint', 'attempts', 'reason'}
+    # Legacy archives included a checkpoint in the digest, not in the attempt history.
+    if checksum != audit.digest(data):
+        return False
+    checkpoint = data.pop('checkpoint', None)
+    if (data.keys() != {'report', 'issues', 'run_id', 'attempts', 'reason'}
             or data['report'] != report or data['issues'] != issues or data['run_id'] != run_id
-            or not re.fullmatch(r'[A-Za-z0-9_-]+', run_id) or checksum != audit.digest(data)
+            or not re.fullmatch(r'[A-Za-z0-9_-]+', run_id)
             or not isinstance(data['attempts'], list) or not 6 <= len(data['attempts']) <= 11):
         return False
-    checkpoint = data['checkpoint']
     if checkpoint is not None and (type(checkpoint) is not int or checkpoint < 0):
         return False
     budget = ''
@@ -217,9 +200,6 @@ def previous_history(artifacts, report, issues):
                 continue
             data = json.loads(read(path), object_pairs_hook=unique_fields)
             if not exhausted(data, run.name, report, issues):
-                continue
-            checkpoint = data['checkpoint']
-            if checkpoint is not None and budget_checkpoint(run, data['reason'], checkpoint) != checkpoint:
                 continue
             latest, result = info.st_mtime_ns, data
         except (OSError, ValueError, RecursionError):
@@ -594,8 +574,7 @@ def main(action):
         write(attempts, json_text(log))
         budget = os.environ['BUDGET']
         if budget.startswith('STOP:'):
-            run = artifacts.parent
-            data = dict(report=name, issues=issues, run_id=run.name, checkpoint=budget_checkpoint(run, budget),
+            data = dict(report=name, issues=issues, run_id=artifacts.parent.name,
                         attempts=entries, reason=budget)
             data['digest'] = audit.digest(data)
             write(history_path(artifacts, name, issues), json_text(data))
@@ -608,10 +587,7 @@ def main(action):
                       'STOP:review': 'Исчерпаны попытки пройти ревью.'}[os.environ['REASON']]
             archive = history_path(artifacts, name, issues)
             if archive.exists():
-                saved = json.loads(read(archive), object_pairs_hook=unique_fields)
-                reason += f' История: {archive.name}.'
-                if saved['checkpoint'] is not None:
-                    reason += f" Запуск {saved['run_id']}, контрольная точка {saved['checkpoint']} до отката."
+                reason += f' История: {archive.name}. Запуск {artifacts.parent.name}.'
             completed.append({'ids': tasks[n]['ids'], 'changed': [], 'skipped': reason})
             save(state)
     elif action == 'complete':

@@ -782,7 +782,6 @@ fn replay_steps(
                     format!("until · {activity}")
                 },
                 console::LiveStep {
-                    live_addr: None,
                     status: "done",
                     elapsed: Duration::ZERO,
                     order: count,
@@ -800,7 +799,6 @@ fn replay_steps(
         };
         let output = event.get("output").and_then(Json::as_str);
         let step = console::LiveStep {
-            live_addr: None,
             status: if event.get("ok").and_then(Json::as_bool) == Some(true) {
                 "done"
             } else {
@@ -1214,7 +1212,9 @@ mod tests {
 
     fn history_journal() -> (PathBuf, Journal) {
         let base = std::env::temp_dir().join(format!(
-            "dfl-history-{}",
+            "dfl-history-{}-{:?}-{}",
+            std::process::id(),
+            std::thread::current().id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -1391,6 +1391,12 @@ mod tests {
         fs::write(&path, raw.replacen('{', r#"{"isolate":true,"#, 1)).unwrap();
         let stopped = inspect(&base, id).unwrap();
         assert!(!stopped.read_only());
+        let history = dir.join("publication");
+        fs::create_dir(&history).unwrap();
+        fs::write(history.join("1"), "legacy").unwrap();
+        fs::write(history.join("2"), "legacy").unwrap();
+        assert_eq!(dfl::isolation::publication_status(&dir), "rolled_back");
+        assert!(stopped.read_only());
         fs::write(dir.join("discarded"), "").unwrap();
         assert!(stopped.read_only());
         let (isolated, raw) = read_only_snapshot(&base, &stopped).unwrap();

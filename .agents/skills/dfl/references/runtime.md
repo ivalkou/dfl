@@ -5,7 +5,7 @@ resume a run. See the [language specification](language.md) for workflow
 syntax and semantics.
 
 - **Configure:** [init.dfl](#configuration-initdfl) · [Precedence](#config-lookup-and-precedence) · [Models](#model-profiles-and-defaults) · [Timeouts](#timeouts)
-- **Launch:** [CLI flags](#cli) · [Format](#dfl-fmt) · [Doctor](#dfl-doctor) · [Check](#dfl-check) · [Test](#dfl-test) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Isolation and checkpoints](#run-isolation-and-checkpoints) · [Session controls](#interactive-sessions) · [Resume](#dfl-resume) · [Gate](#dfl-gate) · [Workflow picker](#interactive-workflow-picker)
+- **Launch:** [CLI flags](#cli) · [Format](#dfl-fmt) · [Doctor](#dfl-doctor) · [Check](#dfl-check) · [Test](#dfl-test) · [Info](#dfl-info) · [Run](#dfl-run) · [Dry run](#dry-run) · [Exec](#dfl-exec) · [Isolation](#run-isolation) · [Session controls](#interactive-sessions) · [Resume](#dfl-resume) · [Gate](#dfl-gate) · [Workflow picker](#interactive-workflow-picker)
 - **Inspect:** [Paths](#path-and-log-resolution) · [Locators](#locators) · [Logs](#logs-and-run-directories) · [Run events](#runjsonl-schema) · [Journal](#journaljsonl-schema) · [Agent environment](#agent-environment) · [Shell and script environment](#shell-and-script-environment)
 - **Read output:** [Console](#console-and-machine-readable-output) · [Tools](#tool-calls) · [Final response](#final-response-and-diagnostics) · [Dry-run preview](#dry-run-preview) · [JSONL events](#jsonl-events)
 - **Choose an adapter:** [Option comparison](#agent-options-by-adapter) · [Pi](#built-in-pi-adapter) · [Codex](#built-in-codex-adapter) · [External command](#external-command-adapter-agent-command)
@@ -78,7 +78,7 @@ wrong value types, and empty strings for string-valued keys are errors.
 | `:pi-command` | string | Pi command line. DFL parses it without a shell at launch or during a dry run. |
 | `:pi-flags` | list of strings | Global Pi flags. DFL checks the [agent flag allowlist](language.md) when it parses the config. |
 | `:agent-command` | string | External command run through `sh -c` when no adapter is selected explicitly. Not parsed by DFL; non-empty string required. |
-| `:isolate` | boolean | Select a private Git snapshot with [checkpoints](#run-isolation-and-checkpoints) (`#t`) or direct execution (`#f`). Default: unspecified. |
+| `:isolate` | boolean | Select a [private Git snapshot](#run-isolation) (`#t`) or direct execution (`#f`). Default: unspecified. |
 | `:auto-apply` | boolean | Publish changes after successful execution. Implies isolation. Default: `#f`. |
 | `:format-width` | positive integer | Target columns for [`dfl fmt`](#dfl-fmt). Default: `80`. The last value wins. |
 | `:agent-timeout` | duration string | Wall-clock limit per Pi, Codex or external invocation. Default: `30m` (1800 seconds). |
@@ -216,8 +216,8 @@ Commands:
 - `dfl resume [<run_id>] ...` — resume unfinished work from the journal.
   In an [interactive session](#interactive-sessions), you can also browse
   runs and view completed results.
-- [Inspect or recover a run](#run-isolation-and-checkpoints) with `dfl workspace`,
-  `dfl diff`, `dfl fork`, `dfl apply`, `dfl rollback` or `dfl discard`.
+- [Inspect or manage a run](#run-isolation) with `dfl workspace`,
+  `dfl diff`, `dfl apply` or `dfl discard`.
 
 `dfl`, `dfl help`, `dfl -h` and `dfl --help` list the commands. Use
 `dfl help <command>`, `dfl <command> -h` or `dfl <command> --help` to see
@@ -260,10 +260,10 @@ Flag applicability (see [`doctor`](#dfl-doctor) for its separate flag list;
 `check`, `exec`, and `info` require a file argument; `run` requires one unless
 it starts the interactive workflow picker. `resume` requires a `<run_id>`
 unless it starts the session picker. `exec` works in place only.
-`--output` is supported by `run`, `resume`, `fork`, `apply`, `rollback`,
+`--output` is supported by `run`, `resume`, `apply`,
 `discard` and `doctor`; its default is `text`, and `jsonl` selects
 NDJSON stdout output. `view` accepts `--output tree|graph|json` instead. `--verbose` is supported by `run` (including `--dry-run`)
-and by `resume` and `fork`. It expands text output and stderr excerpts, but does not
+and by `resume`. It expands text output and stderr excerpts, but does not
 change JSONL events. `check`, `exec` and `info` reject it.
 
 ### `dfl fmt`
@@ -656,7 +656,7 @@ workflow file's directory, unless the header/agent changes it.
 #### Dry run
 
 A dry run uses the original workspace even with `--isolate` or `--auto-apply`.
-It creates no snapshot or checkpoints and never publishes changes.
+It creates no snapshot and never publishes changes.
 
 `dfl run <file.dfl> --dry-run` follows control flow and checks effective
 parameters, workspaces, model references, required reads, prompt templates,
@@ -717,7 +717,7 @@ confirm direct execution. `exec` rejects both automatic publication flags.
 A workflow requiring isolation (`:isolate #t`) cannot run with `exec`,
 even with `--no-isolate`.
 
-### Run isolation and checkpoints
+### Run isolation
 
 By default, `dfl run` works in place. In a Git project, choose how to handle edits:
 
@@ -754,7 +754,7 @@ the child, before executing its steps. A workflow cannot set `:auto-apply`.
 
 DFL takes a snapshot of the resolved program workspace, not necessarily
 its entire repository. It uses current file contents, including edits,
-deletions and nonignored untracked files. Isolated runs and forks keep the
+deletions and nonignored untracked files. Isolated runs keep the
 original repository's `core.ignoreCase` setting and launch-time rules from
 `.git/info/exclude`, the effective `core.excludesFile` (or Git's default
 global ignore file), and `.gitignore` files above the workspace. Changes to
@@ -780,7 +780,7 @@ files are not supported. Git records executable bits, not full permissions.
 Agents, shell and script steps, child workflows and parallel branches share
 one private workspace. A later step sees earlier edits. **This is not a sandbox.** A
 command can still access other paths, call services or change external state.
-Checkpoints do not undo those effects. Keep run data private: even ordinary
+Keep run data private: even ordinary
 Git runs can store copies of working files for comparison.
 
 #### Inspect changes
@@ -803,40 +803,17 @@ this redirection.
   against `HEAD`. In place, it includes edits made by **any** process since
   launch. Without a Git baseline, ordinary runs still work but no patch is
   available.
-- `dfl diff ID --step N` compares isolated checkpoints N−1 and N. Use a
-  positive checkpoint number from **Changes**, not a JSONL `step_id` or a
-  log filename.
-- `dfl diff ID --applied` shows only the edits DFL actually published. It
-  keeps the original patch direction after rollback. Do not combine it with
-  `--step`. Unlike the live diff, it excludes files DFL skipped.
+  For isolated runs, this shows the overall private diff, not the result of
+  merging it into the original worktree.
 
 #### Recover or publish isolated work
 
-Checkpoint 0 saves the starting state. Each successful `run`, `shell`,
-`run-script` and `run-file` saves workspace files, artifacts and the matching
-journal position.
-A `parallel` block saves one checkpoint when the whole block succeeds, not
-one per branch. Scratch files in `tmp/` are not checkpointed.
-
-Wait for execution to stop. You can fork an isolated run before publication,
-after publication or after rollback, but not after discard.
-
-- `dfl fork ID --from N` creates a new run ID and starts execution **after**
-  checkpoint N. The new run restores the saved files and artifacts and replays
-  the journal through N without repeating completed steps. Use `--from 0` to
-  start from the original snapshot. The fork keeps the original diff baseline
-  and records the parent ID and checkpoint in `fork-origin`. If the entire
-  saved output is a single-line absolute path under the parent's `workspace/`,
-  `artifacts/` or `tmp/`, it points into the new run instead. This rule also
-  applies to saved `gate` comments. Spaces are part of the path even if the
-  file does not yet exist. DFL does not search prose
-  or file contents for paths. Fork accepts `--verbose` and `--output text|jsonl`.
-  Forks default to manual publication regardless of the parent or config.
-  Use `--auto-apply` to opt in or `--no-auto-apply` to select manual publication.
-- `dfl resume ID` retries unfinished work **with** partial edits still in place.
-  An isolated run must still be `pending`. Resume uses the saved publication
-  policy. Supply `--auto-apply` or `--no-auto-apply` to change it for this and
-  subsequent resumes. You cannot enable automatic publication on a direct run.
+After execution stops, `dfl resume ID` and dashboard Retry use the journal
+and [saved sources](#source-snapshots) to skip completed work. Partial edits
+remain in the workspace and artifacts. An isolated run must still be `pending`.
+Resume uses the saved publication policy. Supply `--auto-apply` or
+`--no-auto-apply` to change it for this and subsequent resumes. You cannot
+turn on automatic publication for a direct run.
 
 **Automatic publication requires successful execution.** Failure, interruption,
 suspension at a gate and rejection all leave isolated edits private. Once the
@@ -847,7 +824,11 @@ The dashboard distinguishes execution status from publication status.
 A nonzero exit does **not** mean the original workspace is unchanged. Check
 whether publication is still `pending` or has reached `conflicted`.
 
-##### First apply
+##### Apply once
+
+DFL publishes a run at most once. Only `pending` runs are eligible. This
+also applies to older runs: even if an older version reversed a publication,
+DFL cannot publish that run again. Use Git to manage published edits.
 
 Manual and automatic publication require the original repository and branch.
 For each file changed in isolation, DFL performs a three-way merge using the
@@ -867,11 +848,7 @@ index. It skips files that already match the result. If the Git mode is
 unchanged, DFL preserves the destination's read, write and execute permissions.
 Turning on owner execute grants execute permission to each class with read
 access; turning it off clears all execute bits. New files keep the private
-workspace's read, write and execute permissions. DFL freezes the actual
-contents and permissions before and after publication for each changed path.
-`dfl diff ID --applied`, rollback and reapply use these saved states.
-For example, if you edited a different line
-while the run was active, rollback preserves that edit.
+workspace's read, write and execute permissions.
 
 ##### Resolve a published conflict
 
@@ -889,44 +866,28 @@ keep our version.
    merge or create a merge commit. There is no `--continue` or `--abort` step.
 
 `conflicted` is a terminal record of publication, not a live view of Git.
-Resolving every path does not change it. You cannot retry apply, roll back,
-reapply or resume that run.
+Resolving every path does not change it. You cannot retry apply or resume
+that run.
 
-##### Rollback, reapply and discard
-- **Rollback:** `dfl rollback ID` reverses only those saved changes, including
-  additions and deletions. It never restores skipped files. Manually undoing
-  even one published change blocks the entire rollback and leaves the status
-  `applied`. A successful rollback sets the status to `rolled_back`. Both
-  manual and automatic publication support rollback.
-- **Reapply:** After rollback, `dfl apply ID` restores the saved publication,
-  not later edits to the private workspace. Check `dfl diff ID --applied` first.
-- **Discard:** `dfl discard ID` removes the private workspace and snapshots,
-  not changes already published. Logs remain. Roll back first if necessary:
-  discard ends the ability to fork, apply or roll back. The status becomes
-  `discarded`. Discard is not secure erasure.
+##### Discard
 
-**Strict checks.** Rollback and reapplication require the same repository
-and branch. The previous Git tip must still be in the current history. DFL
-allows unrelated commits, staged changes and working-tree edits. It refuses
-any intervening commit that touched a published path, even if a later commit
-reverted it. A change to the index entry, file contents or permissions on a
-published path also blocks the operation. DFL checks every path before it
-writes any destination. One conflict stops the entire operation. There is no
-force option. Neither operation merges again or changes the Git index.
+`dfl discard ID` removes the private workspace and its comparison data, not
+changes already published. Logs remain. Discard prevents resume and apply.
+The status becomes `discarded`. Discard is not secure erasure.
 
 DFL uses run and project locks for publication. Avoid concurrent edits:
 updates are not atomic across files. After interruption, the next apply,
-rollback, discard, resume or fork on that run checks for unfinished work
+discard or resume on that run checks for unfinished work
 before proceeding. If recovery cannot safely restore a path, preserve the
 backups under `apply.pending/` for manual recovery.
 
-`apply`, `rollback` and `discard` accept `--output text|jsonl`. See
+`apply` and `discard` accept `--output text|jsonl`. See
 [JSONL events](#jsonl-events) for the publication events.
 
 ### Interactive sessions
 
 On 64-bit x86 and Arm macOS and Linux (glibc or musl), foreground
-`dfl run`, `dfl resume` and `dfl fork` commands use session controls when
+`dfl run` and `dfl resume` commands use session controls when
 output is text (the default), stdin and stdout are both TTYs, and `TERM` is
 not `dumb`. These controls do not apply to `--dry-run`, `--output jsonl` or
 `dfl exec`. Outside this mode, execution never waits for a session key.
@@ -1019,9 +980,7 @@ running step and active tool. The tree is a static preview with live status:
 ■ interrupted. In Tree and Graph, `until` shows the current iteration and
 limit (for example, `2/5`). Each iteration starts with all steps inside that
 loop marked `Not visited`. Their status, time, Activity and answers reflect
-only the current iteration. In isolated runs, Graph shows `selected #N` only
-for a checkpoint from that step's current execution. `latest #N` refers to
-the entire run. On resume, completed steps in the current iteration appear
+only the current iteration. On resume, completed steps in the current iteration appear
 as `restored`. Read-only history keeps separate executions. Both views use
 `step_addr` to show the log and duration of the attempt whose result DFL
 accepted, including a resumed correction. An earlier successful process may
@@ -1095,27 +1054,13 @@ At a gate, only files declared writable by the gate can be edited.
 #### Changes tab
 
 Press `[3]` to inspect [workspace edits](#inspect-changes) as they happen.
-Browsing does not change the run or the workspace. Direct runs open in
-**FILES**. Isolated runs start in **CHECKPOINTS** above **FILES** on the left.
-**DIFF** on the right previews the selected file. Narrow terminals use a
-compact layout.
-
-- **CHECKPOINTS:** Use `[↑/↓]` to select a comparison. **All changes** compares
-  the initial snapshot with the live workspace. **Live** shows edits since
-  the latest checkpoint. **#0 Initial** is the starting state. Each later
-  checkpoint shows the step label and lines added and removed since the
-  preceding checkpoint. Counts appear automatically, even if you stay on
-  **All changes**. `…` means the count is pending and `Unavailable` means
-  the comparison failed. Empty comparisons show `No changes` in checkpoint
-  rows and in the **Changes** and **Graph** summaries. `+0 -0` means files
-  changed without adding or removing text lines, as with binary edits or
-  permission changes. Later edits can cancel out in **All changes** without
-  changing earlier checkpoint counts.
-  Press `[→]` or `[Enter]` to move to **FILES**.
+Direct and isolated runs both show the overall diff since launch. Browsing
+is read-only. **DIFF** on the right previews the selected file. Narrow
+terminals use a compact layout. `No changes` means the diff is empty. A file
+can show `+0 -0` for a binary edit or a permission change.
 - **FILES:** Use `[↑/↓]` to select a file and update the preview. Each row shows
   added (A), modified (M) or deleted (D) and the counts of added and removed
-  lines (`+N -N`). Press `[Enter]` for a full-screen diff. In isolated runs,
-  `[←]` or `[Esc]` returns to **CHECKPOINTS**.
+  lines (`+N -N`). Press `[Enter]` for a full-screen diff.
 - **Full-screen diff:** Scroll with `[↑/↓]`, page down with `[Space]` or up with
   `[Backspace]`, and switch files with `[←/→]`. Press `[Esc]` to return to **FILES**.
 
@@ -1130,7 +1075,7 @@ dashboard highlights **[p] Apply to workspace** on every tab except in the
 full-screen diff. Press `[p]` to open the confirmation, then `[Enter]` to apply.
 
 In this state, pressing `[q]` or `[Ctrl+C]` to exit checks the whole workspace
-against the initial snapshot, regardless of the selected checkpoint or file.
+against the initial snapshot, regardless of the selected file.
 If DFL finds changes or cannot determine whether the workspace changed,
 it shows a warning:
 
@@ -1145,16 +1090,11 @@ other publication states and noninteractive sessions.
 | Key | Action | When available |
 | --- | --- | --- |
 | `[p]` (з) | **Apply to workspace** merges all private changes into the original worktree. Applying partial edits disables resume. | Private |
-| `[u]` (г) | Roll back only the changes DFL published. | Applied |
-| `[p]` (з) | **Reapply to workspace** restores the saved publication, not later workspace edits. | Rolled back |
-| `[x]` (ч) | Discard the private workspace and snapshots. Published changes stay in place. Recovery ends. | Private, Applied or Rolled back |
-| `[f]` (а) | Fork a new run from the selected checkpoint and follow it on the dashboard. | Select a numbered checkpoint, including #0, before discard. |
+| `[d]` (в) | Discard the private workspace. Published changes stay in place. Recovery ends. | Any isolated run not yet discarded |
 
 For **Conflicted** runs, [resolve conflicts in Git](#resolve-a-published-conflict).
 **Discarded** runs have no actions. The same [publication and recovery
 checks](#recover-or-publish-isolated-work) apply as on the command line.
-Before rollback or reapplication, review `dfl diff ID --applied` rather than
-relying on the live preview.
 
 ### `dfl gate`
 
@@ -1191,7 +1131,7 @@ reopen the gate before submitting a decision.
 | --- | --- |
 | `[↑/↓]` | Scroll the selected document. |
 | `[←/→]` or `[Tab]` | Switch between review materials. |
-| `[3]` | Open **[3] Changes**, a read-only workspace diff. Use `[↑/↓]` to select a checkpoint or file, `[Enter]` to open it and `[↑/↓]` to scroll the full diff. Return to review with `[Esc]` or `[3]`. |
+| `[3]` | Open **[3] Changes**, a read-only workspace diff. Use `[↑/↓]` to select a file, `[Enter]` to open it and `[↑/↓]` to scroll the full diff. Return to review with `[Esc]` or `[3]`. |
 | `[4]` | Open [Artifacts](#artifacts-tab). Press `[4]` or `[Esc]` from the tree to return to review. |
 | `[d]` | Toggle the full path and document contracts for the review. |
 | `[e]` | Edit the selected file if declared in `:writes`. DFL refreshes the request when the editor closes. |
@@ -1211,7 +1151,7 @@ edit. Confirm with `[Enter]` from the list, not the text field.
 `[c]` (when available) and `[r]` still request changes and reject.
 `[f]` reloads file-backed choices; review the new request before confirming.
 
-Gate review offers no apply, rollback or discard actions. To continue a
+Gate review offers no apply or discard actions. To continue a
 waiting run, answer the request, not `dfl apply ID`: [publishing partial
 edits](#recover-or-publish-isolated-work) prevents resume.
 
@@ -1281,8 +1221,7 @@ the live dashboard marks the gate and enclosing steps, including `run-file`,
 as `failed` or `interrupted`. Resume reuses the recorded decision and skips
 completed work. In particular, retrying
 rejection cleanup cannot turn rejection into approval. Historical rounds do
-not require their old inputs to still exist. A fresh request in a fork needs
-its own answer.
+not require their old inputs to still exist.
 
 For integrations, use `--output jsonl` on launch and responses. Follow
 [`gate_pending` and `gate_resolved`](#real-run-jsonl) and the command exit
@@ -1503,7 +1442,7 @@ prompts, scripts and other sensitive text.
   and its own static dependencies. A step can therefore generate a child
   before its first call. Later calls use the saved version.
 
-`dfl resume`, `dfl gate`, dashboard Retry and `dfl fork` reuse saved sources
+`dfl resume`, `dfl gate` and dashboard Retry reuse saved sources
 without requiring the originals to remain unchanged or available. Rerun and
 new `dfl run` invocations read current sources. This snapshot is independent
 of Git isolation: it does not freeze ordinary workspace or artifact data.
@@ -1586,7 +1525,7 @@ workflow header `:log-dir` is confined to the base workspace. `artifacts/`,
 
 The per-run directory under an external log root must resolve inside that root.
 For CLI, environment and config overrides, DFL saves the root's canonical
-path in the journal. `resume` and `fork` reject a missing or redirected root.
+path in the journal. `resume` rejects a missing or redirected root.
 DFL records the canonical paths of the journal directory and the per-run log
 directory independently. `resume` rejects redirection of either directory,
 even within the same workspace or log root. It checks the journal directory
@@ -1697,15 +1636,14 @@ other representations such as `1.0`, `1e0` and `"1"`.
 | `type` | Fields / meaning |
 | --- | --- |
 | `meta` | The first record: `version` (currently `1`), `ts`, `run_id`, canonical `root`, `root_fingerprint`, `base_workspace`, `program_workspace`, effective `params`, `log_root`, `log_base`, optional `journal_dir_target` (canonical journal directory), `log_root_target` (canonical external log root) and `log_dir_target` (canonical per-run log directory), adapter launch data for Pi, Codex or the external command, `models`, `agent_vars`, `agent_timeout_secs` (positive integer seconds; the effective `:agent-timeout`), and `bash_timeout_secs` (positive integer seconds; the effective `:bash-timeout`, covering shell and script steps). Isolated runs add `isolate: true`. New runs set `snapshots: true` to require a saved root even after an interrupted launch. Written once at run creation. |
-| `auto_apply` | Saved automatic publication policy. A resume override updates the policy; forks do not inherit it. |
-| `checkpoint` | Initial state or completed parallel block: `ts`, `stmt`, `checkpoint` (zero-based), `workspace_tree`, `artifacts_tree`. |
+| `auto_apply` | Saved automatic publication policy. A resume override updates the policy. |
 | `source_tree` | `anchor` identifies a saved entry by copy ID, `depth` counts path components from the tree root to that entry, and `files` lists the frozen copy IDs. Older `python_bundle` records remain readable. |
 | `source` | A loaded source (root workflow, child workflow, library, resource or executed script): lexical `path`, canonical `target` and content `fingerprint` (FNV-1a). For [snapshotted sources](#source-snapshots), `copy` identifies the saved file under `sources/` and `executable` records execute permission. Live scripts and older journals retain the original fingerprint and target checks. Older records can omit `target`. |
 | `sources_ready` | `count` is the cumulative number of saved source records after loading a workflow and its dependencies. A mismatch blocks replay. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
 | `retry` | `ts`, `stmt`, `session_dir`, `identity`, `workspace`, `remaining` (additional turns), `feedback` (correction prompt or `null` for the initial turn). |
 | `retry_session` | `ts`, `stmt`, `native_id`. Pins the native session ID independently of the session directory. |
-| `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output, normalized named-shell or named `run-script` stdout, normalized named-`run-file`/`return` output, or `null`), `error` (string or `null` for caught failures). At isolated step boundaries the same record includes `checkpoint`, `workspace_tree` and `artifacts_tree`. |
+| `leaf` | A completed leaf statement: `stmt`, boolean `ok`, `output` (captured agent output, normalized named-shell or named `run-script` stdout, normalized named-`run-file`/`return` output, or `null`), `error` (string or `null` for caught failures). |
 | `gate_request` | `ts`, `stmt`, `request_id`, `name`, `round`, `instructions`, `reads`, `writes`, `allow_revise`, `revision` and, for choice gates, `choices`. Refresh replaces the pending request for the same round. |
 | `gate_decision` | `ts`, `request_id`, `action`, `comment` (string or `null`). Choice answers use `selected` and `custom`. Treat comments and answers as sensitive. |
 | `status` | `ts`, `pid`, `status`: `running`, `interrupted`, `failed`, `waiting`, `rejected` or `done`. |
@@ -1912,8 +1850,8 @@ resumable.
 
 `dfl exec` uses an internal output mode that suppresses every ordinary console
 event and writes only the root `return` value to stdout; the modes below apply
-to `run`, `resume`, `fork` and dry-run. For `apply`, `rollback` and `discard`,
-see [publication events](#checkpoint-and-publication-events).
+to `run`, `resume` and dry-run. For `apply` and `discard`,
+see [publication events](#publication-events).
 
 ### Text mode (`--output text`, default)
 
@@ -2227,7 +2165,7 @@ between agents, shell statements and script statements and writes no logs.
 ### JSONL events
 
 For the separate diagnostic format, see [`dfl doctor`](#dfl-doctor).
-On `run`, `resume`, `gate`, `fork`, `apply`, `rollback` and `discard`, `--output jsonl` writes NDJSON to
+On `run`, `resume`, `gate`, `apply` and `discard`, `--output jsonl` writes NDJSON to
 stdout: one JSON object per line, UTF-8, LF-terminated, flushed after each
 line. Stdout contains only NDJSON event objects: no colors, no decorative
 markers, no console prefixes, and no agent stdout; stderr is used for
@@ -2268,7 +2206,7 @@ contract.
 
 A fresh run starts with `run_start`; a resume starts with `run_resume`.
 `done` reports the execution outcome, including failure or interruption.
-With automatic publication, check [publication events](#checkpoint-and-publication-events)
+With automatic publication, check [publication events](#publication-events)
 and the exit status too. An error before
 run setup (CLI, config, read, parse, validation or parameter failure) produces
 no events: stdout is empty, stderr shows `error: ...` and the exit code is `1`.
@@ -2301,15 +2239,13 @@ output contract checks do not change the attempt status.
 - In `parallel`, branches can interleave. DFL writes each line atomically.
   Correlate events by `run_id`, `step` and `agent`.
 
-#### Checkpoint and publication events
+#### Publication events
 
-For isolated runs, `checkpoint` identifies a saved checkpoint. Automatic and
-manual publication use the same event types:
+Automatic and manual publication use the same event types:
 
 | Command | Start | Success | Conflict | Other failure |
 | --- | --- | --- | --- | --- |
 | `apply` | `apply_start` | `apply_done` | `apply_conflict` | `apply_error` |
-| `rollback` | `rollback_start` | `rollback_done` | `rollback_conflict` | `rollback_error` |
 
 `discard` reports removal of the private workspace. Standalone publication
 commands do not start a workflow. Check their exit status as well as their
@@ -2317,7 +2253,7 @@ events. During automatic publication, `apply_conflict` or `apply_error` leaves
 `done.status` at `ok` for completed execution, but the command exits `1`.
 Do not automatically retry `apply_conflict`: if publication is `conflicted`,
 changes are already in the worktree. [Resolve them in Git](#resolve-a-published-conflict).
-Only retry a first apply if publication is still `pending` and the cause has
+Only retry `dfl apply ID` if publication is still `pending` and the cause has
 been addressed.
 
 #### Dry-run JSONL

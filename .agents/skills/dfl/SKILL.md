@@ -45,15 +45,15 @@ logs, adapter behavior and recovery. No repository checkout is required.
   settings and comments. Use `(set :adapter "pi")` or `(set :adapter "codex")`
   to select a built-in adapter. Put commands, flags and model profiles in
   config-only `adapter` sections. Do not invent model IDs.
-  Select [run isolation](references/runtime.md#run-isolation-and-checkpoints)
+  Select [run isolation](references/runtime.md#run-isolation)
   with `dfl run --isolate` or `(set :isolate #t)` in `init.dfl`. CLI mode
   overrides config; without either, `run` follows the workflow requirement.
   A conflict fails before execution. For manual review, add `--no-auto-apply`.
   Publication is operator-only; never put `:auto-apply` in a workflow.
   `--auto-apply` or `(set :auto-apply #t)` enables isolation and publishes
-  after success. Use `dfl diff ID` to inspect edits or `dfl diff ID --applied`
-  to review a publication. Ask before enabling automatic publication, applying,
-  rolling back or discarding changes. A `conflicted` publication means all
+  after success. Use `dfl diff ID` to inspect all edits since launch. Each run
+  can publish only once. Ask before enabling automatic publication, applying
+  or discarding changes. A `conflicted` publication means all
   changes reached the original worktree despite a nonzero exit. Do not retry
   or resume. [Resolve conflicts in Git](references/runtime.md#resolve-a-published-conflict)
   only with the operator's approval.
@@ -169,7 +169,7 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    `[Esc]` closes Details. `[Ctrl+C]` interrupts work. Press `[r]` to resume
    after interruption or retry after failure. `[Ctrl+R]` opens the rerun menu
    in either case. After success, `[r]` opens that menu. Confirm with `[Enter]`.
-   Resume, gate, Retry and fork reuse [saved workflow sources](references/runtime.md#source-snapshots)
+   Resume, gate and Retry reuse [saved workflow sources](references/runtime.md#source-snapshots)
    in direct and isolated runs. Keep secrets outside `.dfl/workflows/`: DFL
    saves the whole workflow tree. Choose Rerun to load edits. Workspace and
    artifact scripts remain live. Older journals still check original sources.

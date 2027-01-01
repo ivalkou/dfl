@@ -78,7 +78,7 @@ and when they reach the original workspace:
 | Isolated · Auto-apply on | DFL publishes edits only after the whole workflow succeeds. |
 
 Press `[3]` to inspect the read-only workspace diff. Use `[↑/↓]` to select a
-checkpoint or file and `[Enter]` to open it. Scroll the full diff with `[↑/↓]`
+file and `[Enter]` to open it. Scroll the full diff with `[↑/↓]`
 and return to review with `[Esc]` or `[3]`. Press `[4]` to browse **Artifacts**.
 Run artifacts such as the demo proposal are not part of the workspace diff.
 

@@ -195,7 +195,8 @@ class FixTest(unittest.TestCase):
             self.cli(*self.start, '--isolate')
             self.assertEqual((self.run_dir / 'artifacts/audit.md').read_bytes(), self.history.read_bytes())
             self.gate('reject', code=4)
-            self.command('dfl', 'rollback', original)
+            # Manually remove the published repair and check the queue again.
+            (self.root / 'changes.txt').unlink()
             self.cli(*self.start, '--isolate')
             self.assertEqual((self.run_dir / 'artifacts/audit.md').read_bytes(), self.history.read_bytes())
             self.gate('reject', code=4)
@@ -529,9 +530,15 @@ class FixTest(unittest.TestCase):
         archive.write_text('{')
         self.assertIsNone(fix.previous_history(other, report, issues))
         del data['digest']
+        self.assertNotIn('checkpoint', data)
+        for checkpoint in (None, 42):
+            legacy = dict(data, checkpoint=checkpoint)
+            legacy['digest'] = fix.audit.digest(legacy)
+            archive.write_text(json.dumps(legacy))
+            self.assertEqual(fix.previous_history(other, report, issues), data)
         for change in (dict(report='other.md'), dict(issues={'DFL-001': 'stale'}),
                        dict(run_id='other'), dict(reason='STOP:review'), dict(checkpoint=-1),
-                       dict(checkpoint=999), dict(attempts=data['attempts'][:-1]),
+                       dict(checkpoint=True), dict(attempts=data['attempts'][:-1]),
                        dict(reason='STOP:review', attempts=[dict(a, verdict='PASS') for a in data['attempts']]),
                        dict(digest='damaged')):
             with self.subTest(change=change):
@@ -567,15 +574,9 @@ class FixTest(unittest.TestCase):
         self.assertEqual([a['implementation'] for a in attempts], [f'Попытка {i}' for i in range(1, 7)])
         self.assertEqual(len({a['verdict'] for a in attempts}), 6)
         self.assertEqual([a['strategy'] for a in attempts], [''] * 3 + ['Измените подход.'] * 3)
-        journal = (self.run_dir / 'journal.jsonl').read_text().splitlines()
-        checkpoints = {e['checkpoint']: e for e in map(json.loads, journal) if 'checkpoint' in e}
-        checkpoint = data['checkpoint']
-        self.assertIn(f'контрольная точка {checkpoint} до отката', report)
-        self.assertIn(archive.name, report)
-        self.assertEqual(checkpoints[checkpoint]['output'], 'STOP:review')
-        self.assertEqual(checkpoints[checkpoint + 1]['output'], '6')
-        self.assertEqual(checkpoints[checkpoint]['workspace_tree'], checkpoints[checkpoint + 1]['workspace_tree'])
-        self.assertNotEqual(checkpoints[checkpoint]['workspace_tree'], checkpoints[checkpoint + 2]['workspace_tree'])
+        self.assertNotIn('checkpoint', data)
+        self.assertNotIn('контрольная точка', report)
+        self.assertIn(f'История: {archive.name}. Запуск {self.run_dir.name}.', report)
 
         self.cli(*self.start, '--isolate')
         artifacts = self.run_dir / 'artifacts'

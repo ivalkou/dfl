@@ -106,8 +106,6 @@
     :env (("CHECK" "{{check}}"))
     :timeout "10m")
 
-  ;; One sequential branch gives the review and its freshness check a single
-  ;; checkpoint. A fork restores both results, not the parent's attempt logs.
   (parallel
     (seq
       (run reviewer

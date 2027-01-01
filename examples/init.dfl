@@ -7,7 +7,7 @@
 ;; workflow, use (dfl 1 :workspace "sub") in its header, not in this file.
 ;; Enable dry runs only with the --dry-run CLI flag.
 
-;; Optional: run in a private Git snapshot with step checkpoints.
+;; Optional: run in a private Git snapshot.
 ;; Override with dfl run --isolate or --no-isolate. Default: #f.
 ;; (set :isolate #t)
 

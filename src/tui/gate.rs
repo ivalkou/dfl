@@ -197,7 +197,7 @@ pub(crate) fn review(
     run: &Path,
     journal: &Journal,
     request: &GateRequest,
-    program: &dfl::ast::Program,
+    _program: &dfl::ast::Program,
     notice: String,
 ) -> Result<Option<GateDecision>> {
     let id = &journal.meta().run_id;
@@ -309,12 +309,7 @@ pub(crate) fn review(
             Key::Left | Key::BackTab => view.select(-1, &workspace, &artifacts),
             Key::Right | Key::Char('\t') => view.select(1, &workspace, &artifacts),
             Key::Char('3') => {
-                let pane = super::view::Live::new(
-                    program,
-                    &journal.meta().base_workspace,
-                    &journal.meta().root,
-                );
-                super::dashboard::review_changes(tty, &mut screen.0, run, &pane, policy)?;
+                super::dashboard::review_changes(tty, &mut screen.0, run, policy)?;
                 fresh = true;
             }
             Key::Char('d') => view.toggle_details(),

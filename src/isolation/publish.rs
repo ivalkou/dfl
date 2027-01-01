@@ -106,14 +106,12 @@ fn begin_discard(run: &Path) -> Result<()> {
     result
 }
 
-// A single, immutable hard link commits the entire transition. The numbered
-// records alternate apply/rollback; an interrupted cleanup cannot change the
-// last committed operation. The original, unguarded 'applied' marker remains
-// readable but is never sufficient evidence for rollback.
+// Older runs alternated numbered records. All nonempty histories are terminal,
+// including those whose last publication was undone.
 const HISTORY: &str = "publication";
 const STAGE: &str = "apply.pending";
 
-fn generation(run: &Path) -> Result<usize> {
+fn legacy_history(run: &Path) -> Result<usize> {
     let history = run.join(HISTORY);
     if !exists(&history) {
         return Ok(0);
@@ -149,7 +147,7 @@ pub fn publication_status(run: &Path) -> &'static str {
     if exists(&run.join("applied")) {
         return "applied";
     }
-    match generation(run) {
+    match legacy_history(run) {
         Ok(0) => "pending",
         Ok(n) if n % 2 == 0 => "rolled_back",
         _ => "applied",
@@ -157,82 +155,45 @@ pub fn publication_status(run: &Path) -> &'static str {
 }
 
 struct Record {
-    number: usize,
     manifest: String,
     guard: String,
 }
 
 impl Record {
-    fn path(run: &Path, number: usize) -> PathBuf {
-        run.join(HISTORY).join(number.to_string())
-    }
-
     fn write(&self, dir: &Path) -> Result<()> {
         let data = format!(
-            "{} {} {}\n{}{}",
-            self.number,
+            "apply {}\n{}{}",
             self.manifest.len(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(error)?
-                .as_millis(),
             self.manifest,
             self.guard
         );
         create(&dir.join("record"), data.as_bytes())
     }
 
-    fn read(path: &Path) -> Result<Self> {
+    fn read(path: &Path, expected: &str) -> Result<Self> {
         permissions(path)?;
         let text = fs::read_to_string(path).map_err(error)?;
         let invalid = || error("invalid publication record");
         let (header, data) = text.split_once('\n').ok_or_else(invalid)?;
-        let (n, len) = header.split_once(' ').ok_or_else(invalid)?;
-        let number = n.parse().map_err(error)?;
+        let (kind, len) = header.split_once(' ').ok_or_else(invalid)?;
+        if kind != expected && !(expected == "apply" && kind == "1") {
+            return Err(error("mismatched publication record; backups retained"));
+        }
         let len = len
             .split(' ')
             .next()
             .ok_or_else(invalid)?
             .parse()
             .map_err(error)?;
-        if number == 0 || !data.is_char_boundary(len) {
+        if !data.is_char_boundary(len) {
             return Err(invalid());
         }
         let (manifest, guard) = data.split_at(len);
         Ok(Self {
-            number,
             manifest: manifest.into(),
             guard: guard.into(),
         })
     }
-
-    fn committed(run: &Path, number: usize) -> Result<Self> {
-        if number == 0 || exists(&run.join("applied")) {
-            return Err(error("no reversible publication for this run"));
-        }
-        let record = Self::read(&Self::path(run, number))?;
-        if record.number != number {
-            return Err(error("mismatched publication record"));
-        }
-        Ok(record)
-    }
-}
-
-pub fn applied_diff(run: &Path) -> Result<String> {
-    original(run)?;
-    if exists(&run.join("discarded")) {
-        return Err(error("isolated workspace was discarded"));
-    }
-    let record = Record::committed(run, generation(run)?)?;
-    let plan = load(run, &record.manifest)?;
-    let (_, a, b) = trees(&record.manifest)?;
-    let mut patch = String::new();
-    // Use literal paths (including any leading ':' or wildcard), and never
-    // pass an empty list: that would include all the skipped edits.
-    for chunk in plan.paths().chunks(64) {
-        patch.push_str(&patch_paths(run, a, b, None, PatchScope::Applied(chunk))?);
-    }
-    Ok(patch)
 }
 
 fn conflict(name: &str) -> Error {
@@ -385,8 +346,8 @@ fn prepare(run: &Path, root: &Path) -> Result<Plan> {
         }
         modes.push_str(&format!("{} {}\n", c.old_mode, c.new_mode));
     }
-    // Freeze the actual delta, not the isolated edits. This keeps local edits
-    // out of rollback, reapply, crash recovery and diff --applied.
+    // Recovery needs the actual pre-merge and published bytes, not just
+    // the launch snapshot and the isolated edits.
     let manifest = format!(
         "delta {base} {} {}\n{modes}",
         before.write(run, None)?,
@@ -394,41 +355,11 @@ fn prepare(run: &Path, root: &Path) -> Result<Plan> {
     );
     plan.changes.retain(|c| !c.skip);
     let guard = guard::capture(root, &initial_guard(run)?, &plan.paths())?;
-    stage(
-        run,
-        &plan,
-        &Record {
-            number: 1,
-            manifest,
-            guard,
-        },
-    )?;
-    Ok(plan)
-}
-
-// A later transition always starts from the actual publication, not from
-// the current workspace, which may have changed since the first apply.
-fn prepare_next(run: &Path, root: &Path, number: usize) -> Result<Plan> {
-    let mut record = Record::committed(run, number)?;
-    let mut plan = load(run, &record.manifest)?;
-    if number % 2 == 1 {
-        plan.reverse();
-    }
-    let paths = plan.paths();
-    let next_guard = guard::capture(root, &initial_guard(run)?, &paths)?;
-    guard::verify(root, &record.guard, &paths)?;
-    plan.preflight(root)?;
-    record.number += 1;
-    record.guard = next_guard;
-    stage(run, &plan, &record)?;
+    stage(run, &plan, &Record { manifest, guard })?;
     Ok(plan)
 }
 
 fn stage(run: &Path, plan: &Plan, record: &Record) -> Result<()> {
-    if !exists(&run.join(HISTORY)) {
-        private_dir(&run.join(HISTORY))?;
-    }
-    directory(&run.join(HISTORY))?;
     let temp = temporary(run);
     private_dir(&temp)?;
     let result = (|| {
@@ -442,7 +373,9 @@ fn stage(run: &Path, plan: &Plan, record: &Record) -> Result<()> {
                 file.sync_all().map_err(error)?;
             }
         }
-        if !plan.conflicts.is_empty() {
+        if plan.conflicts.is_empty() {
+            create(&temp.join("commit"), b"")?;
+        } else {
             index::prepare(original(run)?, &temp, &plan.conflicts, &plan.data)?;
         }
         record.write(&temp)?;
@@ -515,13 +448,6 @@ impl Plan {
         self.changes.iter().map(|c| c.name.clone()).collect()
     }
 
-    fn reverse(&mut self) {
-        for c in &mut self.changes {
-            std::mem::swap(&mut c.old, &mut c.new);
-            std::mem::swap(&mut c.old_mode, &mut c.new_mode);
-        }
-    }
-
     fn preflight(&self, root: &Path) -> Result<()> {
         for c in &self.changes {
             parents(root, &c.name).map_err(|_| conflict(&c.name))?;
@@ -574,7 +500,7 @@ impl Plan {
             self.verify_backup(c, &backup)?;
         }
         if exists(&removed) {
-            // A previous rollback stopped between moving and checking.
+            // A previous undo stopped between moving and checking.
             self.verify_new(c, &removed, &new)?;
         }
         if exists(&dest) {
@@ -645,27 +571,57 @@ fn recover(run: &Path) -> Result<()> {
     }
     directory(&stage)?;
     let root = original(run)?;
-    let number = generation(run)?;
     let path = stage.join("record");
-    let plan = if exists(&path) {
-        let record = Record::read(&path)?;
-        if record.number == number && same_file(&path, &Record::path(run, number))? {
-            // Commit precedes cleanup. Never reverse a committed operation.
-            sync_dir(&run.join(HISTORY))?;
+    let last = legacy_history(run)?;
+    if last != 0 {
+        let history = run.join(HISTORY);
+        if exists(&run.join("applied")) || exists(&run.join("conflicted")) {
+            return Err(error("ambiguous publication markers; backups retained"));
+        }
+        if same_file(&path, &history.join(last.to_string()))? {
+            Record::read(&path, &last.to_string())?;
+            sync_dir(&history)?;
             return retire(run);
         }
-        if record.number != number + 1 {
-            return Err(error("mismatched publication record; backups retained"));
+        // Only first publication could install conflict stages or a new marker.
+        if ["commit", "index.new", "index.commit"]
+            .iter()
+            .any(|name| exists(&stage.join(name)))
+        {
+            return Err(error(
+                "unexpected legacy publication marker; backups retained",
+            ));
         }
-        workspace(run)?;
-        if exists(&stage.join("index.new")) || exists(&stage.join("index.commit")) {
-            let committed = run.join("conflicted");
-            if exists(&committed) {
-                if !same_file(&path, &committed)? {
-                    return Err(error("mismatched conflict record; backups retained"));
-                }
-                return retire(run);
+    }
+    let applied = run.join("applied");
+    let committed = run.join("conflicted");
+    let marker = match (exists(&applied), exists(&committed)) {
+        (true, false) => Some((stage.join("commit"), &applied)),
+        (false, true) => Some((path.clone(), &committed)),
+        (true, true) => return Err(error("ambiguous publication markers; backups retained")),
+        (false, false) => None,
+    };
+    if let Some((source, target)) = marker {
+        if !same_file(&source, target)? {
+            return Err(error("mismatched publication marker; backups retained"));
+        }
+        sync_dir(run)?;
+        return retire(run);
+    }
+    workspace(run)?;
+    let plan = if exists(&path) {
+        let record = if last == 0 {
+            Record::read(&path, "apply")?
+        } else {
+            let previous =
+                Record::read(&run.join(HISTORY).join(last.to_string()), &last.to_string())?;
+            let pending = Record::read(&path, &(last + 1).to_string())?;
+            if pending.manifest != previous.manifest {
+                return Err(error("mismatched legacy manifest; backups retained"));
             }
+            pending
+        };
+        if exists(&stage.join("index.new")) || exists(&stage.join("index.commit")) {
             if guard::initial(root)? != initial_guard(run)? {
                 return Err(error(
                     "repository or branch changed during conflict publication",
@@ -678,23 +634,18 @@ fn recover(run: &Path) -> Result<()> {
             }
         }
         let mut plan = load(run, &record.manifest)?;
-        if record.number % 2 == 0 {
-            plan.reverse();
+        // Legacy even-numbered operations moved from published to original.
+        // Orient the evidence for undo only; never advance the history.
+        if last % 2 == 1 {
+            for change in &mut plan.changes {
+                std::mem::swap(&mut change.old, &mut change.new);
+                std::mem::swap(&mut change.old_mode, &mut change.new_mode);
+            }
         }
-        guard::verify(root, &record.guard, &plan.paths())?;
+        guard::verify_recovery(root, &record.guard, &plan.paths())?;
         plan
     } else {
         // Recover an interrupted apply produced by the previous format.
-        if number != 0 {
-            return Err(error("missing publication record; backups retained"));
-        }
-        if exists(&run.join("applied")) {
-            if !same_file(&stage.join("commit"), &run.join("applied"))? {
-                return Err(error("mismatched apply commit marker; backups retained"));
-            }
-            return retire(run);
-        }
-        workspace(run)?;
         check_checkout(root, false)?;
         let manifest = stage.join("manifest");
         permissions(&manifest)?;
@@ -709,43 +660,26 @@ fn recover(run: &Path) -> Result<()> {
 }
 
 pub fn apply(run: &Path) -> Result<()> {
-    publish(run, false)
-}
-
-pub fn rollback(run: &Path) -> Result<()> {
-    publish(run, true)
-}
-
-fn publish(run: &Path, reverse: bool) -> Result<()> {
     let _lock = lock(run)?;
     let root = original(run)?;
     workspace(run)?;
-    let number = generation(run)?;
     if exists(&run.join("conflicted")) {
         return Err(error(
             "changes already published with conflicts; resolve them in Git",
         ));
     }
-    if exists(&run.join("applied")) || reverse != (number % 2 == 1) {
-        return Err(error(if reverse {
-            "no reversible publication for this run"
-        } else {
-            "isolated changes were already applied"
-        }));
+    if exists(&run.join("applied")) || legacy_history(run)? != 0 {
+        return Err(error("isolated changes were already applied"));
     }
     let top = check_checkout(root, false)?;
     let unmerged = git::execute(git(&top).args(["ls-files", "--unmerged", "-z"]), &[])?;
     if !unmerged.is_empty() {
         return Err(error("resolve existing Git conflicts before publication"));
     }
-    let plan = if number == 0 {
-        prepare(run, root)?
-    } else {
-        prepare_next(run, root, number)?
-    };
+    let plan = prepare(run, root)?;
     let stage = run.join(STAGE);
     let marker = stage.join("record");
-    let record = Record::read(&marker)?;
+    let record = Record::read(&marker, "apply")?;
     let result = (|| {
         for (i, c) in plan.changes.iter().enumerate() {
             let dest = root.join(&c.name);
@@ -794,7 +728,7 @@ fn publish(run: &Path, reverse: bool) -> Result<()> {
             }
             return index::install(root, &stage);
         }
-        fs::hard_link(&marker, Record::path(run, record.number)).map_err(error)
+        fs::hard_link(stage.join("commit"), run.join("applied")).map_err(error)
     })();
     if let Err(failure) = result {
         recover(run).map_err(|e| error(format!("{failure}; {e}")))?;
@@ -816,9 +750,9 @@ fn publish(run: &Path, reverse: bool) -> Result<()> {
 }
 
 fn finish_publication(run: &Path) {
-    // The history link is the commit point. If syncing fails, retain the
+    // The applied link is the commit point. If syncing fails, retain the
     // pending record and backups for the next recovery attempt.
-    if let Err(e) = sync_dir(&run.join(HISTORY)).and_then(|_| retire(run)) {
+    if let Err(e) = sync_dir(run).and_then(|_| retire(run)) {
         warn(&format!(
             "publication committed, but sync or cleanup failed for '{}': {e}",
             run.display()
@@ -867,29 +801,19 @@ mod tests {
     }
 
     #[test]
-    fn manually_restoring_one_published_file_blocks_the_entire_rollback() {
-        let (p, run, work) = fixture();
-        fs::write(work.join("extra"), "created").unwrap();
+    fn apply_is_terminal_even_after_manually_restoring_the_file() {
+        let (p, run, _) = fixture();
         apply(&run).unwrap();
         let path = p.0.join("file");
-        let extra = p.0.join("extra");
         assert_eq!(fs::read(&path).unwrap(), b"published");
+        assert!(run.join("applied").is_file());
+        assert!(!run.join(HISTORY).exists());
+        assert!(!run.join(STAGE).exists());
         fs::write(&path, "original").unwrap();
-        let ino = fs::metadata(&path).unwrap().ino();
-        let extra_ino = fs::metadata(&extra).unwrap().ino();
-
-        assert!(rollback(&run).unwrap_err().message.contains("conflict"));
-        assert_eq!(fs::metadata(&path).unwrap().ino(), ino);
-        assert_eq!(fs::read(&path).unwrap(), b"original");
-        assert_eq!(fs::metadata(&extra).unwrap().ino(), extra_ino);
-        assert_eq!(fs::read(&extra).unwrap(), b"created");
+        assert!(apply(&run).unwrap_err().message.contains("already applied"));
+        assert!(ensure_pending(&run).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"original");
         assert_eq!(publication_status(&run), "applied");
-
-        fs::write(&path, "published").unwrap();
-        rollback(&run).unwrap();
-        assert!(!extra.exists());
-        apply(&run).unwrap();
-        assert_eq!(fs::read(path).unwrap(), b"published");
     }
 
     #[test]
@@ -905,7 +829,7 @@ mod tests {
     }
 
     #[test]
-    fn rollback_refuses_in_place_content_and_permission_changes() {
+    fn transaction_undo_refuses_in_place_content_and_permission_changes() {
         let (p, run, _) = fixture();
         let plan = prepare(&run, &p.0).unwrap();
         let stage = run.join(STAGE);
@@ -925,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn discard_recovers_interrupted_moves_and_rollback_from_retained_tree() {
+    fn discard_recovers_interrupted_moves_from_retained_tree() {
         let (p, run, work) = fixture();
         fs::write(work.join("added"), "new").unwrap();
         prepare(&run, &p.0).unwrap();
@@ -945,39 +869,125 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_rollback_restores_the_published_state_then_retries() {
-        let (p, run, work) = fixture();
-        let dest = p.0.join("file");
-        apply(&run).unwrap();
-        prepare_next(&run, &p.0, 1).unwrap();
-        let stage = run.join(STAGE);
-        fs::rename(&dest, stage.join("old0")).unwrap();
-        fs::hard_link(stage.join("new0"), &dest).unwrap();
-        fs::write(work.join("file"), "later").unwrap();
-        recover_publication(&run).unwrap();
-        assert_eq!(publication_status(&run), "applied");
-        assert_eq!(fs::read(&dest).unwrap(), b"published");
-        assert!(!stage.exists());
-        rollback(&run).unwrap();
-        assert_eq!(fs::read(&dest).unwrap(), b"original");
-        assert_eq!(publication_status(&run), "rolled_back");
+    fn legacy_histories_are_terminal_even_when_rolled_back() {
+        let (p, run, _) = fixture();
+        let history = run.join(HISTORY);
+        private_dir(&history).unwrap();
+        for (n, status) in [(1, "applied"), (2, "rolled_back"), (3, "applied")] {
+            create(&history.join(n.to_string()), b"legacy").unwrap();
+            assert_eq!(publication_status(&run), status);
+            assert!(apply(&run).is_err());
+            assert!(ensure_pending(&run).is_err());
+            assert_eq!(fs::read(p.0.join("file")).unwrap(), b"original");
+        }
+        fs::remove_file(history.join("2")).unwrap();
+        assert!(apply(&run).is_err());
         assert!(ensure_pending(&run).is_err());
-        apply(&run).unwrap();
-        assert_eq!(generation(&run).unwrap(), 3);
-        assert_eq!(fs::read(&dest).unwrap(), b"published");
-        assert_eq!(fs::read(work.join("file")).unwrap(), b"later");
+        discard(&run).unwrap();
     }
 
     #[test]
-    fn old_markers_do_not_authorize_unguarded_rollback() {
+    fn interrupted_legacy_first_apply_can_be_recovered() {
+        let (p, run, _) = fixture();
+        prepare(&run, &p.0).unwrap();
+        let stage = run.join(STAGE);
+        let path = stage.join("record");
+        let record = Record::read(&path, "apply").unwrap();
+        let legacy = format!(
+            "1 {} 123\n{}{}",
+            record.manifest.len(),
+            record.manifest,
+            record.guard
+        );
+        fs::write(path, legacy).unwrap();
+        fs::remove_file(stage.join("commit")).unwrap();
+        private_dir(&run.join(HISTORY)).unwrap();
+        let dest = p.0.join("file");
+        fs::rename(&dest, stage.join("old0")).unwrap();
+        fs::hard_link(stage.join("new0"), &dest).unwrap();
+        recover_publication(&run).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"original");
+        assert_eq!(publication_status(&run), "pending");
+        apply(&run).unwrap();
+        assert_eq!(fs::read(dest).unwrap(), b"published");
+        assert!(run.join("applied").is_file());
+    }
+
+    #[test]
+    fn recovery_restores_only_the_last_committed_legacy_state() {
+        for last in [1, 2] {
+            let (p, run, _) = fixture();
+            prepare(&run, &p.0).unwrap();
+            let stage = run.join(STAGE);
+            let path = stage.join("record");
+            let record = Record::read(&path, "apply").unwrap();
+            let legacy = |n| {
+                format!(
+                    "{n} {} 123\n{}{}",
+                    record.manifest.len(),
+                    record.manifest,
+                    record.guard
+                )
+            };
+            let history = run.join(HISTORY);
+            private_dir(&history).unwrap();
+            for n in 1..=last {
+                fs::write(history.join(n.to_string()), legacy(n)).unwrap();
+            }
+            fs::remove_file(stage.join("commit")).unwrap();
+            let dest = p.0.join("file");
+            if last == 1 {
+                fs::rename(stage.join("new0"), stage.join("old0")).unwrap();
+                fs::rename(&dest, stage.join("new0")).unwrap();
+            } else {
+                fs::rename(&dest, stage.join("old0")).unwrap();
+            }
+            fs::hard_link(stage.join("new0"), &dest).unwrap();
+            fs::write(&path, legacy(last + 2)).unwrap();
+            assert!(recover_publication(&run).is_err());
+            assert!(stage.join("old0").exists());
+            fs::write(&path, legacy(last + 1)).unwrap();
+            fs::write(p.0.join("other"), "unrelated").unwrap();
+            git::execute(git(&p.0).args(["add", "other"]), &[]).unwrap();
+            git::execute(git(&p.0).args(["commit", "-qm", "unrelated"]), &[]).unwrap();
+            recover_publication(&run).unwrap();
+            let expected = if last == 1 { "published" } else { "original" };
+            assert_eq!(fs::read_to_string(dest).unwrap(), expected);
+            assert!(!stage.exists());
+            assert_eq!(legacy_history(&run).unwrap(), last as usize);
+            assert!(apply(&run).is_err());
+        }
+    }
+
+    #[test]
+    fn unfinished_legacy_transition_retains_backups_until_proven_committed() {
+        let (p, run, _) = fixture();
+        let stage = run.join(STAGE);
+        let history = run.join(HISTORY);
+        private_dir(&history).unwrap();
+        private_dir(&stage).unwrap();
+        create(&history.join("1"), b"legacy").unwrap();
+        create(&stage.join("record"), b"2 0 123\n").unwrap();
+        fs::rename(p.0.join("file"), stage.join("old0")).unwrap();
+        assert!(recover_publication(&run).is_err());
+        assert!(discard(&run).is_err());
+        assert_eq!(fs::read(stage.join("old0")).unwrap(), b"original");
+        fs::hard_link(stage.join("record"), history.join("2")).unwrap();
+        recover_publication(&run).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(publication_status(&run), "rolled_back");
+        assert!(apply(&run).is_err());
+    }
+
+    #[test]
+    fn old_markers_remain_terminal() {
         let (p, run, _) = fixture();
         let old = marker(&run).unwrap();
         fs::write(run.join("isolated"), old.lines().next().unwrap()).unwrap();
         workspace(&run).unwrap();
         create(&run.join("applied"), b"").unwrap();
         assert_eq!(publication_status(&run), "applied");
-        assert!(rollback(&run).is_err());
-        assert!(applied_diff(&run).is_err());
+        assert!(apply(&run).is_err());
         assert_eq!(fs::read(p.0.join("file")).unwrap(), b"original");
         discard(&run).unwrap();
     }
@@ -1045,13 +1055,11 @@ mod tests {
         let dest = p.0.join("file");
         fs::rename(&dest, stage.join("old0")).unwrap();
         fs::hard_link(stage.join("new0"), &dest).unwrap();
-        fs::hard_link(stage.join("record"), Record::path(&run, 1)).unwrap();
-        // Simulate a failure opening the history directory for sync. The
-        // committed result must survive, with its recovery record intact.
-        fs::rename(run.join(HISTORY), run.join("offline")).unwrap();
-        finish_publication(&run);
-        assert!(stage.join("record").exists());
-        fs::rename(run.join("offline"), run.join(HISTORY)).unwrap();
+        create(&run.join("applied"), b"").unwrap();
+        assert!(recover_publication(&run).is_err());
+        assert!(stage.join("old0").exists());
+        fs::remove_file(run.join("applied")).unwrap();
+        fs::hard_link(stage.join("commit"), run.join("applied")).unwrap();
         assert!(apply(&run).unwrap_err().message.contains("already applied"));
         assert_eq!(fs::read(&dest).unwrap(), b"published");
         assert!(!stage.exists());
