@@ -49,6 +49,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
+- The live dashboard shows `stats` above the active steps and draws separators
+  within the `Activity` and `stats` headings when space permits.
 - The [Codex adapter](docs/runtime.md#built-in-codex-adapter) now requires
   `app-server --stdio` (verified with Codex 0.180.0). Each attempt starts a
   private server; corrections resume the same thread. File-based login uses

@@ -826,8 +826,8 @@ with Session(*args, colors=True) as tty:
     assert b"\x1b[1;7;36m" not in tty.output
 
     def parallel_tool_rows():
-        # Read the latest complete updates just above stats, not the selected Activity pane.
-        rows = dict(re.findall(rb"\x1b\[(37|38);1H(.*?)\x1b\[K", tty.output))
+        # Read the latest complete updates below stats, not the selected Activity pane.
+        rows = dict(re.findall(rb"\x1b\[(38|39);1H(.*?)\x1b\[K", tty.output))
         pairs = [(b"left", b"compile-alpha"), (b"right", b"compile-beta")]
         return all(any(row.count(agent) == 1 and tool in row and peer not in row and other not in row
                        for row in rows.values())
@@ -851,9 +851,8 @@ with Session(*args, colors=True) as tty:
     Path("release-tools").touch()
     tty.output = tree + tty.output
     tty.expect("Completed", "Graph", "stats", "tokens")
-    # At 40 rows, the running footer is on row 39; the result reserves
-    # rows 37–39 for stats, just above the controls.
-    assert re.search(rb"\x1b\[39;1H[^\r\n]*?stats", tree)
+    # The running stats heading sits above both agents on rows 38–39.
+    assert re.search(rb"\x1b\[37;1H(?:(?!\x1b\[K).)*?stats", tree)
     completed = tty.output.split(b"Completed")[-1]
     assert b"Graph" in completed and b"Activity" in completed
     assert re.search(rb"\x1b\[37;1H [^ ]*stats", completed)

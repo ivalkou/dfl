@@ -725,7 +725,8 @@ impl Dashboard {
         self.pane.prepare_details(&steps, w);
         let shortcuts = shortcut_rows(&self.hints(actions), w, max_hints);
         // Leave at least half the remaining space for the selected view.
-        let available = h.saturating_sub(lines.len() + stats + shortcuts.len());
+        let footer = stats + shortcuts.len();
+        let available = h.saturating_sub(lines.len() + footer);
         let rows: Vec<_> = status.as_deref().unwrap_or_default().lines().collect();
         let panel = rows.len().min(available / 2);
         let body = available - panel;
@@ -754,7 +755,14 @@ impl Dashboard {
             lines.extend(self.workflow(body, w, &steps));
         }
         if h >= 3 {
-            lines.resize(h - stats - panel - shortcuts.len(), String::new());
+            lines.resize(h - footer - panel, String::new());
+            let mut heading = format!(
+                " {}  {}  {usage}",
+                console::bold_cyan("stats"),
+                console::format_elapsed_short(self.started.elapsed())
+            );
+            Self::inline_rule(&mut heading, w);
+            lines.push(heading);
             if panel > 0 {
                 let shown = panel - usize::from(rows.len() > panel);
                 lines.extend(rows[..shown].iter().map(|row| format!(" {row}")));
@@ -768,11 +776,6 @@ impl Dashboard {
                     });
                 }
             }
-            lines.push(format!(
-                " {}  {}  {usage}",
-                console::bold_cyan("stats"),
-                console::format_elapsed_short(self.started.elapsed())
-            ));
         }
         lines.extend(shortcuts.iter().map(|line| console::dim(line)));
         lines
@@ -780,6 +783,15 @@ impl Dashboard {
             .take(h)
             .map(|s| console::truncate_visible(&s, w, "…"))
             .collect()
+    }
+    fn inline_rule(line: &mut String, width: usize) {
+        // Keep the existing leading space and never truncate content for decoration.
+        let spare = width.saturating_sub(console::visible_width(line));
+        if spare >= 3 && line.starts_with(' ') {
+            line.insert_str(0, &console::dim("─"));
+            line.push(' ');
+            line.push_str(&console::dim(&"─".repeat(spare - 2)));
+        }
     }
     fn activity_rows(rows: usize) -> usize {
         if rows < 3 {
@@ -818,7 +830,7 @@ impl Dashboard {
         let selected = steps.get(self.pane.selected());
         let events = selected.map(|s| s.activity.as_slice()).unwrap_or_default();
         let available = if side { body } else { activity };
-        let room = available.saturating_sub(1);
+        let room = available - 1;
         let text_width = if side {
             w - width - 4
         } else {
@@ -849,10 +861,11 @@ impl Dashboard {
             .unwrap_or_default();
         let count = preview.len().min(room.saturating_sub(1) / 2);
         let slots = room - count - usize::from(count > 0);
-        let mut heading = console::bold_cyan(" Activity");
+        let mut heading = format!(" {}", console::bold_cyan("Activity"));
         if mode == "Graph" {
             heading.push_str(&self.changes.summary());
         }
+        Self::inline_rule(&mut heading, if side { w - width - 3 } else { w });
         let mut recent = vec![heading];
         let start = content.len().saturating_sub(slots);
         recent.extend(content.into_iter().skip(start));
@@ -1159,7 +1172,15 @@ fn activity_and_details_show_latest_events() {
             screen.key(&Key::Char('a'));
             assert!(screen.pane.following());
             assert!(!screen.hints("").contains("a activity"));
-            let lines = screen.workflow(12, width, &steps).join("\n");
+            let pane = screen.workflow(12, width, &steps);
+            let heading = pane
+                .iter()
+                .position(|line| line.contains("Activity"))
+                .unwrap();
+            assert!(pane[heading].contains("──"));
+            assert_eq!(console::visible_width(&pane[heading]), width);
+            assert!(pane[heading + 1].contains("event-"));
+            let lines = pane.join("\n");
             assert!(lines.contains("event-19") && !lines.contains("event-0"));
             assert!(!lines.contains("[a]"));
         }
@@ -1383,7 +1404,13 @@ fn narrow_status_keeps_tools_ahead_of_long_models() {
             .iter()
             .any(|row| row.contains("shell") && row.contains("edit")));
     }
-    assert!(wide.iter().any(|row| row.contains("draft (writer)")
+    let stats = wide.iter().position(|row| row.contains("stats")).unwrap();
+    assert!(wide[stats].contains("──"));
+    assert_eq!(console::visible_width(&wide[stats]), 120);
+    let agents = &wide[stats + 1..=stats + 2];
+    assert!(agents.iter().all(|row| !row.contains('─')));
+    assert!(agents.iter().any(|row| row.contains("shell build")));
+    assert!(agents.iter().any(|row| row.contains("draft (writer)")
         && row.contains("▸ edit draft.md")
         && row.contains(model)));
 }
@@ -1433,7 +1460,7 @@ fn parallel_status_recounts_hidden_steps_on_resize_and_completion() {
         assert!(lines.len() <= h && lines.iter().all(|line| console::visible_width(line) <= w));
         if h == 5 {
             // Only the indicator fits; it must count every active step.
-            assert_eq!(lines[2], "+12");
+            assert_eq!(lines[3], "+12");
         }
         if h < 8 {
             continue;
@@ -1493,7 +1520,7 @@ fn running_stats_show_whole_seconds_and_total_hours() {
         screen.started = Instant::now() - std::time::Duration::from_secs(seconds);
         let lines = screen.lines(8, 79);
         let stats = lines.iter().find(|line| line.contains("stats")).unwrap();
-        assert_eq!(stats.split_whitespace().nth(1), Some(expected), "{stats:?}");
+        assert_eq!(stats.split_whitespace().nth(2), Some(expected), "{stats:?}");
     }
 }
 
