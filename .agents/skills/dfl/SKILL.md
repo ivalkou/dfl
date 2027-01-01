@@ -47,7 +47,7 @@ logs, adapter behavior and recovery. No repository checkout is required.
   config-only `adapter` sections. Do not invent model IDs. Each `:models`
   list requires `fast` and `smart`; `default` is an optional profile, not
   an automatic selection. Agents without `:model` inherit the `:agent-vars`
-  model. Omit both model settings to let Pi or Codex choose without `--model`.
+  model. Omit both model settings to let Pi or Codex choose the model.
   Select [run isolation](references/runtime.md#run-isolation)
   with `dfl run --isolate` or `(set :isolate #t)` in `init.dfl`. CLI mode
   overrides config; without either, `run` follows the workflow requirement.
@@ -156,7 +156,8 @@ Use `dfl` or substitute `cargo run --` from the DFL repository root.
    ```
 
    Substitute `--adapter pi` for Pi. Inspect `codex argv` or `pi argv`,
-   resolved skills, model and thinking. Dry-run creates directories but
+   resolved skills, model and thinking. Codex requires `app-server --stdio`;
+   its argv omits thread settings. Dry-run creates directories but
    does not run agents, shell commands or scripts. Do not launch a real workflow
    just to validate it. For requested unattended runs, supply the file and
    `--output jsonl` to avoid terminal prompts. Noninteractive `resume` needs

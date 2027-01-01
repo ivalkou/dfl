@@ -357,19 +357,21 @@ For example, this `init.dfl` selects Pi and also configures Codex:
 
 - Selection order: `--adapter`, `$DFL_ADAPTER`, `:adapter`, external command
   if configured, otherwise Pi. Sections alone do not select an adapter.
-  Codex takes one executable without arguments or whitespace.
+  Codex takes one executable without arguments or whitespace. It must support
+  `mcp list --json` and `app-server --stdio`. Each attempt starts its own
+  server. Corrections resume the same thread, not a new conversation.
 - Each section can have one `:models` list. Only `fast` and `smart` are
   required. Keep `default` if an agent or global setting references it.
   Legacy `set` keys `:models`,
   `:pi-command` and `:pi-flags` configure Pi only. Do not duplicate a field
   between `set` and the Pi section.
 - Prefer omitting `:model`. Agents then inherit the global `:agent-vars`
-  model, including in child workflows. Without either setting, DFL omits
-  `--model` and Pi or Codex chooses. `:model default` explicitly requests
+  model, including in child workflows. Without either setting, Pi or Codex
+  chooses the model. `:model default` explicitly requests
   the profile named `default`. Never put concrete IDs in workflows or invent
   names.
 - DFL resolves references against the **selected adapter**. No list means a
-  warning for a reference and no `--model`; the adapter chooses its model.
+  warning for a reference and no model override; the adapter chooses its model.
   With a list, an unknown profile is an error. Thinking still applies:
   agent override (`:model ("smart" "high")`), then profile, then global
   `:agent-vars` thinking.
@@ -411,8 +413,8 @@ catalog or `:skills ("skill:dfl" "skills/writer")` to specify entries.
   then `~/.agents/skills`. A missing or ambiguous match in the search fails
   the step. Workspace matches take precedence over global ones.
 - With an explicit list, Pi receives `--no-skills` and one `--skill` per
-  entry. Codex suppresses the catalog and gets absolute file paths to read when
-  relevant. A Codex directory entry needs a `SKILL.md` file inside it.
+  entry. Codex gets the selected names, descriptions and absolute paths for
+  on-demand reading. Use UTF-8 files and put `SKILL.md` in each skill directory.
   Skill selection does not enforce reading or restrict tools or file access.
   Inspect resolved paths in dry-run output or `step_start` logs.
 
@@ -510,8 +512,8 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   can fail because its producer did not write the file. Output placeholders
   can affect control flow.
 - Inspect `pi argv` (including `--provider` and MCP conflicts) or `codex argv`
-  (including combined config and agent flags). Codex preview omits live MCP
-  discovery and its dynamic overrides. With `--output jsonl`, `dry_run.argv`
+  (static app-server arguments). Check model and instructions separately:
+  Codex argv excludes RPC fields and dynamic MCP overrides. With `--output jsonl`, `dry_run.argv`
   excludes the prompt for either built-in adapter and is `null` for external
   commands. A preview cannot verify executable or model availability.
 

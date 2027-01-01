@@ -384,8 +384,8 @@ the text starts with `Restrictions:\n`. Without `:restrictions`, DFL leaves
 
 Pi receives `:system-prompt` through `--system-prompt` and the effective
 instructions through `--append-system-prompt`. Pi may interpret either value
-as text or a file path. Codex uses `model_instructions_file` and
-`developer_instructions`, respectively. See the [adapter comparison](runtime.md#agent-options-by-adapter).
+as text or a file path. Codex receives the text in `baseInstructions` and
+`developerInstructions`, respectively. See the [adapter comparison](runtime.md#agent-options-by-adapter).
 
 ### Model profiles
 
@@ -402,8 +402,9 @@ forms are a profile name as symbol or string, or `(profile "thinking")` where
 the first element is a symbol or string and the second is the thinking level.
 The profile name must be non-empty; thinking must be one of `off`, `minimal`,
 `low`, `medium`, `high`, `xhigh`, `max`. Both built-in adapters receive the resolved
-model as `DFL_AGENT_MODEL` and `--model`, and thinking as `DFL_AGENT_THINKING`.
-Pi uses `--thinking`; Codex uses `-c model_reasoning_effort` (`off` becomes `none`).
+model as `DFL_AGENT_MODEL` and thinking as `DFL_AGENT_THINKING`.
+Pi uses `--model` and `--thinking`. Codex receives `model` and
+`config.model_reasoning_effort` in its thread request (`off` becomes `none`).
 
 The config-only forms `(adapter pi ...)` and `(adapter codex ...)` define separate
 profile lists. Flat `(set :models ...)` configures Pi. Each list must include
@@ -414,8 +415,8 @@ against the selected adapter's `:models`:
 - If `:models` is present, every referenced profile must exist; an unknown
   profile is a runtime error and `dfl check` reports it as an error.
 - If `:models` is absent, DFL warns on stderr when a profile is referenced
-  and uses the adapter's default model. DFL omits `--model` and sets
-  `DFL_AGENT_MODEL` to an empty string. An explicit thinking level still
+  and uses the adapter's default model. DFL omits Pi's `--model` or the
+  Codex `model` field and sets `DFL_AGENT_MODEL` to an empty string. An explicit thinking level still
   applies. `dfl check` prints the same warning. This lets portable
   examples and workflows run without a model configuration.
 
@@ -430,7 +431,7 @@ in the configuration and apply to all agents, including agents entered through
 then `:agent-vars` thinking.
 
 An agent without `:model` inherits `model` from `:agent-vars`. If neither
-specifies a profile, DFL omits `--model` and lets Pi or Codex choose, even
+specifies a profile, DFL lets Pi or Codex choose, even
 if the list includes `default`. Without `:models`, a global model reference
 triggers the same fallback and warning at config load, `dfl check` and
 `dfl resume`. Explicit thinking still applies.
@@ -489,9 +490,10 @@ For **Pi**:
   A local match wins. No match or multiple matches within the selected root
   fail before launch, including in dry-run. See [path rules](#paths-and-workspaces).
 - For explicit lists, Pi receives `--no-skills` and one `--skill` per entry.
-  Codex suppresses the catalog and receives absolute skill file paths in
-  the prompt. A directory must contain `SKILL.md`. Codex is asked to read
-  relevant files. This is not a filesystem sandbox or a tool restriction.
+  Codex replaces automatic discovery with the selected names, descriptions
+  and absolute file paths. Files must be readable UTF-8. A directory must
+  contain `SKILL.md`. Codex is asked to read relevant files on demand.
+  This is not a filesystem sandbox or a tool restriction.
 - DFL reports resolved paths in dry-run, JSONL and `DFL_AGENT_SKILLS`.
 
 ### Adapter flags
@@ -1218,7 +1220,7 @@ artifacts directory no longer resolves to its original target.
 
 | Producer | Output name | Value |
 | --- | --- | --- |
-| `(run writer "Draft a guide.")` | `writer` | Final assistant text. Pi joins text blocks with newlines. Codex uses the last-message file. An external `:agent-command` does not capture an answer. |
+| `(run writer "Draft a guide.")` | `writer` | Final assistant text. Pi joins text blocks with newlines. Codex uses the [completed answer](runtime.md#final-response-and-diagnostics), not live previews. An external `:agent-command` does not capture an answer. |
 | `(gate review "Check the draft.")` | `review` | Decision comment, if supplied, or selected IDs and custom text on choice approval. |
 | `(run draft writer "Draft a guide.")` | `draft` | Same capture rules. Does not update `writer`. |
 | `(shell version "git --version")` | `version` | UTF-8 stdout without trailing CR or LF. Invalid UTF-8 fails capture. The shell stdout log retains the raw bytes. |

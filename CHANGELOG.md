@@ -6,8 +6,14 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- Codex now receives names and descriptions alongside explicit skill paths
+  so it can choose which files to read on demand. DFL checks that selected
+  Codex skill files are readable UTF-8, including during dry runs.
+
 - Artifacts now indents valid `.json` files up to 64 KiB and displays escaped
   Unicode as readable text in both the preview and full-width reader.
+- Details previews Pi and Codex assistant text as it arrives. Expand the log
+  with `l` to see live Pi tool results and Codex command output.
 - Press `t` in Details to show or hide available Pi thinking blocks and Codex
   reasoning summaries independently of the expanded log.
 - Direct and isolated runs now [save workflow sources](docs/runtime.md#source-snapshots)
@@ -41,6 +47,11 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
+- The [Codex adapter](docs/runtime.md#built-in-codex-adapter) now requires
+  `app-server --stdio` (verified with Codex 0.180.0). Each attempt starts a
+  private server; corrections resume the same thread. File-based login uses
+  the original home without a generated profile. Codex attempt logs contain
+  normalized events, and dry-run argv shows static server arguments.
 - [Model profile lists](docs/runtime.md#model-profiles-and-defaults) now require
   only `fast` and `smart`. Keep `default` if a workflow or `:agent-vars`
   references it. Without either model setting, DFL leaves the choice to Pi

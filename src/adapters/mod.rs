@@ -346,6 +346,20 @@ trait Stream {
     ) -> std::result::Result<Option<String>, String>;
 }
 
+fn open_log(log_dir: &PinnedDir, path: &Path) -> Result<fs::File> {
+    log_dir.check_file(path)?;
+    OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|err| {
+            Error::runtime(
+                format!("failed to open log '{}': {err}", path.display()),
+                None,
+            )
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute<S: Stream>(
     mut command: Command,
@@ -363,21 +377,8 @@ fn execute<S: Stream>(
     let what = &deadline.what;
     let started = deadline.started;
     let agent_timeout = deadline.timeout;
-    let open = |path: &Path| {
-        log_dir.check_file(path)?;
-        OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(path)
-            .map_err(|err| {
-                Error::runtime(
-                    format!("failed to open log '{}': {err}", path.display()),
-                    None,
-                )
-            })
-    };
-    let mut step_file = open(step_log)?;
-    let stderr = open(stderr_log)?;
+    let mut step_file = open_log(log_dir, step_log)?;
+    let stderr = open_log(log_dir, stderr_log)?;
     // Capture stdout in a regular file rather than a pipe: a background
     // descendant that inherits the descriptor must not keep the adapter
     // blocked after the direct agent process has exited.

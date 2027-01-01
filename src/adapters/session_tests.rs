@@ -5,37 +5,43 @@ use std::os::unix::fs::PermissionsExt;
 // Model the native CLI boundaries without running either installed adapter.
 const NATIVE: &str = r#"#!/bin/sh
 set -eu
-if [ "$1" = --profile ]; then
-    [ -f "$CODEX_HOME/$2.config.toml" ]
-    if [ -f profile ]; then [ "$(cat profile)" = "$2" ]; else echo "$2" >profile; fi
-    shift 2
+[ "$1" != --profile ] || exit 12
+if [ -f auth.json ]; then
+    [ "$CODEX_HOME" = "$PWD" ]
+    [ ! -e config.toml ]
+    [ ! -e session/home ]
 fi
 if [ "$1" = mcp ]; then echo mcp >>discovery; echo '[]'; exit; fi
 printf 'turn\n' >>calls
 case "$*" in *--no-session*|*--ephemeral*|*--last*) exit 12;; esac
-if [ "$1" = exec ]; then
+if [ "$1" = app-server ]; then
     id=01234567-abcd-efab-9876-123456789abc
     dir="$CODEX_HOME/sessions/2026/01/01"
     mkdir -p "$dir"
     file="$dir/rollout-now-$id.jsonl"
-    while [ "$1" != --output-last-message ]; do shift; done
-    printf 'answer' >"$2"
-    shift 2
+    IFS= read -r line; echo '{"id":1,"result":{}}'
+    IFS= read -r line; IFS= read -r request
+    printf '{"id":2,"result":{"thread":{"id":"%s"}}}\n' "$id"
+    IFS= read -r input
     if [ -f history ]; then
-        [ "$*" = "resume $id -" ]
-        [ "$(cat)" = 'feedback only' ]
+        echo "$request" | grep -q 'thread/resume'
+        echo "$request" | grep -q "$id"
+        echo "$input" | grep -q '"text":"feedback only"'
+        printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"%s","turnId":"old","tokenUsage":{"total":{"inputTokens":50,"outputTokens":3}}}}\n' "$id"
         printf '%s\n' '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"feedback only"}]}}' >>"$file"
         [ ! -f interrupt ] || exit 9
         printf '%s\n' '{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"second"}]}}' >>"$file"
     else
-        [ "$*" = - ]
-        grep -q 'initial task'
+        echo "$request" | grep -q 'thread/start'
+        echo "$request" | grep -q '"ephemeral":false'
+        echo "$input" | grep -q 'initial task'
         printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$id" "$PWD" >"$file"
         printf '%s\n' '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"initial task"}]}}' \
             '{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}}' >>"$file"
     fi
-    printf '{"type":"thread.started","thread_id":"%s"}\n' "$id"
-    printf '%s\n' '{"type":"turn.started"}' '{"type":"turn.completed"}'
+    echo '{"id":3,"result":{"turn":{"id":"turn"}}}'
+    printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"%s","turnId":"turn","tokenUsage":{"total":{"inputTokens":60,"outputTokens":6}}}}\n' "$id"
+    printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn","status":"completed"}}}\n' "$id"
 else
     while [ "$1" != --session ]; do shift; done
     file=$2
@@ -71,7 +77,7 @@ fn exercise(adapter: &str) {
         artifacts_dir: root.clone(),
         tmp_dir: root.clone(),
     };
-    if adapter == "profile" {
+    if adapter == "file-login" {
         fs::write(root.join("auth.json"), "{}").unwrap();
     }
     let session = root.join("session");
@@ -161,7 +167,20 @@ fn exercise(adapter: &str) {
     agent.prompt = "feedback only".into();
     agent.correction = true;
     run(&agent).unwrap();
+    if adapter != "pi" {
+        let log = fs::read_to_string(root.join("events")).unwrap();
+        assert!(log.contains(r#""input_tokens":10,"cached_input_tokens":0,"output_tokens":3"#));
+    }
     let history = fs::read_to_string(file).unwrap();
+    if adapter == "file-login" {
+        // A pre-app-server retry marker must not cause a profile write or removal.
+        fs::write(root.join("dfl-123-old.config.toml"), "user profile").unwrap();
+        fs::write(
+            session.join("codex-config"),
+            format!("dfl-123-old\n{}", root.display()),
+        )
+        .unwrap();
+    }
     fs::write(root.join("interrupt"), "").unwrap();
     assert!(run(&agent).is_err());
     fs::remove_file(root.join("interrupt")).unwrap();
@@ -212,11 +231,12 @@ fn exercise(adapter: &str) {
         fs::read_to_string(root.join("calls")).unwrap(),
         "turn\nturn\nturn\nturn\n"
     );
-    if adapter == "profile" {
-        let profile = fs::read_to_string(root.join("profile")).unwrap();
-        assert!(!root
-            .join(format!("{}.config.toml", profile.trim()))
-            .exists());
+    if adapter == "file-login" {
+        assert_eq!(fs::read_to_string(root.join("auth.json")).unwrap(), "{}");
+        assert_eq!(
+            fs::read_to_string(root.join("dfl-123-old.config.toml")).unwrap(),
+            "user profile"
+        );
     }
     fs::remove_dir_all(&root).unwrap();
 }
@@ -232,6 +252,6 @@ fn codex_resumes_in_the_same_temporary_home() {
 }
 
 #[test]
-fn codex_resumes_with_the_same_profile() {
-    exercise("profile");
+fn codex_resumes_in_original_home_without_a_profile() {
+    exercise("file-login");
 }

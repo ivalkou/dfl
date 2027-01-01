@@ -250,33 +250,94 @@ fn collect_skill_matches(
 }
 
 fn skill_frontmatter_name(content: &str) -> Option<String> {
-    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let mut lines = content.lines();
-    if lines.next()?.trim_end_matches('\r') != "---" {
+    let mut lines = content.trim_start_matches('\u{feff}').lines();
+    if lines.next()? != "---" {
         return None;
     }
-    for line in lines {
-        let line = line.trim_end_matches('\r');
-        if line == "---" || line == "..." {
-            break;
+    lines
+        .take_while(|line| !matches!(line.trim_end(), "---" | "..."))
+        .find_map(|line| skill_scalar(skill_value_line(line.strip_prefix("name:")?, &mut None)))
+}
+
+pub(super) fn skill_frontmatter(content: &str) -> (Option<String>, Option<String>) {
+    let mut lines = content.trim_start_matches('\u{feff}').lines().peekable();
+    if lines.next() != Some("---") {
+        return (None, None);
+    }
+    let mut description = None;
+    while let Some(line) = lines.next() {
+        if matches!(line.trim_end(), "---" | "...") {
+            return (skill_frontmatter_name(content), description);
         }
-        let Some(rest) = line.strip_prefix("name:") else {
-            continue;
-        };
-        let raw = rest.trim();
-        let value = if raw.len() >= 2
-            && ((raw.starts_with('"') && raw.ends_with('"'))
-                || (raw.starts_with('\'') && raw.ends_with('\'')))
-        {
-            &raw[1..raw.len() - 1]
-        } else {
-            raw
-        };
-        if !value.is_empty() {
-            return Some(value.to_string());
+        if let Some(raw) = line.strip_prefix("description:") {
+            let mut quote = None;
+            let raw = skill_value_line(raw, &mut quote);
+            let block = matches!(raw, ">" | ">-" | ">+" | "|" | "|-" | "|+");
+            let mut parts = Vec::new();
+            if !block && !raw.is_empty() {
+                parts.push(raw);
+            }
+            while let Some(next) = lines.next_if(|s| s.is_empty() || s.starts_with([' ', '\t'])) {
+                if block {
+                    parts.push(next.trim());
+                } else {
+                    let value = skill_value_line(next, &mut quote);
+                    if !value.is_empty() {
+                        parts.push(value);
+                    }
+                }
+            }
+            let text = parts.join(if block && raw.starts_with('|') {
+                "\n"
+            } else {
+                " "
+            });
+            description = if block {
+                (!text.trim().is_empty()).then(|| text.trim().to_owned())
+            } else {
+                skill_scalar(text.trim())
+            };
         }
     }
-    None
+    // An unterminated header cannot safely be distinguished from the body.
+    (None, None)
+}
+
+// A separated # starts a comment only outside a quoted scalar. Quotes can span lines.
+fn skill_value_line<'a>(line: &'a str, quote: &mut Option<char>) -> &'a str {
+    let line = line.trim();
+    let mut chars = line.char_indices().peekable();
+    if quote.is_none() && line.starts_with(['\'', '"']) {
+        *quote = chars.next().map(|(_, c)| c);
+    }
+    while let Some((i, c)) = chars.next() {
+        match (*quote, c) {
+            (Some('"'), '\\') => {
+                chars.next();
+            }
+            (Some('\''), '\'') if chars.next_if(|&(_, c)| c == '\'').is_some() => {}
+            (Some(q), _) if q == c => *quote = None,
+            (None, '#') if i == 0 || line[..i].ends_with([' ', '\t']) => {
+                return line[..i].trim_end()
+            }
+            _ => {}
+        }
+    }
+    line
+}
+
+fn skill_scalar(raw: &str) -> Option<String> {
+    let value = if let Some(inner) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        inner.replace("''", "'")
+    } else if let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        match parse_json_line(raw) {
+            Some(Json::String(value)) => value,
+            _ => inner.to_owned(),
+        }
+    } else {
+        raw.to_owned()
+    };
+    (!value.is_empty()).then_some(value)
 }
 
 pub(crate) fn agent_flags(tokens: &[String], agent: &AgentSpec) -> Result<Vec<String>> {
@@ -965,7 +1026,7 @@ const TOOL_FIND_RESULT_LINES: usize = 20;
 const TOOL_LS_RESULT_LINES: usize = 20;
 const TOOL_DEFAULT_RESULT_LINES: usize = 10;
 
-fn extract_tool_result_text(result: &Json) -> String {
+pub fn extract_tool_result_text(result: &Json) -> String {
     if let Some(text) = result.as_str() {
         return text.to_string();
     }
@@ -1050,7 +1111,7 @@ fn edit_fallback_diff(args: &Json) -> Vec<String> {
     lines
 }
 
-fn json_value_preview(value: &Json) -> String {
+pub(super) fn json_value_preview(value: &Json) -> String {
     match value {
         Json::Null => "null".to_string(),
         Json::Bool(value) => value.to_string(),
@@ -1851,9 +1912,16 @@ pub struct ToolReplay {
 
 impl ToolReplay {
     pub fn active(&self) -> impl Iterator<Item = String> + '_ {
-        self.pending
-            .iter()
-            .map(|pending| render_active_tool_line(0, "", Some(&pending.call), &pending.call.tool))
+        self.active_with_ids().map(|(_, line)| line)
+    }
+
+    pub fn active_with_ids(&self) -> impl Iterator<Item = (&str, String)> + '_ {
+        self.pending.iter().map(|pending| {
+            (
+                pending.id.as_str(),
+                render_active_tool_line(0, "", Some(&pending.call), &pending.call.tool),
+            )
+        })
     }
 
     pub fn event(&mut self, event: &Json, expanded: bool) -> Option<(bool, String)> {
@@ -2313,6 +2381,41 @@ fn truncate_right(text: &str, max_chars: usize, ellipsis: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_catalog_uses_only_top_level_metadata_in_closed_headers() {
+        for (raw, expected) in [
+            (
+                "|- # comment\n  first # literal\n  # second",
+                "first # literal\n# second",
+            ),
+            (
+                "plain#tag # comment\n  # ignored\n  C#\t# comment",
+                "plain#tag C#",
+            ),
+            ("'author''s # note' # comment", "author's # note"),
+            (
+                "\"a \\\" # note\n  # more\" # comment",
+                "a \" # note # more",
+            ),
+            (
+                "\"Review \\\"files\\\"\n  carefully\"",
+                "Review \"files\" carefully",
+            ),
+            ("\n  Read the\n  report", "Read the report"),
+        ] {
+            let content = format!("\u{feff}---\r\nname: \"review\" # comment\r\ndescription: {raw}\nmetadata:\n  description: nested\n...\nname: body\ndescription: body");
+            let (name, description) = skill_frontmatter(&content);
+            assert_eq!(name.as_deref(), Some("review"));
+            assert_eq!(description.as_deref(), Some(expected));
+        }
+        for content in [
+            "---\nname: body\ndescription: body",
+            "---\n---\ndescription: body",
+        ] {
+            assert_eq!(skill_frontmatter(content), (None, None));
+        }
+    }
 
     #[test]
     fn parses_quoted_command() {

@@ -253,7 +253,9 @@ field is optional. Define each adapter at most once.
   and `:models` configure Pi only. Do not define the same field both ways.
 - **Codex:** `--codex-command` > `$DFL_CODEX_CMD` > Codex `:command` > `codex`.
   Use one executable without arguments or whitespace. It must support
-  `mcp list --json`, `exec` and `--profile`. See [temporary Codex configuration](docs/runtime.md#temporary-codex-configuration).
+  `mcp list --json` and `app-server --stdio` (verified with Codex 0.180.0).
+  With `auth.json`, DFL uses the original home without a profile. Otherwise
+  it uses a [temporary home](docs/runtime.md#temporary-codex-configuration).
   Config `:flags` and agent `:codex-flags` accept `--subagents`,
   `--no-subagents` and `--strict-config`. Do not repeat the agent key, repeat
   a flag or combine opposing switches, even across lists. Only Codex config
@@ -262,9 +264,9 @@ field is optional. Define each adapter at most once.
 - Pi ignores `:codex-flags`. Codex ignores `:pi-flags`, `:tools` and
   `:exclude-tools`, even `:tools ()`. Both support `:mcp` and `:skills`.
   Omit `:skills` for default discovery. An explicit list suppresses the
-  automatic catalog. Pi gets `--skill` for each entry; Codex gets skill file
-  paths in its prompt. Neither selection nor `:skills ()` restricts file or
-  tool access.
+  automatic catalog. Pi gets `--skill` for each entry; Codex gets names,
+  descriptions and paths, not skill bodies. Neither selection nor `:skills ()`
+  restricts file or tool access.
 
 ## Add model profiles only if requested
 
@@ -297,11 +299,11 @@ field is optional. Define each adapter at most once.
 
 Workflow `:model` names a profile, never a concrete ID. DFL uses the selected
 adapter's list only. An agent's profile overrides the global `:agent-vars`
-model, including in child workflows. Without either reference, DFL omits
-`--model` and Pi or Codex chooses. `:model default` requests the optional
+model, including in child workflows. Without either reference, Pi or Codex
+chooses the model. `:model default` requests the optional
 profile named `default` just like any other profile.
 
-If a reference has no profile list to look up, DFL warns and omits `--model`;
+If a reference has no profile list to look up, DFL warns and omits the model override;
 the adapter chooses its model. With a list, an unknown name is an error.
 Thinking still applies in this order: agent override (for example
 `:model ("smart" "high")`), profile, then global `thinking`. Allowed levels:
@@ -377,7 +379,8 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   a `conflicted` publication.
 - Dry-run creates run directories and previews `pi argv` or `codex argv`.
   It checks Pi's effective command and `--provider` rule or the combined
-  Codex flags. It does not launch either CLI, discover Codex MCP servers or
+  Codex flags. Codex argv shows static server arguments, not thread settings.
+  Dry-run does not launch either CLI, discover Codex MCP servers or
   verify credentials. JSONL `dry_run.argv` excludes the prompt and is `null`
   for external commands.
 - Report the path, adapter, profile mapping or fallback, checks and warnings.
@@ -394,7 +397,8 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   the corresponding control code.
   A dot marks unread results. In [Changes](docs/runtime.md#changes-tab),
   select a file with `[↑/↓]` to preview its diff. `[Enter]` opens it full screen.
-  In the other tabs, `[Enter]` opens Details. Press `[l]` to toggle the log.
+  In the other tabs, `[Enter]` opens Details with live assistant previews.
+  Press `[l]` for tool output or `[t]` for available thinking summaries.
   `[Esc]` closes Details. `[Ctrl+C]` interrupts work. Press `[r]` to resume
   after interruption or retry after failure. `[Ctrl+R]` opens the rerun menu
   in either case. After success, `[r]` opens that menu. Confirm with `[Enter]`.

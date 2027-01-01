@@ -1,6 +1,6 @@
 use crate::tui::{console, history::summary_limit};
 use dfl::{
-    adapters::pi::ToolReplay,
+    adapters::pi::{extract_tool_result_text, ToolReplay},
     json::{parse_json_line, Json},
 };
 use std::fs::{self, File};
@@ -15,13 +15,30 @@ pub(super) struct StepLog {
     expanded: bool,
     pub(super) thinking: bool,
     has_thinking: bool,
-    pending: Vec<String>,
+    pending: Vec<Preview>,
     replay: ToolReplay,
     committed: usize,
     limit: u64,
     offset: u64,
     lines: Vec<String>,
     last_message: Option<LastMessage>,
+}
+
+// Retain a UTF-8 tail per in-flight item, never a copy of every update.
+const PREVIEW_BYTES: usize = 16 * 1024;
+const PREVIEW_COUNT: usize = 32;
+
+#[derive(PartialEq)]
+enum Source {
+    Pi(u64),
+    Codex(String),
+    Tool(String),
+}
+
+struct Preview {
+    source: Source,
+    thinking: bool,
+    text: String,
 }
 
 struct LastMessage {
@@ -71,7 +88,7 @@ impl StepLog {
                 let event = std::str::from_utf8(&line).ok().and_then(parse_json_line);
                 line.clear();
                 let Some(event) = event else { continue };
-                let parts = self.read_thinking(&event);
+                let parts = self.update_previews(&event);
                 if let Some((message, text)) = self.replay.event(&event, expanded) {
                     if message {
                         self.record_message(&text, parts);
@@ -82,13 +99,29 @@ impl StepLog {
                 }
             }
             self.committed = self.lines.len();
-            if self.thinking {
-                for text in &self.pending {
-                    append_thinking(&mut self.lines, text, width);
+            for preview in &self.pending {
+                if matches!(preview.source, Source::Tool(_)) || preview.text.trim().is_empty() {
+                    continue;
+                }
+                if !preview.thinking {
+                    append_message(&mut self.lines, &preview.text, width);
+                } else if self.thinking {
+                    append_thinking(&mut self.lines, &preview.text, width);
                 }
             }
-            for preview in self.replay.active() {
-                append_tool(&mut self.lines, &preview, width);
+            for (id, header) in self.replay.active_with_ids() {
+                append_tool(&mut self.lines, &header, width);
+                if let Some(output) = self
+                    .pending
+                    .iter()
+                    .find(|p| matches!(&p.source, Source::Tool(key) if key == id))
+                {
+                    for row in output.text.lines() {
+                        let row = row.replace(char::is_control, " ");
+                        self.lines
+                            .extend(console::wrap_visible_words(&format!("│ {row}"), width));
+                    }
+                }
             }
         }
         Some(())
@@ -107,7 +140,11 @@ impl StepLog {
     }
 
     pub(super) fn has_thinking(&self) -> bool {
-        self.has_thinking || !self.pending.is_empty()
+        self.has_thinking
+            || self
+                .pending
+                .iter()
+                .any(|p| p.thinking && !p.text.trim().is_empty())
     }
 
     pub(super) fn toggle_thinking(&mut self) {
@@ -115,32 +152,134 @@ impl StepLog {
         self.path.clear(); // Replay the selected log with the new visibility.
     }
 
-    fn read_thinking<'a>(&mut self, event: &'a Json) -> Option<&'a [Json]> {
-        let kind = event.get("type").and_then(Json::as_str);
+    fn preview(&mut self, source: Source, thinking: bool, text: &str, snapshot: bool) {
+        if matches!(&source, Source::Codex(id) | Source::Tool(id) if id.len() > PREVIEW_BYTES) {
+            return;
+        }
+        let index = self
+            .pending
+            .iter()
+            .position(|p| p.source == source && p.thinking == thinking)
+            .unwrap_or_else(|| {
+                if self.pending.len() == PREVIEW_COUNT {
+                    self.pending.remove(0);
+                }
+                self.pending.push(Preview {
+                    source,
+                    thinking,
+                    text: String::new(),
+                });
+                self.pending.len() - 1
+            });
+        let buffer = &mut self.pending[index].text;
+        if snapshot || text.len() >= PREVIEW_BYTES {
+            buffer.clear();
+        }
+        let tail = |s: &str, limit: usize| {
+            let mut start = s.len().saturating_sub(limit);
+            while !s.is_char_boundary(start) {
+                start += 1;
+            }
+            start
+        };
+        let text = &text[tail(text, PREVIEW_BYTES)..];
+        buffer.drain(..tail(buffer, PREVIEW_BYTES - text.len()));
+        buffer.push_str(text);
+    }
 
+    fn update_previews<'a>(&mut self, event: &'a Json) -> Option<&'a [Json]> {
+        let kind = event.get("type")?.as_str()?;
         match kind {
-            Some("message_update" | "message_end") => {
-                let msg = event.get("message")?;
-                if msg.get("role").and_then(Json::as_str) != Some("assistant") {
+            "message_update" | "message_end" => {
+                let msg = event.get("message");
+                if msg.is_some_and(|m| m.get("role").and_then(Json::as_str) != Some("assistant")) {
                     return None;
                 }
-                let parts = msg.get("content")?.as_array()?;
-                // Pi updates contain snapshots, not additional completed blocks.
-                self.pending.clear();
-                if kind == Some("message_end") && self.expanded && self.thinking {
-                    return Some(parts);
+                let parts = msg
+                    .and_then(|m| m.get("content"))
+                    .and_then(Json::as_array)
+                    .unwrap_or_default();
+                if kind == "message_end" || !parts.is_empty() {
+                    self.pending.retain(|p| !matches!(p.source, Source::Pi(_)));
                 }
-                for text in parts.iter().filter_map(thinking_text) {
-                    if kind == Some("message_end") {
-                        self.record_thinking(text);
-                    } else {
-                        self.pending.push(text.to_owned());
+                if kind == "message_end" {
+                    if self.expanded && self.thinking {
+                        return Some(parts);
                     }
+                    for text in parts.iter().filter_map(thinking_text) {
+                        self.record_thinking(text);
+                    }
+                } else if !parts.is_empty() {
+                    // A cumulative Pi snapshot already includes the current delta.
+                    for (i, part) in parts.iter().enumerate() {
+                        if let Some(text) = thinking_text(part) {
+                            self.preview(Source::Pi(i as u64), true, text, true);
+                        } else if part.get("type").and_then(Json::as_str) == Some("text") {
+                            if let Some(text) = part.get("text").and_then(Json::as_str) {
+                                self.preview(Source::Pi(i as u64), false, text, true);
+                            }
+                        }
+                    }
+                } else {
+                    let update = event.get("assistantMessageEvent")?;
+                    if update.get("redacted").and_then(Json::as_bool) == Some(true) {
+                        return None;
+                    }
+                    let thinking = match update.get("type")?.as_str()? {
+                        "thinking_delta" => true,
+                        "text_delta" => false,
+                        _ => return None,
+                    };
+                    let index = update
+                        .get("contentIndex")
+                        .and_then(Json::as_u64)
+                        .unwrap_or(0);
+                    self.preview(
+                        Source::Pi(index),
+                        thinking,
+                        update.get("delta")?.as_str()?,
+                        false,
+                    );
                 }
             }
-            Some("item.completed") => {
+            "tool_execution_update" | "tool_execution_end" if self.expanded => {
+                let id = event
+                    .get("toolCallId")
+                    .or_else(|| event.get("toolName"))?
+                    .as_str()?;
+                let source = Source::Tool(id.to_owned());
+                if kind == "tool_execution_end" {
+                    self.pending.retain(|p| p.source != source);
+                } else {
+                    self.preview(
+                        source,
+                        false,
+                        &extract_tool_result_text(event.get("partialResult")?),
+                        true,
+                    );
+                }
+            }
+            "item.delta" | "item.completed" => {
                 let item = event.get("item")?;
-                if item.get("type").and_then(Json::as_str) == Some("reasoning") {
+                let ty = item.get("type")?.as_str()?;
+                if let Some(id) = item.get("id").and_then(Json::as_str) {
+                    let source = match ty {
+                        "agent_message" | "reasoning" => Source::Codex(id.to_owned()),
+                        "command_execution" if self.expanded => Source::Tool(id.to_owned()),
+                        _ => return None,
+                    };
+                    if kind == "item.delta" {
+                        self.preview(
+                            source,
+                            ty == "reasoning",
+                            event.get("delta")?.as_str()?,
+                            false,
+                        );
+                    } else {
+                        self.pending.retain(|p| p.source != source);
+                    }
+                }
+                if kind == "item.completed" && ty == "reasoning" {
                     if let Some(text) = item.get("text").and_then(Json::as_str) {
                         self.record_thinking(text);
                     }
@@ -254,6 +393,94 @@ mod tests {
             self.load(path, width, expanded)?;
             let (events, thoughts) = self.cached_lines(answer)?;
             Some([events, thoughts].concat())
+        }
+    }
+
+    #[test]
+    fn live_deltas_are_replaced_by_snapshots_and_completions() {
+        let dir = std::env::temp_dir().join(format!("dfl-deltas-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("001-agent.jsonl");
+        let mut file = File::create(&path).unwrap();
+        file.write_all(br#"{"type":"item.delta","item":{"id":"a","type":"agent_message"},"delta":"co"}
+{"type":"item.delta","item":{"id":"b","type":"reasoning"},"delta":"summary"}
+{"type":"item.delta","item":{"id":"a","type":"agent_message"},"delta":"dex"}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"thought"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"hel"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"lo"}}
+"#).unwrap();
+        let mut log = StepLog::default();
+        let hidden = log.lines(&path, 80, false, None).unwrap().join("\n");
+        assert!(hidden.contains("codex") && hidden.contains("hello"));
+        assert!(log.has_thinking() && !hidden.contains("summary") && !hidden.contains("thought"));
+        log.toggle_thinking();
+        let shown = log.lines(&path, 80, true, None).unwrap().join("\n");
+        assert!(shown.contains("summary") && shown.contains("thought"));
+        file.write_all(br#"{"type":"message_update","message":{"role":"assistant","content":[{"type":"thinking","redacted":true,"thinking":"private"},{"type":"text","text":"hello!"}]},"assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"!"}}
+{"type":"item.completed","item":{"id":"b","type":"reasoning","text":"summary"}}
+{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"codex"}}
+"#).unwrap();
+        let snapshot = log.lines(&path, 80, true, None).unwrap().join("\n");
+        for text in ["hello", "!", "summary", "codex"] {
+            assert_eq!(snapshot.matches(text).count(), 1, "{snapshot}");
+        }
+        assert!(!snapshot.contains("private") && !snapshot.contains("thought"));
+        file.write_all(br#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hello!"}]}}
+"#).unwrap();
+        assert!(!log
+            .lines(&path, 80, true, Some("hello!"))
+            .unwrap()
+            .join("\n")
+            .contains("hello"));
+        assert!(log.pending.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn expanded_tool_previews_follow_their_calls_until_completion() {
+        let dir = std::env::temp_dir().join(format!("dfl-partial-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("001-agent.jsonl");
+        let mut file = File::create(&path).unwrap();
+        file.write_all(br#"{"type":"item.started","item":{"id":"a","type":"command_execution","command":"first"}}
+{"type":"tool_execution_start","toolCallId":"b","toolName":"bash","args":{"command":"second"}}
+{"type":"tool_execution_update","toolCallId":"b","partialResult":{"text":"stale"}}
+{"type":"item.delta","item":{"id":"a","type":"command_execution"},"delta":"stream"}
+{"type":"tool_execution_update","toolCallId":"b","partialResult":{"content":[{"type":"text","text":"latest\u001b[2J"}]}}
+{"type":"item.delta","item":{"id":"a","type":"command_execution"},"delta":"ing"}
+"#).unwrap();
+        let mut log = StepLog::default();
+        let compact = log.lines(&path, 80, false, None).unwrap().join("\n");
+        assert!(!compact.contains("streaming") && !compact.contains("latest"));
+        let live = log.lines(&path, 80, true, None).unwrap().join("\n");
+        let order = ["first", "streaming", "second", "latest"].map(|s| live.find(s).unwrap());
+        assert!(order.windows(2).all(|p| p[0] < p[1]), "{live}");
+        assert!(!live.contains("stale") && !live.contains("\x1b[2J"));
+        file.write_all(br#"{"type":"tool_execution_end","toolCallId":"b","toolName":"bash","result":{"text":"latest"}}
+{"type":"item.completed","item":{"id":"a","type":"command_execution","exit_code":0,"aggregated_output":"streaming"}}
+"#).unwrap();
+        let done = log.lines(&path, 80, true, None).unwrap().join("\n");
+        assert_eq!(done.matches("latest").count(), 1);
+        assert_eq!(done.matches("streaming").count(), 1);
+        assert!(log.pending.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn previews_keep_bounded_utf8_tails() {
+        let mut log = StepLog::default();
+        for i in 0..=PREVIEW_COUNT {
+            log.preview(
+                Source::Pi(i as u64),
+                false,
+                &"界".repeat(PREVIEW_BYTES),
+                false,
+            );
+            log.preview(Source::Pi(i as u64), false, "end", false);
+        }
+        assert_eq!(log.pending.len(), PREVIEW_COUNT);
+        for p in log.pending {
+            assert!(p.text.len() <= PREVIEW_BYTES && p.text.ends_with("界end"));
         }
     }
 

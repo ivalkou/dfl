@@ -96,7 +96,7 @@ zero, signs, decimals, whitespace, missing or invalid suffixes, and overflow
 are config errors. DFL reports the key and source span.
 
 Each invocation has its own deadline, including in `parallel` and `run-file`.
-Codex setup, MCP discovery and `exec` share one deadline. Neither timeout has
+Codex setup, MCP discovery and the app-server turn share one deadline. Neither timeout has
 a CLI or environment override. Agents have no per-agent override. A `shell` or
 `run-script` statement can override `:bash-timeout` with `:timeout`.
 
@@ -135,13 +135,13 @@ and odd-length lists are parse errors. Valid thinking levels are `off`,
   refer to profile names, not model IDs. DFL uses the selected adapter's
   profiles, or Pi's profiles for an external command. Agents without `:model`
   inherit `model` from `:agent-vars`, including in `run-file` children. If
-  neither specifies a profile, DFL omits `--model` and Pi or Codex chooses
+  neither specifies a profile, DFL lets Pi or Codex choose
   its own model. Naming a profile `default` does not select it.
 - **Thinking:** An explicit agent level takes precedence over the profile's
   level, then the global `thinking` default.
 - **Unknown profile:** With a profile list, an unknown reference is an error.
   Without a list, DFL warns on stderr and uses the adapter default. It passes
-  no `--model` and sets `DFL_AGENT_MODEL` to an empty string. Explicit thinking
+  no model override and sets `DFL_AGENT_MODEL` to an empty string. Explicit thinking
   still applies. `check` reports references statically; `run`, `exec` and
   `resume` report default references and resolve agent references at execution.
 
@@ -691,7 +691,7 @@ program. A reached `fail` stops the dry run with its message.
 | Adapter | Argument checks and preview |
 | --- | --- |
 | Pi | Builds the argument list and checks model, provider and MCP compatibility. |
-| Codex | Checks the executable, combined flags and selected skill files. Builds static `exec` arguments without running MCP discovery. |
+| Codex | Checks the executable, combined flags and selected skill files. Builds static `app-server --stdio` arguments without running MCP discovery. |
 | External | Does not parse the shell command. No argument preview; JSONL `argv` is `null`. |
 
 See the [text preview](#dry-run-preview) and [dry-run JSONL schema](#dry-run-jsonl).
@@ -975,6 +975,12 @@ has no matching start, Details uses the recorded arguments or known input
 fields such as `command` and `path`. Successful results stay hidden until
 you expand the log. Failed calls show error messages in both views, even
 when Codex records a `null` result.
+
+While a step runs, Details previews assistant text as it arrives. Expand the
+log with `[l]` to also see partial Pi tool results and Codex command output.
+DFL keeps the most recent 16 KiB per preview for up to 32 in-flight items.
+Completed messages and tool results replace their previews. Partial text is
+not a workflow output or a Result entry.
 
 When the log contains a visible Pi thinking block or Codex reasoning summary,
 Details offers `[t] show thinking` (`t/T` or `е/Е`). Press it again to hide
@@ -1567,14 +1573,16 @@ sequence, not necessarily the logical step number after a retry.
 | Agent | `NNN-agent.jsonl` | `NNN-agent.stderr.log` |
 | --- | --- | --- |
 | Pi | Raw `pi --mode json` stdout | Pi stderr |
-| Codex | Raw `codex exec --json` stdout | Codex `exec` stderr |
+| Codex | [Normalized events for this turn](#codex-events-and-usage) | Codex app-server stderr |
 | External | Empty file | Empty file |
 
 Codex MCP discovery does not write its inventory or stderr to the attempt
-logs. DFL reads the Codex response from a separate temporary file. The raw
-stream is not the [public JSONL event stream](#jsonl-events).
+logs. DFL does not copy the Codex RPC transcript, resumed history, account
+notifications or raw reasoning into the event log. Attempt logs can still
+contain sensitive text and tool data. They are separate from the
+[public JSONL event stream](#jsonl-events).
 
-On interruption or timeout, DFL waits for the Pi or Codex process group to
+On interruption or timeout, DFL waits for the Pi process group to
 stop, then appends any unread stdout to `NNN-agent.jsonl`, including an
 incomplete final line. DFL does not use these bytes for events or summaries.
 Keep `NNN-agent.summary-bytes` with the raw log. Both history usage totals
@@ -1737,7 +1745,7 @@ and parallel branch. The external command protocol cannot resume a session;
 DFL rejects it before launch. Zero retries keeps the normal session policy.
 
 - Pi uses `--session-dir` and an explicit `--session` file instead of
-  `--no-session`. Codex omits `--ephemeral` and uses `exec resume` with
+  `--no-session`. Codex starts a persistent thread and uses `thread/resume` with
   the exact thread ID for corrections. DFL never selects the latest session.
 - The first turn receives the full task. Each correction receives only new
   feedback listing the failed paths, specs and current errors. It asks the
@@ -1767,7 +1775,7 @@ the text is `<instructions>\n\nRestrictions:\n<restrictions>`. With only
 DFL uses `:instructions` unchanged or an empty string if both options are absent.
 
 Pi receives this text through `--append-system-prompt` and Codex through
-`developer_instructions` when either option is present. The `instructions`
+`developerInstructions` when either option is present. The `instructions`
 field in `step_start` logs and `dry_run` JSONL events contains the same text.
 Use `--dry-run --verbose` to see all lines in a text preview. There is no
 separate field or environment variable for restrictions.
@@ -1931,7 +1939,7 @@ indented two spaces per nesting level.
 Pi and Codex share the same tool display. Each line starts two spaces under
 the step, with a marker, optional parallel tag, bold tool name and dim
 argument summary. Pi uses `tool_execution_start` and `tool_execution_end`;
-Codex uses `item.started` and `item.completed` for [recognized tools](#codex-events-and-usage).
+DFL records Codex `item.started` and `item.completed` events for [recognized tools](#codex-events-and-usage).
 
 On a decorated terminal, the active line (`▸`) appears above the spinner.
 On completion, DFL replaces it with a green `✓` or red `✗` block and redraws
@@ -1992,7 +2000,7 @@ the last five lines of readable UTF-8 stderr as
 | Adapter | Source of final text | When DFL prints the response, trace and stderr excerpt |
 | --- | --- | --- |
 | Pi | Text blocks from the last assistant message, joined with `\n` | After a valid stream, even on non-zero exit. The exit still fails the step. |
-| Codex | The `--output-last-message` file | Only after a zero exit, a valid completed stream and a successful file read. |
+| Codex | Last completed `final_answer` message, or the last completed message without a phase if none is marked final | Only after a successful turn and a zero app-server exit. |
 
 In text mode with both output streams on a decorated terminal, DFL also
 shows the stderr excerpt when a built-in adapter fails before reporting.
@@ -2094,8 +2102,8 @@ characters. The branch, tokens, and cost segments are omitted when
 unavailable (non-Git workspace, external adapter, or no usage yet). The
 footer elapsed time is the total workflow time since the start of the
 current invocation, updated live; token and cost usage is accumulated across
-built-in steps. Pi reports usage on `turn_end`; Codex reports tokens on
-`turn.completed`, without cost. On resume the footer
+built-in steps. Pi reports usage on `turn_end`; DFL records Codex tokens
+on `turn.completed`, without cost. On resume the footer
 covers the current invocation. The terminal cursor is hidden while
 the status area is drawn and restored when it is cleared. The status area is
 cleared before any other console output and when the step ends; it is never
@@ -2112,7 +2120,7 @@ Dry-run text output emits one block per executed agent statement:
 ```text
 > dry-run  step <n>  <agent>  workspace <abs-path>
   pi argv: <executable> <flags...> -- <prompt>   # Pi only
-  codex argv: <executable> exec <flags...> -     # Codex only
+  codex argv: <executable> app-server --stdio <flags...>  # Codex only
   retries: <additional turns>                    # only if positive
   reads:  <original declarations>                # only if non-empty
   system prompt: <first line>                    # only if present
@@ -2155,10 +2163,9 @@ script is not spawned.
 - **Pi:** The text preview hides `--system-prompt` and `--append-system-prompt`
   values as `<elided>` unless you use `--verbose`. The positional prompt always
   appears as `<prompt>`.
-- **Codex:** The final `-` means stdin. The preview uses `<last-message>` and,
-  when applicable, `<system>` instead of temporary file paths. It shows
-  `developer_instructions=<elided>` even with `--verbose`. It omits temporary
-  profile selection and dynamic MCP overrides. The tools, excluded tools and
+- **Codex:** The argument preview shows static app-server arguments, not
+  dynamic MCP overrides or RPC fields such as the model, instructions,
+  prompt and `--yolo` policy. The tools, excluded tools and
   Pi flags carry `(ignored by Codex)`. Other adapters mark Codex flags `(ignored)`.
 - **External:** No `argv` line appears.
 
@@ -2241,7 +2248,7 @@ output contract checks do not change the attempt status.
   the step without replacing an existing execution error. While parallel
   attempts would overflow the live total, the footer shows only completed
   attempts whose statistics were accepted.
-- `tool` records completed calls. The raw attempt log retains adapter events,
+- `tool` records completed calls. The attempt log retains adapter events,
   including starts. `agent_final.text` never receives Markdown formatting,
   control-character replacement or line wrapping.
 - `step_id` identifies the static statement in the [workflow JSON](#workflow-json-schema).
@@ -2281,7 +2288,7 @@ stream is EOF and exit status is the result. A `dry_run` event has fields:
 
 `type`, `step`, `step_id`, `retries` (additional turns, default `0`), `agent`, `name` (result name, defaults to `agent`), `workspace`, `argv` (`null` for an external command;
 Pi executable and flags without `-- <prompt>`; Codex executable and static
-`exec` arguments including the final `-`, with the [preview placeholders](#dry-run-preview)),
+`app-server --stdio` arguments as in the [text preview](#dry-run-preview)),
 `reads`, `writes`, `system_prompt`, `instructions`, `model`, `thinking`,
 `tools`, `exclude_tools`, `mcp`, `skills`, `pi_flags`, `codex_flags`, `prompt`.
 
@@ -2348,7 +2355,7 @@ or an external command.
 
 ### Agent prompt
 
-On the initial turn Pi receives this prompt after `--`. Codex receives the same prompt on stdin,
+On the initial turn Pi receives this prompt after `--`. Codex receives the same prompt in `turn/start`,
 with a skill list prepended when applicable:
 
 ```text
@@ -2405,15 +2412,21 @@ even if Pi exits with a non-zero status. An invalid stream cannot.
 Select Codex with `--adapter codex`, `DFL_ADAPTER=codex` or `(set :adapter "codex")`.
 The command must be a single executable name or path with no arguments,
 whitespace, leading `-` or NUL. DFL runs Codex in the agent workspace.
-After MCP discovery, the basic invocation is:
+Use a Codex CLI that supports `mcp list --json` and `app-server --stdio`
+(verified with Codex 0.180.0).
 
-```text
-codex exec --json --ephemeral --skip-git-repo-check --output-last-message <file> -
-```
+After MCP discovery, DFL starts a private `codex app-server --stdio` process
+for each attempt, including corrections. It initializes the JSON-RPC connection,
+starts a new thread with `thread/start` and sends the [agent prompt](#agent-prompt)
+in `turn/start`. Each server handles one turn. Separate calls never share a
+conversation. Threads are ephemeral unless the call enables
+[corrections](#correction-sessions); each correction resumes that exact thread
+on a fresh server.
 
-For [correction sessions](#correction-sessions), the invocation is not ephemeral.
-DFL passes the [agent prompt](#agent-prompt) on stdin. The final message file
-supplies the agent output, not the JSONL stream.
+The adapter is noninteractive. It declines command and file approvals and MCP
+elicitation, grants no requested permissions and rejects unsupported requests.
+On cancellation or timeout, DFL attempts `turn/interrupt` for an active turn
+before stopping the server.
 
 ### Codex flags
 
@@ -2421,7 +2434,8 @@ Set defaults in `init.dfl` with `(adapter codex :flags ("--strict-config"))`.
 Use `:codex-flags ("--no-subagents")` on an agent, not in `set`. Both lists
 accept `--subagents`, `--no-subagents` and `--strict-config`. DFL rejects duplicate
 flags and opposing subagent switches within or across the lists. An agent
-cannot override a switch from the config.
+cannot override a switch from the config. DFL passes `--strict-config` to the
+server and translates the subagent switches into feature overrides.
 
 **Danger:** Only `(adapter codex :flags ...)` in the config accepts `--yolo`.
 It bypasses approvals and sandboxing. DFL never adds it by default. Enable it
@@ -2433,11 +2447,11 @@ DFL checks the syntax of all options. Both adapters support `:mcp` and `:skills`
 
 | Agent option | Pi | Codex |
 | --- | --- | --- |
-| `:instructions`, `:restrictions` | Passes the [effective instructions](#agent-environment) through `--append-system-prompt`. | Sets `developer_instructions` to the same text. |
+| `:instructions`, `:restrictions` | Passes the [effective instructions](#agent-environment) through `--append-system-prompt`. | Sets `developerInstructions` to the same text. |
 | `:tools` | Allows only the listed tools. | Ignores the list. Even `:tools ()` leaves tools available. |
 | `:exclude-tools` | Excludes the listed tools. | Does not exclude any tools. |
 | `:pi-flags` | Passes validated flags to Pi. | Ignores them. |
-| `:codex-flags` | Ignores them. | Passes validated flags to Codex. |
+| `:codex-flags` | Ignores them. | Applies validated switches at server startup. |
 | `:skills` omitted | Uses default discovery. | Uses default discovery. |
 | `:skills ()` | Passes `--no-skills`. | Suppresses the automatic skill catalog. |
 | Non-empty `:skills` | Passes `--no-skills` and one `--skill` per entry. | Suppresses the catalog and lists selected skills in the prompt. |
@@ -2448,18 +2462,21 @@ launch. Dry-run output and `step_start` logs show resolved absolute paths.
 For Codex, any explicit list adds `-c skills.include_instructions=false` and
 `-c skills.bundled.enabled=false`. For each directory, DFL requires
 a regular `SKILL.md` file that resolves inside it. A direct file path must
-resolve to a regular file. For a non-empty list, DFL prepends the absolute
-file paths to the initial task and asks Codex to read the relevant skills before use. This does
-not isolate files or restrict tools.
+resolve to a regular file. Explicit Codex skill files must be readable UTF-8,
+including during dry runs. DFL prepends a JSON catalog to the initial task,
+not to corrections. Each entry contains the frontmatter `name`, `description`
+and absolute `location`. A missing name defaults to the directory name for
+`SKILL.md` or the file stem otherwise. A missing description defaults to an
+empty string. DFL asks Codex to read relevant files on demand instead of
+embedding their bodies. This does not isolate files or restrict tools.
 
 ### Temporary Codex configuration
 
-DFL uses the same temporary configuration for `mcp list --json` and `exec`
-within each agent invocation. It never copies authentication files.
+MCP discovery and the app-server use the same `CODEX_HOME` for each
+attempt. DFL never copies authentication files.
 
 - For ordinary file-based authentication with `auth.json` present, DFL keeps
-  the original `CODEX_HOME`. It copies `config.toml` to a unique temporary
-  profile there (mode `0600`) and selects it with `--profile` for both commands.
+  the original `CODEX_HOME` without creating or selecting a profile.
   The base and project configuration layers still apply.
 - Otherwise, DFL creates a private `CODEX_HOME` (mode `0700`) in the system
   temporary directory or, for corrections, in the private session directory.
@@ -2467,19 +2484,20 @@ within each agent invocation. It never copies authentication files.
   absent. For default discovery on Unix, DFL links individual user skills into
   the temporary home. It skips broken links and the managed `.system` directory.
 
-DFL normally removes the temporary profile or home on exit, errors and handled
-interrupts. [Correction sessions](#correction-sessions) retain the private home
-or profile settings between turns and across interruptions. `SIGKILL` prevents
-cleanup.
+DFL cleans up the temporary home on exit, errors and handled interrupts.
+[Correction sessions](#correction-sessions) retain it across turns and
+interruptions. A change to the home, authentication mode or `config.toml`
+prevents continuation. `SIGKILL` prevents cleanup.
 
 ### Codex settings
 
-DFL passes the resolved model with `--model` and uses Codex `-c` overrides:
+DFL sends these fields in `thread/start` or `thread/resume` when configured:
 
-- `:instructions` and `:restrictions` supply the [effective instructions](#agent-environment)
-  for `developer_instructions`.
-- `:system-prompt` supplies a file via `model_instructions_file`.
-- Thinking sets `model_reasoning_effort`, with `off` mapped to `none`.
+- `model` is the resolved model ID.
+- `developerInstructions` contains the [effective instructions](#agent-environment).
+- `baseInstructions` contains the `:system-prompt` text.
+- `config.model_reasoning_effort` is the thinking level (`off` becomes `none`).
+- `--yolo` sets `approvalPolicy` to `never` and `sandbox` to `danger-full-access`.
 
 ### MCP discovery
 
@@ -2492,20 +2510,14 @@ This filters configured servers; it is not a sandbox.
 
 ### Codex events and usage
 
-DFL requires a non-empty, LF-terminated UTF-8 JSONL stream. Each record must
-have a string `type`. A successful invocation requires these events in order:
-
-1. `thread.started`
-2. `turn.started`
-3. `turn.completed`
-
-Within the turn, DFL accepts `item.started`, `item.updated` and `item.completed`.
-Each needs an item with a string type. A completed `agent_message` needs
-string `text` but does not supply the final output. DFL ignores warning-level
-error items, including between thread and turn start. It also tolerates
-`error` events whose message starts with `Reconnecting...` during the turn.
-Other errors, failed, aborted or cancelled turns, failed threads, unexpected
-events and malformed streams fail the step.
+DFL matches RPC responses and notifications to the active thread and turn.
+The attempt log records `thread.started`, `turn.started`, recognized
+`item.started` and `item.completed` events, and `turn.completed` on success.
+`item.delta` records carry assistant text, public reasoning summaries and
+command output for live previews. These fragments never supply the answer.
+DFL ignores unrelated threads and retryable error notifications. RPC failures,
+invalid responses, unexpected turn IDs and failed or interrupted turns fail
+the attempt.
 
 **Tools.** DFL maps `command_execution` to `bash`. For `mcp_tool_call` and
 `dynamic_tool_call` it uses the tool name, falling back to the item type.
@@ -2515,7 +2527,9 @@ It also recognizes `file_change`, `web_search`, `collab_tool_call` and
 numeric `exit_code`, also increments `tool_errors` and sets `tool.ok` to
 `false`. This alone does not fail the turn.
 
-**Usage.** A completed turn counts even without `usage`. When present,
+**Usage.** DFL takes the latest cumulative `thread/tokenUsage/updated` totals
+and subtracts replayed prior usage on resume. A completed turn counts even
+without `usage`. When present in the normalized `turn.completed` event,
 `usage` must contain unsigned integer `input_tokens` and `output_tokens`.
 `cached_input_tokens` defaults to zero and cannot exceed the input count.
 DFL rejects overflow. It reports uncached input and cache reads separately:
@@ -2526,9 +2540,9 @@ DFL rejects overflow. It reports uncached input and cache reads separately:
 
 Codex contributes no cost. The total includes cached input exactly once.
 
-**Completion.** A non-zero exit fails the step even with a completed turn.
-On success, DFL reads the last-message file as UTF-8. A missing file,
-symlink, non-regular file or read failure fails the step. See
+**Completion.** DFL requires `turn/completed` with status `completed`, no
+turn error and a successful server exit. Only completed `agentMessage` items
+from this turn can supply the answer. Commentary does not count. See
 [final response and diagnostics](#final-response-and-diagnostics).
 
 ## External command adapter (`:agent-command`)

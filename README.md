@@ -192,13 +192,19 @@ temporary workspace is not a sandbox.
 
 ### Run your first agent
 
-Sign in to Pi or Codex. Choose one command to ask
+Sign in to Pi or Codex. The [Codex adapter](docs/runtime.md#built-in-codex-adapter)
+requires `mcp list --json` and `app-server --stdio` (tested with Codex 0.180.0).
+Choose one command to ask
 an agent to introduce the project using its README:
 
 ```sh
 dfl run examples/hello.dfl                  # Pi (default)
 dfl run examples/hello.dfl --adapter codex  # Codex
 ```
+
+In the dashboard, open Details with `[Enter]` to watch assistant text arrive.
+Press `[l]` for live tool output or `[t]` for available Pi thinking blocks or
+Codex reasoning summaries. Only checked answers appear in Result.
 
 ## Ready-to-run developer workflows
 
@@ -232,7 +238,7 @@ Each developer can map these profiles to different models in their own
 [`init.dfl`](examples/init.dfl). Each `:models` list requires only `fast` and
 `smart`. A profile named `default` is optional and is never selected implicitly.
 An agent without `:model` inherits the `:agent-vars` model. If neither names a
-profile, DFL omits `--model` and Pi or Codex chooses. A profile reference
+profile, Pi or Codex chooses the model. A profile reference
 without a model list produces a warning and the same fallback.
 See [model profiles](docs/runtime.md#model-profiles-and-defaults).
 

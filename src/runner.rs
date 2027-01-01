@@ -286,12 +286,18 @@ impl AgentRunner for DryRunRunner {
                 agent.pi_flags.join(" ")
             ));
         }
-        if !agent.codex_flags.is_empty() {
+        // Include adapter flags here too: --yolo is now a thread option and
+        // would otherwise be invisible in the dry-run command preview.
+        let codex_flags = self.codex_tokens.as_deref().map_or_else(
+            || agent.codex_flags.clone(),
+            |tokens| [&tokens[1..], &agent.codex_flags].concat(),
+        );
+        if !codex_flags.is_empty() {
             let ignored = if self.uses_codex() { "" } else { " (ignored)" };
             lines.push(format!(
                 "{indent}  {} {}{ignored}",
                 report::dim("codex flags:"),
-                agent.codex_flags.join(" ")
+                codex_flags.join(" ")
             ));
         }
         push_dry_run_text(&mut lines, &indent, "prompt: ", &agent.prompt, self.verbose);
@@ -327,7 +333,7 @@ impl AgentRunner for DryRunRunner {
                 json_optional_list(agent.mcp.as_deref()),
                 json_optional_list(skills),
                 json_string_array(&agent.pi_flags),
-                json_string_array(&agent.codex_flags),
+                json_string_array(&codex_flags),
                 json_string(&agent.prompt),
             )
         });
@@ -3233,9 +3239,10 @@ mod tests {
 {probe} >>seen
 case "$1" in
     mcp) echo '[]' ;;
-    exec) while [ "$1" != --output-last-message ]; do shift; done
-          echo answer >"$2"
-          printf '%s\n' '{{"type":"thread.started"}}' '{{"type":"turn.started"}}' '{{"type":"turn.completed"}}' ;;
+    app-server) read -r line; echo '{{"id":1,"result":{{}}}}'
+          read -r line; read -r line; echo '{{"id":2,"result":{{"thread":{{"id":"t"}}}}}}'
+          read -r line; echo '{{"id":3,"result":{{"turn":{{"id":"u"}}}}}}'
+          echo '{{"method":"turn/completed","params":{{"threadId":"t","turn":{{"id":"u","status":"completed"}}}}}}' ;;
     *) printf '%s\n' '{{"type":"session","id":"pi-id"}}' '{{"type":"agent_settled","aborted":false}}' ;;
 esac
 "#)).unwrap();
@@ -3253,7 +3260,7 @@ esac
             runner.configure_run(&dirs);
             runner.run(&agent, &nested).unwrap();
         }
-        // External shell, Pi, Codex MCP discovery and Codex exec.
+        // External shell, Pi, Codex MCP discovery and Codex app-server.
         assert_eq!(
             fs::read_to_string(nested.join("seen")).unwrap(),
             expected.repeat(4)

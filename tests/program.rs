@@ -3373,12 +3373,15 @@ fn adapter_selection_switches_commands_and_profiles_in_dry_run() {
     ] {
         let argv = stdout
             .lines()
-            .find(|line| line.contains(&format!("{expected} exec ")))
+            .find(|line| line.contains(&format!("{expected} app-server --stdio")))
             .unwrap_or_else(|| panic!("missing {expected} argv: {stdout}"));
-        assert!(argv.contains("--yolo"), "{argv}");
-        assert!(argv.contains("--model cx-smart"), "{argv}");
-        assert!(argv.contains("model_reasoning_effort="), "{argv}");
-        assert!(argv.contains("high"), "{argv}");
+        assert!(stdout.contains("codex flags: --yolo"), "{stdout}");
+        assert!(stdout.contains("model: cx-smart"), "{stdout}");
+        assert!(stdout.contains("thinking: high"), "{stdout}");
+        assert!(
+            !argv.contains("--yolo") && !argv.contains("--model"),
+            "{argv}"
+        );
         for ignored in ["--offline", "--tools", "--exclude-tools"] {
             assert!(!argv.contains(ignored), "{argv}");
         }
@@ -3416,17 +3419,25 @@ fn adapters_select_models_only_from_explicit_references() {
             let command = if adapter == "pi" {
                 "pi --mode json"
             } else {
-                "codex exec --json"
+                "codex app-server --stdio"
             };
             assert!(text.contains(command), "{text}");
-            assert!(!text.contains("--model"), "{text}");
+            assert!(
+                !text.contains("--model") && !text.contains("model:"),
+                "{text}"
+            );
         }
         let global = r#"(set :agent-vars (model "default"))"#;
         for (vars, agent) in [(global, ""), ("", ":model default")] {
             let output = dry_run(default, vars, agent);
             assert!(output.status.success(), "{output:?}");
             let text = String::from_utf8(output.stdout).unwrap();
-            assert!(text.contains("--model custom-model"), "{text}");
+            assert!(text.contains("model: custom-model"), "{text}");
+            assert_eq!(
+                text.contains("--model custom-model"),
+                adapter == "pi",
+                "{text}"
+            );
 
             let output = dry_run("", vars, agent);
             assert!(!output.status.success(), "{output:?}");
@@ -3451,7 +3462,7 @@ fn adapter_sections_allow_omitted_options_and_legacy_pi_config() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("codex exec --json"), "{stdout}");
+    assert!(stdout.contains("codex app-server --stdio"), "{stdout}");
     assert!(!stdout.contains("--yolo"), "{stdout}");
     assert!(!stdout.contains("--model"), "{stdout}");
 
@@ -3477,6 +3488,48 @@ fn adapter_sections_allow_omitted_options_and_legacy_pi_config() {
     assert!(stdout.contains("--model legacy-model"), "{stdout}");
 }
 
+// Share the stdio handshake with mixed Pi/Codex fixtures, including the PTY stub.
+#[cfg(unix)]
+macro_rules! codex_stub {
+    ($body:literal) => {
+        concat!(r#"#!/bin/sh
+set -eu
+start_turn() {
+  IFS= read -r init
+  case "$init" in *'"method":"initialize"'*) ;; *) exit 21;; esac
+  echo '{"id":1,"result":{}}'
+  IFS= read -r ready
+  case "$ready" in *'"method":"initialized"'*) ;; *) exit 22;; esac
+  IFS= read -r thread
+  case "$thread" in
+    *'"method":"thread/start"'*'"ephemeral":'"$1"*)
+      id=${2:-$(printf '00000000-0000-4000-8000-%012d' "$$")} ;;
+    *'"method":"thread/resume"'*)
+      [ "$1" = false ]
+      rest=${thread#*'"threadId":"'}
+      id=${rest%%'"'*}
+      [ -n "$id" ] ;;
+    *) exit 23;;
+  esac
+  printf '{"id":2,"result":{"thread":{"id":"%s"}}}\n' "$id"
+  IFS= read -r turn
+  case "$turn" in *'"method":"turn/start"'*'"threadId":"'"$id"'"'*) ;; *) exit 24;; esac
+  echo '{"id":3,"result":{"turn":{"id":"t","status":"inProgress"}}}'
+}
+finish_turn() {
+  printf '{"method":"item/completed","params":{"threadId":"%s","turnId":"t","item":{"id":"a","type":"agentMessage","text":"%s"}}}\n' "$id" "$1"
+  printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"%s","turnId":"t","tokenUsage":{"total":{"inputTokens":%s,"cachedInputTokens":%s,"outputTokens":%s}}}}\n' "$id" "${2:-1}" "${3:-0}" "${4:-1}"
+  printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"t","status":"completed"}}}\n' "$id"
+  if IFS= read -r extra; then exit 25; fi
+}
+fail_turn() {
+  printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"t","status":"failed"}}}\n' "$id"
+  exit 7
+}
+"#, $body)
+    };
+}
+
 #[cfg(unix)]
 fn codex_workflow(workspace: &Path) -> Command {
     codex_program(
@@ -3495,8 +3548,8 @@ fn codex_program(workspace: &Path, source: &str) -> Command {
     codex_program_with_script(
         workspace,
         source,
-        r#"#!/bin/sh
-set -eu
+        codex_stub!(
+            r#"
 if [ "$*" = 'mcp list --json' ]; then
     if [ -f pause-discovery ]; then
         echo "$$" > discovery.pid
@@ -3506,29 +3559,22 @@ if [ "$*" = 'mcp list --json' ]; then
     printf '%s\n' '[{"name":"not-requested","enabled":true}]'
     exit 0
 fi
-touch exec-started
-[ "$#" = 14 ] || exit 10
-[ "$1 $2 $3" = 'exec -c mcp_servers.not-requested.enabled=false' ] || exit 15
-shift 3
-set -- exec "$@"
-[ "$1 $2 $3 $4 $5" = 'exec --json --ephemeral --skip-git-repo-check --yolo' ] || exit 11
-[ "$6 $7 $8" = '--model cx-smart -c' ] || exit 12
-case "$9" in model_reasoning_effort=high|'model_reasoning_effort="high"') ;; *) exit 13 ;; esac
-[ "${10}" = --output-last-message ] && [ "${12}" = - ] || exit 14
-prompt=$(cat)
-case "$prompt" in "You are DFL agent "*) ;; *) exit 16 ;; esac
-prompt=$(printf '%s' "$prompt" | tail -n 1)
-printf '%s|%s\n' "$DFL_AGENT_NAME" "$prompt" >> calls.log
-printf '%s\n' '{"type":"thread.started","thread_id":"test"}' '{"type":"turn.started"}'
+touch server-started
+[ "$*" = 'app-server --stdio -c mcp_servers.not-requested.enabled=false' ]
+start_turn true
+case "$thread" in
+  *'"model":"cx-smart"'*'"model_reasoning_effort":"high"'*'"approvalPolicy":"never","sandbox":"danger-full-access"'*) ;;
+  *) exit 13;;
+esac
+case "$turn" in *'"text":"You are DFL agent '*'\n\n'"$DFL_AGENT_PROMPT"'"}]}}') ;; *) exit 16;; esac
+printf '%s|%s\n' "$DFL_AGENT_NAME" "$DFL_AGENT_PROMPT" >> calls.log
 if [ "$DFL_AGENT_NAME" = reviewer ] && [ -f fail-review ]; then
     printf '%s\n' 'review failed' >&2
-    printf '%s\n' '{"type":"turn.failed","error":{"message":"review failed"}}'
-    exit 7
+    fail_turn
 fi
-printf '%s' 'final answer' > "${11}"
-printf '%s\n' '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"final answer"}}'
-printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":30,"output_tokens":20}}'
-"#,
+finish_turn 'final answer' 100 30 20
+"#
+        ),
     )
 }
 
@@ -3557,27 +3603,38 @@ fn codex_combines_literal_restrictions_once_per_call() {
 (agent reviewer :instructions "Check facts." :restrictions "Do not edit {{file}}.")
 (run reviewer "first")
 (run reviewer "second")"#,
-        r#"#!/bin/sh
-set -eu
+        codex_stub!(
+            r#"
 if [ "$*" = 'mcp list --json' ]; then echo '[]'; exit 0; fi
-for arg in "$@"; do
-  case "$arg" in developer_instructions=*) printf '%s\n' "$arg" >> instructions.log ;; esac
-done
-while [ "$1" != --output-last-message ]; do shift; done
-printf 'done' > "$2"
-printf '%s\n' '{"type":"thread.started","thread_id":"test"}' '{"type":"turn.started"}' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
-"#,
-    ).output().unwrap();
+[ "$*" = 'app-server --stdio' ]
+start_turn true
+printf '%s\n' "$thread" >> instructions.log
+printf '%s\n' "$id" >> ids
+finish_turn done
+"#
+        ),
+    )
+    .output()
+    .unwrap();
     assert!(output.status.success(), "{output:?}");
     let log = fs::read_to_string(temp.path.join("instructions.log")).unwrap();
-    let expected =
-        r#"developer_instructions="Check facts.\n\nRestrictions:\nDo not edit {{file}}.""#;
-    assert_eq!(log.lines().collect::<Vec<_>>(), [expected, expected]);
+    let requests = parse_jsonl_stdout(&log);
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let params = request.get("params").unwrap();
+        assert!(params.get("threadId").is_none());
+        assert_eq!(
+            params.str_field("developerInstructions"),
+            "Check facts.\n\nRestrictions:\nDo not edit {{file}}."
+        );
+    }
+    let ids = fs::read_to_string(temp.path.join("ids")).unwrap();
+    assert_ne!(ids.lines().next(), ids.lines().nth(1));
 }
 
 #[cfg(unix)]
 #[test]
-fn codex_exec_hands_off_output_and_records_jsonl_and_usage() {
+fn codex_app_server_hands_off_output_and_records_jsonl_and_usage() {
     let temp = TempDir::new("codex-output");
     let output = codex_workflow(&temp.path)
         .args(["--output", "jsonl"])
@@ -3629,19 +3686,18 @@ fn codex_checks_combined_usage_and_preserves_execution_errors() {
 (agent second)
 (run first "one")
 (run second "two")"#,
-            r#"#!/bin/sh
-set -eu
+            codex_stub!(
+                r#"
 if [ "$*" = 'mcp list --json' ]; then echo '[]'; exit 0; fi
-while [ "$1" != --output-last-message ]; do shift; done
-printf 'done' > "$2"
-printf '%s\n' '{"type":"thread.started","thread_id":"test"}' '{"type":"turn.started"}'
+start_turn true
 if [ "$DFL_AGENT_NAME" = first ]; then
-  printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":18446744073709551614,"output_tokens":0}}'
+  finish_turn done 18446744073709551614 0 0
 else
-  printf '{"type":"turn.completed","usage":{"input_tokens":0,"output_tokens":%s}}\n' "$SECOND_TOKENS"
+  finish_turn done 0 0 "$SECOND_TOKENS"
   exit "$SECOND_EXIT"
 fi
-"#,
+"#
+            ),
         )
         .env("SECOND_TOKENS", tokens.to_string())
         .env("SECOND_EXIT", exit.to_string())
@@ -3756,7 +3812,7 @@ fn codex_interrupt_during_mcp_discovery_bypasses_on_fail_and_resumes() {
     }
     assert_eq!(child.wait().unwrap().code(), Some(130));
     assert!(!pid_is_alive(pid));
-    assert!(!temp.path.join("exec-started").exists());
+    assert!(!temp.path.join("server-started").exists());
     let run = only_run_dir(&temp.path);
     let journal = fs::read_to_string(run.join("journal.jsonl")).unwrap();
     assert!(journal.contains("\"status\":\"interrupted\""), "{journal}");
@@ -3796,7 +3852,7 @@ if [ "$*" = 'mcp list --json' ]; then
     echo '[]'
     exit 0
 fi
-touch exec-started
+touch server-started
 "#,
         )
         .env("LOG_SUFFIX", suffix)
@@ -3805,7 +3861,7 @@ touch exec-started
         let name = format!("001-agent.{suffix}");
         assert!(only_run_dir(&work).join("logs").join(&name).is_symlink());
         assert_eq!(fs::read_to_string(target).unwrap(), "safe", "{name}");
-        assert!(!work.join("exec-started").exists());
+        assert!(!work.join("server-started").exists());
         assert!(!output.status.success());
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(&name), "{stderr}");
@@ -3833,14 +3889,14 @@ if [ "$*" = 'mcp list --json' ]; then
     echo '[]'
     exit 0
 fi
-touch exec-started
+touch server-started
 "#,
     )
     .output()
     .unwrap();
     assert!(only_run_dir(&work).join("logs").is_symlink());
     assert!(!output.status.success());
-    assert!(!work.join("exec-started").exists());
+    assert!(!work.join("server-started").exists());
     for name in names {
         assert_eq!(
             fs::read_to_string(temp.path.join(name)).unwrap(),
@@ -3861,7 +3917,7 @@ fn codex_rejects_malformed_mcp_inventory_without_logging_credentials() {
         fs::write(temp.path.join("inventory.json"), inventory).unwrap();
         let output = codex_workflow(&temp.path).output().unwrap();
         assert!(!output.status.success());
-        assert!(!temp.path.join("exec-started").exists());
+        assert!(!temp.path.join("server-started").exists());
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("invalid Codex MCP"), "{stderr}");
         assert!(!stderr.contains("credential-marker"));
@@ -3898,11 +3954,11 @@ fn both_adapters_reject_missing_skill_paths() {
 }
 
 #[cfg(unix)]
-const RECORD_CODEX: &str = r#"#!/bin/sh
-set -eu
+const RECORD_CODEX: &str = codex_stub!(
+    r#"
 case " $* " in
     *' mcp list '*) phase=mcp ;;
-    *' exec '*) phase=exec ;;
+    *' app-server --stdio '*) phase=server ;;
     *) exit 11 ;;
 esac
 prefix=$DFL_AGENT_NAME.$phase
@@ -3911,27 +3967,50 @@ printf '%s' "$CODEX_HOME" > "$prefix.home"
 if [ -f "$CODEX_HOME/config.toml" ]; then
     cp "$CODEX_HOME/config.toml" "$prefix.config"
 fi
-previous=
 for arg in "$@"; do
-    if [ "$previous" = --profile ]; then
-        test -f "$CODEX_HOME/$arg.config.toml" || exit 12
-    fi
-    previous=$arg
+    [ "$arg" != --profile ] || exit 12
+done
+for profile in "$CODEX_HOME"/*.config.toml; do
+    [ ! -e "$profile" ] || exit 13
 done
 if [ "$phase" = mcp ]; then
     printf '[]\n'
     exit 0
 fi
-cat > "$prefix.stdin"
-printf '%s\n' '{"type":"thread.started","thread_id":"test"}' '{"type":"turn.started"}'
-if [ "$DFL_AGENT_NAME" = "${DFL_TEST_FAIL_AGENT:-}" ]; then
-    printf '%s\n' '{"type":"turn.failed","error":{"message":"fixture failure"}}'
-    exit 7
-fi
-while [ "$1" != --output-last-message ]; do shift; done
-printf 'done' > "$2"
-printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
-"#;
+start_turn true
+printf '%s\n' "$turn" > "$prefix.stdin"
+if [ "$DFL_AGENT_NAME" = "${DFL_TEST_FAIL_AGENT:-}" ]; then fail_turn; fi
+finish_turn done
+"#
+);
+
+#[cfg(unix)]
+#[test]
+fn codex_rejects_non_utf8_skill_before_discovery_even_in_dry_run() {
+    let temp = TempDir::new("codex-invalid-skill");
+    fs::write(temp.path.join("bad.md"), [0xff]).unwrap();
+    let mut command = codex_program_with_script(
+        &temp.path,
+        r#"(dfl 1) (agent a :skills ("bad.md")) (run a "task")"#,
+        RECORD_CODEX,
+    );
+    for dry_run in [false, true] {
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("cannot read skill file")
+                && stderr.contains("bad.md")
+                && stderr.contains("UTF-8"),
+            "{stderr}"
+        );
+        assert!(!temp.path.join("a.mcp.args").exists());
+        assert!(!temp.path.join("a.server.args").exists());
+    }
+}
 
 #[cfg(unix)]
 #[test]
@@ -3941,15 +4020,31 @@ fn codex_explicit_skills_disable_discovery_and_select_skill_in_prompt() {
     fs::create_dir_all(&skill).unwrap();
     fs::write(
         skill.join("SKILL.md"),
-        "---\nname: foo\ndescription: Example\n---\nDo the task.",
+        "---\nname: 'review'\ndescription: >-\n  Review the \"diff\"\n  for errors.\nmetadata:\n  description: unrelated\n---\nPRIVATE BODY",
     )
     .unwrap();
     let skill = skill.canonicalize().unwrap();
+    for (dir, metadata) in [
+        (
+            "other-dir",
+            "name: editor # unrelated\ndescription: 'Edit the author''s work.' # unrelated",
+        ),
+        ("ignored", "name: ignored\ndescription: unrelated"),
+    ] {
+        let path = temp.path.join(".agents/skills").join(dir);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("SKILL.md"),
+            format!("---\n{metadata}\n---\nPRIVATE BODY"),
+        )
+        .unwrap();
+    }
+    fs::write(temp.path.join("plain.md"), "description: PRIVATE BODY").unwrap();
     let mut command = codex_program_with_script(
         &temp.path,
         r#"(dfl 1)
 (agent empty :skills ())
-(agent selected :skills ("skills/foo"))
+(agent selected :skills ("skills/foo" "skill:editor" "plain.md"))
 (agent automatic)
 (run empty "task") (run selected "task") (run automatic "task")"#,
         RECORD_CODEX,
@@ -3957,8 +4052,8 @@ fn codex_explicit_skills_disable_discovery_and_select_skill_in_prompt() {
     let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
     for agent in ["empty", "selected", "automatic"] {
-        let args = fs::read_to_string(temp.path.join(format!("{agent}.exec.args"))).unwrap();
-        let stdin = fs::read_to_string(temp.path.join(format!("{agent}.exec.stdin"))).unwrap();
+        let args = fs::read_to_string(temp.path.join(format!("{agent}.server.args"))).unwrap();
+        let stdin = fs::read_to_string(temp.path.join(format!("{agent}.server.stdin"))).unwrap();
         for setting in [
             "skills.include_instructions=false",
             "skills.bundled.enabled=false",
@@ -3969,11 +4064,55 @@ fn codex_explicit_skills_disable_discovery_and_select_skill_in_prompt() {
                 "{agent}: {args}"
             );
         }
-        assert_eq!(
-            stdin.contains(skill.join("SKILL.md").to_str().unwrap()),
-            agent == "selected",
-            "{agent}: {stdin}"
+        let turn = dfl::json::parse_json_line(&stdin).unwrap();
+        let input = turn
+            .get("params")
+            .unwrap()
+            .get("input")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(input.len(), 1);
+        assert_eq!(input[0].get("type").unwrap().as_str(), Some("text"));
+        let text = input[0].get("text").unwrap().as_str().unwrap();
+        assert!(
+            !text.contains("PRIVATE BODY") && !text.contains("unrelated"),
+            "{text}"
         );
+        if agent != "selected" {
+            assert!(
+                !text.contains("catalog") && !text.contains("SKILL.md"),
+                "{text}"
+            );
+            continue;
+        }
+        assert!(text.contains("only when relevant") && text.contains("task"));
+        let catalog = dfl::json::parse_json_line(text.lines().nth(1).unwrap()).unwrap();
+        let entries = catalog.as_array().unwrap();
+        assert_eq!(entries.len(), 3);
+        for (entry, (name, description, file)) in entries.iter().zip([
+            (
+                "review",
+                "Review the \"diff\" for errors.",
+                "skills/foo/SKILL.md",
+            ),
+            (
+                "editor",
+                "Edit the author's work.",
+                ".agents/skills/other-dir/SKILL.md",
+            ),
+            ("plain", "", "plain.md"),
+        ]) {
+            assert_eq!(entry.get("name").unwrap().as_str(), Some(name));
+            assert_eq!(
+                entry.get("description").unwrap().as_str(),
+                Some(description)
+            );
+            assert_eq!(
+                entry.get("location").unwrap().as_str(),
+                temp.path.join(file).canonicalize().unwrap().to_str()
+            );
+        }
     }
     let dry = command.arg("--dry-run").output().unwrap();
     assert!(dry.status.success(), "{dry:?}");
@@ -3991,7 +4130,7 @@ fn codex_explicit_skills_disable_discovery_and_select_skill_in_prompt() {
 
 #[cfg(unix)]
 #[test]
-fn agent_codex_flags_apply_only_to_codex_exec() {
+fn agent_codex_flags_apply_only_to_codex_app_server() {
     let temp = TempDir::new("agent-codex-flags");
     let mut command = codex_program_with_script(
         &temp.path,
@@ -4002,7 +4141,16 @@ fn agent_codex_flags_apply_only_to_codex_exec() {
     );
     let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    let args = fs::read_to_string(temp.path.join("a.exec.args")).unwrap();
+    let args = fs::read_to_string(temp.path.join("a.server.args")).unwrap();
+    assert!(
+        args.contains("-c\nfeatures.multi_agent=false\n-c\nfeatures.multi_agent_v2=false\n"),
+        "{args}"
+    );
+    assert!(args.lines().any(|arg| arg == "--strict-config"), "{args}");
+    assert_eq!(
+        fs::read_to_string(temp.path.join("a.mcp.args")).unwrap(),
+        "mcp\nlist\n--json\n"
+    );
     let pi = command
         .args(["--adapter", "pi", "--dry-run"])
         .output()
@@ -4013,8 +4161,7 @@ fn agent_codex_flags_apply_only_to_codex_exec() {
         .lines()
         .find(|line| line.contains("pi argv:"))
         .unwrap();
-    for flag in ["--no-subagents", "--strict-config"] {
-        assert!(args.lines().any(|arg| arg == flag), "{args}");
+    for flag in ["--no-subagents", "--strict-config", "features.multi_agent"] {
         assert!(!argv.contains(flag), "{argv}");
     }
 }
@@ -4034,7 +4181,7 @@ fn agent_codex_flags_reject_adapter_owned_and_conflicting_flags() {
 
 #[cfg(unix)]
 #[test]
-fn codex_isolates_each_agent_home_and_cleans_up_after_success_and_failure() {
+fn codex_preserves_file_login_home_and_cleans_up_temporary_homes() {
     for authenticated in [false, true] {
         for fail in [false, true] {
             let temp = TempDir::new("codex-isolation");
@@ -4061,34 +4208,27 @@ fn codex_isolates_each_agent_home_and_cleans_up_after_success_and_failure() {
             let mut identities = Vec::new();
             for agent in ["writer", "reviewer"] {
                 let mut phases = Vec::new();
-                for phase in ["mcp", "exec"] {
+                for phase in ["mcp", "server"] {
                     let read = |key| {
                         fs::read_to_string(temp.path.join(format!("{agent}.{phase}.{key}")))
                             .unwrap()
                     };
                     let child = PathBuf::from(read("home"));
                     let args = read("args");
-                    let mut argv = args.lines();
-                    let profile = argv
-                        .find(|arg| *arg == "--profile")
-                        .and_then(|_| argv.next());
+                    assert!(!args.contains("--profile"), "{args}");
+                    assert_eq!(read("config"), config);
                     if authenticated {
                         assert_eq!(child, home);
-                        let name = profile.expect("temporary Codex profile");
-                        assert!(!name.is_empty());
-                        phases.push(name.to_owned());
                     } else {
-                        assert!(profile.is_none(), "{args}");
                         assert_ne!(child, home);
-                        assert_eq!(read("config"), config);
                         assert!(!child.exists(), "leaked {child:?}");
-                        phases.push(child.display().to_string());
                     }
+                    phases.push(child);
                 }
                 assert_eq!(phases[0], phases[1]);
                 identities.push(phases.remove(0));
             }
-            assert_ne!(identities[0], identities[1]);
+            assert_eq!(identities[0] == identities[1], authenticated);
             assert_eq!(
                 fs::read_to_string(home.join("config.toml")).unwrap(),
                 config
@@ -4151,9 +4291,10 @@ fn named_parallel_fixture(workspace: &Path) {
     .unwrap();
     write_executable(
         &workspace.join("fake-agent"),
-        r#"#!/bin/sh
-set -eu
+        codex_stub!(
+            r#"
 if [ "$1" = mcp ]; then echo '[]'; exit 0; fi
+if [ "$1" = app-server ]; then start_turn true; fi
 [ "$DFL_AGENT_NAME" = reviewer ]
 [ "$DFL_AGENT_WRITES" = "$PWD/$DFL_AGENT_PROMPT" ]
 case "$DFL_AGENT_PROMPT" in
@@ -4171,16 +4312,15 @@ if [ "$DFL_STEP" = 1 ]; then
   done
 fi
 printf '%s' "$DFL_AGENT_PROMPT" > "$DFL_AGENT_WRITES"
-if [ "$1" = exec ]; then
-  while [ "$1" != --output-last-message ]; do shift; done
-  printf '%s' "$DFL_AGENT_PROMPT" > "$2"
-  printf '%s\n' '{"type":"thread.started","thread_id":"test"}' '{"type":"turn.started"}' '{"type":"turn.completed"}'
+if [ "$1" = app-server ]; then
+  finish_turn "$DFL_AGENT_PROMPT"
   exit 0
 fi
 printf '%s\n' '{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}'
 printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$DFL_AGENT_PROMPT"
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
-"#,
+"#
+        ),
     );
 }
 
@@ -13223,11 +13363,11 @@ fn cli_interrupt_preserves_pi_capture_tail() {
 
 #[cfg(unix)]
 #[test]
-fn cli_interrupt_preserves_codex_capture_tail() {
+fn cli_interrupt_preserves_codex_normalized_log_without_raw_capture_tail() {
     assert_interrupted_capture(
         "codex",
         "{\"type\":\"thread.started\",\"thread_id\":\"test\"}\n{\"type\":\"turn.started\"}\n",
-        r#"{"type":"item.completed","item":{"id":"a","type":"command_execution","exit_code":0}}"#,
+        r#"{"method":"item/completed","params":{"threadId":"test","turnId":"t","item":{"id":"a","type":"commandExecution","exitCode":0}}}"#,
     );
 }
 
@@ -13239,21 +13379,32 @@ fn assert_interrupted_capture(adapter: &str, prefix: &str, tool: &str) {
     let program = root.join("task.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     fs::write(&program, "(dfl 1)\n(agent worker)\n(run worker \"x\")\n").unwrap();
-    // Only the TERM handler writes the unread bytes: a complete tool event
-    // and an unfinished record spanning more than one capture buffer.
+    // Only after cancellation, write a tool event and an unfinished record
+    // spanning more than one capture buffer. Only Pi keeps the raw wire.
     let tail = format!("{tool}\n{{\"type\":\"{}", "x".repeat(9000));
     let stub = root.join("stub");
     write_executable(
         &stub,
-        r#"#!/bin/sh
+        codex_stub!(
+            r#"
 if [ "$1" = mcp ]; then echo '[]'; exit 0; fi
+if [ "$1" = app-server ]; then
+  start_turn true test
+  echo $$ > group.pid
+  IFS= read -r interrupt
+  printf '%s' "$TEST_TAIL"
+  printf '%s\n' "$interrupt" > interrupt.json
+  exit 0
+fi
+set +e
 sleep 30 &
 sleeper=$!
 trap 'wait "$sleeper"; printf "%s" "$TEST_TAIL"; exit 0' TERM
 echo $$ > group.pid
 printf '%s' "$TEST_PREFIX"
 wait "$sleeper"
-"#,
+"#
+        ),
     );
     let mut child = cli_run(&program, root, None, &config)
         .args(["--output", "jsonl", "--adapter", adapter])
@@ -13312,8 +13463,17 @@ wait "$sleeper"
         .to_string_lossy()
         .ends_with(".stdout.capture")));
     let raw = fs::read(step).unwrap();
-    assert_eq!(raw.len(), prefix.len() + tail.len());
-    assert_eq!(raw, format!("{prefix}{tail}").as_bytes());
+    if adapter == "codex" {
+        let interrupt = fs::read_to_string(root.join("interrupt.json")).unwrap();
+        let requests = parse_jsonl_stdout(&interrupt);
+        assert_eq!(requests[0].str_field("method"), "turn/interrupt");
+        let params = requests[0].get("params").unwrap();
+        assert_eq!(params.str_field("threadId"), "test");
+        assert_eq!(params.str_field("turnId"), "t");
+        assert_eq!(raw, prefix.as_bytes());
+    } else {
+        assert_eq!(raw, format!("{prefix}{tail}").as_bytes());
+    }
 }
 
 #[cfg(unix)]
@@ -18641,24 +18801,29 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     }
 
     // Use one trace per destination. New conversations get process-specific IDs.
-    pub(super) const NATIVE: &str = r#"#!/bin/sh
-set -eu
+    pub(super) const NATIVE: &str = codex_stub!(
+        r#"
 if [ "$1" = mcp ]; then echo '[]'; exit; fi
 file=$DFL_AGENT_WRITES
 echo launched >>"$file.launches"
-id=$(printf '00000000-0000-4000-8000-%012d' "$$")
-answer=
-if [ "$1" = exec ]; then
-  while [ "$1" != --output-last-message ]; do shift; done
-  answer=$2; shift 2
-  if [ "$1" = resume ]; then id=$2; shift 2; fi
-  [ "$*" = - ]
-  prompt=$(cat)
+if [ "$1" = app-server ]; then
+  start_turn false
+  if [ -f "$file.ids" ]; then
+    case "$thread" in *'"method":"thread/resume"'*) ;; *) exit 26;; esac
+  else
+    case "$thread" in *'"method":"thread/start"'*) ;; *) exit 27;; esac
+  fi
+  prompt=${turn#*'"type":"text","text":"'}
+  prompt=${prompt%'"}]}}'}
+  expected=$(printf '%s.\n' "$DFL_AGENT_PROMPT" | sed 's/\\/\\\\/g; s/"/\\"/g' | awk 'NR > 1 {printf "\\n"} {printf "%s", $0}')
+  expected=${expected%.}
   mkdir -p "$CODEX_HOME/sessions/2026/01/01"
   history="$CODEX_HOME/sessions/2026/01/01/rollout-now-$id.jsonl"
   [ -f "$history" ] || printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$id" "$PWD" >"$history"
   printf '%s' "$CODEX_HOME" >"$file.home"
 else
+  id=$(printf '00000000-0000-4000-8000-%012d' "$$")
+  expected=$(printf '%s' "$DFL_AGENT_PROMPT")
   while [ "$1" != --session ]; do shift; done
   history=$2
   while [ "$1" != -- ]; do shift; done
@@ -18669,8 +18834,8 @@ fi
 printf '%s\n' "$id" >>"$file.ids"
 printf '%s' "$history" >"$file.history"
 n=$(wc -l <"$file.ids" | tr -d ' ')
-case "$prompt" in *"$(printf '%s' "$DFL_AGENT_PROMPT")") ;; *) exit 10;; esac
-if [ "$n" -gt 1 ]; then [ "$prompt" = "$DFL_AGENT_PROMPT" ]; fi
+case "$prompt" in *"$expected") ;; *) exit 10;; esac
+if [ "$n" -gt 1 ]; then [ "$prompt" = "$expected" ]; fi
 printf '%s' "$DFL_AGENT_PROMPT" >"$file.prompt$n"
 if [ -f pause ] && [ "$n" = 2 ]; then touch waiting; exec sleep 15; fi
 if [ -f break-input ]; then rm input; fi
@@ -18678,12 +18843,10 @@ if [ -f escape ]; then ln -s "$(cat escape)" "$file"; fi
 if [ -f adapter-error ]; then exit 7; fi
 if [ "$n" = 2 ] || [ -f invalid ]; then printf '# Decision\n## Verdict\nwrong\n' >"$file"
 elif [ "$n" -ge 3 ]; then printf '# Decision\n## Verdict\nFAIL\n' >"$file"; fi
-if [ -n "$answer" ]; then
+if [ "$1" = app-server ]; then
   printf '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"task%s"}]}}\n' "$n" >>"$history"
   printf '{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer%s"}]}}\n' "$n" >>"$history"
-  printf 'answer%s' "$n" >"$answer"
-  printf '{"type":"thread.started","thread_id":"%s"}\n' "$id"
-  printf '%s\n' '{"type":"turn.started"}' '{"type":"turn.completed"}'
+  finish_turn "answer$n"
 else
   printf '{"type":"message","message":{"role":"user","content":[{"type":"text","text":"task%s"}]}}\n' "$n" >>"$history"
   printf '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"answer%s"}]}}\n' "$n" >>"$history"
@@ -18691,7 +18854,8 @@ else
   printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"answer%s"}]}}\n' "$n"
   printf '%s\n' '{"type":"agent_settled","aborted":false}'
 fi
-"#;
+"#
+    );
 
     fn native(root: &Path, adapter: &str, steps: &str) -> Command {
         let stub = root.join("stub");
@@ -18707,6 +18871,29 @@ fi
 
     const RETRY: &str = r#"(run writer "Initial assignment" :reads ((file "input" :spec review))
   :writes ((file "out" :spec review)) :retries 2)"#;
+
+    #[test]
+    fn codex_skill_catalog_is_not_repeated_in_corrections() {
+        let temp = TempDir::new("codex-skill-corrections");
+        fs::write(
+            temp.path.join("notes.md"),
+            "---\ndescription: Help with notes\n---\nBody",
+        )
+        .unwrap();
+        let steps = format!(
+            r#"(agent editor :skills ("notes.md")) {}"#,
+            RETRY.replace("run writer", "run editor")
+        );
+        // The native stub requires correction turns to contain exactly the correction prompt.
+        success(&mut native(&temp.path, "codex", &steps));
+        assert_eq!(
+            fs::read_to_string(temp.path.join("out.ids"))
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
+    }
 
     #[test]
     fn correction_attempts_remain_in_streamed_output_and_logs() {

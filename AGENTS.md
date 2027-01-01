@@ -113,7 +113,7 @@ Each file starts with `(dfl 1)`. The header can include options:
   - With `:restrictions`, append `Restrictions:\n<value>` after a blank line
     in `:instructions`, or use that section alone if `:instructions` is absent.
     Pass the same effective text to Pi (`--append-system-prompt`), Codex
-    (`developer_instructions`), `DFL_AGENT_INSTRUCTIONS`, logs and dry-run
+    (`developerInstructions`), `DFL_AGENT_INSTRUCTIONS`, logs and dry-run
     output. Do not add a separate restrictions field.
   - `:model` refers to a profile in `:models` in `init.dfl`, not a specific
     model. Use `:model smart` or `:model ("smart" "max")`. The second item is
@@ -121,8 +121,8 @@ Each file starts with `(dfl 1)`. The header can include options:
     resolved values as `DFL_AGENT_MODEL` and `DFL_AGENT_THINKING`. Set global
     defaults with `(set :agent-vars (model "default" thinking "level"))`.
     Agents without `:model` inherit the `:agent-vars` model, including in
-    `run-file` children. If neither specifies a model, omit `--model` for Pi
-    and Codex. Treat `:model default` like any other profile reference.
+    `run-file` children. If neither specifies a model, omit Pi's `--model`
+    and the Codex thread's `model` field. Treat `:model default` like any other profile reference.
     Without `:models`, warn on references and use the adapter's default model.
     With `:models`, an unknown profile is an error.
   - `:tools` lists the allowed tools. Omit it to use the Pi defaults.
@@ -139,9 +139,9 @@ Each file starts with `(dfl 1)`. The header can include options:
     adapters. Omit it to use normal discovery. For Pi, an explicit list sets
     `--no-skills` plus `--skill <abs>` for each item. For Codex, even `()`
     disables the automatic catalog (`-c skills.include_instructions=false` and
-    `-c skills.bundled.enabled=false`). For a nonempty list, DFL adds absolute
-    paths to the `SKILL.md` files to the Codex prompt and asks the agent to read
-    them as needed. This does not restrict access to files or tools. Dry-run
+    `-c skills.bundled.enabled=false`). For a nonempty list, DFL adds names,
+    descriptions and absolute paths to the initial Codex prompt, not skill
+    bodies. Codex reads relevant UTF-8 skill files on demand. This does not restrict access to files or tools. Dry-run
     output and logs show the resolved paths. Paths must exist, be relative to
     the agent's directory, contain neither `..` nor `~`, and stay within that
     directory after canonicalization. For names (`[a-z0-9-]`, up to 64
@@ -268,8 +268,8 @@ Each file starts with `(dfl 1)`. The header can include options:
   `<workspace>/.dfl/runs/<run_id>/logs`. An explicit override uses
   `<log_dir>/<run_id>`.
 - Run logs default to `<workspace>/.dfl/runs/<run_id>/logs/`. This directory
-  contains `run.jsonl` (DFL events), `NNN-agent.jsonl` (the JSONL stream from
-  `pi --mode json`), and `*.stderr.log`.
+  contains `run.jsonl` (DFL events), `NNN-agent.jsonl` (raw Pi events or
+  normalized Codex events), and `*.stderr.log`.
 - Each run has `<workspace>/.dfl/runs/<run_id>/{artifacts,tmp,logs}` plus
   `journal.jsonl` (an append-only journal for resumption) and `.lock` (an
   advisory `flock` file with the PID for diagnostics). The OS releases the
@@ -325,14 +325,19 @@ Each file starts with `(dfl 1)`. The header can include options:
   and sandboxing. Do not enable it without explicit consent. Codex ignores
   `:tools`, `:exclude-tools`, and `:pi-flags`. DFL uses the results of
   `mcp list --json` to disable servers not listed in `:mcp`.
-- For each agent invocation, `mcp list` and `exec` share a temporary Codex
-  configuration. With standard file-based authentication using `auth.json`,
-  DFL copies `config.toml` to a unique profile (0600) in the original
-  `CODEX_HOME` and passes `--profile`. Base and project settings still apply.
-  Otherwise, DFL creates a `CODEX_HOME` (0700) in the OS temporary directory,
-  copies `config.toml` or creates an empty one, and links to the user's skills
-  directory if user skills exist. DFL does not copy authentication files.
-  It cleans up on exit, error, or a handled interruption, but not on SIGKILL.
+- Start a private `codex app-server --stdio` per attempt. Each call starts
+  its own thread, ephemeral unless corrections are enabled. Corrections use
+  `thread/resume` with the exact ID on a fresh server. Send model and
+  instructions in the thread request and the prompt in `turn/start`.
+  MCP discovery and the server share the original `CODEX_HOME` without a
+  profile when `auth.json` exists. Otherwise use a private temporary home
+  with copied or empty `config.toml` and individual user skill links for
+  default discovery. Never copy credentials. Preserve the home and check
+  configuration continuity for corrections.
+- Log normalized Codex events for the current turn, not the RPC transcript,
+  resumed history or raw reasoning. Keep live Pi and Codex previews bounded
+  in Details. Show partial tool output only in expanded logs and public
+  thinking summaries only on request. Never publish previews as answers.
 - Explicit adapter selection: CLI `--adapter` → `$DFL_ADAPTER` → `:adapter`.
   Without an explicit selection, DFL uses `:agent-command` if set, otherwise
   `pi`. Pi command precedence: CLI `--pi-command` → `$DFL_PI_CMD` →
