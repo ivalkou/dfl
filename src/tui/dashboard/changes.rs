@@ -148,7 +148,7 @@ impl Changes {
                 .patch
                 .files
                 .get(self.file)
-                .and_then(|f| files.iter().position(|new| new.name == f.name));
+                .and_then(|f| files.iter().position(|new| new.path == f.path));
             if retained.is_none() {
                 self.scroll = 0;
             }
@@ -230,11 +230,7 @@ impl Changes {
             && !self.patch.files.is_empty()
             && dfl::config::diff_command().is_some()
         {
-            if self.external.waiting() {
-                "External viewer active  "
-            } else {
-                "[o] Open external  "
-            }
+            "[o] Open external  "
         } else {
             ""
         }
@@ -258,7 +254,8 @@ impl Changes {
         match (self.focus, key) {
             (_, Key::Char('o')) if count > 0 && self.publication != Some("discarded") => {
                 if let (Some(run), Some(argv)) = (&self.run, dfl::config::diff_command()) {
-                    self.external.open(run.clone(), argv);
+                    self.external
+                        .open(run.clone(), self.patch.files[self.file].path.clone(), argv);
                 }
             }
             (Focus::Files, Key::Enter) if count > 0 => self.focus = Focus::Diff,

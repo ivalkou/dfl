@@ -421,11 +421,12 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   A dot marks unread results. In [Changes](docs/runtime.md#changes-tab),
   select a file with `[↑/↓]` to preview its diff. `[Enter]` opens it full screen.
   To enable `[o] Open external` on the dashboard and at gates, configure a
-  viewer in `init.dfl`, for example on macOS:
+  GUI file comparison tool in `init.dfl`, for example on macOS:
   `(set :diff-command ("opendiff" "{{before}}" "{{after}}"))`.
   There is no default. Keep both placeholders as standalone arguments.
-  DFL uses no shell. The command must wait for comparison to finish because
-  the copies of all changed files are temporary. DFL never writes them back.
+  DFL uses no shell. Each press opens fresh copies of the selected file only.
+  DFL never waits for the viewer or writes edits back. Private snapshots older
+  than 24 hours are removed on the next export.
   In the other tabs, `[Enter]` opens Details with live assistant previews.
   Press `[l]` for tool output or `[t]` for available thinking summaries.
   `[Esc]` closes Details. `[Ctrl+C]` interrupts work. Press `[r]` to resume

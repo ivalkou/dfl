@@ -28,10 +28,12 @@ logs, JSONL, adapters, and the picker.
   gate review. Keep gate review read-only (↑/↓ scroll, Esc or `3` returns).
   In Changes (dashboard and gate, including full screen), **[o] Open external**
   (`o/O`, `щ/Щ`) requires `(set :diff-command ("opendiff" "{{before}}" "{{after}}"))`
-  or another waiting viewer in `init.dfl`. No default or shell. Require both
-  placeholders as standalone arguments. Wait for comparison (including the
-  `opendiff` stdout pipe). Export only changed paths from the launch and current
-  snapshots, with symlink targets as text. Never write viewer edits back.
+  or another GUI viewer in `init.dfl`. No default or shell. Require both
+  placeholders as standalone arguments. Each press exports only the selected
+  file as fresh regular files (launch and current, missing side empty,
+  symlink targets as text). Launch detached; never wait for the viewer on exit
+  or the next press. Prune private temporary snapshots older than 24 hours
+  on the next export. Never write viewer edits back.
   Use **[4] Artifacts** across the dashboard and gate. At gates, allow editing
   only declared writable files. Do not offer apply or discard in gate review.
 - **English only.** Use English for all error messages, logs, CLI usage text,

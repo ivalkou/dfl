@@ -8,15 +8,17 @@ pub(super) fn plain(text: &str) -> String {
         .collect()
 }
 
+// Git uses these short escapes for consecutive control bytes 7 through 13.
+const CONTROL_ESCAPES: &[u8] = b"abtnvfr";
+
 // With --no-renames both sides have the same path, even for adds and deletes.
 // Splitting in the middle also handles literal " b/" in an unquoted filename.
 fn path(header: &str) -> String {
     let left = header.get(..header.len() / 2).unwrap_or(header);
     let Some(quoted) = left.strip_prefix("\"a/").and_then(|s| s.strip_suffix('"')) else {
-        return plain(left.strip_prefix("a/").unwrap_or(left));
+        return left.strip_prefix("a/").unwrap_or(left).to_owned();
     };
-    // Git C-quotes non-ASCII bytes as octal by default. Keep escaped control
-    // characters visible rather than injecting them into terminal output.
+    // Git C-quotes controls and, by default, non-ASCII bytes (in octal).
     let mut bytes = quoted.bytes().peekable();
     let mut out = Vec::new();
     while let Some(b) = bytes.next() {
@@ -31,15 +33,39 @@ fn path(header: &str) -> String {
                     out.push(bytes.next().unwrap());
                     continue;
                 }
-                _ => {}
+                Some(c) => {
+                    if let Some(i) = CONTROL_ESCAPES.iter().position(|escape| escape == c) {
+                        bytes.next();
+                        out.push(7 + i as u8);
+                        continue;
+                    }
+                }
+                None => {}
             }
         }
         out.push(b);
     }
-    plain(&String::from_utf8_lossy(&out))
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+// Keep Git's short control escapes visible without sending controls to the terminal.
+fn display_name(path: &str) -> String {
+    let mut name = String::new();
+    for c in path.chars() {
+        match c {
+            '\x07'..='\x0d' => {
+                name.push('\\');
+                name.push(CONTROL_ESCAPES[c as usize - 7] as char);
+            }
+            c if c.is_control() => name.push(' '),
+            c => name.push(c),
+        }
+    }
+    name
 }
 
 pub(super) struct File {
+    pub path: String,
     pub name: String,
     pub status: char,
     pub added: usize,
@@ -83,8 +109,10 @@ impl Patch {
         for line in raw.split_inclusive('\n') {
             offset += line.len();
             if let Some(header) = line.strip_prefix("diff --git ") {
+                let path = path(header.trim_end_matches('\n'));
                 files.push(File {
-                    name: path(header.trim_end_matches('\n')),
+                    name: display_name(&path),
+                    path,
                     status: 'M',
                     added: 0,
                     removed: 0,
@@ -188,6 +216,19 @@ impl Patch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_paths_preserve_controls_and_distinguish_literal_escapes() {
+        let quoted = r#"\303\251 file\a\b\t\n\v\f\r\033\"\\n"#;
+        let patch = Patch::parse(format!(
+            "diff --git \"a/{quoted}\" \"b/{quoted}\"\ndiff --git a/文 b/x  b/文 b/x \n"
+        ));
+        let file = &patch.files[0];
+        assert_eq!(file.path, "é file\x07\x08\t\n\x0b\x0c\r\x1b\"\\n");
+        assert_eq!(file.name, r#"é file\a\b\t\n\v\f\r "\n"#);
+        assert_eq!(patch.files[1].path, "文 b/x ");
+        assert_eq!(patch.files[1].name, "文 b/x ");
+    }
 
     #[test]
     fn git_paths_counts_and_safe_single_file_layout() {

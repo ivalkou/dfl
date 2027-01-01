@@ -1511,8 +1511,8 @@ selection and follow setting persist across tabs. In Workflow and Result, `[Ente
 opens step details at the end. `[Esc]` closes them without switching tabs. In
 [Changes](runtime.md#changes-tab), select a file to preview its diff or press
 `[Enter]` for a full-screen view. Set `:diff-command` in `init.dfl`, not a
-workflow, to enable `[o] Open external`. It compares all changed files from
-either view, including at gates. `[Ctrl+C]` interrupts work. The
+workflow, to enable `[o] Open external`. It compares only the selected file
+from either view, including at gates. `[Ctrl+C]` interrupts work. The
 [current view](runtime.md#interactive-sessions) stays open after success,
 failure or interruption. Press `[2]` to see the result. Press `[r]` to resume
 after interruption or retry unfinished steps after failure. Both reuse the

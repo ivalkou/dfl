@@ -18,13 +18,15 @@ import time
 
 
 class Session:
-    def __init__(self, *args, term="xterm", colors=False, editor=None):
+    def __init__(self, *args, term="xterm", colors=False, editor=None, tmpdir=None):
         self.args = args
         self.output = b""
         self.pid, self.fd = pty.fork()
         if not self.pid:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
             env = dict(PATH="/usr/bin:/bin", HOME=os.getcwd(), TERM=term, NO_COLOR="1")
+            if tmpdir:
+                env["TMPDIR"] = str(tmpdir.resolve())
             if colors:
                 del env["NO_COLOR"]
             if editor:
@@ -1337,6 +1339,37 @@ with Session(*quick) as tty:
     tty.finish()
     assert warning.encode() not in tty.output
 assert Path(".git/index").read_bytes() == index
+
+# A GUI can remain running after a comparison window closes. Reopening
+# another file and exiting DFL must not depend on either viewer exiting.
+viewer_tmp = Path(".dfl/viewer-test")
+viewer_tmp.mkdir()
+Path("viewer.dfl").write_text('(dfl 1)\n(shell "echo one > first.txt; echo two > second.txt")\n')
+Path("viewer-init.dfl").write_text('(dfl 1)\n(set :diff-command ("sh" "viewer.sh" "{{before}}" "{{after}}"))\n')
+Path("viewer.sh").write_text('''set -eu
+[ -f "$1" ] && [ ! -s "$1" ] && [ -f "$2" ] || exit 1
+printf '%s' "$2" > "$TMPDIR/${2##*/}.path"
+for i in $(seq 1 200); do test -e "$TMPDIR/release" && break; sleep 0.1; done
+''')
+try:
+    with Session("run", "viewer.dfl", "--config", "viewer-init.dfl", tmpdir=viewer_tmp) as tty:
+        tty.expect("Completed")
+        tty.send(b"3")
+        tty.expect("[o] Open external", "first.txt", "second.txt")
+        tty.send(b"o")
+        first = viewer_tmp / "first.txt.path"
+        tty.wait(lambda: first.exists() and first.stat().st_size, "first viewer")
+        tty.send(down + b"\r")
+        tty.expect("[Esc] back", "+two")
+        tty.send("Щ".encode())
+        second = viewer_tmp / "second.txt.path"
+        tty.wait(lambda: second.exists() and second.stat().st_size, "second viewer")
+        tty.send(b"q")
+        tty.finish()
+        assert Path(first.read_text()).read_text() == "one\n"
+        assert Path(second.read_text()).read_text() == "two\n"
+finally:
+    (viewer_tmp / "release").touch()
 
 Path("conflict.dfl").write_text('(dfl 1)\n(shell "echo agent > collision.txt")\n')
 with Session("run", "conflict.dfl", "--config", "init.dfl", "--isolate") as tty:

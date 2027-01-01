@@ -621,7 +621,7 @@ fn isolation_rejects_escaping_workspace_links() {
     for target in ["../file", "/tmp/file"] {
         symlink(target, &path).unwrap();
         assert!(diff(&run).unwrap_err().message.contains("unsafe symlink"));
-        assert!(external_diff(&run)
+        assert!(external_diff(&run, "bad")
             .unwrap_err()
             .message
             .contains("unsafe symlink"));
@@ -632,7 +632,7 @@ fn isolation_rejects_escaping_workspace_links() {
 }
 
 #[test]
-fn external_diff_exports_only_changed_blobs_and_cleans_up() {
+fn external_diff_exports_only_selected_blobs_and_cleans_up() {
     for isolated in [false, true] {
         let p = Project::new();
         let run = p.run("review");
@@ -653,25 +653,51 @@ fn external_diff_exports_only_changed_blobs_and_cleans_up() {
         fs::write(work.join("added"), "new").unwrap();
         fs::write(work.join("ignored"), "ignored").unwrap();
         fs::write(work.join(changed), b"changed\0\xfe").unwrap();
-        let snapshot = external_diff(&run).unwrap();
-        let root = snapshot.root.clone();
+        let snapshot = external_diff(&run, changed).unwrap();
+        let root = snapshot
+            .before
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_owned();
         assert_eq!(fs::metadata(&root).unwrap().mode() & 0o777, 0o700);
         fs::write(work.join(changed), "later").unwrap();
         let (before, after) = (&snapshot.before, &snapshot.after);
-        for dir in [before, after] {
-            assert_eq!(fs::read_dir(dir).unwrap().count(), 4);
-            let script = fs::metadata(dir.join("script")).unwrap();
-            assert_eq!(script.mode() & 0o100 != 0, dir == after);
-            assert!(!dir.join("link").is_symlink());
+        for path in [before, after] {
+            assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+            assert_eq!(path.file_name(), Path::new(changed).file_name());
+            assert_eq!(path.symlink_metadata().unwrap().mode() & 0o777, 0o600);
         }
-        assert_eq!(fs::read(before.join("link")).unwrap(), b"unchanged");
-        assert_eq!(fs::read(after.join("link")).unwrap(), b"added");
-        assert_eq!(fs::read(before.join(changed)).unwrap(), b"launch\0\xff");
-        assert_eq!(fs::read(after.join(changed)).unwrap(), b"changed\0\xfe");
-        assert_eq!(fs::read(before.join("removed")).unwrap(), b"gone");
-        assert_eq!(fs::read(after.join("added")).unwrap(), b"new");
+        assert_eq!(fs::read(before).unwrap(), b"launch\0\xff");
+        assert_eq!(fs::read(after).unwrap(), b"changed\0\xfe");
         drop(snapshot);
         assert!(!exists(&root));
+
+        let script = external_diff(&run, "script").unwrap();
+        assert_eq!(script.before.metadata().unwrap().mode() & 0o100, 0);
+        assert_ne!(script.after.metadata().unwrap().mode() & 0o100, 0);
+        let retained = script.after.clone();
+        script.persist();
+        assert_eq!(fs::read(&retained).unwrap(), b"mode only");
+        fs::remove_dir_all(retained.parent().unwrap().parent().unwrap()).unwrap();
+        for (name, old, new) in [
+            ("link", "unchanged", "added"),
+            ("removed", "gone", ""),
+            ("added", "", "new"),
+        ] {
+            let snapshot = external_diff(&run, name).unwrap();
+            for (file, contents) in [(&snapshot.before, old), (&snapshot.after, new)] {
+                assert!(file.symlink_metadata().unwrap().is_file());
+                assert_eq!(fs::read_to_string(file).unwrap(), contents);
+            }
+        }
+        assert!(external_diff(&run, &format!("./{changed}")).is_err());
+        fs::write(work.join(changed), b"launch\0\xff").unwrap();
+        assert!(external_diff(&run, changed)
+            .unwrap_err()
+            .message
+            .contains("no longer changed"));
     }
 }
 
@@ -685,7 +711,7 @@ fn live_diff_does_not_accumulate_private_objects() {
     for text in ["one", "two"] {
         fs::write(run.join("workspace/new"), text).unwrap();
         assert!(diff(&run).unwrap().contains(text));
-        drop(external_diff(&run).unwrap());
+        drop(external_diff(&run, "new").unwrap());
         assert_eq!(count(), before);
     }
 }
@@ -809,9 +835,7 @@ fn legacy_run_data_is_not_recaptured_or_published_as_a_deletion() {
     assert!(!files.contains_key(name));
     assert!(!files.contains_key(linked));
     assert!(diff(&run).unwrap().is_empty());
-    let snapshot = external_diff(&run).unwrap();
-    assert_eq!(fs::read_dir(&snapshot.before).unwrap().count(), 0);
-    assert_eq!(fs::read_dir(&snapshot.after).unwrap().count(), 0);
+    assert!(external_diff(&run, name).is_err());
     fs::write(work.join("result"), "publish").unwrap();
     apply(&run).unwrap();
     assert_eq!(fs::read(&log).unwrap(), b"private");
@@ -983,13 +1007,13 @@ fn publication_merges_independent_edits_but_diff_keeps_the_launch_baseline() {
     assert_eq!(publication_status(&run), "applied");
     assert_eq!(fs::read(&file).unwrap(), b"mine\nmiddle\nagent\n");
     assert_eq!(diff(&run).unwrap(), patch);
-    let snapshot = external_diff(&run).unwrap();
+    let snapshot = external_diff(&run, "story").unwrap();
     assert_eq!(
-        fs::read(snapshot.before.join("story")).unwrap(),
+        fs::read(&snapshot.before).unwrap(),
         b"first\nmiddle\nlast\n"
     );
     assert_eq!(
-        fs::read(snapshot.after.join("story")).unwrap(),
+        fs::read(&snapshot.after).unwrap(),
         b"first\nmiddle\nagent\n"
     );
     assert!(apply(&run).is_err());

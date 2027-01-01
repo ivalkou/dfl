@@ -129,8 +129,9 @@ uncommitted changes. Press `[3]` to open [Changes](runtime.md#changes-tab).
 The file list shows all changes since launch, not changes against `HEAD`.
 Use `[↑/↓]` to preview a file, `[Enter]` to read its diff full screen
 and `[Esc]` to go back. With [`:diff-command`](runtime.md#changes-tab) in
-`init.dfl`, press `[o]` in either view to compare temporary copies of all
-changed files externally. DFL does not write viewer edits back.
+`init.dfl`, press `[o]` in either view to compare the selected file at launch
+with its current contents. Each press opens fresh copies in a GUI viewer.
+You can exit DFL without closing the viewer. DFL never writes edits back.
 
 After the run stops, press `[p]` (з) on the dashboard or in its exit warning
 for **Apply to workspace**. Press `[3]` in the warning to review changes instead.

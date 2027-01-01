@@ -588,13 +588,14 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   since launch in either execution mode.
   `[Enter]` on a file opens its diff full screen. `[Esc]` returns to the list.
   To enable `[o] Open external` in either view on the dashboard and at gates,
-  set a directory viewer in `init.dfl` only. Example for macOS:
+  configure a GUI file comparison tool in `init.dfl` only. Example for macOS:
   `(set :diff-command ("opendiff" "{{before}}" "{{after}}"))`.
   Both placeholders must be standalone arguments. There is no default or shell.
-  The viewer must wait until comparison ends. DFL compares temporary copies
-  of all changed files and never writes edits back.
-  After an isolated run stops, confirmed actions affect the run, not the
-  selected file. History stays read-only.
+  Each press opens fresh snapshots of the selected file only, with an empty
+  file for a missing side. DFL never waits for the viewer or writes edits back.
+  Each export removes private snapshots older than 24 hours.
+  After an isolated run stops, Apply and Discard affect the whole run, not
+  just the selected file. History stays read-only.
   In the other tabs, `[Enter]` opens Details at the end.
   The log starts collapsed. Press `[l]` to expand or collapse it.
   Scroll up to read older lines or back to the end to resume following. `[Esc]`

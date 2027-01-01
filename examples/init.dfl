@@ -15,8 +15,8 @@
 ;; Use --no-auto-apply to review changes first, or --no-isolate to disable both.
 ;; (set :auto-apply #t)
 
-;; Optional: [o] in Changes compares temporary copies of all changed files.
-;; Use a viewer that waits until comparison ends. No shell or default viewer.
+;; Optional: [o] in Changes compares fresh copies of the selected file only.
+;; Use a GUI viewer. DFL does not wait for it or write edits back.
 ;; Keep both placeholders as separate arguments. Example for macOS:
 ;; (set :diff-command ("opendiff" "{{before}}" "{{after}}"))
 

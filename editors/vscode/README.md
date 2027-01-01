@@ -61,6 +61,8 @@ Run `dfl help fmt` to see formatter options.
 The grammar highlights `:isolate` in workflow headers and `init.dfl`.
 `:auto-apply` and `:diff-command` are config-only. The grammar highlights
 `{{before}}` and `{{after}}` as placeholders but does not check option scope.
+In `:diff-command`, pass them as separate arguments for the selected file's
+launch and current snapshots. Press `[o]` in Changes to open the GUI viewer.
 Use `dfl check init.dfl` to validate configuration.
 Run `dfl view FILE` in the terminal to open a flowchart.
 Press `v` to switch between Graph and Tree.

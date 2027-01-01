@@ -11,11 +11,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod external;
 mod git;
 mod guard;
 mod publish;
 #[cfg(test)]
 mod tests;
+pub use external::{external_diff, DiffSnapshot};
 use git::*;
 pub use publish::{apply, discard, publication_status, recover_publication};
 
@@ -315,37 +317,6 @@ fn capture(run: &Path, work: &Path, directories: bool, scratch: Option<&Path>) -
 pub fn diff(run: &Path) -> Result<String> {
     compare(run, &[], |_, _, patch| {
         Ok(String::from_utf8_lossy(patch).into_owned())
-    })
-}
-
-#[derive(Debug)]
-pub struct DiffSnapshot {
-    root: PathBuf,
-    pub before: PathBuf,
-    pub after: PathBuf,
-}
-
-impl Drop for DiffSnapshot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-pub fn external_diff(run: &Path) -> Result<DiffSnapshot> {
-    compare(run, &["--raw", "--no-abbrev", "-z"], |run, scratch, raw| {
-        let root = temporary(&fs::canonicalize(std::env::temp_dir()).map_err(error)?);
-        private_dir(&root)?;
-        let snapshot = DiffSnapshot {
-            before: root.join("before"),
-            after: root.join("after"),
-            root,
-        };
-        private_dir(&snapshot.before)?;
-        private_dir(&snapshot.after)?;
-        if !raw.is_empty() {
-            export_changes(run, scratch, raw, &snapshot)?;
-        }
-        Ok(snapshot)
     })
 }
 

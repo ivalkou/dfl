@@ -6,9 +6,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
-- Configure `:diff-command` in `init.dfl` to open all changed files in an
-  external viewer with `[o]` from [Changes](docs/runtime.md#changes-tab) on
-  the dashboard or at a gate. Edits to the comparison copies stay temporary.
+- Configure `:diff-command` in `init.dfl` to compare the selected file with
+  `[o]` in [Changes](docs/runtime.md#changes-tab) on the dashboard or at a gate.
+  Each press opens fresh copies in a detached GUI viewer. DFL never writes
+  edits back and removes copies older than 24 hours on the next export.
 - [Run a workflow by filename stem](docs/runtime.md#dfl-run) with `dfl run NAME`.
   Use `--scope project` or `--scope user` to select a specific workflow directory.
   **Compatibility:** to run a local extensionless file, use `dfl run ./review`
