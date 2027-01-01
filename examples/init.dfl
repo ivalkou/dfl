@@ -20,11 +20,15 @@
 ;; Keep both placeholders as separate arguments. Example for macOS:
 ;; (set :diff-command ("opendiff" "{{before}}" "{{after}}"))
 
+;; Interactive gates, workflow success and failure. Defaults shown below.
+;; Choose auto, native, terminal or off. In Orca, auto delegates sound too.
+;; Otherwise the bell is independent: use off and #f to disable both.
+;;
 ;; Default adapter. Override it for one run with --adapter:
 ;; dfl run examples/hello.dfl --config examples/init.dfl --adapter pi --dry-run
 ;; dfl run examples/hello.dfl --config examples/init.dfl \
 ;;   --adapter codex --dry-run
-(set :adapter "pi")
+(set :adapter "pi" :notifications auto :bell #t)
 
 ;; Uncomment the sections you need and select models available to you.
 ;; Each :models list requires only fast and smart. Keep the optional default

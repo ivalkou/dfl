@@ -305,6 +305,8 @@ mod tests {
             agent_command: None,
             agent_timeout: Default::default(),
             bash_timeout: Default::default(),
+            notifications: "auto".into(),
+            bell: true,
         };
         let report = |result| {
             render(

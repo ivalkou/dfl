@@ -16,6 +16,10 @@
   (#eq? @_option ":status")
   (#eq? @constant "rejected"))
 
+((list (symbol) @_option . (symbol) @constant)
+  (#eq? @_option ":notifications")
+  (#any-of? @constant "auto" "native" "terminal" "off"))
+
 ; Built-in pure predicates and functions.
 ((symbol) @function.builtin
   (#any-of? @function.builtin
@@ -30,6 +34,7 @@
     ":system-prompt" ":instructions" ":restrictions" ":model"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max" ":parallel"
     ":on-limit" ":timeout" ":env" ":args" ":interpreter" ":workspace" ":log-dir" ":auto-apply" ":diff-command" ":format-width" ":models" ":agent-vars"
+    ":notifications" ":bell"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
     ":type" ":hidden" ":isolate" ":name" ":description" ":author" ":params" ":default"
     ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"

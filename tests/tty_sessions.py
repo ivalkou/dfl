@@ -18,13 +18,17 @@ import time
 
 
 class Session:
-    def __init__(self, *args, term="xterm", colors=False, editor=None, tmpdir=None):
+    def __init__(self, *args, term="xterm", colors=False, editor=None, tmpdir=None, extra_env=None):
         self.args = args
         self.output = b""
         self.pid, self.fd = pty.fork()
         if not self.pid:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
             env = dict(PATH="/usr/bin:/bin", HOME=os.getcwd(), TERM=term, NO_COLOR="1")
+            # Never trigger real desktop alerts from PTY tests.
+            if extra_env is None:
+                env["CI"] = "1"
+            env.update(extra_env or {})
             if tmpdir:
                 env["TMPDIR"] = str(tmpdir.resolve())
             if colors:
@@ -467,6 +471,47 @@ with Session("run", "table.dfl", "--config", "init.dfl") as tty:
     tty.close_result()
 
 # A repeat starts over in a fresh run; editing never changes the old journal.
+# Native dispatch is avoided even on a developer desktop.
+Path("notify.dfl").write_text('(dfl 1) (gate review "Private question") (log "approved")')
+Path("notify-init.dfl").write_text('(dfl 1) (set :notifications terminal :bell #t)')
+with Session("run", "notify.dfl", "--config", "notify-init.dfl", extra_env={"TERM_PROGRAM": "iTerm.app", "CI": "false"}) as tty:
+    tty.expect("Private question")
+    assert tty.output.count(b"\x07") == 1
+    assert tty.output.count(b"\x1b]9;") == 1
+    assert "DFL · notify: Approval required\x1b\\".encode() in tty.output
+    tty.send(b"a")
+    tty.close_result()
+    assert tty.output.count(b"\x07") == 1
+    assert tty.output.count(b"\x1b]9;") == 1
+    assert "DFL · notify: Completed\x1b\\".encode() in tty.output
+Path("notify-init.dfl").write_text('(dfl 1) (set :notifications off :bell #t)')
+Path("notify.dfl").write_text('(dfl 1) (fail "private")')
+with Session("run", "notify.dfl", "--config", "notify-init.dfl", extra_env={"TERM_PROGRAM": "WezTerm"}) as tty:
+    tty.close_result(1)
+    assert tty.output.count(b"\x07") == 1 and b"\x1b]777;" not in tty.output
+
+# One foreground record, including the gate handoff and dashboard exit.
+Path("orca.dfl").write_text('(dfl 1) (gate review "Private question") (log "approved")')
+pane = {"ORCA_PANE_KEY": "test-pane", "ORCA_AGENT_PANE": "1"}
+with Session("run", "orca.dfl", "--config", "init.dfl", extra_env=pane) as tty:
+    tty.expect("Private question", "Approval required")
+    assert b"\x07" not in tty.output
+    assert tty.output.count(b"\x1b[22;2t") == 1
+    assert b"7501;state=working:app=dfl:" in tty.output
+    assert b"7501;state=blocked:kind=permission:app=dfl:" in tty.output
+    assert titles(tty)[-1] == "DFL · orca · Approval required"
+    tty.send(b"a")
+    tty.close_result()
+    assert b"7501;state=working:app=dfl:" in tty.output
+    assert b"7501;state=done:app=dfl:" in tty.output
+    assert titles(tty)[-1] == "DFL · orca · Completed"
+    assert b"\x1b[22;2t" not in tty.output and tty.output.count(b"\x1b[23;2t") == 1
+with Session("run", "orca.dfl", "--config", "init.dfl", extra_env=dict(pane, CODEX_THREAD_ID="parent")) as tty:
+    tty.expect("Private question")
+    assert not titles(tty) and b"\x1b]7501;" not in tty.output
+    tty.send(b"q")
+    tty.finish(3)
+
 Path("again.dfl").write_text('(dfl 1 :params ((task)))\n(shell "echo {{task}} >> attempts")\n')
 previous = set(Path(".dfl/runs").iterdir())
 with Session("run", "again.dfl", "--config", "init.dfl", "--param", "task=first") as tty:
@@ -704,7 +749,7 @@ with Session("run", "editing.dfl", "--output", "jsonl", "--config", "init.dfl") 
     assert b'[a] Approve' not in tty.output
     assert b'"type":"gate_pending"' in tty.output
 edit_run, = set(Path(".dfl/runs").iterdir()) - prior
-with Session("resume", edit_run.name, editor="sh editor.sh") as tty:
+with Session("resume", edit_run.name, editor="sh editor.sh", extra_env={"SSH_TTY": "test"}) as tty:
     tty.expect("[e] Edit", "1/2", *gate_actions)
     tty.send("В".encode())
     tty.expect(str(Path("draft.md").resolve()), "[d] hide details")
@@ -731,6 +776,7 @@ with Session("resume", edit_run.name, editor="sh editor.sh") as tty:
     Path("draft.md").write_text("Edited outside DFL\n")
     tty.send(b"a")
     tty.expect("refresh the request", "Edited outside DFL", *gate_actions)
+    assert b"\x07" not in tty.output
     tty.send(b"f")
     tty.expect("request")
     assert b"\x1b[?1049" not in tty.output and b"\x1b[2J" not in tty.output

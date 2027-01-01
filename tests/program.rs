@@ -17560,6 +17560,32 @@ mod gates {
     }
 
     #[test]
+    fn notifications_are_saved_before_resume_and_gate_without_reloading_config() {
+        let temp = TempDir::new("saved-notifications");
+        let root = &temp.path;
+        let mut cmd = workflow(
+            root,
+            "(set :notifications terminal :bell #f)",
+            r#"(shell "test -f ready") (gate review "Continue?")"#,
+        );
+        refused(&mut cmd);
+        let run = only_run_dir(root);
+        let journal = read(run.join("journal.jsonl"));
+        let meta = journal.lines().next().unwrap();
+        assert!(meta.contains(r#""notifications":"terminal""#), "{meta}");
+        assert!(meta.contains(r#""bell":false"#), "{meta}");
+
+        let init = root.join("init.dfl");
+        fs::write(&init, "(dfl 1) (set :notifications invalid)").unwrap();
+        fs::write(root.join("ready"), "").unwrap();
+        let events = jsonl(action(&run, "resume").env("DFL_CONFIG", &init), 3);
+        jsonl(
+            decide(root, pending(&events), "approve").env("DFL_CONFIG", &init),
+            0,
+        );
+    }
+
+    #[test]
     fn for_in_resumes_each_gate_with_its_local_binding_and_propagates_return() {
         let temp = TempDir::new("for-in-gates");
         let root = &temp.path;

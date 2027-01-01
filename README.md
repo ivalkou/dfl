@@ -111,6 +111,8 @@ results and verdicts always leads to the same retry decisions.
 | Retry after failure or resume after interruption | Press `[r]` in the dashboard or use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps and reuse [saved workflow sources](docs/runtime.md#source-snapshots). Choose Rerun to pick up source edits. Keep secrets outside `.dfl/workflows/`: runs there save the whole workflow tree. |
 | Version your process | Keep workflows alongside the code, review changes in pull requests and revert them with Git. |
 | Share workflows across tools | Run the same workflow with Pi or Codex using local model settings. Check [adapter differences](docs/runtime.md#agent-options-by-adapter) for tool restrictions. |
+| Get notified at gates and on workflow success or failure | [Interactive notifications](docs/runtime.md#interactive-notifications) default to `auto` and a terminal bell. In Orca, `auto` leaves both to Orca. To silence DFL, add `(set :notifications off :bell #f)` to `init.dfl`. |
+| Track a run in Orca | [Interactive runs](docs/runtime.md#orca-status) automatically report status as one agent and signal when a gate needs input. No DFL configuration is required. |
 | Integrate with CI/CD | Use [`dfl exec`](docs/runtime.md#dfl-exec) for return values and exit codes, or `dfl run FILE --output jsonl` for machine-readable events. |
 | Avoid extra infrastructure | DFL is a single local binary with no external Rust dependencies. It needs no orchestration server or database. |
 

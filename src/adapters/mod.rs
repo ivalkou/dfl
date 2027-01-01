@@ -64,6 +64,36 @@ fn step_command_os(exe: &std::ffi::OsStr, workspace: &Path, dirs: &RunDirs) -> C
     cmd
 }
 
+// Pi's status extension and Codex's Orca hooks must not report a nested
+// agent as the owner of DFL's pane. Keep CLI, workspace and terminal context
+// and leave unrelated extensions and hooks enabled.
+pub(crate) fn agent_env(command: &mut Command, envs: &[(String, String)]) {
+    fn orca_status(key: &str) -> bool {
+        key.starts_with("ORCA_AGENT_HOOK_")
+            || matches!(
+                key,
+                "ORCA_PANE_KEY"
+                    | "ORCA_AGENT_PANE"
+                    | "ORCA_AGENT_LAUNCH"
+                    | "ORCA_AGENT_LAUNCH_TOKEN"
+                    | "ORCA_STRUCTURED_SESSION"
+                    | "ORCA_PI_STATUS_OWNED"
+                    | "ORCA_PI_TITLE_MARKER_OWNED"
+                    | "ORCA_CUSTOM_HOOK_PATH"
+            )
+    }
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(orca_status) {
+            command.env_remove(key);
+        }
+    }
+    for (key, value) in envs {
+        if !orca_status(key) {
+            command.env(key, value);
+        }
+    }
+}
+
 // The interpreter owns the private directory and its lifetime. Only resume a
 // session whose native header and streamed identity agree with the saved ID.
 struct Session<'a> {
@@ -388,9 +418,7 @@ fn execute<S: Stream>(
         .current_dir(workspace)
         .stdout(Stdio::from(capture_writer))
         .stderr(Stdio::from(stderr));
-    for (key, value) in envs {
-        command.env(key, value);
-    }
+    agent_env(&mut command, envs);
     #[cfg(unix)]
     command.process_group(0);
     deadline.check()?;

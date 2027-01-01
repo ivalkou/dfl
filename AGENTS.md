@@ -322,7 +322,8 @@ Each file starts with `(dfl 1)`. The header can include options:
 
 - The configuration is also a DFL file: `(dfl 1)` followed by `set` and
   `adapter` forms. The `set` keys are `:format-width`, `:log-dir`, `:isolate`, `:auto-apply`,
-  `:diff-command`, `:agent-timeout`, `:bash-timeout`, `:models`, `:agent-vars`,
+  `:diff-command`, `:notifications`, `:bell`, `:agent-timeout`, `:bash-timeout`,
+  `:models`, `:agent-vars`,
   `:adapter`, `:pi-command`, `:pi-flags`, and `:agent-command`. The configuration
   does not support `:workspace` or `:dry-run`. Set the workspace with
   `--workspace`, the header, or the agent. Dry runs are CLI-only.

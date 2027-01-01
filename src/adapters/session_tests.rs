@@ -5,6 +5,11 @@ use std::os::unix::fs::PermissionsExt;
 // Model the native CLI boundaries without running either installed adapter.
 const NATIVE: &str = r#"#!/bin/sh
 set -eu
+# Check every launch, including MCP discovery and correction attempts.
+[ -z "${ORCA_PANE_KEY+x}${ORCA_AGENT_PANE+x}${ORCA_AGENT_LAUNCH+x}${ORCA_AGENT_LAUNCH_TOKEN+x}" ]
+[ -z "${ORCA_AGENT_HOOK_PORT+x}${ORCA_AGENT_HOOK_TOKEN+x}${ORCA_AGENT_HOOK_ENDPOINT+x}" ]
+[ -z "${ORCA_PI_STATUS_OWNED+x}${ORCA_PI_TITLE_MARKER_OWNED+x}${ORCA_STRUCTURED_SESSION+x}" ]
+[ "$ORCA_CLI_BIN_DIR:$ORCA_WORKSPACE_ID:$ORCA_WORKTREE_ID:$OTHER_HOOK" = cli:workspace:tree:enabled ]
 [ "$1" != --profile ] || exit 12
 if [ -f auth.json ]; then
     [ "$CODEX_HOME" = "$PWD" ]
@@ -104,7 +109,23 @@ fn exercise(adapter: &str) {
                     &[],
                     &root,
                     &dirs,
-                    &[("CODEX_HOME".into(), root.display().to_string())],
+                    &[
+                        ("CODEX_HOME".into(), root.display().to_string()),
+                        ("ORCA_PANE_KEY".into(), "parent".into()),
+                        ("ORCA_AGENT_PANE".into(), "1".into()),
+                        ("ORCA_AGENT_LAUNCH".into(), "1".into()),
+                        ("ORCA_AGENT_LAUNCH_TOKEN".into(), "launch".into()),
+                        ("ORCA_AGENT_HOOK_PORT".into(), "1234".into()),
+                        ("ORCA_AGENT_HOOK_TOKEN".into(), "token".into()),
+                        ("ORCA_AGENT_HOOK_ENDPOINT".into(), "endpoint".into()),
+                        ("ORCA_PI_STATUS_OWNED".into(), "1".into()),
+                        ("ORCA_PI_TITLE_MARKER_OWNED".into(), "1".into()),
+                        ("ORCA_STRUCTURED_SESSION".into(), "1".into()),
+                        ("ORCA_CLI_BIN_DIR".into(), "cli".into()),
+                        ("ORCA_WORKSPACE_ID".into(), "workspace".into()),
+                        ("ORCA_WORKTREE_ID".into(), "tree".into()),
+                        ("OTHER_HOOK".into(), "enabled".into()),
+                    ],
                     &log,
                     &stderr,
                     "test",

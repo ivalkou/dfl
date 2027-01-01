@@ -593,6 +593,8 @@ fn run_program_with_source(
                 agent_vars: default_vars.clone(),
                 agent_timeout: setup.agent_timeout,
                 bash_timeout: setup.bash_timeout,
+                notifications: setup.notifications.clone(),
+                bell: setup.bell,
             };
             let mut journal =
                 Journal::create_run(&run_dir.join(JOURNAL_FILE), meta, setup.isolate, true)?
@@ -3177,6 +3179,8 @@ mod tests {
                 log_base: None,
                 agent_timeout: DEFAULT_AGENT_TIMEOUT,
                 bash_timeout: DEFAULT_BASH_TIMEOUT,
+                notifications: "auto".into(),
+                bell: true,
             },
         )
     }

@@ -574,6 +574,13 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   `:timeout` is validated by `dfl check`). Unhandled timeouts fail the run.
   Execution exits with code 0 on success, 1 on failure, 3 while waiting for
   a gate, 4 on rejection or 130 on interruption.
+- [Notifications](runtime.md#interactive-notifications) are for interactive
+  foreground `run`, `gate` and `resume` only. In `init.dfl`, use an unquoted
+  symbol for `:notifications` (`auto`, `native`, `terminal` or `off`) and a
+  boolean for `:bell`. Defaults: `auto` and `#t`. In Orca, `auto` delegates
+  both messages and sound. Otherwise `off` still allows the terminal bell;
+  use `:bell #f` to suppress it. Resume reuses both saved settings. Do not
+  add CLI flags or workflow keys for either setting.
 - On supported macOS and Linux systems, foreground text `run` and
   `resume` sessions are interactive when stdin
   and stdout are terminals and `TERM` is not `dumb`. The header shows

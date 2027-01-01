@@ -406,6 +406,11 @@ dfl run examples/hello.dfl --config "$cfg" --adapter codex --dry-run --verbose -
   Dry-run does not launch either CLI, discover Codex MCP servers or
   verify credentials. JSONL `dry_run.argv` excludes the prompt and is `null`
   for external commands.
+- [Interactive notifications](docs/runtime.md#interactive-notifications) need
+  no configuration. The defaults are `(set :notifications auto :bell #t)`. In Orca, `auto` delegates messages and sound to Orca.
+  Elsewhere it tries `osascript` on macOS or `notify-send` on Linux, then
+  a recognized terminal. To disable both DFL messages and the terminal bell,
+  use `(set :notifications off :bell #f)` in `init.dfl`.
 - Report the path, adapter, profile mapping or fallback, checks and warnings.
   Use a **new** run to test changes. `dfl resume <run_id>` uses journaled
   settings, not the current config or adapter/log overrides. It accepts only

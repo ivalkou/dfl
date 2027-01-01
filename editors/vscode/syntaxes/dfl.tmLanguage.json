@@ -22,6 +22,9 @@
       "include": "#spec-format"
     },
     {
+      "include": "#notification-mode"
+    },
+    {
       "include": "#keyword"
     },
     {
@@ -123,6 +126,13 @@
     },
     "spec-format": {
       "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(:format)[ \\t]+(markdown|json)(?![A-Za-z0-9_?!+*/<>=.-])",
+      "captures": {
+        "1": { "name": "keyword.other.option.dfl" },
+        "2": { "name": "constant.language.dfl" }
+      }
+    },
+    "notification-mode": {
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(:notifications)[ \\t]+(auto|native|terminal|off)(?![A-Za-z0-9_?!+*/<>=.-])",
       "captures": {
         "1": { "name": "keyword.other.option.dfl" },
         "2": { "name": "constant.language.dfl" }

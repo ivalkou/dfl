@@ -8,6 +8,8 @@
 //! also maintain an OSC 2 terminal title that is cleared on completion.
 
 mod live;
+mod notifications;
+pub(crate) mod program_status;
 pub use dfl::backend::StatusUsage;
 use dfl::backend::{Backend, TrackOutcome};
 use dfl::style::fit_diagnostic;
@@ -20,7 +22,7 @@ pub use dfl::style::{
     marker_until, pane_markdown as live_markdown, red, return_block, saved_output_block, selected,
     set_indent, set_verbose, stderr_bold, stderr_bold_cyan, stderr_colors_enabled, stderr_cyan,
     stderr_dim, stderr_error_line, stderr_red, stderr_warn, stderr_warning_line, stderr_yellow,
-    terminal_size_for_fd, title_enabled, warning_prefix, yellow, IndentGuard, ReportBlock,
+    terminal_size_for_fd, warning_prefix, yellow, IndentGuard, ReportBlock,
 };
 #[allow(unused_imports)]
 pub use dfl::style::{
@@ -242,11 +244,26 @@ pub(crate) fn register_activity(
         model: model.map(live::plain).filter(|s| !s.is_empty()),
         started: Instant::now(),
     });
+    publish_activity(&state.activities);
     if spinner_enabled() {
         ensure_ticker(&mut state);
         draw_status(&mut state);
     }
     ActivityGuard { id }
+}
+
+// Keep updates ordered under the activity lock. Only step labels are public;
+// live progress text may contain prompts, commands, paths or model output.
+fn activity_label(activities: &[Activity]) -> std::borrow::Cow<'_, str> {
+    match activities {
+        [] => "Running".into(),
+        [one] => one.agent.as_str().into(),
+        many => format!("{} active steps", many.len()).into(),
+    }
+}
+
+fn publish_activity(activities: &[Activity]) {
+    program_status::activity(&activity_label(activities));
 }
 
 /// Number of currently running agent activities.
@@ -307,6 +324,7 @@ impl Drop for ActivityGuard {
     fn drop(&mut self) {
         let mut state = lock_stdout_state();
         state.activities.retain(|activity| activity.id != self.id);
+        publish_activity(&state.activities);
         if state.activities.is_empty() {
             clear_status(&mut state);
         } else if spinner_enabled() {
@@ -435,6 +453,10 @@ pub fn discard_tool_line(key: &str) {
     draw_status(&mut state);
 }
 
+pub fn title_enabled(text: bool) -> bool {
+    dfl::style::title_enabled(text) && !program_status::owns_or_preserves_title()
+}
+
 fn title_part(text: &str, limit: usize) -> String {
     let mut result = String::new();
     let mut space = false;
@@ -462,11 +484,14 @@ fn title_part(text: &str, limit: usize) -> String {
     result
 }
 
-pub fn workflow_title(file: &std::path::Path) -> String {
-    let name = title_part(&file.file_stem().unwrap_or_default().to_string_lossy(), 35);
-    format!("dfl - {name}")
+pub fn workflow_name(file: &std::path::Path) -> String {
+    title_part(&file.file_stem().unwrap_or_default().to_string_lossy(), 35)
 }
-fn sanitize_title(text: &str) -> String {
+
+pub fn workflow_title(file: &std::path::Path) -> String {
+    format!("dfl - {}", workflow_name(file))
+}
+pub(crate) fn sanitize_title(text: &str) -> String {
     text.chars()
         .map(|ch| if ch.is_control() { ' ' } else { ch })
         .take(TITLE_MAX_CHARS)
@@ -629,7 +654,7 @@ fn render_status_lines(state: &StdoutState) -> Vec<String> {
     lines
 }
 
-fn write_stdout_raw(bytes: &[u8]) {
+pub(crate) fn write_stdout_raw(bytes: &[u8]) {
     let stdout = io::stdout();
     let mut handle = stdout.lock();
     let _ = handle.write_all(bytes);
@@ -1288,6 +1313,24 @@ mod tests {
         assert!(!title_enabled_for(false, true, Some("xterm-256color")));
         assert!(!title_enabled_for(true, false, Some("xterm-256color")));
         assert!(!title_enabled_for(true, true, Some("dumb")));
+    }
+
+    #[test]
+    fn status_uses_only_step_labels_and_parallel_counts() {
+        let step = Activity {
+            id: 1,
+            step: 1,
+            agent: "draft (writer)".into(),
+            profile: Some("private profile".into()),
+            model: Some("private model".into()),
+            started: Instant::now(),
+        };
+        let mut active = vec![step.clone(), step];
+        assert_eq!(activity_label(&active), "2 active steps");
+        active.pop();
+        assert_eq!(activity_label(&active), "draft (writer)");
+        active.pop();
+        assert_eq!(activity_label(&active), "Running");
     }
 
     #[test]

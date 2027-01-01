@@ -6,6 +6,13 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- Interactive foreground runs now [notify you](docs/runtime.md#interactive-notifications)
+  when a gate needs input or a workflow succeeds or fails. Configure
+  `:notifications` and `:bell` in `init.dfl`. By default, Orca handles its
+  own notifications and sound.
+- Interactive runs in [Orca](docs/runtime.md#orca-status) automatically report
+  workflow status and pending gates as one DFL agent, suppressing separate
+  status updates from nested Pi and Codex calls.
 - Configure `:diff-command` in `init.dfl` to compare the selected file with
   `[o]` in [Changes](docs/runtime.md#changes-tab) on the dashboard or at a gate.
   Each press opens fresh copies in a detached GUI viewer. DFL never writes

@@ -10,6 +10,8 @@ syntax keyword dflBuiltin exists? read-file equal? starts-with? contains? select
 syntax match dflProperty /:[A-Za-z_][A-Za-z0-9_-]*/
 syntax match dflProperty /:decision\>/ nextgroup=dflDecision skipwhite skipnl
 syntax match dflProperty /:status\>/ nextgroup=dflStatus skipwhite skipnl
+syntax match dflProperty /:notifications\>/ nextgroup=dflNotification skipwhite skipnl
+syntax keyword dflNotification auto native terminal off contained
 syntax keyword dflDecision approve reject revise contained
 syntax keyword dflStatus rejected contained
 syntax match dflBoolean /#[tf]\>/
@@ -37,6 +39,7 @@ highlight default link dflBuiltin Function
 highlight default link dflProperty Identifier
 highlight default link dflDecision Constant
 highlight default link dflStatus Constant
+highlight default link dflNotification Constant
 highlight default link dflBoolean Boolean
 highlight default link dflNumber Number
 highlight default link dflComment Comment

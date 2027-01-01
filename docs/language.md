@@ -64,6 +64,8 @@ literals. There are no mutable variables, user functions, macros, `define`, `lam
 `adapter` belong in [init.dfl](runtime.md#configuration-initdfl), not workflows.
 For example, `(set :format-width 100)` changes the formatter target from 80
 to 100 columns. It does not change the meaning of workflow strings.
+[Interactive notifications](runtime.md#interactive-notifications) and the
+terminal bell are also config-only: `(set :notifications auto :bell #t)` are the defaults.
 
 ## Program and header
 

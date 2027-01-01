@@ -19,6 +19,7 @@ mod doctor;
 mod fmt_cli;
 mod gate_cli;
 mod help;
+use crate::tui::console::program_status;
 mod tui;
 use crate::tui::terminal::Terminal;
 use crate::tui::workflow_picker::{escape_info_value, SelectionOutcome};
@@ -29,6 +30,11 @@ use dfl::interp::AgentRunner;
 fn main() {
     console::install_backend();
     let result = run_cli();
+    // Also cover errors outside execution (e.g. reloading a rerun or gate).
+    if result.is_err() {
+        program_status::finish(final_state(&result));
+    }
+    program_status::close();
     dashboard::finish_viewers();
     if let Err(err) = result {
         if err.is_interrupted() {
@@ -607,6 +613,8 @@ fn run_cli() -> Result<()> {
                     agent_command: effective_agent_command,
                     agent_timeout: config_agent_timeout,
                     bash_timeout: config_bash_timeout,
+                    notifications: config.notifications,
+                    bell: config.bell,
                 };
                 let mut launch = Launch {
                     file,
@@ -766,12 +774,22 @@ enum LaunchResult {
     Stopped(&'static str),
 }
 
+fn final_state(result: &Result<()>) -> &'static str {
+    match result {
+        Ok(()) => "done",
+        Err(err) if err.is_interrupted() => "idle",
+        Err(_) => "error",
+    }
+}
+
 fn exit_gate(terminal: Option<Terminal>, status: &str) -> ! {
+    program_status::finish(status);
     exit_reported(terminal, if status == "waiting" { 3 } else { 4 });
 }
 
 fn exit_reported(terminal: Option<Terminal>, code: i32) -> ! {
     drop(terminal);
+    program_status::close();
     dashboard::finish_viewers();
     std::process::exit(code);
 }
@@ -844,10 +862,13 @@ impl Launch {
         mut journal: Option<(Journal, String)>,
         resume_screen: &mut Option<dashboard::Dashboard>,
     ) -> Result<LaunchResult> {
-        let enabled = console::title_enabled(self.output.is_text());
         let title = console::workflow_title(&self.file);
         loop {
-            let _running = console::begin_run_title(enabled, &title);
+            if terminal.is_some() && self.output.is_text() {
+                program_status::start(&console::workflow_name(&self.file), &self.setup);
+            }
+            let _running =
+                console::begin_run_title(console::title_enabled(self.output.is_text()), &title);
             let mut runner = self.runner()?;
             if let Some((j, _)) = &journal {
                 runner = runner.for_resume(j.meta().run_id.clone());
@@ -939,6 +960,8 @@ impl Launch {
                     }
                 }
             }
+            // Publish before the dashboard waits for Exit, Retry or Rerun.
+            program_status::finish(final_state(&result));
             if let Some(mut screen) = screen {
                 let action = screen.finish(tty, &result, &self.program, &self.params);
                 let reported =
@@ -1049,11 +1072,19 @@ fn run_resume(
             agent_command: meta.agent_command,
             agent_timeout: meta.agent_timeout,
             bash_timeout: meta.bash_timeout,
+            notifications: meta.notifications.clone(),
+            bell: meta.bell,
         };
         if terminal.is_some() && reply.is_none() {
             if let Some(request) = journal.pending_gate() {
                 journal.save_review_policy(&request.request_id)?;
                 drop(screen.take());
+                program_status::blocked(
+                    &console::workflow_name(&meta.root),
+                    &setup,
+                    request.choices.is_some(),
+                    &request.request_id,
+                );
                 reply = tui::gate::review(
                     &mut terminal,
                     &mut refresh,
@@ -1435,6 +1466,13 @@ fn take_arg(args: &[String], index: usize, flag: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn program_status_distinguishes_interrupts_from_failures() {
+        assert_eq!(final_state(&Ok(())), "done");
+        assert_eq!(final_state(&Err(Error::interrupted("stopped"))), "idle");
+        assert_eq!(final_state(&Err(Error::runtime("failed", None))), "error");
+    }
 
     #[test]
     fn run_policy_respects_explicit_opt_outs_and_rejects_conflicts() {

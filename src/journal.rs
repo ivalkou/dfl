@@ -36,6 +36,8 @@ pub struct JournalMeta {
     pub agent_command: Option<String>,
     pub models: ModelProfiles,
     pub agent_vars: AgentVars,
+    pub notifications: String,
+    pub bell: bool,
     pub agent_timeout: Duration,
     pub bash_timeout: Duration,
 }
@@ -45,6 +47,8 @@ pub struct JournalMeta {
 pub struct JournalSetup {
     pub isolate: bool,
     pub auto_apply: bool,
+    pub notifications: String,
+    pub bell: bool,
     pub root_fingerprint: String,
     pub log_root: Option<PathBuf>,
     pub log_base: Option<PathBuf>,
@@ -1785,6 +1789,15 @@ fn parse_meta(value: &Json) -> std::result::Result<JournalMeta, String> {
             .get("agent_vars")
             .ok_or_else(|| "meta has no agent_vars object".to_string())?,
     )?;
+    let notifications = match value.get("notifications") {
+        None => "auto".to_owned(),
+        Some(Json::String(mode)) if crate::config::valid_notifications(mode) => mode.clone(),
+        Some(_) => return Err("notifications must be auto, native, terminal or off".to_owned()),
+    };
+    let bell = match value.get("bell") {
+        None => true,
+        Some(value) => value.as_bool().ok_or("bell must be a boolean")?,
+    };
     let agent_timeout = match value.get("agent_timeout_secs") {
         None | Some(Json::Null) => DEFAULT_AGENT_TIMEOUT,
         Some(Json::UInt(seconds)) => {
@@ -1841,6 +1854,8 @@ fn parse_meta(value: &Json) -> std::result::Result<JournalMeta, String> {
         agent_vars,
         agent_timeout,
         bash_timeout,
+        notifications,
+        bell,
     })
 }
 
@@ -1963,7 +1978,7 @@ fn meta_json(meta: &JournalMeta) -> String {
     let codex_tokens = json_optional_list(meta.codex_tokens.as_deref());
     let agent_command = json_optional_string(meta.agent_command.as_deref());
     format!(
-        "{{\"type\":\"meta\",\"version\":{},\"ts\":{},\"run_id\":{},\"root\":{},\"root_fingerprint\":{},\"base_workspace\":{},\"program_workspace\":{},\"params\":{{{}}},\"log_root\":{},\"log_base\":{},\"pi_tokens\":{},\"codex_tokens\":{},\"agent_command\":{},\"models\":{{{}}},\"agent_vars\":{{\"model\":{},\"thinking\":{}}},\"agent_timeout_secs\":{},\"bash_timeout_secs\":{}}}",
+        "{{\"type\":\"meta\",\"version\":{},\"ts\":{},\"run_id\":{},\"root\":{},\"root_fingerprint\":{},\"base_workspace\":{},\"program_workspace\":{},\"params\":{{{}}},\"log_root\":{},\"log_base\":{},\"pi_tokens\":{},\"codex_tokens\":{},\"agent_command\":{},\"models\":{{{}}},\"agent_vars\":{{\"model\":{},\"thinking\":{}}},\"agent_timeout_secs\":{},\"bash_timeout_secs\":{},\"notifications\":{},\"bell\":{}}}",
         JOURNAL_VERSION,
         unix_millis(),
         json_string(&meta.run_id),
@@ -1982,6 +1997,8 @@ fn meta_json(meta: &JournalMeta) -> String {
         json_optional_string(meta.agent_vars.thinking.as_deref()),
         meta.agent_timeout.as_secs(),
         meta.bash_timeout.as_secs(),
+        json_string(&meta.notifications),
+        meta.bell,
     )
 }
 
@@ -2021,6 +2038,8 @@ mod tests {
             agent_vars: AgentVars::default(),
             agent_timeout: DEFAULT_AGENT_TIMEOUT,
             bash_timeout: DEFAULT_BASH_TIMEOUT,
+            notifications: "auto".into(),
+            bell: true,
         }
     }
 
@@ -2540,6 +2559,41 @@ mod tests {
                 "{raw}: {}",
                 err.message
             );
+        }
+    }
+
+    #[test]
+    fn notifications_roundtrip_and_default_only_for_missing_fields() {
+        let temp = temp_dir("notifications");
+        let path = temp.join(JOURNAL_FILE);
+        let mut meta = meta_for(&temp);
+        meta.notifications = "terminal".into();
+        meta.bell = false;
+        drop(Journal::create(&path, meta).unwrap());
+        let loaded = Journal::load(&path).unwrap();
+        assert_eq!(loaded.meta().notifications, "terminal");
+        assert!(!loaded.meta().bell);
+
+        let raw = fs::read_to_string(&path).unwrap();
+        let old = raw.replace(r#","notifications":"terminal","bell":false"#, "");
+        fs::write(&path, old).unwrap();
+        let loaded = Journal::load(&path).unwrap();
+        assert_eq!(loaded.meta().notifications, "auto");
+        assert!(loaded.meta().bell);
+
+        for (field, valid, invalid) in [
+            ("notifications", "\"terminal\"", "\"unknown\""),
+            ("notifications", "\"terminal\"", "false"),
+            ("bell", "false", "\"false\""),
+            ("bell", "false", "null"),
+        ] {
+            let line = raw.replace(
+                &format!("\"{field}\":{valid}"),
+                &format!("\"{field}\":{invalid}"),
+            );
+            fs::write(&path, line).unwrap();
+            let err = Journal::load(&path).err().expect("invalid field accepted");
+            assert!(err.message.contains(field), "{err:?}");
         }
     }
 

@@ -698,6 +698,12 @@ impl SubprocessRunner {
         self
     }
 
+    fn step_activity(&self, step: usize, label: &str) -> Option<Box<dyn std::any::Any>> {
+        // Verbose interactive runs have no dashboard but still report activity.
+        (self.output_format.is_text() && (progress::active() || self.verbose))
+            .then(|| progress::register_activity(step, label, None))
+    }
+
     /// This invocation's gate outcome, independent of any later journal updates.
     pub fn gate_status(&self) -> Option<&'static str> {
         self.state
@@ -1298,9 +1304,7 @@ impl SubprocessRunner {
             // inheriting our stdout.
             cmd.stdout(Stdio::from(std::io::stderr()));
         }
-        for (key, value) in envs {
-            cmd.env(key, value);
-        }
+        crate::adapters::agent_env(&mut cmd, envs);
         #[cfg(unix)]
         cmd.process_group(0);
         let status = Self::supervise_spawn(cmd, what, agent_timeout, " via sh")?;
@@ -1890,8 +1894,7 @@ impl AgentRunner for SubprocessRunner {
         let started = Instant::now();
         let mut exit_code = None;
         let result: Result<Option<Vec<u8>>> = (|| {
-            let _activity =
-                progress::active().then(|| progress::register_activity(step, &label, None));
+            let _activity = self.step_activity(step, &label);
             let dir = self.pinned_log_dir();
             let stderr_file = Self::open_append(&dir, &stderr_log)?;
             let mut cmd = step_command("bash", bash.workspace, bash.run_dirs);
@@ -2071,8 +2074,7 @@ impl AgentRunner for SubprocessRunner {
         let started = Instant::now();
         let mut exit_code = None;
         let result: Result<Option<Vec<u8>>> = (|| {
-            let _activity =
-                progress::active().then(|| progress::register_activity(step, &label, None));
+            let _activity = self.step_activity(step, &label);
             let dir = self.pinned_log_dir();
             let stderr_file = Self::open_append(&dir, &stderr_log)?;
             let mut cmd = match script.interpreter {
@@ -2326,16 +2328,19 @@ impl AgentRunner for SubprocessRunner {
         let _external = (progress::active() && matches!(command, RunnerCommand::Shell(_)))
             .then(|| progress::external(&step_start_line));
         let mut result = match command {
-            RunnerCommand::Shell(command) => Self::spawn_shell(
-                command,
-                &run_dirs,
-                workspace,
-                &envs,
-                &format!("agent '{}'", agent.name),
-                self.output_format,
-                self.agent_timeout,
-            )
-            .map(|_| None),
+            RunnerCommand::Shell(command) => {
+                let _activity = self.step_activity(step, &label);
+                Self::spawn_shell(
+                    command,
+                    &run_dirs,
+                    workspace,
+                    &envs,
+                    &format!("agent '{}'", agent.name),
+                    self.output_format,
+                    self.agent_timeout,
+                )
+                .map(|_| None)
+            }
             RunnerCommand::Pi(_) | RunnerCommand::Codex(_) => {
                 progress::agent_log(&step_log);
                 let stderr_log = Self::stderr_log_path(&step_log);

@@ -55,6 +55,8 @@ pub struct Config {
     /// None lets the root workflow choose the mode.
     pub isolate: Option<bool>,
     pub auto_apply: bool,
+    pub notifications: String,
+    pub bell: bool,
     pub format_width: usize,
     pub pi_flags: Vec<String>,
     pub agent_timeout: Duration,
@@ -75,6 +77,8 @@ impl Default for Config {
             log_dir: None,
             isolate: None,
             auto_apply: false,
+            notifications: "auto".into(),
+            bell: true,
             format_width: crate::format::DEFAULT_WIDTH,
             pi_flags: Vec::new(),
             agent_timeout: DEFAULT_AGENT_TIMEOUT,
@@ -97,6 +101,8 @@ pub enum ConfigKey {
     LogDir,
     Isolate,
     AutoApply,
+    Notifications,
+    Bell,
     FormatWidth,
     AgentTimeout,
     BashTimeout,
@@ -115,6 +121,8 @@ impl ConfigKey {
             "log-dir" => Some(ConfigKey::LogDir),
             "isolate" => Some(ConfigKey::Isolate),
             "auto-apply" => Some(ConfigKey::AutoApply),
+            "notifications" => Some(ConfigKey::Notifications),
+            "bell" => Some(ConfigKey::Bell),
             "format-width" => Some(ConfigKey::FormatWidth),
             "agent-timeout" => Some(ConfigKey::AgentTimeout),
             "bash-timeout" => Some(ConfigKey::BashTimeout),
@@ -126,7 +134,8 @@ impl ConfigKey {
         match self {
             ConfigKey::PiSection | ConfigKey::CodexSection => "adapter section",
             ConfigKey::FormatWidth => "a positive integer",
-            ConfigKey::Isolate | ConfigKey::AutoApply => "a boolean (#t or #f)",
+            ConfigKey::Isolate | ConfigKey::AutoApply | ConfigKey::Bell => "a boolean (#t or #f)",
+            ConfigKey::Notifications => "a symbol (auto, native, terminal or off)",
             ConfigKey::PiFlags | ConfigKey::DiffCommand => "list of strings",
             ConfigKey::Models => "list of profiles ((name \"model\" [\"thinking\"]) ...)",
             ConfigKey::AgentVars => "list (model \"profile\" thinking \"level\")",
@@ -358,7 +367,7 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         let key = ConfigKey::parse(key_name).ok_or_else(|| {
             Error::config(
                 format!(
-                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :diff-command, :log-dir, :isolate, :auto-apply, :format-width, :agent-timeout, :bash-timeout"
+                    "unknown key :{key_name}; available keys: :models, :agent-vars, :adapter, :pi-command, :pi-flags, :agent-command, :diff-command, :log-dir, :isolate, :auto-apply, :notifications, :bell, :format-width, :agent-timeout, :bash-timeout"
                 ),
                 Some(kw_sexp.span),
             )
@@ -372,9 +381,13 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
         }
         let value_sexp = &items[i + 1];
         let value = match (key, &value_sexp.kind) {
-            (ConfigKey::Isolate | ConfigKey::AutoApply, SexpKind::Bool(value)) => {
-                ConfigValue::Bool(*value)
+            (ConfigKey::Notifications, SexpKind::Symbol(mode)) if valid_notifications(mode) => {
+                ConfigValue::Str(mode.clone())
             }
+            (
+                ConfigKey::Isolate | ConfigKey::AutoApply | ConfigKey::Bell,
+                SexpKind::Bool(value),
+            ) => ConfigValue::Bool(*value),
             (ConfigKey::FormatWidth, SexpKind::Int(n)) if *n > 0 => {
                 ConfigValue::Width(usize::try_from(*n).map_err(|_| {
                     Error::config("key :format-width is too large", Some(value_sexp.span))
@@ -440,6 +453,10 @@ fn parse_set(items: &[Sexp], span: Span, actions: &mut Vec<ConfigAction>) -> Res
     Ok(())
 }
 
+pub(crate) fn valid_notifications(mode: &str) -> bool {
+    matches!(mode, "auto" | "native" | "terminal" | "off")
+}
+
 fn validate_diff_command(argv: &[String], span: Span) -> Result<()> {
     let error = |message| Error::config(format!("set :diff-command: {message}"), Some(span));
     let Some((program, args)) = argv.split_first() else {
@@ -485,6 +502,10 @@ pub fn evaluate(actions: &[ConfigAction]) -> Result<Config> {
                 disabled_isolation = (!*value).then_some(action.span);
             }
             (ConfigKey::AutoApply, ConfigValue::Bool(value)) => config.auto_apply = *value,
+            (ConfigKey::Notifications, ConfigValue::Str(mode)) => {
+                config.notifications.clone_from(mode)
+            }
+            (ConfigKey::Bell, ConfigValue::Bool(value)) => config.bell = *value,
             (ConfigKey::Models, ConfigValue::Profiles(profiles)) => {
                 config.pi.models = Some(profiles.clone())
             }
@@ -677,6 +698,8 @@ fn config_key_name(key: ConfigKey) -> &'static str {
         ConfigKey::LogDir => "log-dir",
         ConfigKey::Isolate => "isolate",
         ConfigKey::AutoApply => "auto-apply",
+        ConfigKey::Notifications => "notifications",
+        ConfigKey::Bell => "bell",
         ConfigKey::FormatWidth => "format-width",
         ConfigKey::AgentTimeout => "agent-timeout",
         ConfigKey::BashTimeout => "bash-timeout",
@@ -834,6 +857,30 @@ mod tests {
         for value in ["1", "true", "\"#t\"", "()"] {
             let err = parse_config(&format!("(dfl 1) (set :isolate {value})")).unwrap_err();
             assert!(err.message.contains(":isolate expects a boolean"));
+        }
+    }
+
+    #[test]
+    fn notifications_and_bell_are_independent_and_last_setting_wins() {
+        let defaults = Config::default();
+        assert_eq!(defaults.notifications, "auto");
+        assert!(defaults.bell);
+        for mode in ["auto", "native", "terminal", "off"] {
+            let actions = parse_config(&format!(
+                "(dfl 1) (set :notifications off :bell #t) (set :notifications {mode} :bell #f)"
+            ))
+            .unwrap();
+            let config = evaluate(&actions).unwrap();
+            assert_eq!(config.notifications, mode);
+            assert!(!config.bell);
+        }
+        for value in ["unknown", "AUTO", "\"native\"", "#f", "1", "()"] {
+            let err = parse_config(&format!("(dfl 1) (set :notifications {value})")).unwrap_err();
+            assert!(err.message.contains(":notifications expects a symbol"));
+        }
+        for value in ["off", "\"#t\"", "1", "()"] {
+            let err = parse_config(&format!("(dfl 1) (set :bell {value})")).unwrap_err();
+            assert!(err.message.contains(":bell expects a boolean"));
         }
     }
 

@@ -1281,6 +1281,8 @@ mod tests {
                 agent_vars: Default::default(),
                 agent_timeout: Duration::from_secs(1),
                 bash_timeout: Duration::from_secs(1),
+                notifications: "auto".into(),
+                bell: true,
             },
         )
         .unwrap();

@@ -578,9 +578,7 @@ impl AgentConfig {
         envs: &[(String, String)],
     ) -> Command {
         let mut cmd = super::step_command(exe, workspace, run_dirs);
-        for (key, value) in envs {
-            cmd.env(key, value);
-        }
+        super::agent_env(&mut cmd, envs);
         cmd.env("CODEX_HOME", &self.home);
         cmd
     }

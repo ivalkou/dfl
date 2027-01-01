@@ -51,6 +51,9 @@ logs, adapter behavior and recovery. No repository checkout is required.
   list requires `fast` and `smart`; `default` is an optional profile, not
   an automatic selection. Agents without `:model` inherit the `:agent-vars`
   model. Omit both model settings to let Pi or Codex choose the model.
+  Set [interactive notifications](references/runtime.md#interactive-notifications)
+  only in `init.dfl`: `(set :notifications auto :bell #t)` are
+  the defaults. Use `(set :notifications off :bell #f)` to disable both.
   Select [run isolation](references/runtime.md#run-isolation)
   with `dfl run --isolate` or `(set :isolate #t)` in `init.dfl`. CLI mode
   overrides config; without either, `run` follows the workflow requirement.

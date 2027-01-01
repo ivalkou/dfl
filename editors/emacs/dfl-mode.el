@@ -34,6 +34,7 @@
     ":system-prompt" ":instructions" ":restrictions" ":model"
     ":tools" ":exclude-tools" ":mcp" ":skills" ":pi-flags" ":codex-flags" ":max" ":parallel"
     ":on-limit" ":timeout" ":env" ":args" ":interpreter" ":workspace" ":log-dir" ":auto-apply" ":diff-command" ":format-width" ":models" ":agent-vars"
+    ":notifications" ":bell"
     ":adapter" ":command" ":flags" ":pi-command" ":agent-command" ":agent-timeout" ":bash-timeout"
     ":type" ":hidden" ":isolate" ":name" ":description" ":author" ":params" ":default"
     ":workflow" ":output" ":outputs" ":error" ":status" ":calls" ":order" ":return" ":artifact"
@@ -50,6 +51,7 @@
     ("#\"\\(?:\\\\.\\|[^\"\\\\\n]\\)*\"" . font-lock-string-face)
     (":decision[[:space:]]+\\(approve\\|reject\\|revise\\)\\_>" 1 font-lock-constant-face)
     (":status[[:space:]]+\\(rejected\\)\\_>" 1 font-lock-constant-face)
+    (":notifications[[:space:]]+\\(auto\\|native\\|terminal\\|off\\)\\_>" 1 font-lock-constant-face)
     (dfl--match-keyword-args . font-lock-builtin-face)
     (":[A-Za-z_][A-Za-z0-9_-]*\\_>" . font-lock-builtin-face)))
 

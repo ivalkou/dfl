@@ -84,10 +84,40 @@ wrong value types, and empty strings for string-valued keys are errors.
 | `:isolate` | boolean | Select a [private Git snapshot](#run-isolation) (`#t`) or direct execution (`#f`). Default: unspecified. |
 | `:auto-apply` | boolean | Publish changes after successful execution. Implies isolation. Default: `#f`. |
 | `:diff-command` | list of strings | Enable [Open external](#changes-tab) with an executable and arguments. No default. |
+| `:notifications` | symbol | [Interactive notifications](#interactive-notifications): `auto` (default), `native`, `terminal` or `off`. |
+| `:bell` | boolean | Request a terminal bell for the same events. Default: `#t`. |
 | `:format-width` | positive integer | Target columns for [`dfl fmt`](#dfl-fmt). Default: `80`. The last value wins. |
 | `:agent-timeout` | duration string | Wall-clock limit per Pi, Codex or external invocation. Default: `30m` (1800 seconds). |
 | `:bash-timeout` | duration string | Wall-clock limit per `shell` or `run-script` step. Default: `5m` (300 seconds). The key keeps its legacy name. |
 | `:log-dir` | string | Default [log root](#path-and-log-resolution), relative to the base workspace unless absolute. |
+
+### Interactive notifications
+
+Only interactive foreground sessions of `dfl run`, `dfl gate` and `dfl resume`
+notify you when a gate needs input or the workflow succeeds or fails. DFL
+uses generic messages without prompts, agent output or error details. It
+sends no additional alert for suspension, interruption or a retry.
+
+These are the defaults in `init.dfl`. Use an unquoted symbol for the mode.
+Both settings are saved with the run and reused on resume. Neither has a CLI
+flag.
+
+```scheme
+(set :notifications auto :bell #t)
+```
+
+- `auto`: In [Orca](#orca-status), leave notifications and sound to Orca.
+  Elsewhere, try a local native notification, then fall back to a supported
+  terminal if native delivery is unavailable.
+- `native`: Use only the local desktop notifier (`osascript` on macOS or
+  `notify-send` on Linux).
+- `terminal`: Use only a recognized terminal's notification sequence
+  (OSC 9 or OSC 777).
+- `off`: Skip DFL notification messages. This does not disable the bell.
+
+Except in `auto` mode under Orca, `:bell #t` sends BEL independently of the
+notification mode. The terminal decides whether to play a sound. To disable
+both DFL messages and BEL, use `(set :notifications off :bell #f)`.
 
 ### Timeouts
 
@@ -1969,6 +1999,25 @@ terminal width instead of being truncated (continuation lines keep the
 block indentation, and words
 longer than the available width are split by characters); result headers are not wrapped. Piped output,
 `--output jsonl`, and `--verbose` keep the original unwrapped lines.
+
+#### Orca status
+
+In an Orca terminal, an interactive DFL run automatically reports status as
+one agent via OSC 7501 (`app=dfl`). The [terminal title](#terminal-title)
+identifies the workflow. At a gate, Orca shows that DFL needs input. Respond
+in DFL as usual. DFL reports the run's status again when execution continues.
+
+DFL removes Orca pane and status hook variables from Pi, Codex and external
+agent commands, keeping the CLI and workspace context. It does not publish
+OSC 7501 outside Orca, in noninteractive mode or when it detects a parent
+agent. No DFL configuration is required. For optional Custom CLI Agent
+registration, use ID `dfl`, name `DFL`, command `dfl`, argument `run` and
+preset `OSC 7501`.
+
+While reporting, DFL replaces the ordinary titles below with `DFL · workflow
+· activity`, including step labels, parallel counts or the outcome, never
+prompt text. DFL saves and restores the window title on terminals that
+support the title stack.
 
 #### Terminal title
 
