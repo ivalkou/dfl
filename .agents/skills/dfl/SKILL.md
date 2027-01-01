@@ -120,6 +120,14 @@ Before you write a workflow, separate the role from the assignment:
 - Reuse one agent when only the assignment changes. Use `(run brief writer "...")`
   to save a separate answer as `brief`.
 
+## Configure unattended Codex runs
+
+Ask whether the user wants full access before changing permissions. Explain
+that `--yolo` disables approvals and sandboxing for every Codex agent using
+this config. DFL `--isolate` does not protect the host. Only with explicit
+consent, merge `"--yolo"` into `:flags` in the `init.dfl` Codex section,
+never into workflow `:codex-flags`. Preserve the selected adapter and models.
+
 ## Format and check the result
 
 Use `dfl help <command>` to check the installed CLI options.

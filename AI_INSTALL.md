@@ -262,15 +262,31 @@ field is optional. Define each adapter at most once.
   it uses a [temporary home](docs/runtime.md#temporary-codex-configuration).
   Config `:flags` and agent `:codex-flags` accept `--subagents`,
   `--no-subagents` and `--strict-config`. Do not repeat the agent key, repeat
-  a flag or combine opposing switches, even across lists. Only Codex config
-  `:flags` accepts `--yolo`. **Never enable it without explicit consent:** it
-  bypasses approvals and sandboxing.
+  a flag or combine opposing switches, even across lists.
 - Pi ignores `:codex-flags`. Codex ignores `:pi-flags`, `:tools` and
   `:exclude-tools`, even `:tools ()`. Both support `:mcp` and `:skills`.
   Omit `:skills` for default discovery. An explicit list suppresses the
   automatic catalog. Pi gets `--skill` for each entry; Codex gets names,
   descriptions and paths, not skill bodies. Neither selection nor `:skills ()`
   restricts file or tool access.
+
+### Codex permissions for unattended runs
+
+**Ask before enabling full access.** Selecting Codex does not disable its
+approval or sandbox policies. When setting up unattended workflows, explain
+that `--yolo` disables both for every Codex agent using this config. DFL
+`--isolate` separates project edits but does not protect the host. Without
+explicit consent, leave the policy unchanged.
+
+With consent, merge `"--yolo"` into the existing Codex `:flags` in `init.dfl`.
+For example, the section above becomes:
+
+```scheme
+(adapter codex :command "codex" :flags ("--strict-config" "--yolo"))
+```
+
+Keep existing models and the selected adapter. Do not duplicate the section
+or put `--yolo` in an agent's `:codex-flags` or on the `dfl run` command line.
 
 ## Add model profiles only if requested
 

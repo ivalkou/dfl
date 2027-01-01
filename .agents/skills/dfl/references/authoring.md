@@ -409,8 +409,10 @@ DFL checks option syntax even when the selected adapter ignores an option.
 - Use `:codex-flags ("--no-subagents" "--strict-config")` on an agent only.
   These flags and `--subagents` also work in Codex config `:flags`. Never repeat
   a flag or combine opposing switches, even across the two lists.
-  Only Codex config `:flags` accepts `--yolo`. It bypasses approvals and
-  sandboxing; never enable it without explicit consent.
+  For unattended runs, ask before disabling approvals and sandboxing for
+  every Codex agent using the config. Only with explicit consent, merge
+  `"--yolo"` into the Codex config flags, e.g. `(adapter codex :flags ("--yolo"))`.
+  Never add it to an agent. DFL `--isolate` is not a sandbox.
 - Pi ignores `:codex-flags`. Codex ignores `:tools`, `:exclude-tools` and
   `:pi-flags`. Even `:tools ()` leaves Codex tools available. Both adapters
   support `:mcp` and `:skills`.

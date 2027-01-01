@@ -56,7 +56,10 @@ All three fields are optional. Each adapter has its own model list; global
 `:agent-vars` defaults refer to the selected adapter's profiles. The flat Pi keys
 `:pi-command`, `:pi-flags` and `:models` correspond to Pi's `:command`,
 `:flags` and `:models`, respectively. Do not define the same Pi field both ways.
-See the [Codex adapter](#built-in-codex-adapter) before enabling any flags.
+**Unattended Codex runs:** Selecting Codex does not change its approval or
+sandbox policies. To disable both for all Codex agents using this config,
+add `"--yolo"` to the Codex `:flags` list only with explicit consent.
+DFL `--isolate` is not a sandbox. See the [Codex adapter](#built-in-codex-adapter).
 
 ### Configuration keys
 
