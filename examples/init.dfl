@@ -22,7 +22,8 @@
 (set :adapter "pi")
 
 ;; Uncomment the sections you need and select models available to you.
-;; The fast, default and smart profiles use different reasoning levels.
+;; Each :models list requires only fast and smart. Keep the optional default
+;; profile if a workflow uses :model default or you select it below.
 
 ;; (adapter pi
 ;;   :command "pi"
@@ -42,7 +43,8 @@
 ;;    (default "gpt-6.3-astra" "medium")
 ;;    (smart   "gpt-6.3-astra" "high")))
 
-;; Use the selected adapter’s default profile for agents without :model.
+;; Uncomment to select the profile named default for agents without :model.
+;; Otherwise DFL omits --model for those agents and Pi or Codex chooses.
 ;; (set :agent-vars (model "default"))
 
 ;; Formatter target in columns (positive integer, default: 80).

@@ -154,7 +154,7 @@ fn doctor_is_static_and_distinguishes_active_and_inactive_commands() {
     fs::write(
         dir.path.join("init.dfl"),
         r#"(dfl 1)
-        (adapter pi :command "missing" :models ((fast "a") (default "b") (smart "c")))
+        (adapter pi :command "missing" :models ((fast "a") (smart "c")))
         (adapter codex :command "blocked")
         (set :agent-vars (model "smart" thinking "high"))"#,
     )
@@ -185,7 +185,7 @@ fn doctor_is_static_and_distinguishes_active_and_inactive_commands() {
         .as_str()
         .unwrap()
         .ends_with("/proxy")));
-    assert!(text.contains("default, fast, smart"));
+    assert!(text.contains(r#""message":"fast, smart""#), "{text}");
     assert!(!dir.path.join("invoked").exists());
     assert!(!dir.path.join(".dfl").exists());
 }
@@ -255,8 +255,8 @@ fn doctor_resolves_workspace_and_rejects_bad_defaults_and_flags() {
         dir.path.join("init.dfl"),
         r#"(dfl 1)
         (set :log-dir "logs") (set :pi-command "/bin/sh")
-        (set :models ((fast "a") (default "b") (smart "c")))
-        (set :agent-vars (model "other"))"#,
+        (set :models ((fast "a") (smart "c")))
+        (set :agent-vars (model "default"))"#,
     )
     .unwrap();
     let output = doctor(&dir)
@@ -1941,7 +1941,7 @@ fn example_config_profiles_are_optional() {
     for name in ["pi", "codex"] {
         let selected = config.for_adapter(name);
         selected.validate_agent_vars().unwrap();
-        for profile in ["fast", "default", "smart"] {
+        for profile in ["fast", "smart"] {
             assert!(
                 selected.models.contains_key(profile),
                 "missing {name} profile {profile}"
@@ -3381,6 +3381,58 @@ fn adapter_selection_switches_commands_and_profiles_in_dry_run() {
         assert!(argv.contains("high"), "{argv}");
         for ignored in ["--offline", "--tools", "--exclude-tools"] {
             assert!(!argv.contains(ignored), "{argv}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn adapters_select_models_only_from_explicit_references() {
+    let temp = TempDir::new("adapter-optional-default");
+    let config = temp.path.join("init.dfl");
+    let program = temp.path.join("task.dfl");
+    for adapter in ["pi", "codex"] {
+        let dry_run = |profiles: &str, global: &str, agent: &str| {
+            fs::write(
+                &config,
+                format!(r#"(dfl 1) (adapter {adapter} :models ((fast "f") (smart "s") {profiles})) {global}"#),
+            )
+            .unwrap();
+            fs::write(
+                &program,
+                format!(r#"(dfl 1) (agent a {agent}) (run a "task")"#),
+            )
+            .unwrap();
+            cli_run(&program, &temp.path, None, &config)
+                .args(["--adapter", adapter, "--dry-run"])
+                .output()
+                .unwrap()
+        };
+        let default = r#"(default "custom-model" "high")"#;
+        for profiles in ["", default] {
+            let output = dry_run(profiles, "", "");
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            let command = if adapter == "pi" {
+                "pi --mode json"
+            } else {
+                "codex exec --json"
+            };
+            assert!(text.contains(command), "{text}");
+            assert!(!text.contains("--model"), "{text}");
+        }
+        let global = r#"(set :agent-vars (model "default"))"#;
+        for (vars, agent) in [(global, ""), ("", ":model default")] {
+            let output = dry_run(default, vars, agent);
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains("--model custom-model"), "{text}");
+
+            let output = dry_run("", vars, agent);
+            assert!(!output.status.success(), "{output:?}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(error.contains("unknown model profile 'default'"), "{error}");
+            assert!(error.contains("available profiles: fast, smart"), "{error}");
         }
     }
 }

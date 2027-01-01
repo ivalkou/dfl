@@ -349,7 +349,7 @@ pub fn fallback_model_warning(owner: &str, profile: &str) -> String {
 }
 
 /// Profiles every model configuration must define so workflows stay portable.
-pub const REQUIRED_MODEL_PROFILES: [&str; 3] = ["fast", "default", "smart"];
+pub const REQUIRED_MODEL_PROFILES: [&str; 2] = ["fast", "smart"];
 
 /// Named workflow parameters passed from CLI (`--param`) or `run-file`.
 pub type Params = BTreeMap<String, String>;

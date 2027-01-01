@@ -44,7 +44,10 @@ logs, adapter behavior and recovery. No repository checkout is required.
 - **Configure DFL:** Read the existing `init.dfl` first. Preserve unrelated
   settings and comments. Use `(set :adapter "pi")` or `(set :adapter "codex")`
   to select a built-in adapter. Put commands, flags and model profiles in
-  config-only `adapter` sections. Do not invent model IDs.
+  config-only `adapter` sections. Do not invent model IDs. Each `:models`
+  list requires `fast` and `smart`; `default` is an optional profile, not
+  an automatic selection. Agents without `:model` inherit the `:agent-vars`
+  model. Omit both model settings to let Pi or Codex choose without `--model`.
   Select [run isolation](references/runtime.md#run-isolation)
   with `dfl run --isolate` or `(set :isolate #t)` in `init.dfl`. CLI mode
   overrides config; without either, `run` follows the workflow requirement.

@@ -120,10 +120,11 @@ Each file starts with `(dfl 1)`. The header can include options:
     the thinking level: `off|minimal|low|medium|high|xhigh|max`. DFL passes the
     resolved values as `DFL_AGENT_MODEL` and `DFL_AGENT_THINKING`. Set global
     defaults with `(set :agent-vars (model "default" thinking "level"))`.
-    DFL does not use raw model names from workflow files. Without `:models`,
-    DFL issues a warning and uses the adapter's default model. With `:models`,
-    an unknown profile is an error. Agents in files called by `run-file` also
-    inherit the defaults.
+    Agents without `:model` inherit the `:agent-vars` model, including in
+    `run-file` children. If neither specifies a model, omit `--model` for Pi
+    and Codex. Treat `:model default` like any other profile reference.
+    Without `:models`, warn on references and use the adapter's default model.
+    With `:models`, an unknown profile is an error.
   - `:tools` lists the allowed tools. Omit it to use the Pi defaults.
     `:tools ()` sets `--no-tools`. `:exclude-tools` sets `--exclude-tools`.
   - `:mcp` lists allowed MCP servers by name. DFL adds `mcp__<server>__*`
@@ -304,8 +305,8 @@ Each file starts with `(dfl 1)`. The header can include options:
   Pi flags.
 - `:models` defines one list of profiles per adapter. Each profile has the form
   `(name "specific-model" ["thinking"])`. If `:models` is present, the list
-  must include `fast`, `default`, and `smart`. Additional profiles are allowed
-  in the same list. Repeated `set :models` forms and duplicate names are errors.
+  must include `fast` and `smart`. Other profiles, including `default`, are
+  optional. Repeated `set :models` forms and duplicate names are errors.
   Keep specific models and default thinking levels in `init.dfl`. Workflows
   refer to profile names. Thinking level precedence: the agent's explicit
   `:model ("name" "level")` → the profile's level → the level in `:agent-vars`.

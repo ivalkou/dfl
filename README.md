@@ -229,8 +229,12 @@ Use model profiles instead of provider-specific model names in workflows:
 ```
 
 Each developer can map these profiles to different models in their own
-[`init.dfl`](examples/init.dfl). Without a model list, DFL warns and uses the
-adapter's default model. See [model profiles](docs/runtime.md#model-profiles-and-defaults).
+[`init.dfl`](examples/init.dfl). Each `:models` list requires only `fast` and
+`smart`. A profile named `default` is optional and is never selected implicitly.
+An agent without `:model` inherits the `:agent-vars` model. If neither names a
+profile, DFL omits `--model` and Pi or Codex chooses. A profile reference
+without a model list produces a warning and the same fallback.
+See [model profiles](docs/runtime.md#model-profiles-and-defaults).
 
 ## What DFL does not do
 

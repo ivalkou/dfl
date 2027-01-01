@@ -358,14 +358,16 @@ For example, this `init.dfl` selects Pi and also configures Codex:
 - Selection order: `--adapter`, `$DFL_ADAPTER`, `:adapter`, external command
   if configured, otherwise Pi. Sections alone do not select an adapter.
   Codex takes one executable without arguments or whitespace.
-- Each section can have one `:models` list. Include `fast`, `default` and
-  `smart`; put custom profiles in that same list. Legacy `set` keys `:models`,
+- Each section can have one `:models` list. Only `fast` and `smart` are
+  required. Keep `default` if an agent or global setting references it.
+  Legacy `set` keys `:models`,
   `:pi-command` and `:pi-flags` configure Pi only. Do not duplicate a field
   between `set` and the Pi section.
-- Prefer omitting `:model`. An explicit profile such as `:model smart` wins
-  over global `(set :agent-vars (model "default"))`. Without either reference,
-  the adapter chooses its model, even if a profile is named `default`. Never
-  put concrete IDs in workflows or invent names.
+- Prefer omitting `:model`. Agents then inherit the global `:agent-vars`
+  model, including in child workflows. Without either setting, DFL omits
+  `--model` and Pi or Codex chooses. `:model default` explicitly requests
+  the profile named `default`. Never put concrete IDs in workflows or invent
+  names.
 - DFL resolves references against the **selected adapter**. No list means a
   warning for a reference and no `--model`; the adapter chooses its model.
   With a list, an unknown profile is an error. Thinking still applies:

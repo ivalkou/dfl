@@ -41,6 +41,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
+- [Model profile lists](docs/runtime.md#model-profiles-and-defaults) now require
+  only `fast` and `smart`. Keep `default` if a workflow or `:agent-vars`
+  references it. Without either model setting, DFL leaves the choice to Pi
+  or Codex.
 - The dashboard exit report shows an explicit `(fail ...)` message once as
   **Reason** below the title and labels isolated publication state **Publication**.
   Without a dashboard, the message goes to stderr without a runtime prefix.

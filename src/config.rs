@@ -809,7 +809,11 @@ mod tests {
     }
 
     #[test]
-    fn requires_fast_default_and_smart_profiles() {
+    fn requires_only_fast_and_smart_profiles() {
+        let actions = parse_config(r#"(dfl 1) (set :models ((fast "f") (smart "s")))"#).unwrap();
+        let config = evaluate(&actions).unwrap();
+        assert!(!config.models.contains_key("default"));
+        assert!(config.agent_vars.model.is_none());
         let actions =
             parse_config("(dfl 1)\n(set :models ((fast \"f\") (default \"d\")))\n").unwrap();
         let err = evaluate(&actions).unwrap_err();
@@ -817,7 +821,7 @@ mod tests {
         let actions = parse_config("(dfl 1)\n(set :models ((custom \"c\")))\n").unwrap();
         let err = evaluate(&actions).unwrap_err();
         assert!(
-            err.message.contains("fast, default, smart"),
+            err.message.contains("missing: fast, smart"),
             "{}",
             err.message
         );

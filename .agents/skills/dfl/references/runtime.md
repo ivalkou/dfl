@@ -119,8 +119,9 @@ shell commands or scripts; it renders the effective shell timeout.
 Each `:models` entry is `(name "model" ["thinking"])`. Use a unique symbol
 or string for `name`, non-empty after trimming. The concrete model ID must
 be a non-empty string. DFL does not require the `provider/model` convention.
-If you define profiles, include `fast`, `default` and `smart` in one list.
-You can add other profiles to that list.
+Each `:models` list requires only `fast` and `smart`. Other profiles are
+optional. Keep `default` if a workflow uses `:model default` or if you
+select it globally as in this example:
 
 ```scheme
 (set :agent-vars (model "default" thinking "medium"))
@@ -132,7 +133,10 @@ and odd-length lists are parse errors. Valid thinking levels are `off`,
 
 - **Model:** An agent's `:model` overrides the global `model` default. Both
   refer to profile names, not model IDs. DFL uses the selected adapter's
-  profiles, or Pi's profiles for an external command.
+  profiles, or Pi's profiles for an external command. Agents without `:model`
+  inherit `model` from `:agent-vars`, including in `run-file` children. If
+  neither specifies a profile, DFL omits `--model` and Pi or Codex chooses
+  its own model. Naming a profile `default` does not select it.
 - **Thinking:** An explicit agent level takes precedence over the profile's
   level, then the global `thinking` default.
 - **Unknown profile:** With a profile list, an unknown reference is an error.

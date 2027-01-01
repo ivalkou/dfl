@@ -273,9 +273,10 @@ field is optional. Define each adapter at most once.
    `aliases.json` is extension-specific. For Codex, check its model picker or
    the user's configured model. Do not guess IDs or assume the two CLIs use
    the same names. DFL checks for non-empty IDs, not model availability.
-2. Propose `fast` for quick tasks, `default` for everyday work and `smart` for
-   complex work. Confirm ambiguous choices. Replace the placeholders below
-   before use. Merge `:models` into existing sections; omit unused sections.
+2. Propose `fast` for quick tasks and `smart` for complex work. Only these
+   two names are required in each `:models` list. Keep any profiles used by
+   existing workflows, such as `default` below. Confirm ambiguous choices.
+   Replace the placeholders and merge into existing adapter sections.
 
    ```scheme
    (dfl 1)
@@ -287,17 +288,18 @@ field is optional. Define each adapter at most once.
      :models ((fast "CODEX_FAST_ID" "low")
               (default "CODEX_DEFAULT_ID" "medium")
               (smart "CODEX_SMART_ID" "high")))
-   (set :agent-vars (model "default" thinking "medium"))
    ```
 
-3. Use one nested list per configured adapter, including all three required
-   names. Put extra profiles such as `review` in that list. Merge obsolete
-   flat or repeated profile definitions; duplicate names are errors.
+3. Omit unused adapter sections. Put all profiles for each adapter in one
+   list; duplicate names are errors. Only set a global model if requested,
+   for example `(set :agent-vars (model "default"))`. Keep the referenced
+   profile in each adapter's list.
 
 Workflow `:model` names a profile, never a concrete ID. DFL uses the selected
 adapter's list only. An agent's profile overrides the global `:agent-vars`
-model, including in child workflows. Without either reference, the adapter
-chooses its model. A profile named `default` does **not** select itself.
+model, including in child workflows. Without either reference, DFL omits
+`--model` and Pi or Codex chooses. `:model default` requests the optional
+profile named `default` just like any other profile.
 
 If a reference has no profile list to look up, DFL warns and omits `--model`;
 the adapter chooses its model. With a list, an unknown name is an error.

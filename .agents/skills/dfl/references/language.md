@@ -406,8 +406,10 @@ model as `DFL_AGENT_MODEL` and `--model`, and thinking as `DFL_AGENT_THINKING`.
 Pi uses `--thinking`; Codex uses `-c model_reasoning_effort` (`off` becomes `none`).
 
 The config-only forms `(adapter pi ...)` and `(adapter codex ...)` define separate
-profile lists. Flat `(set :models ...)` configures Pi. Profile resolution depends
-on whether the selected adapter has `:models`:
+profile lists. Flat `(set :models ...)` configures Pi. Each list must include
+`fast` and `smart`. The name `default` is optional: `:model default` requests
+that profile by name, not the adapter's own model. DFL checks references
+against the selected adapter's `:models`:
 
 - If `:models` is present, every referenced profile must exist; an unknown
   profile is a runtime error and `dfl check` reports it as an error.
@@ -425,12 +427,13 @@ Global defaults come from `(set :agent-vars (model "profile" thinking "level"))`
 in the configuration and apply to all agents, including agents entered through
 `run-file`. Resolution order for thinking is: explicit thinking in the agent's
 `:model ("profile" "level")` tuple, then the profile's configured thinking,
-then `:agent-vars` thinking. When an agent omits `:model`, `:agent-vars` model
-is used if configured; when `:agent-vars` has no model, no model is passed and
-the adapter's default applies. Without `:models`, an `:agent-vars` model reference is
-accepted with a warning and the same fallback (thinking still
-applies); config load, `dfl check`, and `dfl resume` print that warning. An
-agent `:model` overrides the default model/profile.
+then `:agent-vars` thinking.
+
+An agent without `:model` inherits `model` from `:agent-vars`. If neither
+specifies a profile, DFL omits `--model` and lets Pi or Codex choose, even
+if the list includes `default`. Without `:models`, a global model reference
+triggers the same fallback and warning at config load, `dfl check` and
+`dfl resume`. Explicit thinking still applies.
 See [the runtime reference](runtime.md) for profile configuration and CLI/env precedence.
 
 ### Tools and MCP
