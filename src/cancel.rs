@@ -42,6 +42,11 @@ impl Drop for SignalGuard {
     }
 }
 
+// An encoded Ctrl+C bypasses the terminal driver's SIGINT handling.
+pub fn request_interrupt() {
+    INTERRUPT.store(true, Ordering::SeqCst);
+}
+
 // Consume only SIGINT after children have stopped. SIGTERM is never cleared.
 pub fn clear_interrupt() {
     INTERRUPT.store(false, Ordering::Relaxed);
@@ -257,7 +262,7 @@ pub fn process_alive(pid: u32) -> bool {
 #[cfg(unix)]
 extern "C" fn handle_signal(signal: i32) {
     if signal == imp::SIGINT {
-        INTERRUPT.store(true, Ordering::SeqCst);
+        request_interrupt();
     } else {
         CANCELLED.store(true, Ordering::SeqCst);
     }

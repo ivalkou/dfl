@@ -363,6 +363,7 @@ impl Terminal {
         mut screen: Option<&mut crate::tui::dashboard::Dashboard>,
         run: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        let _keys = super::console::program_status::running_keys();
         let finished = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let monitor = scope.spawn(|| {
@@ -502,10 +503,35 @@ impl Terminal {
                     Some(b'C') => Key::Right,
                     Some(b'D') => Key::Left,
                     Some(b'Z') => Key::BackTab,
-                    Some(0x20..=0x3f) => {
-                        // Consume the rest of a CSI key (e.g. Delete: ESC [ 3 ~).
-                        while matches!(byte()?, Some(0x20..=0x3f)) {}
-                        Key::Other
+                    Some(first @ 0x20..=0x3f) => {
+                        // Consume unknown CSI keys in full, retaining only enough
+                        // parameters for the disambiguated keys we handle.
+                        let mut params = [0; 8];
+                        params[0] = first;
+                        let mut len = 1;
+                        loop {
+                            match byte()? {
+                                Some(b @ 0x20..=0x3f) => {
+                                    if len < params.len() {
+                                        params[len] = b;
+                                        len += 1;
+                                    }
+                                }
+                                Some(b'u') => {
+                                    break match &params[..len] {
+                                        b"27" | b"27;1" => Key::Esc,
+                                        b"99;5" => {
+                                            cancel::request_interrupt();
+                                            Key::Other
+                                        }
+                                        b"100;5" => Key::Exit,
+                                        b"9;2" => Key::BackTab,
+                                        _ => Key::Other,
+                                    }
+                                }
+                                _ => break Key::Other,
+                            }
+                        }
                     }
                     _ => Key::Other,
                 },

@@ -493,6 +493,20 @@ with Session("run", "notify.dfl", "--config", "notify-init.dfl", extra_env={"TER
 # One foreground record, including the gate handoff and dashboard exit.
 Path("orca.dfl").write_text('(dfl 1) (gate review "Private question") (log "approved")')
 pane = {"ORCA_PANE_KEY": "test-pane", "ORCA_AGENT_PANE": "1"}
+Path("keys.dfl").write_text('(dfl 1) (shell "sleep 30")')
+with Session("run", "keys.dfl", "--config", "init.dfl", extra_env=pane) as tty:
+    tty.expect("Ctrl+C", "shell", "Tree")
+    assert b"\x1b[>1u" in tty.output
+    tty.send(b"\r")
+    tty.expect("[Esc] back")
+    tty.send(b"\x1b[27u")
+    tty.expect("[Enter] details")
+    assert b"state=idle" not in tty.output and b"\x1b[<u" not in tty.output
+    tty.send(b"\x1b[99;5u")
+    tty.expect("Workflow interrupted", "[r] resume")
+    assert b"\x1b[<u" in tty.output and b"state=idle" in tty.output
+    tty.send(b"q")
+    tty.finish(130)
 with Session("run", "orca.dfl", "--config", "init.dfl", extra_env=pane) as tty:
     tty.expect("Private question", "Approval required")
     assert b"\x07" not in tty.output

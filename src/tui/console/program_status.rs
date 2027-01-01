@@ -76,6 +76,27 @@ pub fn close() {
     }
 }
 
+// Orca infers cancellation from a lone ESC for generic agents. Like Pi,
+// request Kitty key disambiguation so navigation sends CSI 27 u instead.
+// Scope it to the running screen: the keyboard stack is per screen.
+pub struct RunningKeys(bool);
+
+pub fn running_keys() -> RunningKeys {
+    let enabled = CURRENT.lock().unwrap().as_ref().is_some_and(|s| s.orca);
+    if enabled {
+        console::write_stdout_raw(b"\x1b[>1u");
+    }
+    RunningKeys(enabled)
+}
+
+impl Drop for RunningKeys {
+    fn drop(&mut self) {
+        if self.0 {
+            console::write_stdout_raw(b"\x1b[<u");
+        }
+    }
+}
+
 pub fn activity(label: &str) {
     update("working", label);
 }
