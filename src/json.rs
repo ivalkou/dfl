@@ -56,6 +56,13 @@ impl Json {
         }
     }
 
+    pub(crate) fn string_list(&self) -> Option<Vec<String>> {
+        self.as_array()?
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect()
+    }
+
     pub fn as_array(&self) -> Option<&[Json]> {
         match self {
             Json::Array(values) => Some(values),

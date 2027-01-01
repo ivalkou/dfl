@@ -1280,6 +1280,46 @@ fn cli_test_keeps_agents_and_bash_separate_and_orders_parallel_mocks() {
 }
 
 #[test]
+fn cli_test_for_in_consumes_parallel_mocks_in_input_order_from_one_output_snapshot() {
+    let temp = TempDir::new("suite-for-in");
+    fs::write(
+        temp.path.join("flow.dfl"),
+        r#"(dfl 1)
+(agent planner)
+(agent worker)
+(agent audit)
+(run plan planner "List tasks")
+(run worker "Seed")
+(for-in task (output "plan") :parallel 2
+  (run worker "{{task}} from {{output:worker}}")
+  (run audit "{{task}} got {{output:worker}}"))
+(return (output "worker"))"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path.join("suite.dfl"),
+        r#"(dfl 1 :type test)
+(test "ordered iterations" :workflow "flow.dfl"
+  (mock-run plan :output "[\"A\",\"B\",\"C\"]")
+  (mock worker :outputs ("seed" "one" "two" "three"))
+  (mock audit :output "ok")
+  (expect :order (planner worker worker audit worker audit worker audit))
+  (expect :prompt-contains worker "C from seed")
+  (expect :prompt-contains audit "A got one")
+  (expect :prompt-contains audit "B got two")
+  (expect :prompt-contains audit "C got three")
+  (expect :return "three"))"#,
+    )
+    .unwrap();
+    let output = suite_cli(&temp)
+        .args(["test", "suite.dfl"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS  ordered iterations"));
+}
+
+#[test]
 fn cli_test_resolves_workspace_includes_and_script_mocks() {
     let temp = TempDir::new("suite-workspace-include");
     fs::write(
@@ -6101,6 +6141,98 @@ impl AgentRunner for RecordingRunner {
             return Err(dfl::Error::runtime(format!("boom: {}", agent.name), None));
         }
         Ok(None)
+    }
+}
+
+#[test]
+fn for_in_validates_the_entire_json_array_before_dispatch() {
+    let temp = TempDir::new("for-in-json");
+    let program = dfl::check_source(
+        r#"(dfl 1)
+        (agent worker)
+        (for-in task (read-file "tasks.json") :parallel 3 (run worker "item:{{task}}"))"#,
+    )
+    .unwrap();
+    let mut runner = RecordingRunner::new(None, false);
+    for invalid in [
+        r#""A""#,
+        r#"{"task":"A"}"#,
+        r#"["A",null]"#,
+        r#"["A",1]"#,
+        r#"["A",true]"#,
+        r#"["A",["B"]]"#,
+        r#"["A",]"#,
+        r#"["A"] []"#,
+        r#"["A","\uD800"]"#,
+    ] {
+        fs::write(temp.path.join("tasks.json"), invalid).unwrap();
+        let err = run_program(&program, &temp.path, &mut runner).unwrap_err();
+        assert_eq!(err.phase, dfl::error::Phase::Runtime, "{invalid}: {err}");
+        assert!(runner.calls.lock().unwrap().is_empty(), "{invalid}");
+    }
+    fs::write(temp.path.join("tasks.json"), " []\n").unwrap();
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert!(runner.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn for_in_binds_nested_params_and_passes_values_explicitly_to_children() {
+    let temp = TempDir::new("for-in-params");
+    fs::write(
+        temp.path.join("child.dfl"),
+        r#"(dfl 1 :params ((value) (task :default "child")))
+        (return (concat (param "task") ":" (param "value")))"#,
+    )
+    .unwrap();
+    let program = dfl::check_source(
+        r#"(dfl 1 :params ((prefix :default "P")))
+        (agent worker)
+        (for-in task () (fail "empty literal ran"))
+        (for-in task ("A" "B" "A")
+          (for-in part ("x" "y") :parallel 1
+            (run-file result "child.dfl" :value "{{task}}-{{part}}")
+            (if (not (equal? (output "result")
+                     (concat "child:" (param "task") "-" (param "part"))))
+              (fail "incorrect child scope"))
+            (run worker "{{prefix}} {{output:result}}"))
+          (run worker "end {{task}}"))"#,
+    )
+    .unwrap();
+    let mut runner = RecordingRunner::new(None, false);
+    run_program(&program, &temp.path, &mut runner).unwrap();
+    assert_eq!(
+        *runner.prompts.lock().unwrap(),
+        [
+            "P child:A-x",
+            "P child:A-y",
+            "end A",
+            "P child:B-x",
+            "P child:B-y",
+            "end B",
+            "P child:A-x",
+            "P child:A-y",
+            "end A",
+        ]
+    );
+}
+
+#[test]
+fn for_in_rejects_invalid_sources_limits_and_parallel_control_flow() {
+    for statement in [
+        r#"(for-in x ("a" 2) (log "bad"))"#,
+        r#"(for-in x (equal? "a" "b") (log "bad"))"#,
+        r#"(for-in x ("a") :parallel 0 (log "bad"))"#,
+        r#"(for-in x ("a") :parallel "2" (log "bad"))"#,
+        r#"(for-in x ("a"))"#,
+        r#"(for-in x ("a") :parallel 2 (if #f (gate review "bad")))"#,
+        r#"(for-in x ("a") :parallel 2 (for-in y ("b") (return "bad")))"#,
+        r#"(parallel (for-in x ("a") :parallel 1 (gate review "bad")))"#,
+        r#"(parallel (for-in x ("a") (return "bad")))"#,
+    ] {
+        assert!(
+            dfl::check_source(&format!("(dfl 1) {statement}")).is_err(),
+            "{statement}"
+        );
     }
 }
 
@@ -14406,6 +14538,144 @@ fi
 
 #[cfg(unix)]
 #[test]
+fn for_in_reads_artifact_once_and_carries_sequential_outputs() {
+    use run_isolation::{jsonl, read, workflow};
+
+    let temp = TempDir::new("for-in-artifact");
+    let root = &temp.path;
+    fs::write(root.join("input"), r#"["A","\u0042","A",""]"#).unwrap();
+    let mut cmd = workflow(
+        root,
+        "",
+        r#"(shell "cp input \"$DFL_ARTIFACTS_DIR/tasks.json\"")
+(for-in task (read-file (artifact "tasks.json"))
+  (shell "rm -f \"$DFL_ARTIFACTS_DIR/tasks.json\"")
+  (shell chain "printf '%s[%s]' \"$PREV\" \"$ITEM\""
+    :env (("PREV" "{{output?:chain}}") ("ITEM" "{{task}}"))))
+(shell "printf '%s' '{{output?:chain}}' > result")"#,
+    );
+    jsonl(&mut cmd, 0);
+    assert_eq!(read(root.join("result")), "[A][B][A][]");
+}
+
+#[cfg(unix)]
+#[test]
+fn parallel_for_in_refills_slots_and_restores_indexed_nested_progress_on_resume() {
+    use run_isolation::{jsonl, read, workflow};
+
+    let temp = TempDir::new("for-in-resume");
+    let root = &temp.path;
+    fs::write(root.join("tasks"), r#"["A","B","B","C"]"#).unwrap();
+    // A holds one slot until C finishes its work. Both B iterations must run
+    // in the other slot, one at a time, before C can start. No batch barrier.
+    let mut cmd = workflow(
+        root,
+        "",
+        r#"(for-in task (read-file "tasks") :parallel 2
+  (if (equal? (param "task") "A")
+    (shell first "printf first; touch ready")
+    (shell "until test -f ready; do sleep 0.02; done
+            test -z '{{output?:item}}' || exit 1
+            mkdir slot || exit 1
+            if test '{{task}}' = C; then test \"$(cat B)\" = xyxy || exit 2; fi" :timeout "10s"))
+  (for-in part ("x" "y")
+    (if (and (equal? (param "task") "A") (equal? (param "part") "y"))
+      (shell "until test -f finished; do sleep 0.02; done; test -f retry" :timeout "10s"))
+    (shell item "printf '{{part}}' >> {{task}}; printf '{{task}}{{part}}'")
+    (shell "test '{{output:item}}' = '{{task}}{{part}}'"))
+  (if (not (equal? (param "task") "A"))
+    (shell "rmdir slot && if test '{{task}}' = C; then touch finished; fi")))
+(shell "printf '%s' '{{output?:first}}:{{output?:item}}' > result")"#,
+    );
+    jsonl(&mut cmd, 1);
+    assert!(root.join("finished").exists());
+    assert_eq!(read(root.join("A")), "x");
+    assert_eq!(read(root.join("B")), "xyxy");
+    assert_eq!(read(root.join("C")), "xy");
+    assert!(!root.join("result").exists());
+    fs::write(root.join("tasks"), "not JSON anymore").unwrap();
+    fs::write(root.join("retry"), "").unwrap();
+    let run = only_run_dir(root);
+    let id = run.file_name().unwrap().to_str().unwrap();
+    jsonl(&mut cli_resume(id, root), 0);
+    assert_eq!(read(root.join("A")), "xy");
+    assert_eq!(read(root.join("B")), "xyxy");
+    assert_eq!(read(root.join("C")), "xy");
+    assert_eq!(read(root.join("result")), "first:Cy");
+}
+
+#[cfg(unix)]
+#[test]
+fn parallel_for_in_joins_started_work_stops_refill_and_reports_lowest_error_index() {
+    let temp = TempDir::new("for-in-errors");
+    let root = &temp.path;
+    let output = run_isolation::workflow(
+        root,
+        "",
+        r#"(for-in task ("first" "second" "queued") :parallel 2
+  (if (equal? (param "task") "first")
+    (seq
+      (shell "touch ready; until grep -q '\"exit_code\":42' \"$DFL_RUN_LOG\"; do sleep 0.02; done; touch joined" :timeout "10s")
+      (fail "lower index failed last"))
+    (if (equal? (param "task") "second")
+      (shell "until test -f ready; do sleep 0.02; done; exit 42" :timeout "10s")
+      (shell "touch queued"))))"#,
+    )
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("lower index failed last"), "{stderr}");
+    assert!(root.join("joined").exists());
+    assert!(!root.join("queued").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn parallel_for_in_interrupt_takes_precedence_over_an_earlier_failure() {
+    let temp = TempDir::new("for-in-interrupt");
+    let root = &temp.path;
+    let mut child = run_isolation::workflow(
+        root,
+        "",
+        r#"(for-in task ("error" "blocked" "queued") :parallel 2
+  (if (equal? (param "task") "error")
+    (shell "until test -f ready; do sleep 0.02; done; exit 42" :timeout "10s")
+    (if (equal? (param "task") "blocked")
+      (shell "touch ready; sleep 30" :on-fail (shell "touch caught"))
+      (shell "touch queued"))))"#,
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+    let failed = wait_for(Duration::from_secs(10), || {
+        root.join("ready").exists()
+            && fs::read_to_string(only_run_dir(root).join("logs/run.jsonl"))
+                .is_ok_and(|log| log.contains("\"exit_code\":42"))
+    });
+    let signal = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .output()
+        .unwrap();
+    if !wait_for(Duration::from_secs(10), || {
+        child.try_wait().unwrap().is_some()
+    }) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("for-in did not stop after SIGINT");
+    }
+    assert!(failed, "first iteration never failed");
+    assert!(signal.status.success(), "{signal:?}");
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    assert!(!root.join("caught").exists());
+    assert!(!root.join("queued").exists());
+    let journal = fs::read_to_string(only_run_dir(root).join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"status\":\"interrupted\""), "{journal}");
+}
+
+#[cfg(unix)]
+#[test]
 fn cli_resume_preserves_if_decisions_and_until_iterations() {
     let temp = TempDir::new("resume-control-flow");
     let config = temp.path.join("init.dfl");
@@ -17146,6 +17416,57 @@ mod gates {
                 request.str_field("request_id"),
             ],
         )
+    }
+
+    #[test]
+    fn for_in_resumes_each_gate_with_its_local_binding_and_propagates_return() {
+        let temp = TempDir::new("for-in-gates");
+        let root = &temp.path;
+        let mut cmd = workflow(
+            root,
+            "",
+            r#"(for-in task ("A" "B" "C") :parallel 1
+  (shell "printf '{{task}}' >> history")
+  (gate review "Review {{task}}")
+  (if (equal? (param "task") "B") (return (param "task"))))
+(fail "return did not exit the workflow")"#,
+        );
+        let first = jsonl(&mut cmd, 3);
+        assert_eq!(read(root.join("history")), "A");
+        let second = jsonl(&mut decide(root, pending(&first), "approve"), 3);
+        assert_eq!(read(root.join("history")), "AB");
+        assert_ne!(
+            pending(&first).str_field("request_id"),
+            pending(&second).str_field("request_id")
+        );
+        let done = jsonl(&mut decide(root, pending(&second), "approve"), 0);
+        assert_eq!(events_of(&done, "return")[0].str_field("text"), "B");
+        assert_eq!(read(root.join("history")), "AB");
+    }
+
+    #[test]
+    fn parallel_for_in_rejects_child_gates_before_child_side_effects() {
+        let temp = TempDir::new("for-in-child-gate");
+        let root = &temp.path;
+        fs::write(
+            root.join("child.dfl"),
+            r#"(dfl 1) (shell "touch entered") (if #f (gate review "Inspect"))"#,
+        )
+        .unwrap();
+        let output = workflow(
+            root,
+            "",
+            r#"(for-in task ("A") :parallel 3 (run-file "child.dfl"))"#,
+        )
+        .output()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("gate") && stderr.contains("parallel"),
+            "{stderr}"
+        );
+        assert!(!root.join("entered").exists());
     }
 
     #[test]

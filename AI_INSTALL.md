@@ -125,6 +125,10 @@ explicit path for this check: bare `dfl test` searches `.dfl/tests/` and
 succeeds even if no suites exist. Use `dfl test --scope user` to run suites
 in `~/.dfl/tests/` against user workflows, or `--scope all` for both scopes.
 
+To check [for-in](docs/language.md#for-in) support without executing commands
+from the workflow, run `dfl check examples/for-in.dfl`. If the CLI rejects
+`for-in` or `:parallel`, check that the binary and skill match this checkout.
+
 Use `dfl test examples/steps.test.dfl` to check simulated gate decisions,
 named runs and child calls. Run `dfl test examples/gate-choices.test.dfl`
 for simulated selections and custom answers. Check `dfl help gate` for

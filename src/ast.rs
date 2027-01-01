@@ -637,6 +637,12 @@ pub enum StmtKind {
         then_branch: Box<Stmt>,
         else_branch: Option<Box<Stmt>>,
     },
+    ForIn {
+        name: String,
+        source: ForSource,
+        parallel: usize,
+        body: Vec<Stmt>,
+    },
     Until {
         cond: Expr,
         /// `None` means `:max` is missing; the validator rejects it.
@@ -644,6 +650,13 @@ pub enum StmtKind {
         on_limit: Option<Box<Stmt>>,
         body: Vec<Stmt>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForSource {
+    Literal(Vec<String>),
+    /// A string expression yielding a JSON array of strings.
+    Expr(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

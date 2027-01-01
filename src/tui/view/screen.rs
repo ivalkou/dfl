@@ -49,6 +49,7 @@ pub(super) fn details(node: &Node, w: usize) -> Vec<String> {
             Kind::Choice => "Alternatives",
             Kind::Parallel => "Parallel branches",
             Kind::Loop => "Loop body and condition",
+            Kind::ForIn => "Steps per item",
             Kind::Call => "Child workflow",
             _ => "Steps",
         };

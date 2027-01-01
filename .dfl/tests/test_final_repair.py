@@ -45,17 +45,35 @@ class FinalRepairTest(unittest.TestCase):
                       solution='Решение', acceptance='Условие') for key in self.findings]
         self.assertEqual(self.action('init'), 'READY')
         self.assertEqual(self.action('plan', PLAN=json.dumps(dict(tasks=tasks, excluded=[]))), 'OK')
-        self.assertEqual(self.action('next'), 'TASK')
+        self.assertEqual(json.loads(self.action('tasks')), ['DFL-001', 'DFL-002'])
+        with self.assertRaisesRegex(ValueError, 'Unexpected repair task'):
+            self.action('prepare', TASK_ID='DFL-002')
+        self.assertEqual(self.action('prepare', TASK_ID='DFL-001'), 'TASK')
         self.files['shared.rs'] = 'intermediate'
         self.assertEqual(self.action('complete', REVIEW='PASS: Неверный индекс | Индекс исправлен',
                                      ACCEPTANCE='PASS: Проверено'), 'PASS')
-        self.assertEqual(self.action('next'), 'TASK')
+        self.assertEqual(self.action('prepare', TASK_ID='DFL-002'), 'TASK')
         self.action('skip', REASON='STOP:build')
-        self.assertEqual(self.action('next'), 'DONE')
+        self.assertEqual(json.loads(self.action('tasks')), [])
+        self.action('baseline')
         self.action('automatic')
         self.files['shared.rs'] = 'final'
         self.files['new.rs'] = 'added'
         del self.files['obsolete.rs']
+
+    def test_blocked_task_replay_does_not_advance_progress_twice(self):
+        progress = self.report.with_name('progress.json')
+        plan = json.loads(progress.read_text())['plan']
+        plan['tasks'][1]['depends'] = ['DFL-001']
+        self.action('plan', PLAN=json.dumps(plan))
+        self.action('prepare', TASK_ID='DFL-001')
+        self.action('skip', REASON='STOP:build')
+        with self.assertRaisesRegex(ValueError, 'Unfinished repair tasks'):
+            self.action('baseline')
+        for _ in range(2):
+            self.assertEqual(self.action('prepare', TASK_ID='DFL-002'), 'BLOCKED')
+        self.assertEqual(len(json.loads(progress.read_text())['completed']), 2)
+        self.action('baseline')
 
     def test_pass_reports_final_changes_and_approves_only_completed_repairs(self):
         self.assertEqual(self.action('result', FINAL='PASS: Проверены оба пути.',

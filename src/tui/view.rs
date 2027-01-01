@@ -172,6 +172,7 @@ enum Kind {
     Parallel,
     Choice,
     Loop,
+    ForIn,
     Stop,
     Return,
     Branch,
@@ -642,6 +643,28 @@ impl Preview {
                 }
                 format!("if {}", expr(cond))
             }
+            ForIn {
+                name,
+                source,
+                parallel,
+                body,
+            } => {
+                n.kind = Kind::ForIn;
+                match source {
+                    ForSource::Literal(values) if values.is_empty() => n.detail("items", "()"),
+                    ForSource::Literal(values) => {
+                        for value in values {
+                            n.detail("item", format!("{value:?}"));
+                        }
+                    }
+                    ForSource::Expr(value) => n.detail("items", expr(value)),
+                }
+                let outer = self.in_parallel;
+                self.in_parallel |= *parallel > 1;
+                n.children = self.body(body, p, base, &id, "stmt");
+                self.in_parallel = outer;
+                format!("for-in {name} · parallel {parallel}")
+            }
             Until {
                 cond,
                 max,
@@ -669,6 +692,46 @@ impl Preview {
         n.step_id = id;
         n
     }
+}
+
+#[test]
+fn for_in_exports_unevaluated_items_and_static_body_paths() {
+    use dfl::json::{parse_json_line, Json};
+    let source = r#"(dfl 1) (agent planner) (run plan planner "plan")
+        (for-in task ("A" "B") :parallel 3 (log "visit"))
+        (for-in task (output "plan") (log "visit"))"#;
+    let base = env::current_dir().unwrap();
+    let file = base.join("preview.dfl");
+    let unit = dfl::load_preview_in(source, &file, &base, &base).unwrap();
+    let mut preview = Preview {
+        stack: vec![file],
+        source_roots: vec![base.clone()],
+        ..Preview::default()
+    };
+    let tree = preview.tree(&unit.program, &base, "root");
+    assert_eq!(tree.children[1].details, ["item: \"A\"", "item: \"B\""]);
+    assert_eq!(tree.children[2].details, ["items: (output \"plan\")"]);
+    let mut out = vec![];
+    export::workflow(&mut out, &mut preview, &unit, &base, "root").unwrap();
+    let doc = parse_json_line(std::str::from_utf8(&out).unwrap()).unwrap();
+    let steps = doc.get("steps").unwrap().as_array().unwrap();
+    for (i, parallel) in [(1, 3), (2, 1)] {
+        let step = &steps[i];
+        assert_eq!(step.get("type").and_then(Json::as_str), Some("for-in"));
+        assert_eq!(step.get("name").and_then(Json::as_str), Some("task"));
+        assert_eq!(step.get("parallel").and_then(Json::as_u64), Some(parallel));
+        let body = step.get("steps").unwrap().as_array().unwrap();
+        let id = &tree.children[i].children[0].step_id;
+        assert_eq!(*id, format!("root/stmt:{i}/stmt:0"));
+        assert_eq!(
+            body[0].get("step_id").and_then(Json::as_str),
+            Some(id.as_str())
+        );
+    }
+    let items = steps[1].get("items").unwrap().as_array().unwrap();
+    assert_eq!(items[1].as_str(), Some("B"));
+    let expr = steps[2].get("items").unwrap();
+    assert_eq!(expr.get("type").and_then(Json::as_str), Some("output"));
 }
 
 #[test]

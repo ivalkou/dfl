@@ -108,12 +108,21 @@ elif 'Review the current implementation' in prompt:
             answer = 'REVISE: ' + errors[len(log['attempts'])]
     elif Path('changes.txt').read_text().count('edit') == 1:
         answer = 'REVISE: Исправьте ошибку.'
-if '--output-last-message' in sys.argv:
-    sys.stdin.read()
-    Path(sys.argv[sys.argv.index('--output-last-message') + 1]).write_text(answer)
-    print(json.dumps(dict(type='thread.started', thread_id='mock')))
-    print(json.dumps(dict(type='turn.started')))
-    print(json.dumps(dict(type='turn.completed', usage=dict(input_tokens=1, cached_input_tokens=0, output_tokens=1))))
+if 'app-server' in sys.argv:
+    def respond(method, result):
+        request = json.loads(input())
+        assert request['method'] == method
+        print(json.dumps(dict(id=request['id'], result=result)), flush=True)
+
+    thread = '00000000-0000-4000-8000-000000000001'
+    respond('initialize', {})
+    assert json.loads(input())['method'] == 'initialized'
+    respond('thread/start', dict(thread=dict(id=thread)))
+    respond('turn/start', dict(turn=dict(id='t', status='inProgress')))
+    item = dict(id='a', type='agentMessage', text=answer)
+    print(json.dumps(dict(method='item/completed', params=dict(threadId=thread, turnId='t', item=item))))
+    turn = dict(id='t', status='completed')
+    print(json.dumps(dict(method='turn/completed', params=dict(threadId=thread, turn=turn))), flush=True)
 else:
     print(json.dumps(dict(type='session', version=3, id='mock', cwd=os.getcwd())))
     msg = dict(role='assistant', content=[dict(type='text', text=answer)], stopReason='stop')
@@ -509,7 +518,8 @@ class FixTest(unittest.TestCase):
             self.command('git', 'init', '-q')
             self.assertEqual(action('init'), 'READY')
             self.assertEqual(action('plan', PLAN=json.dumps(dict(tasks=[task], excluded=[]))), 'OK')
-            self.assertEqual(action('next'), 'TASK')
+            self.assertEqual(json.loads(action('tasks')), ['DFL-001'])
+            self.assertEqual(action('prepare', TASK_ID='DFL-001'), 'TASK')
             budget = ''
             for i, error in enumerate(('read', 'write', 'close', 'seek', 'open', 'flush')):
                 failure = f'BUILD: failed\ntest {error} ... FAILED'

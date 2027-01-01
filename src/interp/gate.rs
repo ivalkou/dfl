@@ -136,7 +136,7 @@ pub(super) fn execute(
         return Err(Error::runtime("gate requires a resumable run", Some(span)).into());
     }
     let prepare = |ctx: &ExecCtx<'_>, key: &str, round| -> Result<Option<GateRequest>> {
-        let mut text = expand_template(instructions, ctx.params, &ctx.outputs, dry, span)?;
+        let mut text = expand_template(instructions, &ctx.params, &ctx.outputs, dry, span)?;
         if text.trim().is_empty() {
             return Err(Error::runtime(
                 "gate instructions must not be blank",
@@ -231,7 +231,7 @@ pub(super) fn execute(
                         let contracts =
                             checks(ctx, ctx.workspace, span, name).before(&inputs, writes)?;
                         request.instructions =
-                            expand_template(instructions, ctx.params, &ctx.outputs, dry, span)?;
+                            expand_template(instructions, &ctx.params, &ctx.outputs, dry, span)?;
                         request.instructions.push_str(&contracts);
                         (request.reads, request.revision, request.choices) =
                             snapshot(request.reads, choices.as_deref(), ctx, span)?;

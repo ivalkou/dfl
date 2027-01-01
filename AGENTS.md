@@ -210,6 +210,20 @@ Each file starts with `(dfl 1)`. The header can include options:
   unchecked scratch space. Plain string paths are relative to the agent's
   directory. Write final results to ordinary paths, not just to artifacts.
 - `until` requires a positive `:max` and at least one step in its body.
+- [for-in](docs/language.md#for-in) takes a literal string list or a string
+  expression yielding a strict JSON array of strings. Validate the entire list
+  once before the nonempty body. Preserve order and duplicates. Allow zero
+  iterations in output analysis. The immutable local binding works in templates
+  and `param`, cannot shadow inputs or outer bindings and must be passed
+  explicitly to children.
+- `:parallel` on `for-in` is a positive integer literal. Omitted or 1 means
+  sequential execution with carried outputs. Larger values bound simultaneous
+  iterations per loop; refill free slots, share files, isolate bindings and
+  outputs from the entry snapshot, and merge changes in input order. Apply
+  `parallel` gate and return rules, including the ban on child gates. On error
+  stop scheduling, wait for started work and report the lowest failing index
+  unless interrupted. Consume test mocks in input order. Dry runs skip loops
+  whose sources depend on unresolved outputs.
 - The validator requires version 1, unique agent names and
   a declared agent for every `run`. It statically checks the types and arity
   of built-in functions.
@@ -282,6 +296,9 @@ Each file starts with `(dfl 1)`. The header can include options:
   their static dependencies on first load. Resume, gate and Retry reuse
   saved sources; Rerun loads fresh sources. Keep live checks for workspace and
   artifact scripts and preserve the original checks for older journals.
+- Journal the validated `for-in` list and track nested progress by input index,
+  not value or completion order. Resume and Retry restore partially completed
+  loops and deterministic outputs. Rerun evaluates the list afresh.
 - `dfl resume <run_id> [--workspace <dir>] [--output ...] [--auto-apply|--no-auto-apply]` restores the
   parameters, workspace, log directory, models, and adapter settings saved in
   `journal.jsonl`. It does not reread the configuration or environment. It

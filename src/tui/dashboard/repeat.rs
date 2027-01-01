@@ -66,6 +66,7 @@ fn uses_prompt(stmt: &Stmt) -> bool {
         }
         StmtKind::Validate { on_fail, .. } => on_fail.as_deref().is_some_and(uses_prompt),
         StmtKind::Seq { body } | StmtKind::Parallel { body } => body.iter().any(uses_prompt),
+        StmtKind::ForIn { name, body, .. } => name != "prompt" && body.iter().any(uses_prompt),
         StmtKind::If {
             then_branch,
             else_branch,
@@ -308,6 +309,16 @@ mod tests {
         assert!(!empty.key(&Key::Char('Y')));
         assert!(!empty.key(&Key::Char('\u{12}')));
         assert!(empty.key(&Key::Enter));
+    }
+
+    #[test]
+    fn loop_locals_are_not_repeat_inputs() {
+        let source = r#"(dfl 1)(agent a)(for-in task ("A") (run a "{{task}} {{prompt}}"))"#;
+        let program = dfl::check_source(source).unwrap();
+        let editor = Editor::new(&program, &Params::new());
+        assert_eq!(editor.fields, [("prompt".into(), String::new())]);
+        let local = dfl::check_source(&source.replace(" {{prompt}}", "")).unwrap();
+        assert!(Editor::new(&local, &Params::new()).fields.is_empty());
     }
 
     #[test]

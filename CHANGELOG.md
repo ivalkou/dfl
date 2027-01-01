@@ -9,7 +9,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 - Codex now receives names and descriptions alongside explicit skill paths
   so it can choose which files to read on demand. DFL checks that selected
   Codex skill files are readable UTF-8, including during dry runs.
-
+- DFL 1 [for-in](docs/language.md#for-in) runs steps for each string in a
+  literal list or JSON array, in sequence or with bounded `:parallel` concurrency.
+  Resume and Retry reuse the original list and completed work by position.
 - Artifacts now indents valid `.json` files up to 64 KiB and displays escaped
   Unicode as readable text in both the preview and full-width reader.
 - Details previews Pi and Codex assistant text as it arrives. Expand the log

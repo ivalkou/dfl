@@ -453,7 +453,10 @@ The suite supplies the workflow path, parameters, inputs and mock responses
 for each case.
 
 Unlike a dry run, `test` evaluates conditions, loops and handlers against
-supplied results. Each case gets a fresh temporary base workspace, not a copy
+supplied results. For [for-in](language.md#for-in), tests consume mocks and
+record calls in input order even with `:parallel` greater than 1. This checks
+results, not the timing of concurrent work.
+Each case gets a fresh temporary base workspace, not a copy
 of the current directory. Tests never launch agents, load adapters, resolve
 adapter skills or ask for gate decisions. Use [mocks](language.md#mock-calls)
 for agents, gate decisions, shell commands and scripts. Child workflows run
@@ -501,7 +504,7 @@ or one JSON document (`json`) and exits, even in a terminal.
 
 - Press `[v]` (`v/V` or `м/М`), not `[Tab]`, to switch views.
   Both views use source order for `[↑/↓]`,
-  including parallel branches and the condition after a loop body.
+  including parallel branches and the condition after an `until` body.
 - Arrows in the header point to content outside the viewport. Use `[←/→]`
   to pan horizontally and `[j]` or `[k]` to scroll vertically. Resizing the
   terminal brings the selected step back into view.
@@ -517,8 +520,9 @@ restrictions and document rules. The details distinguish parallel branches,
 alternatives and failure handlers. Plain output does not shorten tasks.
 
 Both views show all declared branches, not a predicted execution trace.
-The graph splits parallel work and joins the branches. A loop checks its
-condition **after** its body. A dot instead of an arrow separates steps
+The graph splits parallel work and joins the branches. `until` checks its
+condition **after** its body. A `for-in` body appears once in the static
+preview; the viewer does not evaluate the list. A dot instead of an arrow separates steps
 after a terminal statement. The preview shows authored model profiles,
 tasks, commands, path contracts and handlers. Treat the output as source
 text: prompts and commands can contain sensitive data.
@@ -589,11 +593,12 @@ shape. Lists preserve source order. Absent handlers and branches are `null`.
 | `seq`, `parallel` | `steps` |
 | `if` | `condition`, `then`, `else` |
 | `until` | `steps`, `condition`, `max`, `on_limit` |
+| `for-in` | `name` (local binding), `items` (literal array of strings or unevaluated expression), `parallel`, `steps` |
 | `log`, `fail` | `message` |
 | `return` | `value` (expression or `null`) |
 
 A path has `type` (`file` or `artifact`), `path`, `optional` and `spec`.
-Conditions and return expressions have `type`: `string` and `bool` carry
+Conditions, loop sources expressed as strings and return expressions have `type`: `string` and `bool` carry
 `value`, `output` and `param` carry `name`, `artifact` carries `path`, and
 `call` carries `name` and an array of expressions in `args`. Templates remain
 literal. If a child cannot be expanded, `workflow` is `null` and `diagnostic`
@@ -683,6 +688,9 @@ compact text shows only the first prompt line.
 
 Unavailable required outputs in templates and `(output "name")` become
 `<output:name>`. Unavailable optional outputs expand to an empty string.
+If a `for-in` source depends on an unavailable output, DFL skips the body
+rather than parsing preview text as JSON. It still checks available sources,
+including real files. Missing files are not unresolved outputs.
 As in a normal run, a blank `run` prompt or `shell` command after expansion
 fails the step. `(param "name")` reads the effective parameter. A reached
 `return` evaluates its expression, emits its event and ends the current
@@ -992,7 +1000,9 @@ If the file is unavailable, DFL shows `Log unavailable` and any saved activity.
 The answer uses Markdown formatting. A spinner marks each
 running step and active tool. The tree is a static preview with live status:
 ○ not visited, ✓ completed, ✗ failed,
-■ interrupted. In Tree and Graph, `until` shows the current iteration and
+■ interrupted. For `for-in`, the dashboard shows iteration progress against
+the list length. With concurrent iterations, the input position is not a
+count of completed items. In Tree and Graph, `until` shows the current iteration and
 limit (for example, `2/5`). Each iteration starts with all steps inside that
 loop marked `Not visited`. Their status, time, Activity and answers reflect
 only the current iteration. On resume, completed steps in the current iteration appear
@@ -1313,6 +1323,14 @@ Execution semantics:
   `return`) are skipped without invoking the adapter, shell or script runner,
   and recorded `if`/`until` decisions are reused instead of re-evaluating
   conditions.
+- At each [for-in](language.md#for-in) entry, DFL saves the validated string
+  list before running the body. Resume and Retry use this snapshot even if a
+  source file changes. Nested execution addresses include iteration positions,
+  so duplicate items and repeated inner loops have separate progress. DFL
+  restores completed work even when later items finished before earlier ones.
+  Sequential outputs carry forward; concurrent iterations start from the loop
+  entry outputs and merge changes in input order, not journal order. Rerun
+  starts a new run and evaluates the source again.
 - Completed `parallel` branches and `run-file` children are skipped; unfinished
   branches and iterations resume at the interrupted operation. DFL retries
   the interrupted turn, not the whole [correction session](#correction-sessions).
@@ -1637,7 +1655,7 @@ stdout from the file it created for that attempt. If the log path no longer
 points directly to that file or stdout is not valid UTF-8, `step_end` reports
 failure even with exit code 0. No output is published or saved in the journal
 for that attempt. The interpreter trims trailing CR/LF and handles empty output.
-`log`, `until`, `run-file`, and `return` events are not written to `run.jsonl`.
+`log`, `until`, `for_in`, `run-file`, and `return` events are not written to `run.jsonl`.
 
 ### `journal.jsonl` schema
 
@@ -1657,6 +1675,7 @@ other representations such as `1.0`, `1e0` and `"1"`.
 | `source_tree` | `anchor` identifies a saved entry by copy ID, `depth` counts path components from the tree root to that entry, and `files` lists the frozen copy IDs. Older `python_bundle` records remain readable. |
 | `source` | A loaded source (root workflow, child workflow, library, resource or executed script): lexical `path`, canonical `target` and content `fingerprint` (FNV-1a). For [snapshotted sources](#source-snapshots), `copy` identifies the saved file under `sources/` and `executable` records execute permission. Live scripts and older journals retain the original fingerprint and target checks. Older records can omit `target`. |
 | `sources_ready` | `count` is the cumulative number of saved source records after loading a workflow and its dependencies. A mismatch blocks replay. |
+| `for_in` | The ordered list of strings for a loop execution, keyed by its stable execution address. The list can contain sensitive data. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
 | `retry` | `ts`, `stmt`, `session_dir`, `identity`, `workspace`, `remaining` (additional turns), `feedback` (correction prompt or `null` for the initial turn). |
 | `retry_session` | `ts`, `stmt`, `native_id`. Pins the native session ID independently of the session directory. |
@@ -1922,7 +1941,7 @@ parentheses when it differs: step start `>` (`▶`), active tool `>` (`▸`),
 completed tool `ok` (`✓`), failed tool `x` (`✗`), success `ok` (`✓`),
 failure `failed` (`✗`), interruption
 `interrupted` (`!`), until `~` (`↻`), run-file `->` (`↪`), log `*` (`◆`),
-return `<-` (`↩`), ellipsis `...` (`…`). Bodies of `until` and `run-file` are
+return `<-` (`↩`), ellipsis `...` (`…`). Bodies of `until`, `for-in` and `run-file` are
 indented two spaces per nesting level.
 
 #### Run and step markers
@@ -2050,11 +2069,12 @@ unwrapped final text.
   On failure the last five stderr-log lines are echoed to stderr as
   `stderr  step <n>  shell [<name>]  <line>` or
   `stderr  step <n>  script [<name>]  <line>`, all lines with `--verbose`.
-- Control flow and statements: `~ until <i>/<max>`,
+- Control flow and statements: `~ until <i>/<max>`, `for-in` progress by
+  input position and list length,
   `-> run-file [<name> ]<target>  depth <n>`, `<- return <value>` for
   `return` statements (`<- return (no output)` when the value is empty or
   absent), `* <message>` for `log` statements, and nested step/statement lines
-  indented by two spaces per `until`/`run-file` level. On a decorated terminal, `↩ return`
+  indented by two spaces per `until`/`for-in`/`run-file` level. On a decorated terminal, `↩ return`
   introduces the full value. DFL renders Markdown and wraps the body just as
   it does for a [final response](#final-response-and-diagnostics). In pipes
   and with `TERM=dumb`, DFL prints the full value on one line and escapes
@@ -2172,7 +2192,7 @@ script is not spawned.
 These substitutions only affect the argument preview. With `--verbose`, multiline
 `system prompt`, `instructions`, `prompt`, and `shell` `command`/`env` or
 `run-script` `args`/`env` values print the label line followed by each value
-line indented four spaces. Dry-run `log`/`until`/`run-file`/`return` text lines
+line indented four spaces. Dry-run `log`/`until`/`for-in`/`run-file`/`return` text lines
 use the same markers as real runs. Dry-run shares the logical step counter
 between agents, shell statements and script statements and writes no logs.
 
@@ -2213,6 +2233,7 @@ contract.
 | `step_end` | `run_id`, `step`, `step_id`, `agent`, `name` (same as `step_start`), `ok`, `duration_ms`, `error` |
 | `log` | `run_id`, `message` (raw message text, without a console marker prefix) |
 | `until` | `run_id`, `iteration`, `max` |
+| `for_in` | `run_id`, `iteration` (one-based input position), `total` (list length), `parallel` (loop limit, default 1). For unavailable dry-run sources: `run_id`, `skipped: true` instead. |
 | `run_file` | `run_id`, `name` (string or `null`), `target`, `depth` |
 | `return` | `run_id`, `text` (full returned string, or `null` for no output) |
 | `stats` | `run_id`, `tools`, `tool_errors`, `turns`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `total_tokens`, `cost` (number or `null`), `cost_reported` (bool) |
@@ -2252,7 +2273,7 @@ output contract checks do not change the attempt status.
   including starts. `agent_final.text` never receives Markdown formatting,
   control-character replacement or line wrapping.
 - `step_id` identifies the static statement in the [workflow JSON](#workflow-json-schema).
-- In `parallel`, branches can interleave. DFL writes each line atomically.
+- In `parallel` and concurrent `for-in`, events can interleave. DFL writes each line atomically.
   Correlate events by `run_id`, `step` and `agent`.
 
 #### Publication events
@@ -2277,7 +2298,7 @@ been addressed.
 DFL emits one `dry_run` event per agent invocation whose dry-run
 preparation succeeds, one `dry_run_shell` event per `shell` statement, one
 `dry_run_script` event per `run-script` statement, a `gate` preview (`run_id`,
-`name`, `instructions`) without a pending request, and `log`, `until`,
+`name`, `instructions`) without a pending request, and `log`, `until`, `for_in`,
 `run_file`, and `return` events when those execute; dry-run emits no
 `run_start`, `bash_start`, `bash_end`, `script_start`, `script_end`,
 `step_start`, `step_end`, `stats`, or `done`. Preparation failures, such as a

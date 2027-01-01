@@ -506,7 +506,10 @@ impl Loader<'_> {
         program_workspace: &Path,
         run_depth: usize,
     ) -> Result<()> {
-        let parallel = matches!(stmt.kind, StmtKind::Parallel { .. });
+        let parallel = matches!(
+            stmt.kind,
+            StmtKind::Parallel { .. } | StmtKind::ForIn { parallel: 2.., .. }
+        );
         match &mut stmt.kind {
             StmtKind::RunFile {
                 target, on_fail, ..
@@ -643,7 +646,7 @@ impl Loader<'_> {
                 }
             }
             StmtKind::Log { .. } | StmtKind::Fail { .. } | StmtKind::Return { .. } => {}
-            StmtKind::Seq { body } | StmtKind::Parallel { body } => {
+            StmtKind::Seq { body } | StmtKind::Parallel { body } | StmtKind::ForIn { body, .. } => {
                 let outer_parallel = self.in_parallel;
                 self.in_parallel |= parallel;
                 for child in body {
@@ -1338,13 +1341,18 @@ mod tests {
         for path in ["revise.dfl", "cleanup.sh"] {
             assert!(p.dependencies.iter().any(|d| d.path == f.0.join(path)));
         }
-        let err = f
-            .check(r#"(dfl 1) (parallel (run-file #"child.dfl"))"#)
-            .unwrap_err();
-        assert!(
-            err.message.contains("gate is not allowed inside parallel"),
-            "{err}"
-        );
+        f.check(r#"(dfl 1) (for-in x () :parallel 1 (run-file #"child.dfl"))"#)
+            .unwrap();
+        for source in [
+            r#"(dfl 1) (parallel (run-file #"child.dfl"))"#,
+            r#"(dfl 1) (for-in x () :parallel 2 (for-in y () (run-file #"child.dfl")))"#,
+        ] {
+            let err = f.check(source).unwrap_err();
+            assert!(
+                err.message.contains("gate is not allowed inside parallel"),
+                "{err}"
+            );
+        }
     }
 
     #[test]

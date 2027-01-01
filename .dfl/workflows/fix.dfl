@@ -32,16 +32,20 @@
 
 (run-file #"lib/plan.dfl")
 
-(run-script #"lib/fix.py" :interpreter "python3" :args ("guard"))
+(run-script tasks #"lib/fix.py" :interpreter "python3" :args ("tasks"))
 
-(until
-  (equal? (output "queue") "DONE")
-  :max 101
-  :on-limit (fail "Task queue did not terminate.")
+;; Dependencies and workspace snapshots require sequential repairs.
+(for-in task (output "tasks")
 
-  (run-script queue #"lib/fix.py" :interpreter "python3" :args ("next"))
+  (run-script prepare
+    #"lib/fix.py"
+    :interpreter "python3"
+    :args ("prepare")
+    :env (("TASK_ID" "{{task}}")))
 
-  (if (equal? (output "queue") "TASK") (run-file #"lib/repair.dfl")))
+  (if (equal? (output "prepare") "TASK") (run-file #"lib/repair.dfl")))
+
+(run-script #"lib/fix.py" :interpreter "python3" :args ("baseline"))
 
 (shell
   "RUST_TEST_THREADS=1 CARGO_TARGET_DIR=\"$DFL_TMP_DIR/target\" make verify"

@@ -111,6 +111,12 @@ Before you write a workflow, separate the role from the assignment:
 - Prefer [block strings](references/language.md#block-strings) for multiline
   prompts. Keep the closing `"""` aligned with the body text. Extra indentation
   and line breaks stay in the value. Backslashes are literal.
+- Repeat steps with [for-in](references/language.md#for-in):
+  `(for-in task ("A" "B") :parallel 2 (run worker "Check {{task}}"))`.
+  A string source such as `(output "plan")` must be a JSON array of strings.
+  Keep `task` local, not in `:params`. Omit `:parallel` for sequential work,
+  especially gates or steps that depend on the preceding iteration. Outputs
+  are not collected into a list. A dry run skips unresolved output sources.
 - Reuse one agent when only the assignment changes. Use `(run brief writer "...")`
   to save a separate answer as `brief`.
 

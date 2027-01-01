@@ -35,10 +35,20 @@ pub(crate) fn track<T>(
     exec: impl FnOnce() -> T,
     error: impl FnOnce(&T) -> Option<&Error>,
 ) -> T {
+    track_item(addr, exec, error, |_| false)
+}
+
+pub(crate) fn track_item<T>(
+    addr: &str,
+    exec: impl FnOnce() -> T,
+    error: impl FnOnce(&T) -> Option<&Error>,
+    suspended: impl FnOnce(&T) -> bool,
+) -> T {
     let backend = backend();
     let guard = backend.track_begin(addr);
     let result = exec();
     let outcome = match error(&result) {
+        None if suspended(&result) => TrackOutcome::Suspended,
         None => TrackOutcome::Done,
         Some(err) if err.is_interrupted() => TrackOutcome::Interrupted,
         Some(err) => TrackOutcome::Failed(&err.message),

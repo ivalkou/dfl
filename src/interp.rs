@@ -26,6 +26,7 @@ use crate::report::{self, json_optional_string, json_string, OutputFormat};
 use crate::sexp::Span;
 use crate::validate::{has_parent_component, validate_for_adapter};
 
+mod for_in;
 mod gate;
 
 /// Run-scoped directories shared by the interpreter and the agent runner.
@@ -724,6 +725,7 @@ fn run_program_with_source(
         &execution_workspace,
         runner,
         &effective_params,
+        HashSet::new(),
         &run_dirs,
         &canonical_artifacts,
         models,
@@ -790,7 +792,7 @@ fn run_program_with_source(
     result?;
     publication?;
     Ok(match flow_result {
-        Ok(Flow::Return(output)) => output,
+        Ok(Flow::Return(output)) => output.map(|value| value.to_string()),
         _ => None,
     })
 }
@@ -813,9 +815,34 @@ pub fn resolve_program_workspace(program: &Program, base: &Path) -> Result<PathB
 
 pub const MAX_RUN_FILE_DEPTH: usize = 16;
 
+// Keep preview text for display without mistaking it for concrete data.
+#[derive(Clone)]
+struct Output {
+    // Parallel iterations share the entry snapshot, including large source lists.
+    text: std::sync::Arc<String>,
+    unresolved: bool,
+}
+
+impl From<String> for Output {
+    fn from(text: String) -> Self {
+        Self {
+            text: text.into(),
+            unresolved: false,
+        }
+    }
+}
+
+impl std::ops::Deref for Output {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
 enum Flow {
     Continue,
-    Return(Option<String>),
+    Return(Option<Output>),
     Waiting,
     Rejected,
     // A parent fallback must not bypass an open gate or a decision handler.
@@ -828,6 +855,7 @@ fn exec_program(
     program_workspace: &Path,
     runner: &dyn AgentRunner,
     params: &Params,
+    unresolved_params: HashSet<String>,
     run_dirs: &RunDirs,
     canonical_artifacts: &Path,
     models: &ModelProfiles,
@@ -853,7 +881,8 @@ fn exec_program(
         source_root: program.source_root.as_deref(),
         run_dirs,
         canonical_artifacts,
-        params,
+        params: params.clone(),
+        unresolved_params,
         outputs: HashMap::new(),
         selections: HashMap::new(),
         updated_outputs: HashSet::new(),
@@ -870,6 +899,7 @@ fn exec_program(
     exec_body(&program.body, prefix, &mut ctx)
 }
 
+#[derive(Clone)]
 struct ExecCtx<'a> {
     agents: &'a [AgentSpec],
     specs: &'a [crate::ast::DocumentSpec],
@@ -877,8 +907,9 @@ struct ExecCtx<'a> {
     source_root: Option<&'a Path>,
     run_dirs: &'a RunDirs,
     canonical_artifacts: &'a Path,
-    params: &'a Params,
-    outputs: HashMap<String, String>,
+    params: Params,
+    unresolved_params: HashSet<String>,
+    outputs: HashMap<String, Output>,
     selections: HashMap<String, Vec<String>>,
     // Only merge names written in a parallel branch, including cleared outputs.
     updated_outputs: HashSet<String>,
@@ -892,6 +923,18 @@ struct ExecCtx<'a> {
     journal: Option<&'a Journal>,
     in_parallel: bool,
 }
+
+impl ExecCtx<'_> {
+    fn missing_output(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Output(name) => self.outputs.get(name).map_or(true, |v| v.unresolved),
+            ExprKind::Param(name) => self.unresolved_params.contains(name),
+            ExprKind::Call { args, .. } => args.iter().any(|arg| self.missing_output(arg)),
+            _ => false,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_vars(
     owner: &str,
@@ -939,7 +982,7 @@ fn resolve_vars(
 fn expand_template(
     template: &str,
     params: &Params,
-    outputs: &HashMap<String, String>,
+    outputs: &HashMap<String, Output>,
     dry_run: bool,
     span: Span,
 ) -> Result<String> {
@@ -1039,9 +1082,9 @@ fn check_cancel() -> Result<()> {
     }
 }
 
-fn insert_output(name: &str, output: Option<String>, ctx: &mut ExecCtx<'_>) {
+fn insert_output(name: &str, output: Option<impl Into<Output>>, ctx: &mut ExecCtx<'_>) {
     ctx.updated_outputs.insert(name.to_string());
-    match output {
+    match output.map(Into::into) {
         Some(output) if !output.trim().is_empty() => {
             ctx.outputs.insert(name.to_string(), output);
         }
@@ -1151,13 +1194,8 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
         } => {
             progress::activity(target.path());
             let journal = ctx.journal;
-            let record_output = |output: Option<String>, ctx: &mut ExecCtx<'_>| {
-                if let Some(name) = name {
-                    insert_output(name, output, ctx);
-                }
-            };
             let result = match journal.and_then(|j| j.leaf(addr)) {
-                Some(LeafOutcome::Ok { output }) => Ok(output),
+                Some(LeafOutcome::Ok { output }) => Ok(output.map(Output::from)),
                 Some(LeafOutcome::Failed { error }) => Err(Error::runtime(error, Some(stmt.span))),
                 None => {
                     match exec_run_file(name.as_deref(), target, params, ctx, stmt.span, addr) {
@@ -1190,7 +1228,9 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             let result = match result {
                 Ok(output) => {
                     progress::answer(output.as_deref());
-                    record_output(output, ctx);
+                    if let Some(name) = name {
+                        insert_output(name, output, ctx);
+                    }
                     Ok(())
                 }
                 Err(err) => Err(err),
@@ -1378,7 +1418,9 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             let journal = ctx.journal;
             if let Some(journal) = journal {
                 match journal.leaf(addr) {
-                    Some(LeafOutcome::Ok { output }) => return Ok(Flow::Return(output)),
+                    Some(LeafOutcome::Ok { output }) => {
+                        return Ok(Flow::Return(output.map(Output::from)))
+                    }
                     Some(LeafOutcome::Failed { error }) => {
                         return Err(Error::runtime(error, Some(stmt.span)));
                     }
@@ -1412,12 +1454,22 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             if let Some(journal) = journal {
                 journal.record_leaf_ok(addr, output.as_deref())?;
             }
-            Ok(Flow::Return(output))
+            Ok(Flow::Return(output.map(|text| Output {
+                text: text.into(),
+                unresolved: ctx.runner.is_dry_run()
+                    && value.as_ref().is_some_and(|expr| ctx.missing_output(expr)),
+            })))
         }
         StmtKind::Fail { message } => {
             Err(Error::workflow_failure(message.clone(), Some(stmt.span)))
         }
         StmtKind::Seq { body } => exec_body(body, addr, ctx),
+        StmtKind::ForIn {
+            name,
+            source,
+            parallel,
+            body,
+        } => for_in::execute(name, source, *parallel, body, stmt.span, addr, ctx),
         StmtKind::Parallel { body } => {
             progress::activity(&format!("Parallel: {} branches", body.len()));
             let agents = ctx.agents;
@@ -1426,7 +1478,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             let source_root = ctx.source_root;
             let run_dirs = ctx.run_dirs;
             let canonical_artifacts = ctx.canonical_artifacts;
-            let params = ctx.params;
+            let params = &ctx.params;
             let models = ctx.models;
             let default_vars = ctx.default_vars;
             let depth = ctx.depth;
@@ -1449,7 +1501,8 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                         source_root,
                         run_dirs,
                         canonical_artifacts,
-                        params,
+                        params: params.clone(),
+                        unresolved_params: ctx.unresolved_params.clone(),
                         outputs: base_outputs.clone(),
                         selections: ctx.selections.clone(),
                         updated_outputs: HashSet::new(),
@@ -1772,7 +1825,7 @@ fn exec_run(
     spec.writes = writes.to_vec();
     spec.prompt = expand_template(
         prompt,
-        ctx.params,
+        &ctx.params,
         &ctx.outputs,
         ctx.runner.is_dry_run(),
         span,
@@ -1931,7 +1984,7 @@ fn exec_shell(
     span: Span,
 ) -> Result<Option<String>> {
     let dry_run = ctx.runner.is_dry_run();
-    let expanded_command = expand_template(command, ctx.params, &ctx.outputs, dry_run, span)
+    let expanded_command = expand_template(command, &ctx.params, &ctx.outputs, dry_run, span)
         .map_err(|mut err| {
             err.message = format!("shell: command: {}", err.message);
             err
@@ -1944,7 +1997,7 @@ fn exec_shell(
     }
     let mut expanded_env = Vec::with_capacity(env.len());
     for (key, value) in env {
-        let expanded = expand_template(value, ctx.params, &ctx.outputs, dry_run, span).map_err(
+        let expanded = expand_template(value, &ctx.params, &ctx.outputs, dry_run, span).map_err(
             |mut err| {
                 err.message = format!("shell: env '{key}': {}", err.message);
                 err
@@ -2093,7 +2146,7 @@ fn exec_script(
     let mut expanded_args = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
         let expanded =
-            expand_template(arg, ctx.params, &ctx.outputs, dry_run, span).map_err(|mut err| {
+            expand_template(arg, &ctx.params, &ctx.outputs, dry_run, span).map_err(|mut err| {
                 err.message = format!("run-script: :args[{index}]: {}", err.message);
                 err
             })?;
@@ -2101,7 +2154,7 @@ fn exec_script(
     }
     let mut expanded_env = Vec::with_capacity(env.len());
     for (key, value) in env {
-        let expanded = expand_template(value, ctx.params, &ctx.outputs, dry_run, span).map_err(
+        let expanded = expand_template(value, &ctx.params, &ctx.outputs, dry_run, span).map_err(
             |mut err| {
                 err.message = format!("run-script: env '{key}': {}", err.message);
                 err
@@ -2304,10 +2357,22 @@ fn exec_run_file(
     let label = target.path();
     // Arguments belong to the parent, even when a mock replaces the child.
     let mut raw_child_params = Params::new();
+    let mut unresolved_params = HashSet::new();
     for (key, value) in params {
+        if ctx.runner.is_dry_run()
+            && parse_template(value).into_iter().any(|part| match part {
+                TemplatePart::Output { name, optional } => {
+                    ctx.outputs.get(name).map_or(!optional, |v| v.unresolved)
+                }
+                TemplatePart::Placeholder(name) => ctx.unresolved_params.contains(name),
+                TemplatePart::Text(_) => false,
+            })
+        {
+            unresolved_params.insert(key.clone());
+        }
         let expanded = expand_template(
             value,
-            ctx.params,
+            &ctx.params,
             &ctx.outputs,
             ctx.runner.is_dry_run(),
             span,
@@ -2319,7 +2384,7 @@ fn exec_run_file(
         raw_child_params.insert(key.clone(), expanded);
     }
     if let Some(output) = ctx.runner.mock_file(label, ctx.workspace)? {
-        return Ok(Flow::Return(Some(output)));
+        return Ok(Flow::Return(Some(output.into())));
     }
     let (full, child_source_root, source) = load_child_source(target, ctx, span)?;
     let child = crate::loader::load_tracked_in(
@@ -2398,6 +2463,7 @@ fn exec_run_file(
         &child_workspace,
         ctx.runner,
         &child_params,
+        unresolved_params,
         ctx.run_dirs,
         ctx.canonical_artifacts,
         ctx.models,
@@ -2449,7 +2515,7 @@ fn eval_expr(expr: &Expr, ctx: &ExecCtx<'_>) -> Result<Value> {
             Ok(Value::Str(full.to_string_lossy().into_owned()))
         }
         ExprKind::Output(name) => match ctx.outputs.get(name) {
-            Some(text) => Ok(Value::Str(text.clone())),
+            Some(output) => Ok(Value::Str(output.to_string())),
             None if ctx.runner.is_dry_run() => Ok(Value::Str(format!("<output:{name}>"))),
             None => Err(Error::runtime(
                 format!("output: '{name}' has not produced output"),
@@ -2972,6 +3038,71 @@ mod tests {
         fs::write(child, "(dfl 1 :isolate #t) (return)").unwrap();
         run_program(&program, &workspace, &mut runner).unwrap();
         fs::remove_dir_all(&workspace).unwrap();
+    }
+
+    #[test]
+    fn dry_run_skips_loops_over_unresolved_child_returns_but_keeps_previews() {
+        let workspace = env::temp_dir().join(format!("dfl-preview-{}", new_run_id()));
+        fs::create_dir(&workspace).unwrap();
+        fs::write(
+            workspace.join("plan.dfl"),
+            r#"(dfl 1) (agent planner) (run planner "plan") (return (output "planner"))"#,
+        )
+        .unwrap();
+        fs::write(
+            workspace.join("nested.dfl"),
+            r#"(dfl 1) (run-file plan "plan.dfl")
+               (return (concat "[\"" (output "plan") "\"]"))"#,
+        )
+        .unwrap();
+        fs::write(
+            workspace.join("echo.dfl"),
+            r#"(dfl 1) (return (param "prompt"))"#,
+        )
+        .unwrap();
+        let program = parse_program(
+            r#"(dfl 1)
+               (run-file direct "plan.dfl")
+               (for-in item (output "direct") (fail "unresolved direct return"))
+               (parallel (run-file nested "nested.dfl"))
+               (run-file echoed "echo.dfl" "{{output:nested}}")
+               (if (not (equal? (output "echoed") "[\"<output:planner>\"]")) (fail "lost preview"))
+               (for-in item (output "nested") (fail "parsed a preview as JSON"))
+               (for-in item (output "echoed") (fail "lost parameter provenance"))"#,
+        )
+        .unwrap();
+        let result = run_program(
+            &program,
+            &workspace,
+            &mut crate::runner::DryRunRunner::default(),
+        );
+        fs::remove_dir_all(&workspace).unwrap();
+        result.unwrap();
+    }
+
+    #[test]
+    fn dry_run_validates_literal_child_returns_that_look_like_placeholders() {
+        let workspace = env::temp_dir().join(format!("dfl-preview-{}", new_run_id()));
+        fs::create_dir(&workspace).unwrap();
+        fs::write(
+            workspace.join("child.dfl"),
+            r#"(dfl 1) (return "<output:planner>")"#,
+        )
+        .unwrap();
+        let program = parse_program(
+            r#"(dfl 1) (run-file plan "child.dfl") (for-in item (output "plan") (return))"#,
+        )
+        .unwrap();
+        let result = run_program(
+            &program,
+            &workspace,
+            &mut crate::runner::DryRunRunner::default(),
+        );
+        fs::remove_dir_all(&workspace).unwrap();
+        assert!(result
+            .unwrap_err()
+            .message
+            .contains("JSON array of strings"));
     }
 
     #[test]

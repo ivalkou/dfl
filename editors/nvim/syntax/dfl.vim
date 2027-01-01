@@ -5,7 +5,7 @@ if exists('b:current_syntax')
 endif
 syntax sync fromstart
 syntax iskeyword @,48-57,_,?,!,+,-,*,/,<,>,=,.
-syntax keyword dflForm dfl agent include spec section file validate gate run run-file shell run-script return until seq parallel if log fail set adapter optional test fixture mock mock-shell mock-script mock-gate mock-run mock-file real-script real-shell expect
+syntax keyword dflForm dfl agent include spec section file validate gate run run-file shell run-script return until for-in seq parallel if log fail set adapter optional test fixture mock mock-shell mock-script mock-gate mock-run mock-file real-script real-shell expect
 syntax keyword dflBuiltin exists? read-file equal? starts-with? contains? selected? not and or concat artifact output param
 syntax match dflProperty /:[A-Za-z_][A-Za-z0-9_-]*/
 syntax match dflProperty /:decision\>/ nextgroup=dflDecision skipwhite skipnl

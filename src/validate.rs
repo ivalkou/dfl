@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     is_valid_param_name, is_valid_skill_name, parse_template, skill_name_reference, AgentPath,
-    AgentSpec, ChoiceSource, Expr, ExprKind, Locator, LocatorKind, ParamSpec, Program, Stmt,
-    StmtKind, TemplatePart,
+    AgentSpec, ChoiceSource, Expr, ExprKind, ForSource, Locator, LocatorKind, ParamSpec, Program,
+    Stmt, StmtKind, TemplatePart,
 };
 use crate::error::{Error, Result};
 use crate::sexp::Span;
@@ -14,6 +14,12 @@ use crate::sexp::Span;
 enum ExprType {
     Bool,
     Str,
+}
+
+#[derive(Clone)]
+struct ParamScope<'a> {
+    names: HashSet<&'a str>,
+    open: bool,
 }
 
 pub fn validate(program: &Program) -> Result<()> {
@@ -103,12 +109,15 @@ pub(crate) fn validate_with_origins(
         validate_params(params)?;
         validate_template_placeholders(program, params)?;
     }
-    let declared_params = program.params.as_ref().map(|params| {
-        params
+    let declared_params = ParamScope {
+        names: program
+            .params
             .iter()
+            .flatten()
             .map(|param| param.name.as_str())
-            .collect::<HashSet<_>>()
-    });
+            .collect(),
+        open: program.params.is_none(),
+    };
 
     let mut specs = HashSet::new();
     for spec in &program.specs {
@@ -146,28 +155,13 @@ pub(crate) fn validate_with_origins(
     }
     let output_names = origins.into_keys().collect();
 
-    let mut available = HashSet::new();
-    let mut terminated = false;
-    for stmt in &program.body {
-        if terminated {
-            let mut ignored = available.clone();
-            let _ = validate_stmt(
-                stmt,
-                &agents,
-                &output_names,
-                &mut ignored,
-                declared_params.as_ref(),
-            )?;
-        } else {
-            terminated = validate_stmt(
-                stmt,
-                &agents,
-                &output_names,
-                &mut available,
-                declared_params.as_ref(),
-            )?;
-        }
-    }
+    validate_sequence(
+        &program.body,
+        &agents,
+        &output_names,
+        &mut HashSet::new(),
+        &declared_params,
+    )?;
     Ok(())
 }
 
@@ -305,7 +299,7 @@ fn check_declarations(
             }
         }
         StmtKind::Log { .. } | StmtKind::Fail { .. } | StmtKind::Return { .. } => {}
-        StmtKind::Seq { body } | StmtKind::Parallel { body } => {
+        StmtKind::Seq { body } | StmtKind::Parallel { body } | StmtKind::ForIn { body, .. } => {
             for child in body {
                 check_declarations(child, output_names, specs)?;
             }
@@ -476,6 +470,13 @@ fn check_stmt_placeholders(stmt: &Stmt, declared: &HashSet<&str>) -> Result<()> 
             }
         }
         StmtKind::Log { .. } | StmtKind::Fail { .. } | StmtKind::Return { .. } => {}
+        StmtKind::ForIn { name, body, .. } => {
+            let mut local = declared.clone();
+            local.insert(name);
+            for child in body {
+                check_stmt_placeholders(child, &local)?;
+            }
+        }
         StmtKind::Seq { body } | StmtKind::Parallel { body } => {
             for child in body {
                 check_stmt_placeholders(child, declared)?;
@@ -862,6 +863,11 @@ fn check_control_flow(stmt: &Stmt, in_parallel: bool, in_handler: bool) -> Resul
         }
         StmtKind::Log { .. } | StmtKind::Fail { .. } | StmtKind::Return { .. } => {}
         StmtKind::Seq { body } => body.iter().try_for_each(check)?,
+        StmtKind::ForIn { parallel, body, .. } => {
+            for child in body {
+                check_control_flow(child, in_parallel || *parallel > 1, in_handler)?;
+            }
+        }
         StmtKind::Parallel { body } => {
             for child in body {
                 check_control_flow(child, true, in_handler)?;
@@ -920,6 +926,30 @@ fn expr_template_span(expr: &Expr) -> Option<Span> {
     }
 }
 
+fn validate_sequence(
+    body: &[Stmt],
+    agents: &HashSet<&str>,
+    outputs: &HashSet<String>,
+    available: &mut HashSet<String>,
+    declared_params: &ParamScope<'_>,
+) -> Result<bool> {
+    let mut terminated = false;
+    for child in body {
+        if terminated {
+            validate_stmt(
+                child,
+                agents,
+                outputs,
+                &mut available.clone(),
+                declared_params,
+            )?;
+        } else {
+            terminated = validate_stmt(child, agents, outputs, available, declared_params)?;
+        }
+    }
+    Ok(terminated)
+}
+
 /// Validates one statement and returns true when no path from it completes
 /// normally (it always returns or fails, so statements after it are unreachable).
 fn validate_stmt(
@@ -927,7 +957,7 @@ fn validate_stmt(
     agents: &HashSet<&str>,
     outputs: &HashSet<String>,
     available: &mut HashSet<String>,
-    declared_params: Option<&HashSet<&str>>,
+    declared_params: &ParamScope<'_>,
 ) -> Result<bool> {
     match &stmt.kind {
         StmtKind::Gate {
@@ -1302,16 +1332,7 @@ fn validate_stmt(
                     Some(stmt.span),
                 ));
             }
-            let mut terminated = false;
-            for child in body {
-                if terminated {
-                    let mut ignored = available.clone();
-                    let _ = validate_stmt(child, agents, outputs, &mut ignored, declared_params)?;
-                } else {
-                    terminated = validate_stmt(child, agents, outputs, available, declared_params)?;
-                }
-            }
-            Ok(terminated)
+            validate_sequence(body, agents, outputs, available, declared_params)
         }
         StmtKind::Parallel { body } => {
             if body.is_empty() {
@@ -1383,6 +1404,54 @@ fn validate_stmt(
                 Ok(false)
             }
         }
+        StmtKind::ForIn {
+            name,
+            source,
+            parallel,
+            body,
+        } => {
+            if !is_valid_param_name(name) {
+                return Err(Error::validate(
+                    format!("for-in: invalid variable name '{name}'"),
+                    Some(stmt.span),
+                ));
+            }
+            if *parallel == 0 || body.is_empty() {
+                return Err(Error::validate(
+                    "for-in: expected a positive :parallel and a nonempty body",
+                    Some(stmt.span),
+                ));
+            }
+            let mut local = declared_params.clone();
+            if !local.names.insert(name) {
+                return Err(Error::validate(
+                    format!("for-in: '{name}' shadows a parameter or outer loop variable"),
+                    Some(stmt.span),
+                ));
+            }
+            // Evaluate the source outside the binding. Only a nonempty literal
+            // guarantees that the body runs and its outputs reach the next step.
+            let runs = match source {
+                ForSource::Literal(values) => !values.is_empty(),
+                ForSource::Expr(expr) => {
+                    if validate_expr(expr, agents, outputs, available, declared_params)?
+                        != ExprType::Str
+                    {
+                        return Err(Error::validate(
+                            "for-in: source must be a list of strings or a string expression",
+                            Some(expr.span),
+                        ));
+                    }
+                    false
+                }
+            };
+            if runs {
+                validate_sequence(body, agents, outputs, available, &local)
+            } else {
+                validate_sequence(body, agents, outputs, &mut available.clone(), &local)?;
+                Ok(false)
+            }
+        }
         StmtKind::Until {
             cond,
             max,
@@ -1411,16 +1480,8 @@ fn validate_stmt(
                 ));
             }
             let mut working = available.clone();
-            let mut body_terminates = false;
-            for child in body {
-                if body_terminates {
-                    let mut ignored = working.clone();
-                    let _ = validate_stmt(child, agents, outputs, &mut ignored, declared_params)?;
-                } else {
-                    body_terminates =
-                        validate_stmt(child, agents, outputs, &mut working, declared_params)?;
-                }
-            }
+            let body_terminates =
+                validate_sequence(body, agents, outputs, &mut working, declared_params)?;
             expect_bool(cond, "until", agents, outputs, &working, declared_params)?;
             if let Some(limit_stmt) = on_limit {
                 let mut limit_available = working.clone();
@@ -1444,7 +1505,7 @@ fn expect_bool(
     agents: &HashSet<&str>,
     outputs: &HashSet<String>,
     available: &HashSet<String>,
-    declared_params: Option<&HashSet<&str>>,
+    declared_params: &ParamScope<'_>,
 ) -> Result<()> {
     let ty = validate_expr(expr, agents, outputs, available, declared_params)?;
     if ty != ExprType::Bool {
@@ -1461,7 +1522,7 @@ fn validate_expr(
     agents: &HashSet<&str>,
     outputs: &HashSet<String>,
     available: &HashSet<String>,
-    declared_params: Option<&HashSet<&str>>,
+    declared_params: &ParamScope<'_>,
 ) -> Result<ExprType> {
     match &expr.kind {
         ExprKind::Bool(_) => Ok(ExprType::Bool),
@@ -1523,13 +1584,11 @@ fn validate_expr(
                     Some(expr.span),
                 ));
             }
-            if let Some(declared) = declared_params {
-                if !declared.contains(name.as_str()) {
-                    return Err(Error::validate(
-                        format!("param: parameter '{name}' is not declared in (dfl :params)"),
-                        Some(expr.span),
-                    ));
-                }
+            if !declared_params.open && !declared_params.names.contains(name.as_str()) {
+                return Err(Error::validate(
+                    format!("param: parameter '{name}' is not declared in (dfl :params)"),
+                    Some(expr.span),
+                ));
             }
             Ok(ExprType::Str)
         }
@@ -1679,7 +1738,7 @@ fn expect_arg_type(
     agents: &HashSet<&str>,
     outputs: &HashSet<String>,
     available: &HashSet<String>,
-    declared_params: Option<&HashSet<&str>>,
+    declared_params: &ParamScope<'_>,
 ) -> Result<()> {
     let actual = validate_expr(arg, agents, outputs, available, declared_params)?;
     if actual != expected {
@@ -1866,6 +1925,76 @@ mod tests {
     fn validate_source(source: &str) -> Result<()> {
         let program = parse_program(source)?;
         validate(&program)
+    }
+
+    #[test]
+    fn for_in_scopes_bindings_to_nested_bodies() {
+        for header in ["(dfl 1)", "(dfl 1 :params ())"] {
+            let body = r#"
+                (for-in group ("[\"A\"]")
+                  (for-in task (param "group") :parallel 1
+                    (run-file "child.dfl" :group "{{group}}" :task "{{task}}")
+                    (gate review "Check {{task}}")
+                    (return (param "task"))))
+                (for-in group () (log "done"))"#;
+            validate_source(&format!("{header}{body}")).unwrap();
+        }
+        for source in [
+            r#"(dfl 1) (for-in on-fail () (return))"#,
+            r#"(dfl 1) (for-in x () (for-in x () (return)))"#,
+            r#"(dfl 1 :params ((x))) (for-in x () (return))"#,
+            r#"(dfl 1 :params ()) (for-in x (param "x") (return))"#,
+            r#"(dfl 1 :params ()) (for-in x () (return)) (return (param "x"))"#,
+            r#"(dfl 1 :params ()) (for-in x () (return)) (shell "{{x}}")"#,
+        ] {
+            assert!(validate_source(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn for_in_checks_sources_and_guaranteed_outputs() {
+        validate_source(
+            r#"(dfl 1) (agent a)
+            (for-in task ("A" "B") (run draft a "{{task}}") (shell "{{output:draft}}"))
+            (for-in next (output "draft") (run result a "{{next}}"))
+            (shell "{{output?:result}}") (return (output "draft"))"#,
+        )
+        .unwrap();
+        for source in ["()", "(read-file (artifact \"tasks.json\"))"] {
+            let err = validate_source(&format!(
+                r#"(dfl 1) (for-in task {source} (shell result "run")) (return (output "result"))"#
+            ))
+            .unwrap_err();
+            assert!(err.message.contains("has not produced output"), "{err}");
+        }
+        for form in [
+            r#"(for-in x (exists? "tasks") (return))"#,
+            r#"(for-in x (output "later") (shell later "run"))"#,
+            r#"(for-in x () (run unknown "task"))"#,
+            r#"(for-in x () (shell dup "run")) (shell dup "again")"#,
+        ] {
+            assert!(
+                validate_source(&format!("(dfl 1) {form}")).is_err(),
+                "{form}"
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_for_in_restricts_control_flow_not_sequence_within_an_iteration() {
+        validate_source(
+            r#"(dfl 1) (for-in x ("a" "b") :parallel 2
+                (shell first "{{x}}") (shell "{{output:first}}"))"#,
+        )
+        .unwrap();
+        for form in [
+            r#"(for-in x () :parallel 2 (return))"#,
+            r#"(for-in x () :parallel 2 (for-in y () (gate g "x")))"#,
+            r#"(parallel (for-in x () :parallel 1 (return)))"#,
+        ] {
+            let err = validate_source(&format!("(dfl 1) {form}")).unwrap_err();
+            assert!(err.message.contains("not allowed inside parallel"), "{err}");
+        }
     }
 
     #[test]

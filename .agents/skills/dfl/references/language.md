@@ -26,7 +26,7 @@ export of declarations, steps and expressions, see the [workflow JSON schema](ru
 | Share agents | [Libraries and include](#libraries-and-include) · [Static agent text](#static-agent-text) |
 | Define an agent | [Agent options](#agent-declarations) · [Models](#model-profiles) · [Tools and MCP](#tools-and-mcp) · [Skills](#skills) · [Flags](#adapter-flags) |
 | Run a step | [run](#run) · [gate](#gate) · [shell](#shell) · [run-script](#run-script) · [run-file](#run-file) · [return](#return) |
-| Control execution | [seq](#seq) · [parallel](#parallel) · [if](#if) · [until and :on-limit](#until) |
+| Control execution | [seq](#seq) · [parallel](#parallel) · [if](#if) · [until and :on-limit](#until) · [for-in](#for-in) |
 | Report or handle a failure | [log](#log) · [fail](#fail) · [:on-fail](#on-fail) |
 | Compute a value | [Functions and types](#expressions) · [Output availability](#output-availability) |
 | Check behavior | [Test suites](#test-suites) · [Execution and recovery](#execution-model) · [Review loop](#example-review-loop) · [Grammar](#grammar) |
@@ -59,7 +59,7 @@ command runs both agents and prints the final value. Use Pi or Codex for
 agent output capture. See [CLI](runtime.md#cli) for adapter selection.
 
 The language is closed: DFL rejects unknown forms, keys, functions and
-literals. There are no variables, user functions, macros, `define`, `lambda`,
+literals. There are no mutable variables, user functions, macros, `define`, `lambda`,
 `eval`, `ask-human` or `process` wrappers. Configuration forms `set` and
 `adapter` belong in [init.dfl](runtime.md#configuration-initdfl), not workflows.
 For example, `(set :format-width 100)` changes the formatter target from 80
@@ -274,6 +274,8 @@ With `:params`, `dfl check` rejects undeclared references in templates and
 `(param "name")`, including nested branches and fallbacks. Before creating run
 directories, DFL rejects unknown inputs, applies defaults and reports any
 missing required values. A child workflow checks its own inputs.
+A [for-in](#for-in) binding is local to the body, not a workflow input. It
+works even with `:params ()`.
 
 ### Where templates expand
 
@@ -858,8 +860,9 @@ errors while a child prepares the first request for a gate. Once the gate
 opens, a failed approval, refresh or revision cannot trigger that fallback.
 
 Gates can occur in sequences, branches, loops and child workflows, but not
-in `parallel`, even through a child. When a parallel branch loads a workflow
-from the workspace or artifacts, DFL checks it and its nested resource workflows
+in `parallel` or `for-in` with `:parallel` greater than 1, even through a child.
+When a parallel branch or concurrent iteration loads a workflow from the
+workspace or artifacts, DFL checks it and its nested resource workflows
 for gates before the child's first step, including branches that never run.
 
 Real decisions require resumable execution, not `dfl exec`.
@@ -1046,8 +1049,9 @@ valid; `(return "{{output:writer}}")` is not. Recognized placeholders in any
 string literal inside the expression fail validation, including in artifact
 paths such as `(return (read-file (artifact "{{topic}}.md")))`.
 
-A return propagates out of `seq`, `if`, `until` and fallbacks. Later statements
-are still validated but do not run. A return inside `parallel` is invalid.
+A return propagates out of `seq`, `if`, `until`, sequential `for-in` and
+fallbacks. Later statements are still validated but do not run. A return in a
+`parallel` branch or a concurrent `for-in` body is invalid.
 If evaluating a child's return fails, the parent can catch the failure.
 
 ### seq
@@ -1133,6 +1137,65 @@ ends the loop. A body error aborts it; it does not count as a retry.
   `:on-limit` once. A successful handler allows execution to continue. An
   absent or failing handler fails the loop. Use `(log "...")` to continue
   after reporting the limit, or `(fail "...")` to stop with a specific error.
+
+### for-in
+
+`(for-in name source [:parallel N] statement ...)`
+
+```scheme
+(dfl 1 :params ())
+(agent reviewer)
+(for-in task ("Check examples" "Check links" "Check spelling")
+  :parallel 2
+  (run reviewer "{{task}} in README.md. Report findings without editing files."))
+```
+
+Give at least one body statement. DFL evaluates the source once on entry and
+checks the **entire** list before starting any iteration. It preserves input
+order and duplicates. An empty list succeeds without running the body.
+
+- A literal list contains only strings: `("A" "B" "A")` or `()`. These are
+  values, not templates or a new general expression type.
+- A string expression such as `(output "plan")` or
+  `(read-file (artifact "tasks.json"))` must yield a strict JSON array of
+  strings, for example `["A","B","A"]`. Prose, Markdown fences, trailing
+  commas and non-string elements are errors. An empty string is not `[]`.
+
+The name follows the parameter naming rules. It binds one immutable string
+inside the body, including nested steps and handlers. Use `{{task}}` where
+[templates expand](#where-templates-expand) and `(param "task")` in expressions.
+Do not declare it in `:params`. It cannot shadow a parameter or an enclosing
+loop binding. Nested loops can read outer bindings. Children receive values
+only through explicit arguments, for example:
+
+```scheme
+(for-in task (output "plan")
+  (for-in mode ("quick" "full")
+    (run-file "check.dfl" :task "{{task}}" :mode "{{mode}}")))
+```
+
+`:parallel` takes a positive integer literal before the body.
+
+- **Omitted or 1:** run one iteration at a time. Outputs carry forward just
+  as in `until`. A gate can pause execution and `return` can end the workflow
+  wherever the surrounding context permits them.
+- **Greater than 1:** start iterations in input order, up to the smaller of
+  `N` and the list length. Start the next item as soon as a slot opens, not
+  in fixed batches. The limit applies to this loop, not to nested work.
+  Statements within each iteration run in order. Each iteration gets its own
+  bindings and outputs based on the loop entry state, not a sibling's changes.
+  As in [parallel](#parallel), files are shared; avoid concurrent writes to
+  the same path. A body cannot `return` or reach a `gate`, even a gate in a
+  child workflow. A child can still return its own result to `run-file`.
+  On error, stop starting iterations, wait for those already started and
+  report the error with the lowest input index. Interruption takes precedence.
+
+At a successful concurrent join, DFL merges changed outputs in input order,
+not completion order. If several iterations update a key, the last such
+iteration wins. Neither mode collects results into an array. Only a nonempty
+literal list guarantees at least one iteration. For an empty list or a string
+expression, use an optional reference such as `{{output?:reviewer}}` for new
+body outputs after the loop.
 
 ### log
 
@@ -1268,6 +1331,7 @@ required reference. It cannot guarantee that the producer returned nonblank text
 | `if` | After the branch if every continuing path produces the value. A missing else counts as a path. |
 | `parallel` | After the join, not in a sibling branch. A branch that always fails prevents continuation. |
 | `until` | Body results are visible in the condition, in `:on-limit` and after the loop because the body runs at least once. |
+| `for-in` | Inside the body after the producer. A nonempty literal also makes guaranteed body outputs available after the loop. Otherwise only entry guarantees survive. |
 | `:on-fail` | After the step only if a continuing fallback also guarantees the output. A fallback that always returns or fails leaves only the success path. |
 
 Paths ending in `return` or `fail` do not reach later statements. The validator
@@ -1422,8 +1486,9 @@ agents, shell commands or scripts, check or create declared writes, or write
 logs. Both built-in
 adapters build a preview of the command arguments. No external command runs.
 
-Required outputs become `<output:name>`. Conditions, `param`, `return` and `fail`
-still execute. A branch can therefore differ from a real run. A consumer can
+Required outputs become `<output:name>`. A `for-in` whose source depends on
+an unresolved output skips its body rather than parsing the placeholder as JSON.
+Conditions, `param`, `return` and `fail` still execute. A branch can therefore differ from a real run. A consumer can
 fail on an input that an earlier step would have created.
 
 Uncaught errors stop execution. [`:on-fail`](#on-fail) handles step failures,
@@ -1456,8 +1521,8 @@ opens read-only; noninteractive `resume` requires an ID and rejects completed
 runs. An isolated run must still have pending publication to resume execution.
 For an unfinished run, `dfl resume <run_id>` replays the program from the start,
 skips completed top-level and nested operations, reuses recorded `if`/`until`
-decisions, and re-runs the operation that was in progress when execution
-stopped. `fail` is not a journaled step, so resuming a run that stopped at an
+decisions and saved `for-in` lists, and re-runs the operation that was in
+progress when execution stopped. `fail` is not a journaled step, so resuming a run that stopped at an
 explicit `fail` reaches the same `fail` again. Recovery is at-least-once:
 filesystem changes are not rolled back, and an interrupted turn can run again. A pending
 correction needs its original session. Completed validations are skipped. Completed agent outputs are restored from the
@@ -1626,6 +1691,10 @@ and write targets. Mock gates do not support refresh. Use `:error` instead of a 
 error. Tests never ask a person to decide or answer a pending real request.
 
 ### Expectations
+
+The test interpreter visits `for-in` iterations in input order even with
+`:parallel`. Mocks and `:order` are deterministic; tests do not measure
+concurrency or completion order.
 
 Each `expect` checks one condition. Existing agent counts and `:order` use
 the agent identity even when a run is named. A named run does not add a
@@ -1842,7 +1911,7 @@ server       = symbol | string ;
 ```
 
 ```ebnf
-stmt         = run | gate | validate | run-file | log | fail | shell | run-script | return | seq | parallel | if | until ;
+stmt         = run | gate | validate | run-file | log | fail | shell | run-script | return | seq | parallel | if | until | for-in ;
 run          = "(" "run" symbol? symbol string run-opt* ")" ;
 run-opt      = ":reads" "(" read-path* ")"
              | ":writes" "(" run-path* ")"
@@ -1877,6 +1946,8 @@ parallel     = "(" "parallel" stmt+ ")" ;
 if           = "(" "if" expr stmt stmt? ")" ;
 until        = "(" "until" expr until-opt* stmt+ ")" ;
 until-opt    = ":max" integer | ":on-limit" stmt ;
+for-in       = "(" "for-in" symbol items (":parallel" integer)? stmt+ ")" ;
+items        = "(" string* ")" | expr ;
 ```
 
 ```ebnf

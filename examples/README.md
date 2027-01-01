@@ -23,6 +23,7 @@ workspace is not a sandbox.
 ## Try without a model
 
 ```sh
+dfl run examples/for-in.dfl
 dfl exec examples/shell.dfl --param path=src
 dfl exec examples/run-script.dfl --param path=README.md
 dfl exec examples/param-fail.dfl --param scope=staged
@@ -182,6 +183,7 @@ The examples below use Pi or Codex. Instructions describe expected behavior; the
 | `shell`, `:env`, `:timeout`, `:on-fail` | [shell.dfl](shell.dfl) |
 | `if`, `not`, `and`, `or`, `exists?`, `contains?`, `read-file` | [control-flow.dfl](control-flow.dfl) |
 | `fail` and parameter validation | [param-fail.dfl](param-fail.dfl), [params.dfl](params.dfl) |
+| `for-in`, JSON input, nested literal lists and `:parallel` | [for-in.dfl](for-in.dfl) |
 | `parallel`, named calls and `concat` | [parallel.dfl](parallel.dfl) |
 | `seq`, `until`, `:max`, `:on-limit` and `{{output?:...}}` | [feature-with-review.dfl](feature-with-review.dfl), [fix.dfl](fix.dfl) |
 | `log`, `return` and child results | [workflows/review-changes.dfl](workflows/review-changes.dfl), [run-file.dfl](run-file.dfl) |

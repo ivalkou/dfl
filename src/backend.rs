@@ -23,6 +23,7 @@ pub struct StatusUsage {
 /// Outcome reported when a tracked statement finishes.
 pub enum TrackOutcome<'a> {
     Done,
+    Suspended,
     Interrupted,
     Failed(&'a str),
 }

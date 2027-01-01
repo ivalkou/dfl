@@ -412,7 +412,7 @@ impl<'a> Layout<'a> {
             l.continues |= l.returns || n.handler.is_some();
             l.returns = false;
         }
-        if looping {
+        if looping || n.kind == Kind::ForIn {
             let bar = "─".repeat(l.w / 2 + 6);
             l.shift(7);
             l.w += 14;
@@ -439,6 +439,10 @@ impl<'a> Layout<'a> {
                 format!("╰─ repeat {}┤", "─".repeat((l.w / 2).saturating_sub(10))),
                 None,
             );
+        }
+        // An empty collection bypasses even a terminal loop body.
+        if n.kind == Kind::ForIn {
+            l.continues = true;
         }
         if n.handler.is_some() || looping {
             let mut ok = Self::empty();

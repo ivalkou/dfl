@@ -267,13 +267,14 @@
                            """)))))
   (mock-script
     :responses ((:output "guard")
-                (:output "guard")
+                (:output "baseline")
                 (:output "guard")
                 (:output "approved"
                  :writes (((artifact "repairs.json")
                            "[{\"issues\":{\"DFL-001\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"files\":{\"old.rs\":null}}]")))))
+  (mock-script tasks :output "[\"DFL-001\"]")
   (mock-script
-    queue
+    prepare
     :responses ((:output "TASK"
                  :writes (((artifact "current-task.md")
                            """
@@ -282,8 +283,7 @@
                            DFL-001
                            """)
                           ((artifact "attempts.json")
-                           "{\"previous\":[],\"attempts\":[]}")))
-                (:output "DONE")))
+                           "{\"previous\":[],\"attempts\":[]}")))))
   (mock-script backup :output "saved")
   (mock-run regression :output "regression")
   (mock-run implementation :outputs ("attempt one" "attempt two"))
@@ -359,7 +359,9 @@
   (expect
     :prompt-contains analyst
     "Previous validation error: Missing IDs: DFL-001")
-  (expect :args "run-script:queue" ("next"))
+  (expect :args "run-script:tasks" ("tasks"))
+  (expect :args "run-script:prepare" ("prepare"))
+  (expect :env "run-script:prepare" "TASK_ID" "DFL-001")
   (expect :prompt-contains "run:review" "attempt two")
   (expect
     :env "run-script:budget"
@@ -401,8 +403,8 @@
             "run-script:status"
             analyst
             "run-script:status"
-            "run-script"
-            "run-script:queue"
+            "run-script:tasks"
+            "run-script:prepare"
             "run-script"
             "run-script:backup"
             engineer
@@ -417,7 +419,7 @@
             analyst
             analyst
             "run-script:recorded"
-            "run-script:queue"
+            "run-script"
             "shell"
             "run-script"
             "run-script:review-before"
@@ -508,8 +510,10 @@
                 ]
               }
               """)))
-  (mock-script :outputs ("guard" "guard"))
-  (mock-script queue :outputs ("TASK" "BLOCKED" "DONE"))
+  (mock-script :outputs ("baseline" "guard"))
+  (mock-script tasks :output "[\"DFL-001\",\"DFL-002\"]")
+  (mock-script prepare :outputs ("TASK" "BLOCKED"))
+  (expect :env "run-script:prepare" "TASK_ID" "DFL-002")
   (mock-file "lib/repair.dfl" :output "SKIPPED")
   (mock-shell :output "verified")
   (mock-script review-before :output "snapshot")
@@ -575,11 +579,11 @@
   (expect
     :order ("run-script:intake"
             "run-file:lib/plan.dfl"
-            "run-script"
-            "run-script:queue"
+            "run-script:tasks"
+            "run-script:prepare"
             "run-file:lib/repair.dfl"
-            "run-script:queue"
-            "run-script:queue"
+            "run-script:prepare"
+            "run-script"
             "shell"
             "run-script"
             "run-file:lib/final-cycle.dfl"
@@ -643,7 +647,7 @@
   (expect :error "Invalid repair plan after three attempts.")
   (expect :calls analyst 3)
   (expect :calls "run-script:status" 3)
-  (expect :calls "run-script:queue" 0))
+  (expect :calls "run-script:tasks" 0))
 
 (test
   "Three invalid final summaries stop before the gate and approval"
@@ -698,8 +702,9 @@
                 "completed": []
               }
               """)))
-  (mock-script :outputs ("guard" "guard"))
-  (mock-script queue :output "DONE")
+  (mock-script :outputs ("baseline" "guard"))
+  (mock-script tasks :output "[]")
+  (expect :calls "run-script:prepare" 0)
   (mock-shell :output "verified")
   (mock-script review-before :output "snapshot")
   (mock-run final-review :output "PASS:")
@@ -777,8 +782,8 @@
                   "review": "PASS: Проверено.", "acceptance": "PASS: Проверено."}]
               }
               """)))
-  (mock-script :outputs ("guard" "guard"))
-  (mock-script queue :output "DONE")
+  (mock-script :outputs ("baseline" "guard"))
+  (mock-script tasks :output "[]")
   (mock-shell :output "verified")
   (mock-run
     final-review

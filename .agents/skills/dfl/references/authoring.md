@@ -95,7 +95,7 @@ a line of text would close the block. The same template rules apply to both.
 
 ## Declare inputs
 
-- Prefer `:params`. Declare every parameter used in prompts, `shell` and
+- Prefer `:params`. Declare every external parameter used in prompts, `shell` and
   `run-script` commands/arguments/`:env` values, child arguments and `param`
   expressions. Without a
   `:default`, a declared parameter is required. Pass `--param topic=DFL` or
@@ -106,7 +106,7 @@ a line of text would close the block. The same template rules apply to both.
   metadata are not template-expanded.
 - Expressions can read effective parameter values with `(param "name")`
   (string, defaults applied). With `:params`, the name must be declared by
-  `:params` (validation error otherwise); without `:params`, a missing value
+  `:params` or bound by `for-in`; without `:params`, a missing value
   fails at runtime. `(fail "message")` aborts the current program with an
   explicit error; the message is non-empty literal text, not template-expanded.
   A parent `run-file :on-fail` can catch a child's `fail`; `fail` is allowed in
@@ -115,6 +115,31 @@ a line of text would close the block. The same template rules apply to both.
   workflow; `dfl info` prints them with declared parameters, and `dfl run`
   without a file shows them in the interactive picker, so give every declared
   parameter a `:description` and a sensible `:default` where possible.
+
+## Repeat steps for each item
+
+```scheme
+(for-in task (read-file (artifact "tasks.json"))
+  :parallel 3
+  (run worker "Review {{task}} without editing files."))
+```
+
+- Use [for-in](language.md#for-in) with a literal list like `("A" "B")` or a
+  string expression. For `(output "plan")`, ask for just a JSON array of
+  strings, without fences or commentary. DFL validates the whole list once,
+  keeps duplicates and skips the body for `[]`. Supply at least one step.
+- Use `{{task}}` in templates or `(param "task")` in expressions. Choose a
+  fresh name, distinct from parameters and enclosing bindings. Pass it to a
+  child explicitly: `(run-file "check.dfl" :task "{{task}}")`.
+- Omit `:parallel` or use `1` for sequential steps that need previous results.
+  Use a larger positive literal only for independent iterations. They share
+  files but not output updates. Keep gates (including child gates) and body
+  returns out of concurrent loops. The last update in input order wins;
+  there is no automatic collection. After a possibly empty loop, use
+  `{{output?:worker}}` rather than requiring a body-only output.
+- Dry runs skip unresolved output sources. Use `dfl test` for mock lists and
+  responses in input order. Resume and Retry reuse the saved list; Rerun
+  reads a new one.
 
 ## Pass text or files between steps
 
@@ -341,7 +366,8 @@ outputs. Recursion is forbidden; nesting is limited to 16 levels.
   `(output "result")`. A child without an executed `return`, or with an
   empty/whitespace value, succeeds with no output (required references fail
   at runtime, optional ones expand empty). `return` is not allowed inside
-  `parallel`; it is valid in `if`, `seq`, `until`, and `:on-fail` fallbacks.
+  `parallel` or a concurrent `for-in` body; it is valid in `if`, `seq`,
+  `until`, sequential `for-in` and `:on-fail` fallbacks outside those contexts.
 
 ## Select an adapter and model
 

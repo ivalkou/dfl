@@ -281,6 +281,7 @@ struct JournalInner {
     gates: GateHistory,
     turns: HashMap<String, RetryTurn>,
     decisions: HashMap<String, bool>,
+    loops: HashMap<String, Vec<String>>,
     leaves: HashMap<String, LeafOutcome>,
     sources: BTreeMap<String, SourceRecord>,
     snapshots: BTreeMap<PathBuf, Snapshot>,
@@ -411,6 +412,7 @@ impl Journal {
                 gates: GateHistory::default(),
                 turns: HashMap::new(),
                 decisions: HashMap::new(),
+                loops: HashMap::new(),
                 leaves: HashMap::new(),
                 sources,
                 snapshots: BTreeMap::new(),
@@ -473,6 +475,7 @@ impl Journal {
             gates: GateHistory::default(),
             turns: HashMap::new(),
             decisions: HashMap::new(),
+            loops: HashMap::new(),
             leaves: HashMap::new(),
             sources: BTreeMap::new(),
             snapshots: BTreeMap::new(),
@@ -645,6 +648,20 @@ impl Journal {
                         }
                     } else {
                         inner.sources.insert(source_path, record);
+                    }
+                }
+                "for_in" => {
+                    let stmt = required_str(&value, "stmt")
+                        .map_err(|message| journal_error(path, index, &message))?;
+                    let items =
+                        value
+                            .get("items")
+                            .and_then(Json::string_list)
+                            .ok_or_else(|| {
+                                journal_error(path, index, "for_in requires an array of strings")
+                            })?;
+                    if inner.loops.insert(stmt, items).is_some() {
+                        return Err(journal_error(path, index, "duplicate for_in snapshot"));
                     }
                 }
                 "decision" => {
@@ -1096,6 +1113,28 @@ impl Journal {
         );
         self.append_line(&line)?;
         inner.gates.resolve(decision.clone());
+        Ok(())
+    }
+
+    pub(crate) fn loop_items(&self, key: &str) -> Option<Vec<String>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .loops
+            .get(key)
+            .cloned()
+    }
+
+    pub(crate) fn record_loop(&self, key: &str, items: &[String]) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let line = format!(
+            r#"{{"type":"for_in","ts":{},"stmt":{},"items":{}}}"#,
+            unix_millis(),
+            json_string(key),
+            json_string_array(items)
+        );
+        self.append_line(&line)?;
+        inner.loops.insert(key.to_owned(), items.to_vec());
         Ok(())
     }
 

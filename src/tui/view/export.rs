@@ -384,6 +384,26 @@ impl Context<'_> {
                 self.step(then_branch, &format!("{id}/then"))?;
                 self.optional("else", else_branch.as_deref(), id, "else")?;
             }
+            ForIn {
+                name,
+                source,
+                parallel,
+                body,
+            } => {
+                let items = match source {
+                    ForSource::Literal(values) => strings(values),
+                    ForSource::Expr(value) => expression(value),
+                };
+                write!(
+                    self.out,
+                    r#""type":"for-in","name":{},"items":{items},"parallel":{parallel},"steps":"#,
+                    quote(name)
+                )?;
+                let outer = self.preview.in_parallel;
+                self.preview.in_parallel |= *parallel > 1;
+                self.body(body, id, "stmt")?;
+                self.preview.in_parallel = outer;
+            }
             Until {
                 cond,
                 max,

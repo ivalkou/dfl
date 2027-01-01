@@ -1149,6 +1149,7 @@ fn activity_and_details_show_latest_events() {
                 elapsed: Default::default(),
                 order: 1,
                 iteration: None,
+                item: None,
                 agent_log: None,
                 activity: (0..20).map(|i| format!("event-{i}")).collect(),
                 answer: None,

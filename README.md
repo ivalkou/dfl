@@ -98,6 +98,7 @@ results and verdicts always leads to the same retry decisions.
 | Verify results directly | Run tests, linters and builds as [shell steps](examples/shell.dfl). Check the outcome instead of relying on an agent's report. |
 | Limit retries | Set a maximum number of attempts and define what happens when the workflow reaches it. |
 | Test the retry rule without spending tokens | [Mock agent replies and shell results](docs/writing.md#test-workflows-without-agents) with `dfl test`. |
+| Repeat checks for each file | Use [for-in](examples/for-in.dfl) with a literal list or a JSON array of strings. Add `:parallel 3` to check up to three files at once. |
 | Get an independent review | Give a separate reviewer the diff and test log without the developer’s conversation history. Run multiple reviews in [parallel](examples/parallel.dfl). |
 | Check a handoff before the next agent starts | Require [Markdown sections](docs/writing.md#check-a-markdown-handoff) or a [JSON schema](docs/language.md#json-schemas) and allow corrections. |
 | Wait for an external decision | A [gate](docs/gates.md) pauses the workflow until a person or an external system approves, requests changes or rejects the step. |

@@ -47,8 +47,14 @@ impl Node {
                 if s.status == "restored" && !s.elapsed.is_zero() {
                     Some(format!("{} · {}", self.title, elapsed_time(s)))
                 } else {
-                    s.iteration
-                        .map(|(iteration, max)| format!("until · {iteration}/{max}"))
+                    s.iteration.map(|(iteration, max)| {
+                        if self.kind == super::Kind::ForIn {
+                            let item = s.item.map(|i| format!(" · item {i}")).unwrap_or_default();
+                            format!("{} · {iteration}/{max} done{item}", self.title)
+                        } else {
+                            format!("until · {iteration}/{max}")
+                        }
+                    })
                 }
             });
         }
@@ -336,7 +342,12 @@ impl Live {
                         node.live_title.as_deref().unwrap_or(&node.title)
                     )
                 } else {
-                    format!("{}{}  ·  {}", node.badge, step.status, node.title)
+                    format!(
+                        "{}{}  ·  {}",
+                        node.badge,
+                        step.status,
+                        node.live_title.as_deref().unwrap_or(&node.title)
+                    )
                 };
                 lines.push(match step.status {
                     "done" | "restored" => console::bold_green(&label),
@@ -453,6 +464,7 @@ mod tests {
             elapsed: Duration::from_millis(1250),
             order,
             iteration: None,
+            item: None,
             agent_log: None,
             activity: vec!["reading notes".into()],
             answer: None,
@@ -493,6 +505,34 @@ mod tests {
                 "{lines:?}"
             );
             live.key(&Key::Char('\t'));
+        }
+    }
+
+    #[test]
+    fn for_in_progress_is_visible_in_tree_graph_and_details() {
+        let mut live = pane(r#"(dfl 1) (for-in task ("A" "B") :parallel 3 (log "visit"))"#);
+        let mut parent = step("running", 1);
+        parent.iteration = Some((1, 2));
+        parent.item = Some(2);
+        let steps = HashMap::from([("root/stmt:0".into(), parent)]);
+        for mode in ["Tree", "Graph", "Details"] {
+            assert_eq!(live.mode(), mode);
+            let text = live.render(40, 120, &steps).join("\n");
+            for part in ["for-in task", "parallel 3", "1/2 done", "item 2"] {
+                assert!(text.contains(part), "{text}");
+            }
+            assert!(!text.contains("until") && !text.contains("limit → fail"));
+            if mode == "Graph" {
+                assert!(text.contains("repeat"));
+            }
+            if mode == "Details" {
+                assert!(text.contains("Steps per item"));
+            }
+            live.key(&if mode == "Tree" {
+                Key::Char('\t')
+            } else {
+                Key::Enter
+            });
         }
     }
 

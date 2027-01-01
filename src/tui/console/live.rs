@@ -17,6 +17,7 @@ pub struct LiveStep {
     pub elapsed: Duration,
     pub order: usize,
     pub iteration: Option<(u32, u32)>,
+    pub item: Option<u32>,
     pub activity: Vec<String>,
     pub agent_log: Option<std::path::PathBuf>,
     pub answer: Option<Arc<str>>,
@@ -31,6 +32,7 @@ struct Entry {
     elapsed: Option<Duration>,
     order: usize,
     iteration: Option<(u32, u32)>,
+    items: Option<Box<Items>>,
     agent_step: Option<usize>,
     agent_log: Option<std::path::PathBuf>,
     activity: Vec<(Option<String>, String)>,
@@ -408,14 +410,107 @@ pub fn live_usage() -> String {
     usage
 }
 
+// Keep worker events separate by runtime address. The static tree has one
+// body, so show the newest active item, then the last completed one.
+#[derive(Default)]
+struct Items {
+    active: Vec<u32>,
+    retained: Option<(u32, ItemOutcome)>,
+}
+
+// Higher priority wins regardless of worker completion order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ItemOutcome {
+    Done,
+    Suspended,
+    Failed,
+    Interrupted,
+}
+
+impl Items {
+    fn visible(&self) -> Option<u32> {
+        self.active
+            .last()
+            .copied()
+            .or(self.retained.map(|(i, _)| i))
+    }
+}
+
+fn item_parent(addr: &str) -> Option<(&str, u32)> {
+    let (parent, segment) = addr.rsplit_once('/')?;
+    let (_, index) = segment.split_once(":iter:")?;
+    Some((parent, index.parse().ok()?))
+}
+
+struct ItemGuard {
+    parent: String,
+    index: u32,
+    outcome: ItemOutcome,
+}
+
+impl Drop for ItemGuard {
+    fn drop(&mut self) {
+        let mut guard = lock();
+        let Some(state) = guard.as_mut() else { return };
+        let Some(step) = state.steps.get_mut(&self.parent) else {
+            return;
+        };
+        let Some(items) = &mut step.items else { return };
+        items.active.retain(|i| *i != self.index);
+        if self.outcome == ItemOutcome::Done {
+            if let Some((completed, total)) = &mut step.iteration {
+                *completed = completed.saturating_add(1).min(*total);
+            }
+        }
+        // Keep the last success, but break ties between errors by input index.
+        let discard = match items.retained {
+            Some((index, outcome))
+                if outcome > self.outcome
+                    || (outcome == self.outcome
+                        && outcome != ItemOutcome::Done
+                        && index < self.index) =>
+            {
+                Some(self.index)
+            }
+            _ => items
+                .retained
+                .replace((self.index, self.outcome))
+                .map(|(i, _)| i),
+        };
+        if let Some(previous) = discard {
+            let addr = dfl::journal::extend_addr(&self.parent, &format!("iter:{previous}"));
+            let prefix = format!("{addr}/");
+            state.steps.retain(|key, _| !key.starts_with(&prefix));
+        }
+    }
+}
+
 pub fn live_steps() -> HashMap<String, LiveStep> {
     let state = lock();
     let Some(state) = state.as_ref() else {
         return HashMap::new();
     };
-    state
-        .steps
-        .iter()
+    let mut visible: HashMap<String, &Entry> = HashMap::new();
+    for (addr, step) in &state.steps {
+        // Never mix answers, logs or badges from different concurrent items.
+        if addr.match_indices('/').any(|(i, _)| {
+            item_parent(&addr[..i]).is_some_and(|(parent, index)| {
+                state
+                    .steps
+                    .get(parent)
+                    .and_then(|e| e.items.as_ref())
+                    .is_some_and(|items| items.visible() != Some(index))
+            })
+        }) {
+            continue;
+        }
+        let id = dfl::journal::static_step_id(addr);
+        if !visible.get(&id).is_some_and(|old| old.order > step.order) {
+            visible.insert(id, step);
+        }
+    }
+    visible
+        .into_iter()
         .map(|(id, step)| {
             let elapsed = step.elapsed.unwrap_or_else(|| step.started.elapsed());
             let snapshot = LiveStep {
@@ -425,6 +520,7 @@ pub fn live_steps() -> HashMap<String, LiveStep> {
                 agent_log: step.agent_log.clone(),
                 order: step.order,
                 iteration: step.iteration,
+                item: step.items.as_ref().and_then(|items| items.visible()),
                 activity: step
                     .activity
                     .iter()
@@ -437,7 +533,7 @@ pub fn live_steps() -> HashMap<String, LiveStep> {
                     })
                     .collect(),
             };
-            (id.clone(), snapshot)
+            (id, snapshot)
         })
         .collect()
 }
@@ -472,11 +568,25 @@ pub fn track_begin(addr: &str) -> Box<dyn std::any::Any> {
     if !live_active() {
         return Box::new(());
     }
-    let id = dfl::journal::static_step_id(addr);
+    let id = addr.to_owned();
     let mut restored = false;
     {
         let mut guard = lock();
         if let Some(state) = guard.as_mut() {
+            if let Some((parent, index)) = item_parent(addr) {
+                if let Some(items) = state
+                    .steps
+                    .get_mut(parent)
+                    .and_then(|step| step.items.as_mut())
+                {
+                    items.active.push(index);
+                    return Box::new(ItemGuard {
+                        parent: parent.into(),
+                        index,
+                        outcome: ItemOutcome::Failed,
+                    });
+                }
+            }
             state.order += 1;
             let log = state.restored_logs.remove(addr);
             restored = log.is_some();
@@ -487,6 +597,7 @@ pub fn track_begin(addr: &str) -> Box<dyn std::any::Any> {
                 elapsed: restored.then_some(elapsed),
                 order: state.order,
                 iteration: None,
+                items: None,
                 agent_step: None,
                 agent_log,
                 activity: Vec::new(),
@@ -507,12 +618,22 @@ pub fn track_begin(addr: &str) -> Box<dyn std::any::Any> {
 }
 
 pub fn track_end(mut guard: Box<dyn std::any::Any>, outcome: TrackOutcome<'_>) {
+    if let Some(item) = guard.downcast_mut::<ItemGuard>() {
+        item.outcome = match outcome {
+            TrackOutcome::Done => ItemOutcome::Done,
+            TrackOutcome::Suspended => ItemOutcome::Suspended,
+            TrackOutcome::Failed(_) => ItemOutcome::Failed,
+            TrackOutcome::Interrupted => ItemOutcome::Interrupted,
+        };
+        return;
+    }
     let Some(tracked) = guard.downcast_mut::<TrackGuard>() else {
         return;
     };
     match outcome {
         TrackOutcome::Done if tracked.restored => tracked.scope.0 = "restored",
         TrackOutcome::Done => tracked.scope.0 = "done",
+        TrackOutcome::Suspended => tracked.scope.0 = "suspended",
         TrackOutcome::Interrupted => tracked.scope.0 = "interrupted",
         TrackOutcome::Failed(message) => {
             live_activity(message);
@@ -572,6 +693,10 @@ pub(crate) fn live_iteration(iteration: u32, max: u32) {
     };
     if let Some(step) = state.steps.get_mut(id) {
         step.iteration = Some((iteration, max));
+        // Until starts at one. For-in declares its size once, before spawning workers.
+        if iteration == 0 {
+            step.items = Some(Box::default());
+        }
         // Clear only the live subtree. Restored logs use full iteration addresses.
         let prefix = format!("{id}/");
         state.steps.retain(|key, _| !key.starts_with(&prefix));
@@ -985,6 +1110,129 @@ mod tests {
         assert_eq!(stats, "stats");
         let lines: Vec<_> = after.iter().flat_map(|block| block.lines(80)).collect();
         assert_eq!(lines, ["dfl resume test", "interrupted"]);
+    }
+
+    #[test]
+    fn failed_item_survives_other_workers_finishing() {
+        with_live_test(|| {
+            let parent = track_begin("root/6:stmt:0");
+            live_iteration(0, 2);
+            let first = track_begin("root/6:stmt:0/6:iter:1");
+            let second = track_begin("root/6:stmt:0/6:iter:2");
+            track_end(first, TrackOutcome::Failed("failed"));
+            track_end(second, TrackOutcome::Done);
+            track_end(parent, TrackOutcome::Failed("failed"));
+            let steps = live_steps();
+            assert_eq!(steps["root/stmt:0"].iteration, Some((1, 2)));
+            assert_eq!(steps["root/stmt:0"].item, Some(1));
+        });
+    }
+
+    #[test]
+    fn item_errors_follow_input_order_unless_interrupted() {
+        with_live_test(|| {
+            for interrupted in [false, true] {
+                let parent = track_begin("root/6:stmt:0");
+                live_iteration(0, 3);
+                let workers = [1, 2, 3].map(|i| track_begin(&format!("root/6:stmt:0/6:iter:{i}")));
+                for (i, worker) in workers.into_iter().enumerate().rev() {
+                    let child = track_begin(&format!("root/6:stmt:0/6:iter:{}/6:stmt:0", i + 1));
+                    live_answer(Some(&format!("answer {}", i + 1)));
+                    let outcome = || {
+                        if interrupted && i == 1 {
+                            TrackOutcome::Interrupted
+                        } else {
+                            TrackOutcome::Failed("failed")
+                        }
+                    };
+                    track_end(child, outcome());
+                    track_end(worker, outcome());
+                }
+                track_end(
+                    parent,
+                    if interrupted {
+                        TrackOutcome::Interrupted
+                    } else {
+                        TrackOutcome::Failed("failed")
+                    },
+                );
+                let steps = live_steps();
+                assert_eq!(
+                    steps["root/stmt:0"].item,
+                    Some(if interrupted { 2 } else { 1 })
+                );
+                assert_eq!(
+                    steps["root/stmt:0/stmt:0"].answer.as_deref(),
+                    Some(if interrupted { "answer 2" } else { "answer 1" })
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn suspended_gate_keeps_the_current_item_without_counting_it() {
+        with_live_test(|| {
+            let parent = track_begin("root/6:stmt:0");
+            live_iteration(0, 2);
+            track_end(track_begin("root/6:stmt:0/6:iter:1"), TrackOutcome::Done);
+            track_end(
+                track_begin("root/6:stmt:0/6:iter:2"),
+                TrackOutcome::Suspended,
+            );
+            track_end(parent, TrackOutcome::Done);
+            let steps = live_steps();
+            assert_eq!(steps["root/stmt:0"].iteration, Some((1, 2)));
+            assert_eq!(steps["root/stmt:0"].item, Some(2));
+        });
+    }
+
+    #[test]
+    fn parallel_items_keep_distinct_logs_and_restore_the_remaining_worker() {
+        with_live_test(|| {
+            let parent = "root/6:stmt:0";
+            let first = format!("{parent}/6:iter:1");
+            let second = format!("{parent}/6:iter:2");
+            let leaf = format!("{first}/6:stmt:0");
+            let id = "root/stmt:0/stmt:0";
+            live_restore_logs(HashMap::from([(
+                leaf.clone(),
+                (Some("saved".into()), Duration::from_secs(3)),
+            )]));
+            let scope = track_begin(parent);
+            live_iteration(0, 2);
+            let worker = track_begin(&first);
+            let child = track_begin(&leaf);
+            live_answer(Some("saved answer"));
+            thread::spawn(move || {
+                let worker = track_begin(&second);
+                assert!(!live_steps().contains_key(id));
+                let child = track_begin(&format!("{second}/6:stmt:0"));
+                live_answer(Some("new answer"));
+                let steps = live_steps();
+                assert_eq!(steps["root/stmt:0"].item, Some(2));
+                assert_eq!(steps[id].answer.as_deref(), Some("new answer"));
+                assert!(steps[id].agent_log.is_none());
+                track_end(child, TrackOutcome::Done);
+                track_end(worker, TrackOutcome::Done);
+            })
+            .join()
+            .unwrap();
+            let steps = live_steps();
+            assert_eq!(steps["root/stmt:0"].iteration, Some((1, 2)));
+            assert_eq!(steps["root/stmt:0"].item, Some(1));
+            assert_eq!(steps[id].answer.as_deref(), Some("saved answer"));
+            assert_eq!(steps[id].status, "running");
+            track_end(child, TrackOutcome::Done);
+            track_end(worker, TrackOutcome::Done);
+            track_end(scope, TrackOutcome::Done);
+            let steps = live_steps();
+            assert_eq!(steps["root/stmt:0"].iteration, Some((2, 2)));
+            assert_eq!(steps[id].status, "restored");
+            assert_eq!(
+                steps[id].agent_log.as_deref(),
+                Some(std::path::Path::new("saved"))
+            );
+        });
     }
 
     #[test]

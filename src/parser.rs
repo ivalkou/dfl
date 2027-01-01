@@ -2,8 +2,8 @@
 
 use crate::ast::{
     is_valid_param_name, AgentPath, AgentSpec, AgentVars, Choice, ChoiceSource, DocumentSpec, Expr,
-    ExprKind, GateChoices, Locator, ModelProfile, ModelProfiles, ModelRef, ParamSpec, Params,
-    Program, Section, Stmt, StmtKind,
+    ExprKind, ForSource, GateChoices, Locator, ModelProfile, ModelProfiles, ModelRef, ParamSpec,
+    Params, Program, Section, Stmt, StmtKind,
 };
 use crate::error::{Error, Result};
 use crate::sexp::{self, Sexp, SexpKind, Span};
@@ -820,10 +820,11 @@ fn parse_stmt_items(items: &[Sexp], span: Span) -> Result<Stmt> {
                 span,
             })
         }
+        "for-in" => parse_for_in(items, span),
         "until" => parse_until(items, span),
         other => Err(Error::parse(
             format!(
-                "unknown form '{other}'; expected run, gate, validate, run-file, run-script, log, fail, shell, return, seq, parallel, if, or until"
+                "unknown form '{other}'; expected run, gate, validate, run-file, run-script, log, fail, shell, return, seq, parallel, if, for-in, or until"
             ),
             Some(span),
         )),
@@ -1318,6 +1319,61 @@ fn parse_run(items: &[Sexp], span: Span) -> Result<Stmt> {
             writes,
             retries: retries.unwrap_or_default(),
             on_fail,
+        },
+        span,
+    })
+}
+
+fn parse_for_in(items: &[Sexp], span: Span) -> Result<Stmt> {
+    let [_, binding, source, rest @ ..] = items else {
+        return Err(Error::parse(
+            "for-in: expected (for-in name source [:parallel N] <body>...)",
+            Some(span),
+        ));
+    };
+    let name = as_symbol(binding, "for-in: variable name")?.to_string();
+    let source = match &source.kind {
+        SexpKind::List(values) if values.first().and_then(Sexp::symbol).is_none() => {
+            ForSource::Literal(parse_string_list(source, "for-in: literal source")?)
+        }
+        _ => ForSource::Expr(parse_expr(source)?),
+    };
+    let mut parallel = 1;
+    let mut rest = rest;
+    if rest.first().and_then(Sexp::keyword) == Some("parallel") {
+        let value = rest.get(1).ok_or_else(|| {
+            Error::parse("for-in: key :parallel has no value", Some(rest[0].span))
+        })?;
+        parallel = usize::try_from(as_int(value, "for-in :parallel")?)
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| {
+                Error::parse(
+                    "for-in :parallel must be a positive integer",
+                    Some(value.span),
+                )
+            })?;
+        rest = &rest[2..];
+    }
+    if let Some(key) = rest.first().and_then(Sexp::keyword) {
+        return Err(Error::parse(
+            format!("for-in: unknown or duplicate key :{key}"),
+            Some(rest[0].span),
+        ));
+    }
+    if rest.is_empty() {
+        return Err(Error::parse(
+            "for-in: at least one statement is required in the body",
+            Some(span),
+        ));
+    }
+    let body = rest.iter().map(parse_stmt_node).collect::<Result<_>>()?;
+    Ok(Stmt {
+        kind: StmtKind::ForIn {
+            name,
+            source,
+            parallel,
+            body,
         },
         span,
     })
@@ -2345,6 +2401,48 @@ mod tests {
         ];
         for source in invalid {
             assert!(parse_program(source).is_err(), "source accepted: {source}");
+        }
+    }
+
+    #[test]
+    fn parses_for_in_sources_and_parallelism() {
+        let program = parse_program(
+            r#"(dfl 1)
+            (for-in task ("A" "B") :parallel 3 (log "start") (log "done"))
+            (for-in task (read-file (artifact "tasks.json")) (return (param "task")))"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            &program.body[0].kind,
+            StmtKind::ForIn { name, source: ForSource::Literal(items), parallel: 3, body }
+                if name == "task" && items == &["A", "B"] && body.len() == 2
+        ));
+        assert!(matches!(
+            &program.body[1].kind,
+            StmtKind::ForIn {
+                source: ForSource::Expr(_),
+                parallel: 1,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_for_in_syntax() {
+        for form in [
+            "(for-in)",
+            "(for-in task ())",
+            "(for-in task () :parallel 2)",
+            "(for-in \"task\" () (return))",
+            "(for-in task (\"A\" #t) (return))",
+            "(for-in task () :parallel)",
+            "(for-in task () :parallel 0 (return))",
+            "(for-in task () :parallel -1 (return))",
+            "(for-in task () :parallel \"3\" (return))",
+            "(for-in task () :parallel 1 :parallel 2 (return))",
+            "(for-in task () :max 2 (return))",
+        ] {
+            assert!(parse_program(&format!("(dfl 1) {form}")).is_err(), "{form}");
         }
     }
 

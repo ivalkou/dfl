@@ -533,26 +533,30 @@ def main(action):
     attempts = artifacts / 'attempts.json'
     if n < len(tasks):
         issues = {key: issue_digest(findings[key]) for key in tasks[n]['ids']}
-    if action == 'next':
-        if n == len(tasks):
-            write(baseline, json_text(workspace()))
-            write(history, json_text([]))
-            print('DONE')
+    if action == 'prepare':
+        key = os.environ['TASK_ID']
+        # A blocked task can be saved just before its step is journaled.
+        if (n and completed[-1]['ids'][0] == key and 'skipped' in completed[-1]
+                and unresolved.intersection(tasks[n - 1]['depends'])):
+            print('BLOCKED')
+            return
+        require(n < len(tasks) and tasks[n]['ids'][0] == key, 'Unexpected repair task')
+        write(active, current(n, tasks[n]))
+        blocked = unresolved.intersection(tasks[n]['depends'])
+        if blocked:
+            reason = 'Не выполнены зависимости: ' + ', '.join(sorted(blocked))
+            completed.append({'ids': tasks[n]['ids'], 'changed': [], 'skipped': reason})
+            save(state)
+            print('BLOCKED')
         else:
-            write(active, current(n, tasks[n]))
-            blocked = unresolved.intersection(tasks[n]['depends'])
-            if blocked:
-                reason = 'Не выполнены зависимости: ' + ', '.join(sorted(blocked))
-                completed.append({'ids': tasks[n]['ids'], 'changed': [], 'skipped': reason})
-                save(state)
-                print('BLOCKED')
-            else:
-                write(artifacts / 'before.json', json_text(workspace()))
-                prior = previous_history(artifacts, name, issues)
-                write(attempts, json_text(dict(issues=issues, previous=prior, attempts=[])))
-                print('TASK')
+            write(artifacts / 'before.json', json_text(workspace()))
+            prior = previous_history(artifacts, name, issues)
+            write(attempts, json_text(dict(issues=issues, previous=prior, attempts=[])))
+            print('TASK')
         return
 
+    if action == 'baseline':
+        require(n == len(tasks), 'Unfinished repair tasks')
     # A replay after the atomic progress write still sees the previous task.
     previous = False
     if active.exists() or active.is_symlink() or n or action in ('complete', 'skip'):
@@ -561,7 +565,13 @@ def main(action):
         require((previous and (action in ('complete', 'skip') or n == len(tasks)))
                 or (n < len(tasks) and text == current(n, tasks[n])),
                 'Current task does not match progress')
-    if action == 'attempt':
+    if action == 'tasks':
+        # Validation guarantees a unique first finding ID for each group.
+        print(json.dumps([task['ids'][0] for task in tasks[n:]]))
+    elif action == 'baseline':
+        write(baseline, json_text(workspace()))
+        write(history, json_text([]))
+    elif action == 'attempt':
         require(n < len(tasks), 'No active repair task')
         log = json.loads(read(attempts), object_pairs_hook=unique_fields)
         # The journal supplies the last committed index, even on a replay after either write.
@@ -681,7 +691,7 @@ def main(action):
             write(pending_file, expected)
             print('REVISE' if issues else 'PASS')
     elif action != 'guard':
-        raise ValueError('Expected init, plan, next, retry, attempt, skip, complete, decide, feedback, revise, automatic, fingerprint, result, failed, approved or guard')
+        raise ValueError('Expected init, plan, tasks, prepare, baseline, retry, attempt, skip, complete, decide, feedback, revise, automatic, fingerprint, result, failed, approved or guard')
 
 
 if __name__ == '__main__':

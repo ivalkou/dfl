@@ -739,18 +739,39 @@ fn replay_steps(
 ) -> Vec<(String, String, console::LiveStep)> {
     let mut steps = Vec::new();
     let mut previous: Option<(usize, String)> = None;
+    let mut loops = HashMap::new();
     for event in records(raw).filter_map(parse_json_line) {
         if dfl::cancel::stopping() {
             break;
         }
         let log = summary.match_leaf(&event);
         let kind = event.get("type").and_then(Json::as_str);
+        let stmt = event.get("stmt").and_then(Json::as_str).unwrap_or_default();
+        if kind == Some("for_in") {
+            if let Some(items) = event.get("items").and_then(Json::as_array) {
+                loops.insert(stmt.to_owned(), items.len());
+            }
+            continue;
+        }
         if !matches!(kind, Some("leaf" | "decision")) {
             continue;
         }
+        // Only snapshot-backed iterations are for-in items; until also uses iter:N.
+        let mut prefix = String::new();
+        for (split, _) in stmt.match_indices('/') {
+            let Some(total) = loops.get(&stmt[..split]) else {
+                continue;
+            };
+            let segment = stmt[split + 1..].split('/').next().unwrap_or_default();
+            if let Some(index) = segment
+                .split_once(":iter:")
+                .and_then(|(_, n)| n.parse::<usize>().ok())
+            {
+                prefix.push_str(&format!("item {index}/{total} · "));
+            }
+        }
         let count = steps.len() + 1;
         if kind == Some("decision") {
-            let stmt = event.get("stmt").and_then(Json::as_str).unwrap_or_default();
             let id = journal::static_step_id(stmt);
             let Some(value) = event.get("value").and_then(Json::as_bool) else {
                 continue;
@@ -777,15 +798,16 @@ fn replay_steps(
             steps.push((
                 format!("decision:{count}"),
                 if title == "if" {
-                    activity.clone()
+                    format!("{prefix}{activity}")
                 } else {
-                    format!("until · {activity}")
+                    format!("{prefix}until · {activity}")
                 },
                 console::LiveStep {
                     status: "done",
                     elapsed: Duration::ZERO,
                     order: count,
                     iteration: None,
+                    item: None,
                     answer: None,
                     activity: vec![activity],
                     agent_log: None,
@@ -807,6 +829,7 @@ fn replay_steps(
             elapsed,
             order: count,
             iteration: None,
+            item: None,
             agent_log,
             answer: output.map(|s| clean(s, true).into()),
             activity: event
@@ -817,7 +840,7 @@ fn replay_steps(
                 .collect(),
         };
         // Static IDs collapse loop iterations. The ordinal distinguishes every leaf.
-        steps.push((format!("leaf:{count}"), name, step));
+        steps.push((format!("leaf:{count}"), format!("{prefix}{name}"), step));
         if let Some(output) = output.filter(|s| !s.is_empty()) {
             if let Some((index, last)) = &previous {
                 if last == output {
@@ -930,6 +953,20 @@ mod tests {
             records("ok\n\nnext\npartial").collect::<Vec<_>>(),
             ["ok", "next"]
         );
+    }
+
+    #[test]
+    fn replay_labels_for_in_steps_by_input_index_not_completion_order() {
+        let raw = r#"{"type":"for_in","stmt":"root/6:stmt:0","items":["same","same"]}
+{"type":"leaf","stmt":"root/6:stmt:0/6:iter:2/6:stmt:0","ok":true}
+{"type":"decision","stmt":"root/6:stmt:0/6:iter:1/6:stmt:0","value":true}
+{"type":"leaf","stmt":"root/6:stmt:1/6:iter:1/6:stmt:0","ok":true}
+"#;
+        let steps = replay_steps(raw, &mut StepSummary::default(), &mut Vec::new());
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].1, "item 2/2 · Step 1");
+        assert_eq!(steps[1].1, "item 1/2 · if #t → then");
+        assert_eq!(steps[2].1, "Step 3");
     }
 
     #[test]

@@ -281,6 +281,13 @@ impl Printer {
                 Some("agent" | "adapter" | "dfl" | "set" | "spec" | "section" | "validate") => {
                     i == 1
                 }
+                Some("for-in") => {
+                    i == 1
+                        || (i == 2
+                            && self
+                                .flat(item, self.width.saturating_sub(column + 1))
+                                .is_some())
+                }
                 Some("run" | "gate" | "shell" | "run-file" | "run-script") => {
                     i <= 2 && item.symbol().is_some()
                 }
@@ -307,8 +314,8 @@ impl Printer {
                     column += 1;
                 }
             } else {
-                let blank = i > 1
-                    && matches!(head, Some("until" | "parallel" | "seq"))
+                let blank = (i > 1 && matches!(head, Some("until" | "parallel" | "seq"))
+                    || i > 2 && head == Some("for-in"))
                     && key.is_none()
                     && keyword.is_none();
                 self.gap(&mut out, end, item.span.start, indent, blank);
@@ -477,6 +484,15 @@ mod tests {
         assert!(formatted.contains("\n\n  (log \"done\")"));
         assert!(formatted.contains("\n\n(seq"));
         assert!(formatted.contains("\n\n(and"));
+    }
+
+    #[test]
+    fn for_in_groups_the_binding_and_separates_body_steps() {
+        let source = r#"(for-in task (output "plan") :parallel 3 (run worker "Perform {{task}}") (log "done"))"#;
+        assert_eq!(
+            stable(source),
+            "(for-in task (output \"plan\")\n  :parallel 3\n\n  (run worker \"Perform {{task}}\")\n\n  (log \"done\"))\n"
+        );
     }
 
     #[test]
