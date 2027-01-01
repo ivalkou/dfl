@@ -1158,7 +1158,6 @@ echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"new","st
     #[cfg(unix)]
     #[test]
     fn cancelled_discovery_reaps_child_and_prevents_launch() {
-        use std::os::unix::fs::PermissionsExt;
         // The cancellation flag is process-wide and cannot be reset.
         const CHILD: &str = "DFL_TEST_CODEX_CANCEL_CHILD";
         if std::env::var_os(CHILD).is_none() {
@@ -1172,15 +1171,14 @@ echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"new","st
         }
         cancel::install();
         let root = Scratch::create(&std::env::temp_dir()).unwrap();
-        let bin = root
-            .write(
-                "fake-codex",
-                "#!/bin/sh\necho $$ > pid\nkill -TERM $PPID\nexec sleep 5\n",
-            )
-            .unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut discovery = Command::new("/bin/sh");
+        discovery.args([
+            "-c",
+            "echo $$ > pid; kill -TERM $PPID; exec sleep 5",
+            "fake-codex",
+        ]);
         let deadline = AgentDeadline::new("test", Duration::from_secs(3));
-        let error = list_mcp(Command::new(&bin), &root.0, &root.0, &deadline).unwrap_err();
+        let error = list_mcp(discovery, &root.0, &root.0, &deadline).unwrap_err();
         assert!(error.is_interrupted(), "{error}");
         let pid = fs::read_to_string(root.0.join("pid")).unwrap();
         assert!(!cancel::process_alive(pid.trim().parse().unwrap()));
