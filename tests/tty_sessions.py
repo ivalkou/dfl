@@ -496,6 +496,8 @@ pane = {"ORCA_PANE_KEY": "test-pane", "ORCA_AGENT_PANE": "1"}
 Path("keys.dfl").write_text('(dfl 1) (shell "sleep 30")')
 with Session("run", "keys.dfl", "--config", "init.dfl", extra_env=pane) as tty:
     tty.expect("Ctrl+C", "shell", "Tree")
+    # The tree can show the shell before Orca receives its activity title.
+    tty.wait(lambda: "DFL · keys · shell" in titles(tty), "shell activity title")
     assert b"\x1b[>1u" in tty.output
     tty.send(b"\r")
     tty.expect("[Esc] back")
