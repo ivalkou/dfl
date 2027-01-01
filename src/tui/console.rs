@@ -887,6 +887,10 @@ impl Backend for ConsoleBackend {
         live_agent_log(path);
     }
 
+    fn live_agent_step(&self) -> Option<usize> {
+        live::live_agent_step()
+    }
+
     fn defer(&self, text: &str, stderr: bool) {
         live::defer(text, stderr);
     }

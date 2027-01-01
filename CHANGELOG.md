@@ -84,6 +84,39 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   the entire workflow tree, including unused and Git-ignored regular files.
   Keep secrets outside it. Standalone workflows can use a dedicated script
   subdirectory without snapshotting the entire project.
+- `dfl workspace`, `dfl diff` and **[3] Changes** now recognize direct runs
+  when `.dfl` links to a directory inside the program workspace. Git comparisons
+  show changes since launch without including run data.
+- When a gate handler fails or is interrupted, the live dashboard now marks
+  the gate and enclosing steps as `failed` or `interrupted` instead of `done`.
+- `dfl fmt` now rejects unknown `:adapter` names in the startup config before
+  writing files or printing formatted output. `--width` still skips the config.
+- DFL now rejects repeated `--prompt` flags instead of silently using the
+  last value.
+- Run history and the restored dashboard now show the log and duration of
+  the accepted attempt, even if an earlier attempt exited successfully but
+  failed an output check.
+- Text and JSONL output now report a failed agent, shell or script attempt
+  when DFL cannot write `step_end` to `run.jsonl`, even if the process succeeded.
+- `dfl resume` now repairs an interrupted write to `run.jsonl` before appending
+  `run_resume`. It keeps complete events and restores step numbers even when
+  the last write stopped inside a UTF-8 character.
+- If the OS cannot start a `parallel` branch thread, DFL waits for the
+  branches already running and records the failure instead of panicking
+  and leaving the run marked `running`.
+- After a timeout or interruption, Activity in Details no longer shows agent
+  messages, reasoning or tool calls logged only for diagnostics.
+- The dashboard’s compact Details log no longer shows Codex tool results as
+  arguments when a completion has no matching start or explicit arguments.
+  Both compact and expanded logs show Codex tool errors even when the result
+  is `null`.
+- The dashboard’s Result tab now shows only Pi and Codex answers that pass
+  output checks. Streamed text, JSONL and logs still include rejected attempts.
+- `dfl view` now reports inherited `:isolate` conflicts at the affected
+  `run-file` call in Tree, Graph and JSON without hiding other branches.
+- `check_source` and `check_source_for_adapter` now reject direct imports of
+  workflows and count the first `include` toward the 16-edge limit, just as
+  file-based checks do.
 - Isolated runs and forks preserve Git ignore rules from the original
   repository, including `.git/info/exclude` and parent `.gitignore` files.
   Ignored files stay out of diffs, checkpoints and publication even when
@@ -96,12 +129,22 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   Unicode whitespace in names. The escapes `\n`, `\t` and `\r` count as
   whitespace in ordinary strings only. VS Code no longer highlights templates
   in unquoted symbols.
+- `examples/run-script.dfl --param path=-` now counts nonblank lines in the
+  file named `-` instead of reading standard input.
 - The [line counter](examples/scripts/count-lines.sh) now preserves `grep`'s
   exit status on read errors so `:on-fail` runs instead of reporting a count.
+- Corrected the [model profile documentation](docs/language.md#model-profiles):
+  without `:models`, DFL omits `--model`, sets `DFL_AGENT_MODEL` to an empty
+  string and preserves explicit thinking levels.
+- The editor guides and `examples/parallel.dfl` now correctly identify `v`
+  as the key to switch between Graph and Tree in interactive `dfl view`.
 - The [development guide](docs/development.md) now selects the integration
   tests for both patch starters and lists Git as a requirement for the fork test.
 - `dfl resume` now rejects fractional journal versions such as `1.5` instead
   of truncating them to `1`.
+- `review-changes.dfl` and `param-fail.dfl` now reject isolated runs instead
+  of checking a snapshot that hides local changes. If isolation is enabled
+  by default, pass `--no-isolate` to inspect the original Git index and working tree.
 - The **Review local changes** starter skips the current run's data even when
   `.dfl` or `.dfl/runs` is an internal symlink. It also skips the current
   run's logs in a custom directory without hiding neighboring files.
@@ -170,7 +213,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   while still rejecting the artifact locator `(artifact "lib.dfl")`.
 - Pi and Codex now report counter overflow across events and attempts,
   including parallel calls, instead of panicking or wrapping the totals.
-  DFL keeps the last valid totals and any original execution error.
+  Pi also rejects individual token counts above `2^64 - 1` instead of
+  silently capping them. DFL keeps the last valid totals and any original
+  execution error.
   Read-only history excludes rejected usage, including its cost, and hides
   totals it cannot reconstruct safely from older logs.
 - `dfl test` skips nested `.dfl/runs/` directories so it no longer runs

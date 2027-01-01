@@ -275,6 +275,7 @@ struct Preview {
     source_roots: Vec<PathBuf>,
     count: usize,
     in_parallel: bool,
+    isolate: Option<bool>,
 }
 impl Preview {
     fn load_at<T>(
@@ -320,11 +321,14 @@ impl Preview {
                 Some(p.span),
             ));
         }
+        let inherited = self.isolate;
+        self.isolate = dfl::validate::isolation_requirement(p, inherited)?;
         self.stack.push(path);
         self.source_roots.push(root);
         let result = render(self, &unit);
         self.source_roots.pop();
         self.stack.pop();
+        self.isolate = inherited;
         Ok(result)
     }
     fn child<T>(

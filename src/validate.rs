@@ -20,6 +20,20 @@ pub fn validate(program: &Program) -> Result<()> {
     validate_for_adapter(program, false)
 }
 
+/// Resolve the workflow's isolation requirement along the current static call chain.
+pub fn isolation_requirement(program: &Program, inherited: Option<bool>) -> Result<Option<bool>> {
+    if let (Some(parent), Some(child)) = (inherited, program.isolate) {
+        if parent != child {
+            let (required, caller) = if child { ("#t", "#f") } else { ("#f", "#t") };
+            return Err(Error::validate(
+                format!(":isolate {required} conflicts with caller's :isolate {caller}"),
+                Some(program.span),
+            ));
+        }
+    }
+    Ok(inherited.or(program.isolate))
+}
+
 pub(crate) fn validate_for_adapter(program: &Program, codex: bool) -> Result<()> {
     validate_with_origins(program, codex, |agent| {
         format!("{}:{}", agent.span.line, agent.span.col)

@@ -230,7 +230,7 @@ pub fn applied_diff(run: &Path) -> Result<String> {
     // Use literal paths (including any leading ':' or wildcard), and never
     // pass an empty list: that would include all the skipped edits.
     for chunk in plan.paths().chunks(64) {
-        patch.push_str(&patch_paths(run, a, b, None, chunk)?);
+        patch.push_str(&patch_paths(run, a, b, None, PatchScope::Applied(chunk))?);
     }
     Ok(patch)
 }

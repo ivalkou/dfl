@@ -8,23 +8,13 @@ use super::artifacts::Artifacts;
 use super::terminal::{edit_line, input_line, Frame, Terminal};
 use super::{console, Key};
 use dfl::error::{Error, Result};
+pub(crate) use dfl::isolation::matches_run_dir;
 use dfl::journal::{GateDecision, GateRequest, Journal};
 use dfl::report::OutputFormat;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-// locate_run_dir returns a canonical path. Only direct runs may follow
-// links inside the program workspace, which can be narrower than the base.
-pub(crate) fn matches_run_dir(journal: &Journal, run: &Path) -> bool {
-    let meta = journal.meta();
-    let expected = meta.program_workspace.join(".dfl/runs").join(&meta.run_id);
-    if journal.isolated() {
-        return expected == run;
-    }
-    run.starts_with(&meta.program_workspace) && expected.canonicalize().is_ok_and(|dir| dir == run)
-}
 
 // A path in the saved request may have been replaced while the run was stopped.
 fn check_path(path: &Path, workspace: &Path, artifacts: &Path) -> bool {

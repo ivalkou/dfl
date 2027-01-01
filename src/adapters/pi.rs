@@ -527,20 +527,25 @@ impl PiStats {
             ..Self::default()
         };
         if let Some(usage) = usage {
-            let tokens = |key| usage.get(key).and_then(Json::as_u64).unwrap_or(0);
-            turn.input_tokens = tokens("input");
-            turn.output_tokens = tokens("output");
-            turn.cache_read_tokens = tokens("cacheRead");
-            turn.total_tokens = usage
-                .get("totalTokens")
-                .and_then(Json::as_u64)
-                .or_else(|| {
+            let tokens = |key| match usage.get(key) {
+                // Exact integers stay in UInt. As f64, u64::MAX rounds up to 2^64.
+                Some(Json::Number(n)) if *n >= u64::MAX as f64 => Err("pi token counter overflow"),
+                value => Ok(value.and_then(Json::as_u64)),
+            };
+            turn.input_tokens = tokens("input")?.unwrap_or(0);
+            turn.output_tokens = tokens("output")?.unwrap_or(0);
+            turn.cache_read_tokens = tokens("cacheRead")?.unwrap_or(0);
+            turn.total_tokens = match tokens("totalTokens")? {
+                Some(total) => total,
+                None => {
+                    let cache_write = tokens("cacheWrite")?.unwrap_or(0);
                     turn.input_tokens
-                        .checked_add(turn.output_tokens)?
-                        .checked_add(turn.cache_read_tokens)?
-                        .checked_add(tokens("cacheWrite"))
-                })
-                .ok_or("pi totalTokens overflow")?;
+                        .checked_add(turn.output_tokens)
+                        .and_then(|sum| sum.checked_add(turn.cache_read_tokens))
+                        .and_then(|sum| sum.checked_add(cache_write))
+                        .ok_or("pi totalTokens overflow")?
+                }
+            };
             if let Some(cost) = usage
                 .get("cost")
                 .and_then(|cost| cost.get("total"))
@@ -884,7 +889,7 @@ impl PiStreamSummary {
     pub(super) fn report(&mut self, step_log: &Path, stderr_log: &Path) -> Option<String> {
         let indent = report::line_indent();
         if !self.last_text.is_empty() {
-            report::emit_unlimited_block(
+            report::emit_agent_attempt(
                 self.output_format,
                 || {
                     report::final_response_block(
@@ -1138,8 +1143,22 @@ fn build_tool_call(
     run_id: &str,
     verbose: bool,
 ) -> ToolCall {
+    ToolCall {
+        tool: tool.to_string(),
+        render: known_tool_render(tool, args, workspace, run_id, verbose)
+            .unwrap_or_else(|| generic_render(args, verbose)),
+    }
+}
+
+fn known_tool_render(
+    tool: &str,
+    args: &Json,
+    workspace: &Path,
+    run_id: &str,
+    verbose: bool,
+) -> Option<ToolRender> {
     let lower = tool.to_ascii_lowercase();
-    let render = match lower.as_str() {
+    Some(match lower.as_str() {
         "bash" | "shell" => ToolRender::Bash {
             command: string_field(args, &["command"]).map(str::to_string),
         },
@@ -1158,15 +1177,12 @@ fn build_tool_call(
                 .map(|path| call_display_path(path, workspace, run_id)),
             content: string_field(args, &["content"]).map(str::to_string),
         },
-        "grep" | "search" => match string_field(args, &["pattern", "query"]) {
-            Some(pattern) => ToolRender::Grep {
-                pattern: pattern.to_string(),
-                path: string_field(args, &["path", "file_path", "file"])
-                    .map(|path| call_display_path(path, workspace, run_id)),
-                glob: string_field(args, &["glob"]).map(str::to_string),
-                limit: scalar_field(args, &["limit"]),
-            },
-            None => generic_render(args, verbose),
+        "grep" | "search" => ToolRender::Grep {
+            pattern: string_field(args, &["pattern", "query"])?.to_string(),
+            path: string_field(args, &["path", "file_path", "file"])
+                .map(|path| call_display_path(path, workspace, run_id)),
+            glob: string_field(args, &["glob"]).map(str::to_string),
+            limit: scalar_field(args, &["limit"]),
         },
         "find" | "glob" => ToolRender::Find {
             pattern: string_field(args, &["pattern", "glob", "query"]).map(str::to_string),
@@ -1182,12 +1198,8 @@ fn build_tool_call(
         "subagent" | "task" => ToolRender::Subagent {
             summary: describe_subagent(args, verbose, report::ellipsis()),
         },
-        _ => generic_render(args, verbose),
-    };
-    ToolCall {
-        tool: tool.to_string(),
-        render,
-    }
+        _ => return None,
+    })
 }
 
 fn trimmed_lines(text: &str) -> Vec<String> {
@@ -1715,22 +1727,138 @@ fn tool_success_stat(
     }
 }
 
+// Codex can put inputs directly on the item, alongside results and diagnostics.
+// Project structured inputs too: a file change summary must not include a diff.
+fn codex_item_inputs(item: &Json, tool: &str) -> Json {
+    if let Some(args) = item
+        .get("arguments")
+        .filter(|args| !matches!(args, Json::Null))
+    {
+        return args.clone();
+    }
+
+    fn fields(item: &Json, keys: &[&str]) -> Vec<(String, Json)> {
+        keys.iter()
+            .filter_map(|&key| {
+                let value = match item.get(key)? {
+                    Json::String(text) => Json::String(text.clone()),
+                    Json::Array(values) => Json::Array(
+                        values
+                            .iter()
+                            .filter_map(Json::as_str)
+                            .map(|s| Json::String(s.to_owned()))
+                            .collect(),
+                    ),
+                    _ => return None,
+                };
+                Some((key.to_owned(), value))
+            })
+            .collect()
+    }
+
+    let mut inputs = fields(
+        item,
+        &["query", "path", "url", "command", "pattern", "prompt"],
+    );
+    match item.get("type").and_then(Json::as_str) {
+        Some("file_change") => {
+            if let Some(changes) = item
+                .get("changes")
+                .and_then(Json::as_array)
+                .filter(|c| !c.is_empty())
+            {
+                let changes = changes
+                    .iter()
+                    .map(|change| Json::Object(fields(change, &["path", "kind"])))
+                    .collect();
+                inputs.push(("changes".into(), Json::Array(changes)));
+            }
+        }
+        Some("web_search") => {
+            if let Some(action) = item.get("action") {
+                let action = fields(action, &["type", "query", "queries", "url", "pattern"]);
+                if !action.is_empty() {
+                    inputs.push(("action".into(), Json::Object(action)));
+                }
+            }
+        }
+        Some("collab_tool_call") => inputs.extend(fields(
+            item,
+            &["tool", "sender_thread_id", "receiver_thread_ids"],
+        )),
+        Some("mcp_tool_call") => inputs.extend(fields(item, &["server"])),
+        _ => {}
+    }
+    // Keep the additional inputs consumed by the specialized renderers.
+    let extra: &[&str] = match tool.to_ascii_lowercase().as_str() {
+        "read" | "read_file" => &["file_path", "file", "offset", "limit"],
+        "edit" | "edit_file" => &[
+            "file_path",
+            "file",
+            "edits",
+            "oldText",
+            "old_string",
+            "old",
+            "newText",
+            "new_string",
+            "new",
+        ],
+        "write" | "write_file" => &["file_path", "file", "content"],
+        "grep" | "search" | "find" | "glob" => &["file_path", "file", "glob", "limit"],
+        "ls" | "list" => &["file_path", "file", "limit"],
+        "subagent" | "task" => &["tasks", "agent", "name", "task"],
+        _ => &[],
+    };
+    for &key in extra {
+        if let Some(value) = item.get(key) {
+            inputs.push((key.to_owned(), value.clone()));
+        }
+    }
+    if inputs.is_empty() {
+        Json::Null
+    } else {
+        Json::Object(inputs)
+    }
+}
+
+// Merge before formatting: even a nonempty preview may lack some inputs.
+fn complete_codex_inputs(start: &mut Json, end: Json) {
+    if matches!(start, Json::Null) || matches!(start, Json::Object(fields) if fields.is_empty()) {
+        *start = end;
+    } else if let (Json::Object(fields), Json::Object(more)) = (start, end) {
+        for (key, value) in more {
+            if let Some((_, original)) = fields.iter_mut().find(|(name, _)| *name == key) {
+                complete_codex_inputs(original, value);
+            } else {
+                fields.push((key, value));
+            }
+        }
+    }
+}
+
+struct PendingTool {
+    id: String,
+    call: ToolCall,
+    codex_inputs: Option<Json>,
+}
+
 // Replay only visible messages and tool events, without adapter side effects.
 // A completed call replaces its preview, just as it does in live Activity.
 #[derive(Default)]
 pub struct ToolReplay {
-    pending: Vec<(String, ToolCall)>,
+    pending: Vec<PendingTool>,
 }
 
 impl ToolReplay {
     pub fn active(&self) -> impl Iterator<Item = String> + '_ {
         self.pending
             .iter()
-            .map(|(_, call)| render_active_tool_line(0, "", Some(call), &call.tool))
+            .map(|pending| render_active_tool_line(0, "", Some(&pending.call), &pending.call.tool))
     }
 
     pub fn event(&mut self, event: &Json, expanded: bool) -> Option<(bool, String)> {
         let kind = event.get("type")?.as_str()?;
+        let mut codex_item = None;
         let (id, tool, args, result, failed, start) = match kind {
             "message_end" if expanded => {
                 let message = event.get("message")?;
@@ -1753,13 +1881,16 @@ impl ToolReplay {
                 if expanded && ty == "agent_message" && kind == "item.completed" {
                     return Some((true, item.get("text")?.as_str()?.to_owned()));
                 }
+                let tool = super::codex::tool_name(item, ty)?;
+                codex_item = Some(item);
                 (
                     item.get("id"),
-                    super::codex::tool_name(item, ty)?,
-                    Some(item.get("arguments").unwrap_or(item)),
-                    item.get("aggregated_output")
-                        .or_else(|| item.get("result"))
-                        .or_else(|| item.get("error")),
+                    tool,
+                    None,
+                    ["aggregated_output", "result", "error"]
+                        .into_iter()
+                        .filter_map(|key| item.get(key))
+                        .find(|value| !matches!(value, Json::Null)),
                     super::codex::tool_failed(item),
                     kind == "item.started",
                 )
@@ -1767,17 +1898,51 @@ impl ToolReplay {
             _ => return None,
         };
         let id = id.and_then(Json::as_str).unwrap_or(tool);
-        let build = |args| build_tool_call(tool, args, Path::new(""), "", expanded);
+        let is_codex = codex_item.is_some();
+        let build = |name: &str, inputs: &Json| {
+            let workspace = Path::new("");
+            if is_codex && matches!(inputs, Json::Null) {
+                return ToolCall {
+                    tool: name.to_owned(),
+                    render: known_tool_render(name, inputs, workspace, "", expanded).unwrap_or(
+                        ToolRender::Generic {
+                            summary: None,
+                            verbose_lines: Vec::new(),
+                        },
+                    ),
+                };
+            }
+            build_tool_call(name, inputs, workspace, "", expanded)
+        };
         if start {
-            self.pending.push((id.to_owned(), build(args?)));
+            let codex_inputs = codex_item.map(|item| codex_item_inputs(item, tool));
+            self.pending.push(PendingTool {
+                id: id.to_owned(),
+                call: build(tool, codex_inputs.as_ref().or(args)?),
+                codex_inputs,
+            });
             return None;
         }
-        let call = self
+        let pending = self
             .pending
             .iter()
-            .position(|(key, _)| key == id)
-            .map(|index| self.pending.remove(index).1)
-            .or_else(|| args.map(build));
+            .position(|p| p.id == id && p.codex_inputs.is_some() == is_codex)
+            .map(|index| self.pending.remove(index));
+        let call = match (pending, codex_item) {
+            (Some(pending), Some(item)) => {
+                // A completion can omit the tool name needed to select its inputs.
+                let name = match pending.call.tool.as_str() {
+                    "mcp_tool_call" | "dynamic_tool_call" => tool,
+                    name => name,
+                };
+                let mut inputs = pending.codex_inputs?;
+                complete_codex_inputs(&mut inputs, codex_item_inputs(item, name));
+                Some(build(name, &inputs))
+            }
+            (None, Some(item)) => Some(build(tool, &codex_item_inputs(item, tool))),
+            (Some(pending), None) => Some(pending.call),
+            (None, None) => args.map(|args| build(tool, args)),
+        };
         let mut text = result.map(extract_tool_result_text).unwrap_or_default();
         if text.is_empty() {
             if let Some(message) = result.and_then(|r| r.get("message")).and_then(Json::as_str) {
@@ -2252,6 +2417,30 @@ mod tests {
             .feed_line(r#"{"type":"turn_end","message":{"usage":{"input":18446744073709551615,"cacheWrite":1,"totalTokens":42}}}"#)
             .unwrap();
         assert_eq!(summary.stats.total_tokens, 42);
+    }
+
+    #[test]
+    fn pi_checks_each_token_counter_before_accumulating_turns() {
+        for field in ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] {
+            let turn = |value: &str| {
+                format!(
+                    r#"{{"type":"turn_end","message":{{"usage":{{"{field}":{value},"cost":{{"total":0.25}}}}}}}}"#
+                )
+            };
+            let mut summary = usage_stream();
+            summary.feed_line(&turn("18446744073709551615")).unwrap();
+            assert_eq!(summary.stats.total_tokens, u64::MAX, "{field}");
+
+            // A nonzero prior count could mask saturation as a merge overflow.
+            let mut summary = usage_stream();
+            summary.feed_line(&turn("0")).unwrap();
+            let before = summary.stats.clone();
+            let err = summary
+                .feed_line(&turn("18446744073709551616"))
+                .unwrap_err();
+            assert!(err.contains("overflow"), "{field}: {err}");
+            assert_eq!(summary.stats, before, "{field}");
+        }
     }
 
     #[test]

@@ -25,7 +25,8 @@ ordinary string or `{{output:q.a"b}}` in a raw block.
 
 Run `:!dfl version` to check which CLI release Neovim finds.
 Run `:!dfl help fmt` to see formatter options.
-Use `:terminal dfl view %` to preview the saved file. Press Tab for a tree.
+Use `:terminal dfl view %` to preview the saved file.
+Press `v` to switch between Graph and Tree.
 Use `:!dfl view % --output tree` to print a static tree.
 Use `:!dfl view % --output json` to inspect source locations and step IDs.
 Run `:!dfl doctor` to check the local setup without running a workflow.

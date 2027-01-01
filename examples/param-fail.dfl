@@ -1,5 +1,6 @@
 ;; No agent required. Try: dfl exec examples/param-fail.dfl --param scope=staged
 (dfl 1
+  :isolate #f
   :name "Check patch whitespace"
   :description
     "Fail on Git whitespace errors or leftover conflict markers in added lines."

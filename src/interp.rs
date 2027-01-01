@@ -1080,7 +1080,14 @@ fn exec_body(body: &[Stmt], prefix: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow>
 
 fn exec_stmt(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
     check_cancel()?;
-    progress::track(addr, || exec_stmt_inner(stmt, addr, ctx))
+    progress::track(
+        addr,
+        || exec_stmt_inner(stmt, addr, ctx),
+        |result| match result {
+            Err(err) | Ok(Flow::GateError(err)) => Some(err),
+            Ok(_) => None,
+        },
+    )
 }
 
 fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flow> {
@@ -1435,6 +1442,7 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
             let mut results = Vec::with_capacity(body.len());
             std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(body.len());
+                let mut spawn_error = None;
                 for (index, child) in body.iter().enumerate() {
                     let mut branch = ExecCtx {
                         agents,
@@ -1477,7 +1485,24 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                     if runner.is_mock() {
                         results.push(execute());
                     } else {
-                        handles.push(scope.spawn(execute));
+                        let spawn = || {
+                            #[cfg(test)]
+                            tests::check_parallel_spawn(index)?;
+                            std::thread::Builder::new().spawn_scoped(scope, execute)
+                        };
+                        match spawn() {
+                            Ok(handle) => handles.push(handle),
+                            Err(err) => {
+                                spawn_error = Some(Error::runtime(
+                                    format!(
+                                        "parallel: failed to start branch {}: {err}",
+                                        index + 1
+                                    ),
+                                    Some(child.span),
+                                ));
+                                break;
+                            }
+                        }
                     }
                 }
                 for handle in handles {
@@ -1485,6 +1510,10 @@ fn exec_stmt_inner(stmt: &Stmt, addr: &str, ctx: &mut ExecCtx<'_>) -> Result<Flo
                         Ok(result) => result,
                         Err(_) => Err(Error::runtime("parallel: branch panicked", Some(span))),
                     });
+                }
+                // The failed spawn follows every started branch in source order.
+                if let Some(err) = spawn_error {
+                    results.push(Err(err));
                 }
             });
             let mut first_error = None;
@@ -1868,6 +1897,9 @@ fn exec_run(
         }
         let remaining = turn.as_ref().map_or(0, |current| current.remaining);
         let Some(feedback) = checks.after(writes, remaining)? else {
+            if let Some(text) = output.as_deref() {
+                report::publish_agent_result(text, name, agent);
+            }
             return Ok(output);
         };
         let current = turn
@@ -2979,8 +3011,9 @@ mod tests {
         use crate::config::{DEFAULT_AGENT_TIMEOUT, DEFAULT_BASH_TIMEOUT};
         let root = workspace.join("source.dfl");
         fs::write(&root, source).unwrap();
+        let program = parse_program(source).unwrap();
         run_program_from_file_with_config_and_params_and_journal(
-            &parse_program(source).unwrap(),
+            &program,
             workspace,
             runner,
             &Params::new(),
@@ -2988,7 +3021,7 @@ mod tests {
             &ModelProfiles::new(),
             &AgentVars::default(),
             JournalSetup {
-                isolate: false,
+                isolate: program.isolate.unwrap_or(false),
                 auto_apply: false,
                 root_fingerprint: crate::journal::fingerprint_bytes(source.as_bytes()),
                 pi_tokens: Some(vec!["pi".into()]),
@@ -3000,6 +3033,94 @@ mod tests {
                 bash_timeout: DEFAULT_BASH_TIMEOUT,
             },
         )
+    }
+
+    // Inject an I/O failure at the spawn boundary only on this test's caller thread.
+    thread_local! {
+        static FAIL_PARALLEL_SPAWN_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn check_parallel_spawn(index: usize) -> std::io::Result<()> {
+        if FAIL_PARALLEL_SPAWN_AT.with(|target| target.get() == Some(index)) {
+            return Err(std::io::Error::new(
+                ErrorKind::WouldBlock,
+                "injected spawn failure",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parallel_spawn_failure_joins_started_branches_without_checkpointing() {
+        struct Worker(&'static str);
+        impl AgentRunner for Worker {
+            fn run_id(&self) -> Option<&str> {
+                Some(self.0)
+            }
+            fn run(&self, agent: &AgentSpec, _: &Path) -> Result<Option<String>> {
+                match (agent.name.as_str(), self.0) {
+                    ("first", "error") => Err(Error::runtime("first branch failed", None)),
+                    ("first", "interrupt") => Err(Error::interrupted("first branch interrupted")),
+                    _ => Ok(Some(agent.name.clone())),
+                }
+            }
+        }
+
+        let workspace = env::temp_dir().join(format!("dfl-parallel-spawn-{}", new_run_id()));
+        fs::create_dir(&workspace).unwrap();
+        assert!(std::process::Command::new("git")
+            .current_dir(&workspace)
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap())
+            .args(["init", "-q", "--template="])
+            .status()
+            .unwrap()
+            .success());
+        let source = r#"(dfl 1 :isolate #t)
+            (agent first) (agent second)
+            (parallel
+              (run first "start")
+              (run second "must not run"))"#;
+        let block = extend_addr("root", "stmt:0");
+        for mode in ["success", "error", "interrupt"] {
+            FAIL_PARALLEL_SPAWN_AT.with(|target| target.set(Some(1)));
+            let result = start_journal_test(source, &workspace, &mut Worker(mode));
+            FAIL_PARALLEL_SPAWN_AT.with(|target| target.set(None));
+            let err = result.unwrap_err();
+            let path = workspace.join(".dfl/runs").join(mode).join(JOURNAL_FILE);
+            let journal = Journal::load(&path).unwrap();
+            assert_eq!(err.phase, crate::error::Phase::Runtime);
+            assert_eq!(err.is_interrupted(), mode == "interrupt", "{err}");
+            assert_eq!(
+                journal.status(),
+                if mode == "interrupt" {
+                    "interrupted"
+                } else {
+                    "failed"
+                }
+            );
+            assert_eq!(journal.leaf(&extend_addr(&block, "branch:1")), None);
+            let checkpoints = journal.checkpoints();
+            assert_eq!(checkpoints.len(), 1, "{checkpoints:?}");
+            assert_eq!(checkpoints[0].stmt, "root");
+            match mode {
+                "success" => {
+                    assert!(err.message.contains("branch 2"), "{err}");
+                    assert!(err.message.contains("injected spawn failure"), "{err}");
+                    assert_eq!(err.span.unwrap().line, 5);
+                    assert_eq!(
+                        journal.leaf(&extend_addr(&block, "branch:0")),
+                        Some(LeafOutcome::Ok {
+                            output: Some("first".into())
+                        })
+                    );
+                }
+                "error" => assert!(err.message.contains("first branch failed"), "{err}"),
+                _ => assert!(err.message.contains("first branch interrupted"), "{err}"),
+            }
+        }
+        fs::remove_dir_all(&workspace).unwrap();
     }
 
     #[test]

@@ -41,8 +41,9 @@ struct Entry {
 
 impl Entry {
     fn finish(&mut self, status: &'static str) {
-        if self.elapsed.is_none() {
-            self.elapsed = Some(self.started.elapsed());
+        if self.status == "running" {
+            // Restored entries already carry the duration of the recorded attempt.
+            self.elapsed.get_or_insert_with(|| self.started.elapsed());
             self.status = status;
             self.agent_step = None;
             // An interrupted step may still have more previews than the history limit.
@@ -169,13 +170,15 @@ pub(super) fn plain(text: &str) -> String {
     line
 }
 
+// A journaled step may have a recorded duration but no agent log (e.g. shell).
+type RestoredLogs = HashMap<String, (Option<std::path::PathBuf>, Duration)>;
+
 #[derive(Default)]
 struct State {
     run_dir: Option<std::path::PathBuf>,
     messages: Vec<(ReportBlock, bool)>,
     steps: HashMap<String, Entry>,
-    // A journaled step may have no agent log (e.g. a shell command).
-    restored_logs: HashMap<String, Option<std::path::PathBuf>>,
+    restored_logs: RestoredLogs,
     summary: Option<String>,
     resume_line: Option<String>,
     stats: String,
@@ -480,15 +483,16 @@ pub fn track_begin(addr: &str) -> Box<dyn std::any::Any> {
             state.order += 1;
             let log = state.restored_logs.remove(addr);
             restored = log.is_some();
+            let (agent_log, elapsed) = log.unwrap_or_default();
             let entry = Entry {
                 addr: addr.into(),
                 status: "running",
                 started: Instant::now(),
-                elapsed: None,
+                elapsed: restored.then_some(elapsed),
                 order: state.order,
                 iteration: None,
                 agent_step: None,
-                agent_log: log.flatten(),
+                agent_log,
                 activity: Vec::new(),
                 answer: None,
             };
@@ -531,7 +535,7 @@ pub(crate) fn live_failed() {
     }
 }
 
-pub fn live_restore_logs(logs: HashMap<String, Option<std::path::PathBuf>>) {
+pub fn live_restore_logs(logs: RestoredLogs) {
     if let Some(state) = lock().as_mut() {
         state.restored_logs = logs;
     }
@@ -543,6 +547,10 @@ pub(crate) fn live_agent_log(path: &std::path::Path) {
             step.agent_log = Some(path.to_owned());
         }
     }
+}
+
+pub(super) fn live_agent_step() -> Option<usize> {
+    lock().as_mut()?.current()?.agent_step
 }
 
 pub(crate) fn live_answer(text: Option<&str>) {
@@ -831,6 +839,101 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         result.unwrap();
         probe.0.into_inner().unwrap()
+    }
+
+    fn child_gate_progress(
+        action: &str,
+        handler: dfl::Result<Option<String>>,
+    ) -> (dfl::Result<()>, HashMap<String, LiveStep>) {
+        use dfl::journal::{GateDecision, GateRequest};
+        use std::path::Path;
+
+        struct Review<'a> {
+            action: &'a str,
+            handler: dfl::Result<Option<String>>,
+        }
+
+        impl dfl::interp::AgentRunner for Review<'_> {
+            fn is_mock(&self) -> bool {
+                true
+            }
+
+            fn mock_gate(&self, request: &GateRequest, _: &Path) -> dfl::Result<GateDecision> {
+                Ok(GateDecision {
+                    request_id: request.request_id.clone(),
+                    action: self.action.into(),
+                    comment: Some("Feedback".into()),
+                    selected: vec![],
+                    custom: None,
+                })
+            }
+
+            fn run(&self, _: &dfl::ast::AgentSpec, _: &Path) -> dfl::Result<Option<String>> {
+                self.handler.clone()
+            }
+        }
+
+        let parent = dfl::check_source(
+            r#"(dfl 1) (run-file "child.dfl" :on-fail (return)) (log "continued")"#,
+        )
+        .unwrap();
+        crate::tui::console::install_backend();
+        with_live_test(|| {
+            let dir = std::env::temp_dir().join(format!("dfl-live-gate-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(
+                dir.join("child.dfl"),
+                r#"(dfl 1) (agent worker)
+                (gate review "Review."
+                  :on-reject (run worker "Clean up")
+                  :on-revise (run worker "Revise"))"#,
+            )
+            .unwrap();
+            let result = dfl::interp::run_program(&parent, &dir, &mut Review { action, handler });
+            std::fs::remove_dir_all(dir).unwrap();
+            (result, live_steps())
+        })
+    }
+
+    #[test]
+    fn failed_rejection_handler_marks_gate_and_run_file_failed() {
+        let (result, steps) =
+            child_gate_progress("reject", Err(Error::runtime("cleanup failed", None)));
+        assert_eq!(result.unwrap_err().message, "cleanup failed");
+        assert!(!steps.contains_key("root/stmt:0/on-fail"));
+        for id in [
+            "root/stmt:0/child/stmt:0/on-reject",
+            "root/stmt:0/child/stmt:0",
+            "root/stmt:0",
+        ] {
+            assert_eq!(steps[id].status, "failed", "{id}");
+        }
+    }
+
+    #[test]
+    fn interrupted_revision_marks_gate_and_run_file_interrupted() {
+        let (result, steps) = child_gate_progress("revise", Err(Error::interrupted("cancelled")));
+        assert!(result.unwrap_err().is_interrupted());
+        assert!(!steps.contains_key("root/stmt:0/on-fail"));
+        for id in [
+            "root/stmt:0/child/stmt:0/on-revise",
+            "root/stmt:0/child/stmt:0",
+            "root/stmt:0",
+        ] {
+            assert_eq!(steps[id].status, "interrupted", "{id}");
+        }
+    }
+
+    #[test]
+    fn ordinary_gate_decisions_finish_steps_but_only_approval_continues() {
+        for action in ["approve", "reject"] {
+            let (result, steps) = child_gate_progress(action, Ok(None));
+            result.unwrap();
+            assert_eq!(steps["root/stmt:0/child/stmt:0"].status, "done", "{action}");
+            assert_eq!(steps["root/stmt:0"].status, "done", "{action}");
+            assert!(!steps.contains_key("root/stmt:0/on-fail"));
+            assert_eq!(steps.contains_key("root/stmt:1"), action == "approve");
+        }
     }
 
     #[test]

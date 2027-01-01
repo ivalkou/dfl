@@ -61,7 +61,8 @@ Run `dfl help fmt` to see formatter options.
 The grammar highlights `:isolate` in workflow headers and `init.dfl`.
 `:auto-apply` is config-only. Highlighting does not check where an option is valid.
 Use `dfl check init.dfl` to validate configuration.
-Run `dfl view FILE` in the terminal to open a flowchart. Press Tab for a tree.
+Run `dfl view FILE` in the terminal to open a flowchart.
+Press `v` to switch between Graph and Tree.
 Use `dfl view FILE --output graph` to print the flowchart and exit.
 Use `dfl view FILE --output json` for structured data with source locations.
 Run `dfl doctor` there to check the local setup without running a workflow.

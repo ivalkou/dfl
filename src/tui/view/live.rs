@@ -20,6 +20,11 @@ pub struct Live {
     other_pan: (usize, bool),
 }
 
+fn elapsed_time(step: &LiveStep) -> String {
+    let secs = step.elapsed.as_secs();
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
 fn badge(step: &LiveStep) -> String {
     let symbol = match step.status {
         "running" => console::spinner_frame(step.elapsed),
@@ -29,8 +34,7 @@ fn badge(step: &LiveStep) -> String {
         "interrupted" => "■",
         _ => "○",
     };
-    let secs = step.elapsed.as_secs();
-    format!("{symbol} {:02}:{:02} ", secs / 60, secs % 60)
+    format!("{symbol} {} ", elapsed_time(step))
 }
 
 impl Node {
@@ -39,9 +43,14 @@ impl Node {
         let step = steps.get(&self.step_id);
         if !self.step_id.is_empty() {
             self.badge = step.map_or_else(|| "○ ".into(), badge);
-            self.live_title = step
-                .and_then(|s| s.iteration)
-                .map(|(iteration, max)| format!("until · {iteration}/{max}"));
+            self.live_title = step.and_then(|s| {
+                if s.status == "restored" && !s.elapsed.is_zero() {
+                    Some(format!("{} · {}", self.title, elapsed_time(s)))
+                } else {
+                    s.iteration
+                        .map(|(iteration, max)| format!("until · {iteration}/{max}"))
+                }
+            });
         }
         self.children
             .iter_mut()
@@ -65,6 +74,7 @@ impl Live {
         let mut preview = Preview {
             stack: vec![canonical],
             source_roots: vec![source_root],
+            isolate: program.isolate,
             ..Preview::default()
         };
         Self::from_root(preview.tree(program, base, "root"))
@@ -320,7 +330,11 @@ impl Live {
             let mut output = Vec::new();
             if let Some(step) = steps.get(&self.selected) {
                 let label = if step.status == "restored" {
-                    format!("{} ·  {}", node.badge, node.title)
+                    format!(
+                        "{} ·  {}",
+                        node.badge,
+                        node.live_title.as_deref().unwrap_or(&node.title)
+                    )
                 } else {
                     format!("{}{}  ·  {}", node.badge, step.status, node.title)
                 };
@@ -606,6 +620,93 @@ mod tests {
             .join("\n")
             .contains("◇ thinking"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn details_drop_cached_timeout_tail_and_reopen_only_summarized_activity() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("dfl-timeout-details-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("001-agent.jsonl");
+        let prefix = r#"{"type":"item.completed","item":{"type":"command_execution","command":"echo kept-tool","exit_code":0}}
+{"type":"item.completed","item":{"type":"reasoning","text":"kept-thought"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"kept-message"}}
+"#;
+        let tail = prefix.replace("kept", "drained");
+        fs::write(&path, format!("{prefix}{tail}")).unwrap();
+        let mut live = pane(r#"(dfl 1) (agent a) (run a "test")"#);
+        let mut agent = step("failed", 1);
+        agent.agent_log = Some(path.clone());
+        agent.activity = vec!["agent timed out".into()];
+        let steps = HashMap::from([("root/stmt:0".into(), agent)]);
+        live.key(&Key::Enter);
+        live.key(&Key::Char('l'));
+        live.render(40, 80, &steps);
+        live.key(&Key::Char('t'));
+        let full = live.render(40, 80, &steps).join("\n");
+        for event in ["drained-tool", "drained-thought", "drained-message"] {
+            assert!(full.contains(event), "{full}");
+        }
+
+        // The adapter can publish the boundary after the view has read the raw log.
+        fs::write(
+            path.with_extension("summary-bytes"),
+            (prefix.len() as u64).to_le_bytes(),
+        )
+        .unwrap();
+        let cached = live.render(40, 80, &steps).join("\n");
+        assert!(
+            cached.contains("kept-message") && cached.contains("kept-thought"),
+            "{cached}"
+        );
+        assert!(!cached.contains("drained"), "{cached}");
+
+        live.key(&Key::Esc);
+        for (key, expanded, thinking) in [
+            (Key::Enter, false, false),
+            (Key::Char('l'), true, false),
+            (Key::Char('t'), true, true),
+            (Key::Char('l'), false, true),
+        ] {
+            live.key(&key);
+            let activity = live.render(40, 80, &steps).join("\n");
+            assert!(
+                activity.contains("kept-tool") && activity.contains("agent timed out"),
+                "{activity}"
+            );
+            assert_eq!(activity.contains("kept-message"), expanded, "{activity}");
+            assert_eq!(activity.contains("kept-thought"), thinking, "{activity}");
+            assert!(!activity.contains("drained"), "{activity}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn details_never_replay_unbounded_activity_for_invalid_or_empty_limits() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("dfl-details-limit-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("001-agent.jsonl");
+        let marker = path.with_extension("summary-bytes");
+        fs::write(&path, br#"{"type":"message_update","message":{"role":"assistant","content":[{"type":"thinking","thinking":"preview"}]}}
+{"type":"tool_execution_start","toolName":"read","args":{"path":"drained.txt"}}
+"#).unwrap();
+        let mut live = pane(r#"(dfl 1) (agent a) (run a "test")"#);
+        let mut agent = step("failed", 1);
+        agent.agent_log = Some(path);
+        let steps = HashMap::from([("root/stmt:0".into(), agent)]);
+        live.key(&Key::Enter);
+        for limit in [&[0xff; 7][..], &[0xff; 8], &[0xff; 9], &0u64.to_le_bytes()] {
+            let full = live.render(40, 80, &steps).join("\n");
+            assert!(full.contains("drained.txt"), "{full}");
+            assert!(!live.thinking_hint().is_empty());
+            fs::write(&marker, limit).unwrap();
+            let limited = live.render(40, 80, &steps).join("\n");
+            assert!(!limited.contains("drained.txt"), "{limit:?}: {limited}");
+            assert_eq!(live.thinking_hint(), "");
+            fs::remove_file(&marker).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

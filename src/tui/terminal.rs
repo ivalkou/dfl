@@ -285,13 +285,16 @@ fn frame_ends_sync_after_partial_write_or_flush_failure() {
                     return self.bytes.write(&buf[..8]);
                 }
                 self.partial = false;
-                return Err(io::Error::other("write"));
+                return Err(io::Error::new(io::ErrorKind::Other, "write"));
             }
             self.bytes.write(buf)
         }
         fn flush(&mut self) -> io::Result<()> {
             self.flushes += 1;
-            Err(io::Error::other(format!("flush {}", self.flushes)))
+            Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!("flush {}", self.flushes),
+            ))
         }
     }
     for partial in [true, false] {

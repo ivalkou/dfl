@@ -229,8 +229,10 @@ For most single-value flags, a repeated flag keeps the last value. Specify
 at most one isolation flag and one auto-apply flag. Do not repeat either. Duplicate
 `--param` names are errors. `--param` accepts `name=value` (split on the first
 `=`), requires a valid parameter name, reserves `on-fail`, and allows an empty
-value. `--prompt <text>` sets the special `prompt` parameter; using it
-together with `--param prompt=...` is a duplicate-parameter error. `--workspace` and `--log-dir` expand a leading `~`/`~/` using `HOME`.
+value. `--prompt <text>` sets the special `prompt` parameter. Repeating
+`--prompt` or combining it with `--param prompt=...` is an error, even if
+both values are identical or empty. `--workspace` and `--log-dir` expand a
+leading `~`/`~/` using `HOME`.
 
 Flag applicability (see [`doctor`](#dfl-doctor) for its separate flag list;
 [`fmt`](#dfl-fmt) accepts only `--config` from this table):
@@ -281,6 +283,8 @@ for the width in columns.
 - With `--width N`, DFL uses that width and skips startup settings entirely,
   even if you also specify `--config PATH`. The path need not exist.
 - Otherwise, DFL uses the [startup config](#config-lookup-and-precedence).
+  Before reading input, `fmt` rejects any configured `:adapter` other than
+  `pi` or `codex`. It ignores `$DFL_ADAPTER`.
   Add `(set :format-width 100)` to `init.dfl` to target 100 columns. Without
   this setting, the target is 80. Editor rulers do not affect the target.
 
@@ -524,8 +528,11 @@ DFL resolves workspace `run-file` locators from each program workspace,
 starting at the current directory or `--workspace`, and resolves resource
 locators from the declaring file and its source root. For both kinds of
 `run-file`, the preview marks unavailable, invalid, recursive or unsafe children
-as `not expanded` at the affected call and continues. These child errors do not
-hide the parent from the `view` picker. `dfl check` and execution still reject
+as `not expanded` at the affected call and continues. This includes children
+whose `:isolate` setting conflicts with an ancestor's requirement. An omitted
+`:isolate` passes the requirement through. A child's requirement does not
+apply to sibling calls. These child errors do not hide the parent from the
+`view` picker. `dfl check` and execution still reject
 invalid static resource children. The preview stops opening additional
 children after 2,000 previewed statements or at the runtime
 nesting limit. Artifact locators require a run's artifacts directory and are
@@ -782,6 +789,13 @@ Replace `ID` with a run ID. For the commands below, use the original
 base directory or pass `--workspace DIR` to locate the run. You can inspect
 files during execution, without waiting for the current step to finish.
 
+For direct runs, `dfl workspace`, `dfl diff` and **[3] Changes** also work
+when `.dfl` links to a directory inside the program workspace. The entire
+link chain must stay inside that workspace, even if the final target is
+unchanged. If `.dfl` points to `state`, snapshots exclude `state/runs` but
+still include other eligible files in `state`. Isolated runs do not allow
+this redirection.
+
 - `dfl workspace ID` prints the absolute execution directory. For an isolated
   run this is `<original_program_workspace>/.dfl/runs/ID/workspace/`.
 - `dfl diff ID` compares the initial snapshot with the live workspace. It
@@ -967,6 +981,9 @@ browsing results. Agent times can overlap. Step counts include subprocess
 attempts, not subsequent document checks.
 
 Result uses the full content area for output. It has no Activity panel.
+It shows a Pi or Codex answer only after that call passes its output checks.
+If all attempts fail, no answer appears for that call, even if `:on-fail`
+succeeds. Streamed text, JSONL and diagnostic logs still cover every attempt.
 Like Details, it opens at the end and follows new output. Press `[↑]` to read
 earlier lines. Scroll back to the end with `[↓]` to resume following.
 In Tree and Graph, Activity automatically shows the latest events for the
@@ -983,7 +1000,11 @@ for sequences and parallel branches. Unvisited steps show `Not visited`.
 Details shows compact tool calls before the full answer, using the same
 format as Activity. Expand the log to see formatted arguments, text results,
 diffs, errors and intermediate Markdown messages. For Pi and Codex, DFL reads
-the attempt's agent log when you open Details.
+the attempt's agent log when you open Details. If a Codex tool completion
+has no matching start, Details uses the recorded arguments or known input
+fields such as `command` and `path`. Successful results stay hidden until
+you expand the log. Failed calls show error messages in both views, even
+when Codex records a `null` result.
 
 When the log contains a visible Pi thinking block or Codex reasoning summary,
 Details offers `[t] show thinking` (`t/T` or `е/Е`). Press it again to hide
@@ -1001,7 +1022,11 @@ loop marked `Not visited`. Their status, time, Activity and answers reflect
 only the current iteration. In isolated runs, Graph shows `selected #N` only
 for a checkpoint from that step's current execution. `latest #N` refers to
 the entire run. On resume, completed steps in the current iteration appear
-as `restored`. Read-only history keeps separate executions.
+as `restored`. Read-only history keeps separate executions. Both views use
+`step_addr` to show the log and duration of the attempt whose result DFL
+accepted, including a resumed correction. An earlier successful process may
+have failed an output check. For older logs without execution addresses,
+DFL matches attempts in order by static step ID, timestamp and outcome.
 Children generated during execution may not appear in the preview.
 
 | State | Action |
@@ -1251,8 +1276,10 @@ dfl gate ID refresh --request RID
   trigger automatic publication. Neither undoes changes already made.
 
 DFL records decisions under the run lock before continuing. `dfl resume ID`
-never approves a pending gate on its own. If a handler fails or is interrupted, resume
-reuses the recorded decision and skips completed work. In particular, retrying
+never approves a pending gate on its own. If a handler fails or is interrupted,
+the live dashboard marks the gate and enclosing steps, including `run-file`,
+as `failed` or `interrupted`. Resume reuses the recorded decision and skips
+completed work. In particular, retrying
 rejection cleanup cannot turn rejection into approval. Historical rounds do
 not require their old inputs to still exist. A fresh request in a fork needs
 its own answer.
@@ -1354,8 +1381,11 @@ Execution semantics:
 
 Logs continue in the same per-run log directory:
 
-- DFL appends `run_resume` to `run.jsonl`. For an interrupted step, DFL logs
-  `step_end` with `ok:false` and an error naming the interruption. It preserves
+- Before appending `run_resume` to `run.jsonl`, DFL checks the last line if it
+  lacks a newline. It adds the missing newline after a complete event or discards
+  an incomplete line, even if the write stopped inside a UTF-8 character.
+- For an interrupted step, DFL logs `step_end` with `ok:false` and an error
+  naming the interruption. It preserves
   the partial `NNN-agent.jsonl` log for inspection. If writing `step_end` fails
   during interruption, DFL warns on stderr and skips `:on-fail`. With a writable
   resume journal, the step remains unfinished and `resume` retries it. Without
@@ -1599,8 +1629,10 @@ stream is not the [public JSONL event stream](#jsonl-events).
 On interruption or timeout, DFL waits for the Pi or Codex process group to
 stop, then appends any unread stdout to `NNN-agent.jsonl`, including an
 incomplete final line. DFL does not use these bytes for events or summaries.
-Keep `NNN-agent.summary-bytes` with the raw log: it tells history how many
-bytes to replay. Without this marker, history reads the entire log.
+Keep `NNN-agent.summary-bytes` with the raw log. Both history usage totals
+and Activity in Details use only complete records within this byte limit.
+Without the marker, DFL reads all complete records. If the marker is invalid
+or unreadable, DFL skips the log.
 
 `NNN-bash.stdout.log` and `NNN-bash.stderr.log` — raw stdout and stderr of a
 shell step attempt. Shell steps reuse the existing Bash process runner and
@@ -2243,6 +2275,12 @@ no events: stdout is empty, stderr shows `error: ...` and the exit code is `1`.
 There is no standalone `error` event. A failed attempt has `ok: false` and an
 `error` on its end event. A handled failure need not fail the run.
 
+If DFL cannot write `step_end` to `run.jsonl`, the text summary and `done`
+count one failed attempt even if the process succeeded. The public `step_end`,
+`bash_end` or `script_end` event reports the write error unless the attempt
+was interrupted, in which case the interruption takes precedence. Later
+output contract checks do not change the attempt status.
+
 - `steps`, `ok` and `failed` count agent, shell and script attempts in this invocation.
   If at least one built-in agent attempt ran, `stats` precedes `done` (in
   text mode, the stats line follows the summary). Counts include available
@@ -2407,7 +2445,9 @@ and aggregates stats:
 - `turn_end`: increments `turns`; from `message.usage` aggregates `input`,
   `output`, `cacheRead`, and `totalTokens` (falling back to input+output+
   cacheRead+cacheWrite when `totalTokens` is absent), and accumulates
-  `usage.cost.total` when present (marking `cost_reported`).
+  `usage.cost.total` when present (marking `cost_reported`). If any token
+  count used in the calculation exceeds `2^64 - 1`, DFL rejects the entire
+  turn, including its cost. This rule also applies when reading history.
 - `message_end` with `message.role == "assistant"`: DFL joins all text
   items in `message.content` with `\n`. The last such message supplies the
   final response.

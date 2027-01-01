@@ -831,10 +831,15 @@ impl SubprocessRunner {
             return Ok(());
         }
         let log_dir = PinnedDir::for_file(&run_log, "log")?;
+        if self.resume {
+            state.next_log_step = Self::max_existing_step(&dir);
+        }
         let mut file = if self.resume
             && !matches!(fs::symlink_metadata(&run_log), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
         {
-            Self::open_append(&log_dir, &run_log)?
+            let (file, content) = Self::recover_run_log(&log_dir, &run_log)?;
+            self.restore_steps(&content, &mut state);
+            file
         } else {
             OpenOptions::new()
                 .create_new(true)
@@ -847,10 +852,6 @@ impl SubprocessRunner {
                     )
                 })?
         };
-        if self.resume {
-            state.next_log_step = Self::max_existing_step(&dir);
-            self.restore_steps(&run_log, &mut state);
-        }
         if state.resumable {
             let dirs = state.run_dirs.as_ref().expect("configure_run before start");
             // Keep the high-water mark with the run, independent of log retention.
@@ -953,14 +954,57 @@ impl SubprocessRunner {
             .unwrap_or(0)
     }
 
-    fn restore_steps(&self, run_log: &Path, state: &mut RunnerState) {
-        let Ok(content) = fs::read_to_string(run_log) else {
-            return;
+    fn recover_run_log(dir: &PinnedDir, path: &Path) -> Result<(fs::File, Vec<u8>)> {
+        let io_error = |err| {
+            Error::runtime(
+                format!("failed to recover log '{}': {err}", path.display()),
+                None,
+            )
         };
+        let checked = dir.check_file(path)?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(path)
+            .map_err(io_error)?;
+        let opened = file.metadata().map_err(io_error)?;
+        if (opened.dev(), opened.ino()) != (checked.dev(), checked.ino()) {
+            return Err(Error::runtime(
+                format!("log '{}' was replaced", path.display()),
+                None,
+            ));
+        }
+
+        // Find the last boundary in bytes: a torn write can split a UTF-8 character.
+        let mut content = Vec::new();
+        file.rewind().map_err(io_error)?;
+        file.read_to_end(&mut content).map_err(io_error)?;
+        let start = content
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |i| i + 1);
+        if start < content.len() {
+            let tail = std::str::from_utf8(&content[start..])
+                .ok()
+                .and_then(parse_json_line);
+            if matches!(tail, Some(Json::Object(_))) {
+                file.write_all(b"\n").map_err(io_error)?;
+            } else {
+                file.set_len(start as u64).map_err(io_error)?;
+                content.truncate(start);
+            }
+        }
+        Ok((file, content))
+    }
+
+    fn restore_steps(&self, content: &[u8], state: &mut RunnerState) {
+        let events = content
+            .split(|&b| b == b'\n')
+            .filter_map(|line| std::str::from_utf8(line).ok().and_then(parse_json_line));
         // The interpreter skips journaled leaves (including caught failures).
         // Only unfinished addresses will request their numbers again. A process
         // end alone says nothing about the subsequent output checks.
-        for event in content.lines().filter_map(parse_json_line) {
+        for event in events.clone() {
             if event.get("type").and_then(Json::as_str) != Some("step_start")
                 || event.get("run_id").and_then(Json::as_str) != Some(self.run_id.as_str())
             {
@@ -990,18 +1034,15 @@ impl SubprocessRunner {
             state.resumed_steps.insert(addr.to_owned(), step);
         }
         if state.resumed_steps.is_empty() {
-            state.next_step = Self::legacy_step_count(&content);
+            state.next_step = Self::legacy_step_count(events);
         }
     }
 
     // Older logs have no execution addresses. Preserve their previous fallback.
-    fn legacy_step_count(content: &str) -> usize {
+    fn legacy_step_count(events: impl Iterator<Item = Json>) -> usize {
         let mut completed = 0usize;
         let mut pending_failed = 0usize;
-        for line in content.lines() {
-            let Some(event) = parse_json_line(line) else {
-                continue;
-            };
+        for event in events {
             let Some(kind) = event.get("type").and_then(Json::as_str) else {
                 continue;
             };
@@ -1383,6 +1424,19 @@ impl SubprocessRunner {
             error
         );
         self.append_line(run_log, &line)
+    }
+
+    fn finish_attempt<T>(&self, result: Result<T>, log_result: Result<()>) -> Result<T> {
+        let result = step_result(result, log_result);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.steps_run += 1;
+        if result.is_ok() {
+            state.steps_ok += 1;
+        }
+        result
     }
 }
 
@@ -1862,16 +1916,6 @@ impl AgentRunner for SubprocessRunner {
         })();
         let duration = started.elapsed();
         let duration_ms = duration.as_millis();
-        {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.steps_run += 1;
-            if result.is_ok() {
-                state.steps_ok += 1;
-            }
-        }
         let log_result = self.log_bash_step_end(
             &run_log,
             &self.run_id,
@@ -1881,6 +1925,7 @@ impl AgentRunner for SubprocessRunner {
             exit_code,
             &result,
         );
+        let result = self.finish_attempt(result, log_result);
         let styled_marker = if result.is_ok() {
             report::green(report::marker_ok())
         } else {
@@ -1918,7 +1963,7 @@ impl AgentRunner for SubprocessRunner {
             );
             self.failure_log(step, &stderr_log);
         }
-        step_result(result, log_result)
+        result
     }
 
     fn run_script(&self, script: &ScriptRequest<'_>) -> Result<Option<Vec<u8>>> {
@@ -2058,16 +2103,6 @@ impl AgentRunner for SubprocessRunner {
         })();
         let duration = started.elapsed();
         let duration_ms = duration.as_millis();
-        {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.steps_run += 1;
-            if result.is_ok() {
-                state.steps_ok += 1;
-            }
-        }
         let log_result = self.log_script_step_end(
             &run_log,
             &self.run_id,
@@ -2077,6 +2112,7 @@ impl AgentRunner for SubprocessRunner {
             exit_code,
             &result,
         );
+        let result = self.finish_attempt(result, log_result);
         let styled_marker = if result.is_ok() {
             report::green(report::marker_ok())
         } else {
@@ -2114,7 +2150,7 @@ impl AgentRunner for SubprocessRunner {
             );
             self.failure_log(step, &stderr_log);
         }
-        step_result(result, log_result)
+        result
     }
 
     fn run(&self, agent: &AgentSpec, workspace: &Path) -> Result<Option<String>> {
@@ -2329,11 +2365,7 @@ impl AgentRunner for SubprocessRunner {
                             progress::set_status_usage(usage);
                         }
                     };
-                    let result_label = if name == agent.name {
-                        agent.name.clone()
-                    } else {
-                        format!("{} {name}", agent.name)
-                    };
+                    let result_label = report::agent_result_label(name, &agent.name);
                     macro_rules! run_agent {
                         ($adapter:expr) => {
                             $adapter.run_agent_with_label(
@@ -2389,7 +2421,6 @@ impl AgentRunner for SubprocessRunner {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.steps_run += 1;
             if let Some(stats) = &pi_step_stats {
                 state.pi_steps += 1;
                 state.live_stats.remove(&step);
@@ -2402,9 +2433,6 @@ impl AgentRunner for SubprocessRunner {
                         ));
                     }
                 }
-            }
-            if result.is_ok() {
-                state.steps_ok += 1;
             }
             state
                 .agents
@@ -2434,6 +2462,7 @@ impl AgentRunner for SubprocessRunner {
             &result,
             stats_rejected,
         );
+        let result = self.finish_attempt(result, log_result);
         let styled_marker = if result.is_ok() {
             report::green(report::marker_ok())
         } else {
@@ -2465,7 +2494,7 @@ impl AgentRunner for SubprocessRunner {
             self.failure_log(step, &step_log);
             self.failure_log(step, &Self::stderr_log_path(&step_log));
         }
-        step_result(result, log_result)
+        result
     }
 }
 
@@ -2474,17 +2503,27 @@ const BRANCH_STATUS_MAX_CHARS: usize = 20;
 
 /// Compact dashboard location, independent of the runner's execution directory.
 pub fn run_location(run: &Path, isolated: bool, live: bool) -> (String, Option<String>) {
-    let Some(root) = run.ancestors().nth(3) else {
+    let root = if isolated || matches!(run.try_exists(), Ok(false)) {
+        // Isolated runs and provisional dashboard paths use the fixed layout.
+        run.parent()
+            .filter(|runs| runs.ends_with(".dfl/runs"))
+            .and_then(|runs| runs.parent()?.parent())
+            .map(Path::to_owned)
+    } else {
+        // History receives the physical path, which may be under a linked .dfl.
+        crate::isolation::workspace(run).ok()
+    };
+    let Some(root) = root else {
         return Default::default();
     };
     let branch = if isolated {
         crate::isolation::saved_branch(run)
     } else if live {
-        git_branch(root)
+        git_branch(&root)
     } else {
         None
     };
-    (shorten_workspace(root), branch.map(|b| shorten_branch(&b)))
+    (shorten_workspace(&root), branch.map(|b| shorten_branch(&b)))
 }
 
 fn shorten_workspace(path: &Path) -> String {

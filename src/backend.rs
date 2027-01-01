@@ -58,6 +58,10 @@ pub trait Backend: Send + Sync {
     fn live_failed(&self);
     fn live_set_run_dir(&self, dir: &Path);
     fn live_agent_log(&self, path: &Path);
+    /// Current attempt number when the dashboard publishes only checked answers.
+    fn live_agent_step(&self) -> Option<usize> {
+        None
+    }
     fn defer(&self, text: &str, stderr: bool);
     fn set_status_footer(
         &self,

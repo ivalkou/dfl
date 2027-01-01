@@ -2,7 +2,8 @@
 
 ;;; Commentary:
 ;; Use M-! dfl version to check which CLI release Emacs finds.
-;; Use dfl view FILE in a terminal to open a flowchart. Press Tab for a tree.
+;; Use dfl view FILE in a terminal to open a flowchart.
+;; Press v to switch between Graph and Tree.
 ;; Use M-! dfl view FILE --output tree for a static preview, or --output json.
 ;; Use M-! dfl help fmt to see formatter options.
 ;; Use M-! dfl doctor to check the local setup without running a workflow.

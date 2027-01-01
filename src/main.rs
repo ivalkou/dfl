@@ -159,7 +159,10 @@ fn run_cli() -> Result<()> {
             }
             "--prompt" => {
                 i += 1;
-                prompt_arg = Some(take_arg(&args, i, "--prompt")?);
+                let prompt = take_arg(&args, i, "--prompt")?;
+                if prompt_arg.replace(prompt).is_some() {
+                    return Err(Error::parse("duplicate --prompt", None));
+                }
             }
             "--param" => {
                 i += 1;
@@ -719,7 +722,7 @@ fn saved_run_command(command: &str, args: &[String]) -> Result<()> {
     let (journal, _) = Journal::inspect_snapshot(&run.join(journal::JOURNAL_FILE))?;
     let meta = journal.meta();
     if meta.run_id != id
-        || meta.program_workspace.join(".dfl/runs").join(id) != run
+        || !isolation::matches_run_dir(&journal, &run)
         || journal.isolated() != isolation::isolated(&run)
     {
         return Err(Error::runtime(
@@ -1402,8 +1405,7 @@ fn codex_tokens(config: &Config, codex_command_arg: Option<String>) -> Result<Ve
     Ok(tokens)
 }
 
-fn select_adapter(config: &Config, override_name: Option<&str>) -> Result<Config> {
-    let selected = override_name.or(config.adapter.as_deref());
+fn checked_adapter_name(selected: Option<&str>) -> Result<&str> {
     let name = selected.unwrap_or("pi");
     if !matches!(name, "pi" | "codex") {
         return Err(Error::config(
@@ -1411,6 +1413,12 @@ fn select_adapter(config: &Config, override_name: Option<&str>) -> Result<Config
             None,
         ));
     }
+    Ok(name)
+}
+
+fn select_adapter(config: &Config, override_name: Option<&str>) -> Result<Config> {
+    let selected = override_name.or(config.adapter.as_deref());
+    let name = checked_adapter_name(selected)?;
     let mut resolved = config.for_adapter(name);
     resolved.adapter = selected.map(str::to_owned);
     resolved.validate_agent_vars()?;

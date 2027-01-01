@@ -2,6 +2,7 @@
 ;; The no-change path returns before any agent call. The diff artifacts can
 ;; contain private code, so review them before sharing the run directory.
 (dfl 1
+  :isolate #f
   :name "Review local changes"
   :description
     "Check staged, unstaged and relevant new files for regressions and missing \

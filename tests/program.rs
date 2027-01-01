@@ -5521,6 +5521,37 @@ fn mcp_with_no_extensions_is_rejected() {
 
 #[cfg(unix)]
 #[test]
+fn cli_precedence_test_ignores_inherited_adapter() {
+    let temp = TempDir::new("cli-precedence-adapter");
+    let called = temp.path.join("adapter-called");
+    let stub = temp.path.join("unexpected-adapter");
+    write_executable(
+        &stub,
+        &format!("#!/bin/sh\n: > {}\nexit 1\n", shell_path(&called)),
+    );
+
+    // Set the parent environment of both CLI calls without affecting other tests.
+    for adapter in ["pi", "codex"] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "cli_flags_env_and_config_precedence"])
+            .env("DFL_ADAPTER", adapter)
+            .env("DFL_PI_CMD", shell_path(&stub))
+            .env("DFL_CODEX_CMD", &stub)
+            .env("CODEX_HOME", &temp.path)
+            .output()
+            .unwrap();
+        assert!(!called.exists(), "unexpected adapter call: {adapter}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "DFL_ADAPTER={adapter}: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn cli_flags_env_and_config_precedence() {
     let temp = TempDir::new("cli-precedence");
     let cli_ws = temp.path.join("cli-ws");
@@ -5558,6 +5589,7 @@ fn cli_flags_env_and_config_precedence() {
         .arg(&cli_logs)
         .arg("--prompt")
         .arg("CLI TASK")
+        .env_remove("DFL_ADAPTER")
         .env("DFL_AGENT_CMD", "false")
         .env("DFL_LOG_DIR", &env_logs)
         .output()
@@ -5604,6 +5636,7 @@ fn cli_flags_env_and_config_precedence() {
         .arg(&fallback_program)
         .arg("--config")
         .arg(&config_fallback)
+        .env_remove("DFL_ADAPTER")
         .env("DFL_AGENT_CMD", "printf env > env.txt")
         .env("DFL_LOG_DIR", &fallback_logs)
         .output()
@@ -5619,6 +5652,26 @@ fn cli_flags_env_and_config_precedence() {
 }
 
 #[test]
+fn language_spec_documents_empty_model_without_profiles() {
+    let fallback = include_str!("../docs/language.md")
+        .split("\n\n")
+        .find(|paragraph| {
+            paragraph.starts_with("- ")
+                && paragraph.contains("`:models`")
+                && paragraph.contains("`DFL_AGENT_MODEL`")
+        })
+        .expect("missing fallback for unconfigured model profiles");
+    assert!(
+        fallback.contains("empty") && !fallback.contains("`DFL_AGENT_MODEL` is unset"),
+        "DFL_AGENT_MODEL must be set to an empty string, not unset: {fallback}"
+    );
+    assert!(
+        fallback.contains("`--model`") && fallback.contains("thinking"),
+        "document the omitted --model flag and preserved thinking level: {fallback}"
+    );
+}
+
+#[test]
 fn skill_language_reference_matches_spec() {
     let spec = include_str!("../docs/language.md");
     let reference = include_str!("../.agents/skills/dfl/references/language.md");
@@ -5626,6 +5679,29 @@ fn skill_language_reference_matches_spec() {
         reference, spec,
         "update .agents/skills/dfl/references/language.md from docs/language.md"
     );
+}
+
+#[test]
+fn interactive_view_guides_name_the_graph_tree_shortcut() {
+    for path in [
+        "editors/nvim/README.md",
+        "editors/vscode/README.md",
+        "editors/emacs/dfl-mode.el",
+        "examples/parallel.dfl",
+    ] {
+        let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap();
+        let words: Vec<_> = text
+            .lines()
+            .skip_while(|line| !line.contains("dfl view ") || line.contains("--output"))
+            .take_while(|line| !line.trim().is_empty() && !line.contains("--output"))
+            .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric()))
+            .collect();
+        assert!(
+            words.contains(&"v") && words.contains(&"Graph") && words.contains(&"Tree"),
+            "{path}: document v to switch between Graph and Tree in interactive dfl view"
+        );
+        assert!(!words.contains(&"Tab"), "{path}: stale dfl view Tab hint");
+    }
 }
 
 #[test]
@@ -6263,6 +6339,59 @@ fn cli_param_flag_expands_placeholders() {
     assert!(!conflict.status.success());
     let stderr = String::from_utf8_lossy(&conflict.stderr);
     assert!(stderr.contains("duplicate parameter 'prompt'"), "{stderr}");
+}
+
+#[test]
+fn cli_prompt_accepts_one_value_and_rejects_duplicates_before_execution() {
+    let temp = TempDir::new("cli-prompt-duplicates");
+    fs::write(temp.path.join("init.dfl"), "(dfl 1)\n").unwrap();
+    fs::write(
+        temp.path.join("prompt.dfl"),
+        "(dfl 1)\n(agent a)\n(run a \"Value: [{{prompt}}]\")\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dfl"))
+            .current_dir(&temp.path)
+            .env_clear()
+            .args(["run", "prompt.dfl", "--config", "init.dfl", "--dry-run"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    for args in [
+        ["--prompt", "one", "--prompt", "one"],
+        ["--prompt", "one", "--prompt", "two"],
+        ["--prompt", "", "--prompt", "two"],
+        ["--prompt", "one", "--prompt", ""],
+        ["--prompt", "", "--prompt", ""],
+        ["--prompt", "one", "--param", "prompt="],
+        ["--param", "prompt=", "--prompt", "one"],
+    ] {
+        let output = run(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            stderr.contains("duplicate") && stderr.contains("prompt"),
+            "{args:?}: {stderr}"
+        );
+        assert!(!temp.path.join(".dfl/runs").exists(), "{args:?}");
+    }
+
+    for value in ["one", ""] {
+        let output = run(&["--prompt", value]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(&format!("prompt: Value: [{value}]")),
+            "{stdout}"
+        );
+    }
 }
 
 #[test]
@@ -6964,6 +7093,78 @@ fn prefixed_symbol_outputs_expand_required_and_optional_templates() {
     run_program_with_prompt(&program, &temp.path, &mut Echo, None).unwrap();
 }
 
+fn pathless_include_workspace(name: &str) -> TempDir {
+    // Keep :workspace relative without changing the process-wide working directory.
+    let path = PathBuf::from(format!(".dfl-test-{}-{name}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    TempDir { path }
+}
+
+fn check_pathless_includes(dir: &TempDir, imports: &str) -> [Result<dfl::ast::Program>; 2] {
+    let source = format!(
+        r#"(dfl 1 :workspace "{}") (include {imports}) (run a "test")"#,
+        dir.path.display()
+    );
+    [
+        dfl::check_source(&source),
+        dfl::check_source_for_adapter(&source, true),
+    ]
+}
+
+#[test]
+fn pathless_sources_import_libraries_but_not_workflows() {
+    let dir = pathless_include_workspace("include-type");
+    fs::write(dir.path.join("lib.dfl"), "(dfl 1 :type library) (agent a)").unwrap();
+    fs::write(dir.path.join("flow.dfl"), "(dfl 1) (agent a) (return)").unwrap();
+    for result in check_pathless_includes(&dir, r#""lib.dfl""#) {
+        assert_eq!(result.unwrap().agents[0].name, "a");
+    }
+    for result in check_pathless_includes(&dir, r#""flow.dfl""#) {
+        let err = result.unwrap_err();
+        assert!(
+            err.message.contains("include requires a :type library"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn pathless_sources_count_the_first_include_even_for_cached_libraries() {
+    let dir = pathless_include_workspace("include-depth");
+    for i in 1..=16 {
+        fs::write(
+            dir.path.join(format!("{i}.dfl")),
+            format!(r#"(dfl 1 :type library) (include "{}.dfl")"#, i + 1),
+        )
+        .unwrap();
+    }
+    fs::write(dir.path.join("17.dfl"), "(dfl 1 :type library) (agent a)").unwrap();
+    for result in check_pathless_includes(&dir, r#""2.dfl""#) {
+        result.unwrap();
+    }
+
+    // A run-file edge must not consume any of the child's 16 include edges.
+    fs::write(
+        dir.path.join("child.dfl"),
+        r#"(dfl 1) (include "2.dfl") (run a "test")"#,
+    )
+    .unwrap();
+    dfl::check_source_at_workspace(
+        r#"(dfl 1) (run-file #"child.dfl")"#,
+        &dir.path.join("main.dfl"),
+        &dir.path,
+        false,
+    )
+    .unwrap();
+
+    for imports in [r#""1.dfl""#, r#""2.dfl" "1.dfl""#] {
+        for result in check_pathless_includes(&dir, imports) {
+            let err = result.unwrap_err();
+            assert!(err.message.contains("include depth exceeds 16"), "{err}");
+        }
+    }
+}
+
 #[test]
 fn include_picker_and_execution_targets() {
     let temp = TempDir::new("include-picker");
@@ -7314,6 +7515,60 @@ fn cli_fmt_width_agrees_across_modes_and_skips_config_when_explicit() {
             assert_eq!(&fs::read_to_string(&path).unwrap(), expected);
             assert!(check().status.success());
         }
+    }
+}
+
+#[test]
+fn cli_fmt_rejects_unknown_config_adapter_before_formatting_in_every_mode() {
+    let dir = TempDir::new("fmt-unknown-adapter");
+    let path = dir.path.join("job");
+    let source = "(dfl   1)";
+    fs::write(&path, source).unwrap();
+    fs::write(dir.path.join("init"), "(dfl 1)(set :adapter \"bogus\")").unwrap();
+    for args in [
+        &["job"][..],
+        &["--check", "job"],
+        &["--stdout", "job"],
+        &["--stdin"],
+    ] {
+        let output = fmt_command(&dir)
+            .env("DFL_ADAPTER", "pi")
+            .args(["--config", "init"])
+            .args(args)
+            .stdin(fs::File::open(&path).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unknown agent adapter 'bogus'"),
+            "{args:?}: {output:?}"
+        );
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), source, "{args:?}");
+    }
+}
+
+#[test]
+fn cli_fmt_accepts_known_config_adapters_and_skips_validation_with_width() {
+    let dir = TempDir::new("fmt-config-adapter");
+    fs::write(dir.path.join("job"), "(dfl   1)").unwrap();
+    for (adapter, args) in [
+        ("pi", &[][..]),
+        ("codex", &[]),
+        ("bogus", &["--width", "80"]),
+    ] {
+        fs::write(
+            dir.path.join("init"),
+            format!("(dfl 1)(set :adapter \"{adapter}\")"),
+        )
+        .unwrap();
+        let output = fmt_command(&dir)
+            .args(["--config", "init", "--stdout", "job"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{adapter}: {output:?}");
+        assert_eq!(output.stdout, b"(dfl 1)\n");
     }
 }
 
@@ -8646,6 +8901,7 @@ fn cli_interactive_sessions_in_pty() {
             "/tests/tty_sessions.py"
         ))
         .arg(env!("CARGO_BIN_EXE_dfl"))
+        .env("DFL_TEST_NATIVE", document_contracts::NATIVE)
         .current_dir(&temp.path)
         .output();
     let output = match result {
@@ -10584,6 +10840,89 @@ fn cli_view_preserves_parallel_context_only_for_the_affected_resource_call() {
 
 #[cfg(unix)]
 #[test]
+fn cli_view_inherits_isolation_only_along_the_current_call_chain() {
+    let t = TempDir::new("view-isolation");
+    for (file, source) in [
+        (
+            "main.dfl",
+            r#"(dfl 1) (run-file #"isolated.dfl") (run-file "direct.dfl")"#,
+        ),
+        (
+            "isolated.dfl",
+            r#"(dfl 1 :isolate #t) (run-file #"middle.dfl")"#,
+        ),
+        (
+            "direct.dfl",
+            r#"(dfl 1 :isolate #f) (run-file "middle.dfl")"#,
+        ),
+        (
+            "middle.dfl",
+            r#"(dfl 1) (run-file #"off.dfl") (run-file "on.dfl")"#,
+        ),
+        ("off.dfl", r#"(dfl 1 :isolate #f) (log "direct body")"#),
+        ("on.dfl", r#"(dfl 1 :isolate #t) (log "isolated body")"#),
+    ] {
+        fs::write(t.path.join(file), source).unwrap();
+    }
+    let view = |mode: &str| {
+        let out = suite_cli(&t)
+            .args(["view", "main.dfl", "--output", mode])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{mode}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for mode in ["tree", "graph"] {
+        let text = view(mode);
+        assert_eq!(text.matches("not expanded").count(), 2, "{text}");
+        assert_eq!(text.matches("conflicts").count(), 2, "{text}");
+        let (isolated, direct) = text.split_once("direct.dfl").unwrap();
+        assert!(
+            isolated.contains("isolated body") && !isolated.contains("direct body"),
+            "{text}"
+        );
+        assert!(
+            direct.contains("direct body") && !direct.contains("isolated body"),
+            "{text}"
+        );
+    }
+
+    fn expanded_steps(call: &TestJson) -> &[TestJson] {
+        assert!(call.null_field("diagnostic"), "{call:?}");
+        call.get("workflow").unwrap().array_field("steps")
+    }
+    let doc = TestJson::parse(&view("json"));
+    let branches = doc.array_field("steps");
+    for (branch, rejected, reason, body) in [
+        (
+            &branches[0],
+            0,
+            ":isolate #f conflicts with caller's :isolate #t",
+            "isolated body",
+        ),
+        (
+            &branches[1],
+            1,
+            ":isolate #t conflicts with caller's :isolate #f",
+            "direct body",
+        ),
+    ] {
+        let calls = expanded_steps(&expanded_steps(branch)[0]);
+        let conflict = &calls[rejected];
+        assert!(conflict.null_field("workflow"), "{conflict:?}");
+        assert!(
+            conflict.str_field("diagnostic").contains(reason),
+            "{conflict:?}"
+        );
+        assert_eq!(
+            expanded_steps(&calls[1 - rejected])[0].str_field("message"),
+            body
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn cli_view_limits_resource_expansion_at_the_offending_call() {
     let t = TempDir::new("view-resource-depth");
     let limit = dfl::interp::MAX_RUN_FILE_DEPTH;
@@ -11871,6 +12210,33 @@ fn cli_resume_skips_completed_bash_and_restores_its_output() {
         })
         .count();
     assert_eq!(bash_stdout_logs, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn bundled_line_counter_treats_a_lone_dash_as_a_file_name() {
+    let temp = TempDir::new("count-lines-dash");
+    let root = &temp.path;
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let config = root.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    fs::create_dir_all(root.join("examples/scripts")).unwrap();
+    fs::copy(
+        examples.join("scripts/count-lines.sh"),
+        root.join("examples/scripts/count-lines.sh"),
+    )
+    .unwrap();
+    fs::write(root.join("-"), "one\n \t\ntwo\n").unwrap();
+
+    let output = cli_exec(&examples.join("run-script.dfl"), root, &config)
+        .args(["--param", "path=-"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "resource: 2 nonblank lines\nworkspace: 2 nonblank lines\nartifact: -\n"
+    );
 }
 
 #[cfg(unix)]
@@ -13299,6 +13665,72 @@ fi
 }
 
 #[cfg(unix)]
+fn check_resume_run_log_tail(case: &str, tail: &[u8]) {
+    let temp = TempDir::new(&format!("resume-run-log-{case}"));
+    let root = &temp.path;
+    let config = root.join("init.dfl");
+    let program = root.join("task.dfl");
+    fs::write(&config, "(dfl 1)").unwrap();
+    fs::write(
+        &program,
+        r#"(dfl 1)
+(shell "true")
+(shell "test -f ready")"#,
+    )
+    .unwrap();
+    let first = cli_run(&program, root, None, &config).output().unwrap();
+    assert_eq!(first.status.code(), Some(1), "{first:?}");
+    let run = only_run_dir(root);
+    let id = run.file_name().unwrap().to_str().unwrap();
+    let log = run.join("logs/run.jsonl");
+    let original = fs::read_to_string(&log).unwrap();
+    // Keep the second step_start as the last complete event, without its LF.
+    let (prefix, _) = original.rsplit_once("\n{\"type\":\"step_end\",").unwrap();
+    fs::write(&log, [prefix.as_bytes(), tail].concat()).unwrap();
+    // Attempt 3 was reserved but never created a file or a complete event.
+    fs::write(run.join(".log-attempts"), [0; 3]).unwrap();
+    fs::write(root.join("ready"), "").unwrap();
+
+    let resumed = cli_resume(id, root).output().unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    let repaired = fs::read_to_string(&log).unwrap();
+    assert!(repaired.starts_with(&format!("{prefix}\n")), "{repaired}");
+    let events = parse_jsonl_stdout(&repaired);
+    let resume = &events[prefix.lines().count()];
+    assert_eq!(resume.kind(), "run_resume");
+    assert_eq!(resume.str_field("run_id"), id);
+    let starts = events_of(&events, "step_start");
+    assert_eq!(starts.len(), 3);
+    assert_eq!(starts[1].u64_field("step"), 2);
+    assert_eq!(starts[2].u64_field("step"), 2);
+    assert_eq!(
+        starts[2].str_field("step_addr"),
+        starts[1].str_field("step_addr")
+    );
+    let retry_log = run.join("logs/004-bash.stdout.log");
+    assert_eq!(Path::new(starts[2].str_field("step_log")), retry_log);
+    assert!(retry_log.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_removes_incomplete_json_from_run_log() {
+    check_resume_run_log_tail("json", b"\n{\"type\":\"step_end\",\"step\":");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_recovers_step_numbers_before_split_utf8_in_run_log() {
+    check_resume_run_log_tail("utf8", b"\n{\"type\":\"step_end\",\"error\":\"\xe2\x82");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_resume_separates_complete_run_log_event_without_final_lf() {
+    check_resume_run_log_tail("no-lf", b"");
+}
+
+#[cfg(unix)]
 #[test]
 fn cli_resume_keeps_the_iteration_and_handler_step_after_missing_output() {
     let temp = TempDir::new("resume-missing-output-step");
@@ -13600,19 +14032,68 @@ if [ ! -f waiting ]; then touch waiting; exec sleep 15; fi
 #[cfg(unix)]
 #[test]
 fn cli_step_end_log_failure_still_fails_uninterrupted_steps() {
-    for step in LOG_FAILURE_STEPS {
+    for (step, kind) in LOG_FAILURE_STEPS
+        .into_iter()
+        .zip(["step_end", "bash_end", "script_end"])
+    {
         let temp = TempDir::new("failed-step-end");
         let root = &temp.path;
         write_executable(
             &root.join("step.sh"),
-            "#!/bin/sh\nmv \"$DFL_RUN_LOG\" saved && mkdir \"$DFL_RUN_LOG\"\n",
+            "#!/bin/sh\nmv \"$DFL_RUN_LOG\" \"$DFL_RUN_LOG.saved\" && mkdir \"$DFL_RUN_LOG\"\n",
         );
-        let out = step_end_command(root, step, "").output().unwrap();
+        let mut cmd = step_end_command(root, step, "");
+        let out = cmd.output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{step}: {out:?}");
         assert!(
             String::from_utf8_lossy(&out.stderr).contains("run.jsonl"),
             "{step}: {out:?}"
         );
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("failed step 1  "), "{step}: {text}");
+        assert!(
+            text.contains("  steps 1  ok 0  failed 1  "),
+            "{step}: {text}"
+        );
+
+        if kind == "step_end" {
+            let pi = root.join("fake-pi");
+            write_executable(
+                &pi,
+                r#"#!/bin/sh
+printf '%s\n' '{"type":"session"}'
+printf '%s\n' '{"type":"turn_end","message":{"usage":{"input":17}}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+exec ./step.sh
+"#,
+            );
+            cmd.args(["--adapter", "pi", "--pi-command"]).arg(pi);
+        }
+        let out = cmd.args(["--output", "jsonl"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{step}: {out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let events = parse_jsonl_stdout(&stdout);
+        let ends = events_of(&events, kind);
+        assert_eq!(ends.len(), 1, "{step}: {stdout}");
+        let end = ends[0];
+        assert!(!end.bool_field("ok"), "{step}: {stdout}");
+        assert!(
+            end.str_field("error").contains("run.jsonl"),
+            "{step}: {stdout}"
+        );
+        if kind == "step_end" {
+            let stats = events_of(&events, "stats");
+            assert_eq!(stats.len(), 1, "{stdout}");
+            assert_eq!(stats[0].u64_field("input_tokens"), 17);
+        } else {
+            assert_eq!(end.u64_field("exit_code"), 0);
+        }
+        let done = events.last().unwrap();
+        assert_eq!(done.kind(), "done");
+        assert_eq!(done.str_field("status"), "failed");
+        assert_eq!(done.u64_field("steps"), 1);
+        assert_eq!(done.u64_field("ok"), 0);
+        assert_eq!(done.u64_field("failed"), 1);
     }
 }
 
@@ -15923,6 +16404,138 @@ echo edited >>draft"#,
     }
 
     #[test]
+    fn direct_run_through_an_internal_dfl_link_shows_only_changes_since_launch() {
+        let temp = repo("direct-linked-state");
+        let root = &temp.path;
+        fs::create_dir(root.join("state")).unwrap();
+        std::os::unix::fs::symlink("state", root.join(".dfl")).unwrap();
+        success(&mut workflow(
+            root,
+            "",
+            r#"(shell "echo revised > draft && echo visible > state/neighbor")"#,
+        ));
+        let run = only_run_dir(root);
+        let workspace = success(&mut action(&run, "workspace"));
+        assert_eq!(Path::new(workspace.trim()), root);
+        let patch = success(&mut action(&run, "diff"));
+        assert!(patch.contains("-working\n+revised\n"), "{patch}");
+        assert!(patch.contains("+visible\n"), "{patch}");
+        assert_eq!(
+            patch
+                .lines()
+                .filter(|line| line.starts_with("diff --git "))
+                .collect::<Vec<_>>(),
+            [
+                "diff --git a/draft b/draft",
+                "diff --git a/state/neighbor b/state/neighbor"
+            ]
+        );
+        // Live Changes receives the lexical run path, unlike CLI lookup.
+        assert_eq!(dfl::recovery::diff(&run, None).unwrap(), patch);
+        let baseline = read(run.join("baseline"));
+        let files = git(
+            &run.join("snapshots.git"),
+            &["--git-dir=.", "ls-tree", "-r", "--name-only", &baseline],
+        );
+        assert!(!files.contains("state/runs/"), "{files}");
+    }
+
+    #[test]
+    fn direct_history_uses_the_project_above_a_nested_dfl_target() {
+        let temp = repo("direct-history-linked-state");
+        let root = temp.path.join("project");
+        fs::create_dir_all(root.join("admin/state")).unwrap();
+        std::os::unix::fs::symlink("admin/state", root.join(".dfl")).unwrap();
+        success(&mut workflow(
+            &root,
+            "",
+            r#"(shell "echo revised > draft")"#,
+        ));
+        let run = only_run_dir(&root);
+        let physical = run.canonicalize().unwrap();
+        assert_eq!(physical.parent().unwrap(), root.join("admin/state/runs"));
+        let (location, branch) = dfl::runner::run_location(&physical, false, false);
+        assert!(location.ends_with("/project"), "{location}");
+        assert_eq!(branch, None);
+        assert_eq!(dfl::runner::run_location(&run, false, true).0, location);
+    }
+
+    #[test]
+    fn direct_observation_rejects_an_alias_id_and_escape_from_the_program_workspace() {
+        use std::os::unix::fs::symlink;
+        let temp = repo("direct-observation-ownership");
+        let root = temp.path.join("project");
+        fs::create_dir(&root).unwrap();
+        success(&mut workflow(
+            &root,
+            "",
+            r#"(shell "echo changed > draft")"#,
+        ));
+        let run = only_run_dir(&root);
+        let alias = run.with_file_name("alias");
+        symlink(run.file_name().unwrap(), &alias).unwrap();
+        for name in ["workspace", "diff"] {
+            refused(&mut action(&alias, name));
+        }
+        assert!(dfl::recovery::diff(&alias, None).is_err());
+
+        // The parent can locate the run, but does not own it.
+        fs::rename(root.join(".dfl"), temp.path.join(".dfl")).unwrap();
+        symlink("../.dfl", root.join(".dfl")).unwrap();
+        let moved = run.canonicalize().unwrap();
+        for name in ["workspace", "diff"] {
+            refused(&mut action(&run, name));
+            refused(&mut action(&moved, name));
+        }
+        assert!(dfl::recovery::diff(&run, None).is_err());
+    }
+
+    #[test]
+    fn direct_observation_rejects_a_link_that_leaves_and_reenters_the_workspace() {
+        use std::os::unix::fs::symlink;
+        let temp = repo("direct-link-reentry");
+        let root = &temp.path;
+        let outside = TempDir::new("direct-link-outside");
+        // Keep Git's own symlink checks from masking an ownership failure.
+        fs::write(root.join(".gitignore"), "cache\n/.dfl\n").unwrap();
+        fs::create_dir(root.join("state")).unwrap();
+        symlink("state", root.join(".dfl")).unwrap();
+        success(&mut workflow(root, "", r#"(shell "echo revised > draft")"#));
+        let run = only_run_dir(root);
+        let original = run.canonicalize().unwrap();
+        assert!(dfl::recovery::diff(&run, None)
+            .unwrap()
+            .contains("+revised"));
+
+        symlink(root.join("state"), outside.path.join("back")).unwrap();
+        fs::remove_file(root.join(".dfl")).unwrap();
+        symlink(outside.path.join("back"), root.join(".dfl")).unwrap();
+        assert_eq!(run.canonicalize().unwrap(), original);
+        for name in ["workspace", "diff"] {
+            refused(&mut action(&run, name));
+        }
+        assert!(dfl::recovery::diff(&run, None).is_err());
+        assert!(dfl::recovery::diff(&original, None).is_err());
+        assert!(dfl::runner::run_location(&original, false, false)
+            .0
+            .is_empty());
+    }
+
+    #[test]
+    fn isolated_observation_rejects_an_internal_dfl_redirect() {
+        let temp = repo("isolated-observation-redirect");
+        let root = &temp.path;
+        success(workflow(root, "", r#"(shell "echo revised > draft")"#).arg("--isolate"));
+        let run = only_run_dir(root);
+        fs::rename(root.join(".dfl"), root.join("state")).unwrap();
+        std::os::unix::fs::symlink("state", root.join(".dfl")).unwrap();
+        for name in ["workspace", "diff"] {
+            refused(&mut action(&run, name));
+        }
+        assert!(dfl::recovery::diff(&run, None).is_err());
+    }
+
+    #[test]
     fn live_diff_and_interrupted_resume_use_the_selected_workspace() {
         for (name, config, flags, isolated) in [
             ("default", "", &[][..], false),
@@ -15994,6 +16607,70 @@ echo edited >>draft"#,
     }
 
     #[test]
+    fn git_index_examples_reject_isolation_before_invoking_git() {
+        let temp = TempDir::new("git-index-examples");
+        let root = &temp.path;
+        let config = root.join("init.dfl");
+        fs::write(&config, "(dfl 1)\n").unwrap();
+        let marker = root.join("git-called");
+        write_executable(&root.join("git"), "#!/bin/sh\n: > \"$MARKER\"\nexit 1\n");
+        for file in ["workflows/review-changes.dfl", "param-fail.dfl"] {
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("examples")
+                .join(file);
+            let out = cli_run(&source, root, None, &config)
+                .arg("--isolate")
+                .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+                .env("MARKER", &marker)
+                .output()
+                .unwrap();
+            assert!(!marker.exists(), "{file}: Git ran before rejection");
+            assert!(!out.status.success(), "{file}: {out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains(":isolate #f requires direct execution"),
+                "{file}: {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn param_fail_checks_only_the_selected_git_diff() {
+        let temp = repo("param-fail-scope");
+        let root = &temp.path;
+        let config = root.join("init.dfl");
+        fs::write(&config, "(dfl 1)\n").unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/param-fail.dfl");
+        let check = |scope: &str| {
+            let mut cmd = cli_exec(&source, root, &config);
+            cmd.env_clear()
+                .env("HOME", root)
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .arg("--param")
+                .arg(format!("scope={scope}"));
+            cmd
+        };
+        for (index, worktree, bad, clean) in [
+            ("bad \n", "clean\n", "staged", "unstaged"),
+            ("clean\n", "bad \n", "unstaged", "staged"),
+        ] {
+            fs::write(root.join("draft"), index).unwrap();
+            git(root, &["add", "draft"]);
+            fs::write(root.join("draft"), worktree).unwrap();
+            let out = check(bad).output().unwrap();
+            assert!(!out.status.success(), "{bad}: {out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("shell exited with an error"),
+                "{bad}: {out:?}"
+            );
+            assert_eq!(
+                success(&mut check(clean)),
+                format!("Git whitespace check passed: {clean}\n")
+            );
+        }
+    }
+
+    #[test]
     fn review_changes_skips_current_run_logs_but_reviews_neighboring_files() {
         let temp = TempDir::new("review-changes-logs");
         let config = temp.path.join("init.dfl");
@@ -16013,6 +16690,7 @@ echo '{"type":"agent_settled","aborted":false}'
 
         for (case, neighbor) in [
             ("default", None),
+            ("index", Some("notes.md")),
             ("external", None),
             ("internal", None),
             ("neighbor", Some("run logs [local]/notes.md")),
@@ -16048,6 +16726,11 @@ echo '{"type":"agent_settled","aborted":false}'
             } else if matches!(case, "internal" | "neighbor" | "linked-neighbor") {
                 cmd.arg("--log-dir").arg(root.join("run logs [local]"));
             }
+            if case == "index" {
+                fs::write(root.join("draft"), "staged\n").unwrap();
+                git(&root, &["add", "draft"]);
+                fs::write(root.join("draft"), "working\n").unwrap();
+            }
             if let Some(file) = neighbor {
                 let path = root.join(file);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -16067,6 +16750,12 @@ echo '{"type":"agent_settled","aborted":false}'
             };
             let calls = artifacts.join("calls");
             let files = read(artifacts.join("new-files.txt"));
+            if case == "index" {
+                let staged = read(artifacts.join("staged.diff"));
+                let unstaged = read(artifacts.join("unstaged.diff"));
+                assert!(staged.contains("+staged\n"), "{staged}");
+                assert!(unstaged.contains("-staged\n+working\n"), "{unstaged}");
+            }
             if let Some(file) = neighbor {
                 assert_eq!(files, format!("{file}\n"));
                 assert_eq!(read(calls), "reviewer\n");
@@ -17420,13 +18109,17 @@ if secret.exists() or secret.is_symlink():
         let start = jsonl(&mut cmd, 3);
         let request = pending(&start);
         jsonl(decide(root, request, "revise").arg("No handler"), 1);
-        jsonl(decide(root, request, "reject").arg("Declined"), 1);
+        let failed = jsonl(decide(root, request, "reject").arg("Declined"), 1);
+        assert_eq!(events_of(&failed, "gate_resolved").len(), 1);
+        assert!(!root.join("caught").exists());
         assert_eq!(read(dir.join("cleanup")), "Declined\n");
         fs::rename(&dir, root.join("away")).unwrap();
         jsonl(&mut cli_resume(request.str_field("run_id"), root), 1);
         fs::rename(root.join("away"), &dir).unwrap();
         fs::write(dir.join("ready"), "").unwrap();
-        jsonl(&mut cli_resume(request.str_field("run_id"), root), 4);
+        let resumed = jsonl(&mut cli_resume(request.str_field("run_id"), root), 4);
+        assert!(events_of(&resumed, "gate_pending").is_empty());
+        assert!(events_of(&resumed, "gate_resolved").is_empty());
         assert_eq!(read(dir.join("cleanup")), "Declined\n");
         assert!(!dir.join("continued").exists());
         for path in ["continued", "caught", "implemented"] {
@@ -17489,7 +18182,9 @@ if secret.exists() or secret.is_symlink():
         assert!(!root.join("caught").exists());
         assert!(!root.join("continued").exists());
         let resumed = jsonl(&mut cli_resume(first.str_field("run_id"), root), 3);
+        assert!(events_of(&resumed, "gate_resolved").is_empty());
         let next = pending(&resumed);
+        assert_ne!(next.str_field("request_id"), first.str_field("request_id"));
         assert_eq!(next.u64_field("round"), 2);
         assert!(!root.join("continued").exists());
         jsonl(&mut decide(root, next, "approve"), 0);
@@ -18023,7 +18718,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     }
 
     // Use one trace per destination. New conversations get process-specific IDs.
-    const NATIVE: &str = r#"#!/bin/sh
+    pub(super) const NATIVE: &str = r#"#!/bin/sh
 set -eu
 if [ "$1" = mcp ]; then echo '[]'; exit; fi
 file=$DFL_AGENT_WRITES
@@ -18089,6 +18784,43 @@ fi
 
     const RETRY: &str = r#"(run writer "Initial assignment" :reads ((file "input" :spec review))
   :writes ((file "out" :spec review)) :retries 2)"#;
+
+    #[test]
+    fn correction_attempts_remain_in_streamed_output_and_logs() {
+        for adapter in ["pi", "codex"] {
+            for format in ["text", "jsonl"] {
+                let temp = TempDir::new(&format!("contract-stream-{adapter}-{format}"));
+                let stdout = success(native(&temp.path, adapter, RETRY).args(["--output", format]));
+                let expected = ["answer1", "answer2", "answer3"];
+                if format == "jsonl" {
+                    let stream = parse_jsonl_stdout(&stdout);
+                    let answers: Vec<_> = events_of(&stream, "agent_final")
+                        .into_iter()
+                        .map(|event| event.str_field("text"))
+                        .collect();
+                    assert_eq!(answers, expected);
+                    assert_eq!(events_of(&stream, "trace").len(), 3);
+                    // The first two documents fail validation after successful processes.
+                    let ends = events_of(&stream, "step_end");
+                    assert_eq!(ends.len(), 3);
+                    for end in ends {
+                        assert!(end.bool_field("ok") && end.null_field("error"), "{stdout}");
+                    }
+                    let done = stream.last().unwrap();
+                    assert_eq!(done.kind(), "done");
+                    assert_eq!(done.u64_field("ok"), 3);
+                    assert_eq!(done.u64_field("failed"), 0);
+                } else {
+                    for answer in expected {
+                        assert_eq!(stdout.matches(answer).count(), 1, "{stdout}");
+                    }
+                }
+                let log = events(&temp.path);
+                assert_eq!(events_of(&log, "step_start").len(), 3);
+                assert_eq!(events_of(&log, "contract_error").len(), 2);
+            }
+        }
+    }
 
     #[test]
     fn parallel_corrections_use_separate_conversations_and_publish_only_final_answers() {

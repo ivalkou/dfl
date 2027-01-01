@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -432,9 +432,25 @@ struct Usage {
     cost: Option<f64>,
 }
 
+// Stopped attempts can contain complete events drained only for diagnostics.
+// Only a missing marker permits unrestricted replay (normal and legacy logs).
+pub(super) fn summary_limit(path: &Path, log_len: u64) -> Option<u64> {
+    let marker = path.with_extension("summary-bytes");
+    match fs::symlink_metadata(&marker) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Some(u64::MAX),
+        Ok(meta) if meta.is_file() && meta.len() == 8 => {
+            let mut bytes = [0; 8];
+            fs::File::open(marker).ok()?.read_exact(&mut bytes).ok()?;
+            let limit = u64::from_le_bytes(bytes);
+            (limit <= log_len).then_some(limit)
+        }
+        _ => None,
+    }
+}
+
 impl Usage {
     fn read_logs(&mut self, logs: &Path, rejected: &BTreeSet<PathBuf>) {
-        use std::io::{BufRead, BufReader, Read};
+        use std::io::{BufRead, BufReader};
         let Ok(entries) = fs::read_dir(logs) else {
             return;
         };
@@ -448,31 +464,19 @@ impl Usage {
             if number.len() < 3
                 || !number.bytes().all(|b| b.is_ascii_digit())
                 || rejected.contains(&entry.path())
-                || !entry.file_type().is_ok_and(|kind| kind.is_file())
             {
                 continue;
             }
+            let Some(meta) = entry.metadata().ok().filter(|meta| meta.is_file()) else {
+                continue;
+            };
+            let Some(limit) = summary_limit(&entry.path(), meta.len()) else {
+                continue;
+            };
             let Ok(file) = fs::File::open(entry.path()) else {
                 continue;
             };
             let mut attempt = PiStats::default();
-            // Stopped attempts may include complete events drained only for
-            // diagnostics. Legacy logs and normal exits have no byte limit.
-            let marker = entry.path().with_extension("summary-bytes");
-            let limit = match fs::symlink_metadata(&marker) {
-                Err(err) if err.kind() == ErrorKind::NotFound => u64::MAX,
-                Ok(meta) if meta.is_file() && meta.len() == 8 => {
-                    let mut bytes = [0; 8];
-                    if fs::File::open(marker)
-                        .and_then(|mut file| file.read_exact(&mut bytes))
-                        .is_err()
-                    {
-                        continue;
-                    }
-                    u64::from_le_bytes(bytes)
-                }
-                _ => continue,
-            };
             let mut reader = BufReader::new(file.take(limit));
             let mut line = String::new();
             while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
@@ -538,23 +542,42 @@ struct LoggedStep {
 #[derive(Default)]
 struct StepSummary {
     logs: Option<PathBuf>,
-    steps: HashMap<String, std::collections::VecDeque<LoggedStep>>,
+    addressed: HashMap<String, Option<LoggedStep>>,
+    legacy_steps: HashMap<String, std::collections::VecDeque<LoggedStep>>,
+    corrections: HashMap<String, u64>,
+    resumed_at: u64,
     usage: Usage,
     rejected_stats: BTreeSet<PathBuf>,
 }
 
 impl StepSummary {
-    fn match_leaf(&mut self, event: &Json, id: &str) -> Option<LoggedStep> {
-        // Parallel branches can finish out of order. Never guess from timestamps
-        // alone: earlier logs without IDs retain numbered labels.
-        let attempts = self.steps.get_mut(id)?;
+    fn match_leaf(&mut self, event: &Json) -> Option<LoggedStep> {
+        let kind = event.get("type")?.as_str()?;
+        if kind == "status" && event.get("status").and_then(Json::as_str) == Some("running") {
+            self.resumed_at = event.get("ts")?.as_u64()?;
+            return None;
+        }
+        let stmt = event.get("stmt")?.as_str()?;
         let ts = event.get("ts")?.as_u64()?;
-        // A correction consumes a successful adapter attempt before the final leaf.
-        let ok = match event.get("type")?.as_str()? {
+        // Feedback closes the preceding turn and names the next one. The journal
+        // keeps the original statement address even for a resumed correction.
+        let ok = match kind {
             "retry" if event.get("feedback").and_then(Json::as_str).is_some() => true,
             "leaf" => event.get("ok")?.as_bool()?,
             _ => return None,
         };
+        let correction = self.corrections.remove(stmt);
+        if kind == "retry" {
+            if let Some(remaining) = event.get("remaining").and_then(Json::as_u64) {
+                self.corrections.insert(stmt.to_owned(), remaining);
+            }
+        }
+        let addr = correction.map(|n| journal::extend_addr(stmt, &format!("correction:{n}")));
+        if let Some(attempt) = self.addressed.remove(addr.as_deref().unwrap_or(stmt)) {
+            return attempt.filter(|s| s.end >= self.resumed_at && s.end <= ts && s.ok == Some(ok));
+        }
+        // Only older logs lack execution addresses. Keep their per-ID FIFO order.
+        let attempts = self.legacy_steps.get_mut(&journal::static_step_id(stmt))?;
         while attempts.front().is_some_and(|s| s.end <= ts) {
             let step = attempts.pop_front()?;
             if step.ok == Some(ok) {
@@ -591,17 +614,25 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<StepSummary> {
     if !fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
     }
-    let raw = fs::read_to_string(&path).ok()?;
+    // The dashboard restores before the runner repairs a torn final write.
+    let raw = fs::read(&path).ok()?;
     let mut summary = StepSummary {
         logs: Some(logs.clone()),
         ..StepSummary::default()
     };
     let mut names = HashMap::new();
-    for event in records(&raw).filter_map(parse_json_line) {
+    for event in raw
+        .split(|&b| b == b'\n')
+        .filter_map(|line| std::str::from_utf8(line).ok().and_then(parse_json_line))
+    {
         if dfl::cancel::stopping() {
             return None;
         }
         if event.get("run_id").and_then(Json::as_str) != Some(&meta.run_id) {
+            continue;
+        }
+        if event.get("type").and_then(Json::as_str) == Some("run_resume") {
+            names.clear();
             continue;
         }
         if event.get("type").and_then(Json::as_str) == Some("stats") {
@@ -624,12 +655,21 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<StepSummary> {
                     .get("step_id")
                     .and_then(Json::as_str)
                     .map(str::to_owned);
-                names.insert(step, (clean(&label, false), id));
+                let addr = event
+                    .get("step_addr")
+                    .and_then(Json::as_str)
+                    .map(str::to_owned);
+                if let Some(addr) = &addr {
+                    // Only unfinished addresses run again. A new start supersedes
+                    // even an ok process whose output checks never passed.
+                    summary.addressed.insert(addr.clone(), None);
+                }
+                names.insert(step, (clean(&label, false), id, addr));
             }
             Some("step_end") => {
-                let (name, id) = names
+                let (name, id, addr) = names
                     .remove(&step)
-                    .unwrap_or_else(|| (clean(kind, false), None));
+                    .unwrap_or_else(|| (clean(kind, false), None, None));
                 let ok = event.get("ok").and_then(Json::as_bool);
                 let ms = event.get("duration_ms").and_then(Json::as_u64);
                 let end = event.get("ts").and_then(Json::as_u64);
@@ -643,16 +683,25 @@ fn step_summary(dir: &Path, journal: &Journal) -> Option<StepSummary> {
                         summary.rejected_stats.insert(path.clone());
                     }
                 }
-                let (Some(id), Some(end)) = (id, end) else {
+                let Some(end) = end else {
                     continue;
                 };
-                summary.steps.entry(id).or_default().push_back(LoggedStep {
+                let attempt = LoggedStep {
                     agent_log,
                     name,
                     elapsed: ms.map(Duration::from_millis).unwrap_or(Duration::ZERO),
                     ok,
                     end,
-                });
+                };
+                if let Some(addr) = addr {
+                    summary.addressed.insert(addr, Some(attempt));
+                } else if let Some(id) = id {
+                    summary
+                        .legacy_steps
+                        .entry(id)
+                        .or_default()
+                        .push_back(attempt);
+                }
             }
             _ => {}
         }
@@ -670,14 +719,14 @@ pub fn restore_logs(journal: &Journal, raw: &str) {
         if dfl::cancel::stopping() {
             break;
         }
-        let Some(stmt) = event.get("stmt").and_then(Json::as_str) else {
-            continue;
-        };
-        let log = summary
-            .as_mut()
-            .and_then(|s| s.match_leaf(&event, &journal::static_step_id(stmt)));
+        let log = summary.as_mut().and_then(|s| s.match_leaf(&event));
         if event.get("type").and_then(Json::as_str) == Some("leaf") {
-            logs.insert(stmt.to_owned(), log.and_then(|s| s.agent_log));
+            if let Some(stmt) = event.get("stmt").and_then(Json::as_str) {
+                logs.insert(
+                    stmt.to_owned(),
+                    log.map(|s| (s.agent_log, s.elapsed)).unwrap_or_default(),
+                );
+            }
         }
     }
     console::live_restore_logs(logs);
@@ -694,18 +743,15 @@ fn replay_steps(
         if dfl::cancel::stopping() {
             break;
         }
+        let log = summary.match_leaf(&event);
         let kind = event.get("type").and_then(Json::as_str);
-        if !matches!(kind, Some("leaf" | "decision" | "retry")) {
+        if !matches!(kind, Some("leaf" | "decision")) {
             continue;
         }
         let count = steps.len() + 1;
-        let stmt = event.get("stmt").and_then(Json::as_str).unwrap_or_default();
-        let id = journal::static_step_id(stmt);
-        if kind == Some("retry") {
-            summary.match_leaf(&event, &id);
-            continue;
-        }
         if kind == Some("decision") {
+            let stmt = event.get("stmt").and_then(Json::as_str).unwrap_or_default();
+            let id = journal::static_step_id(stmt);
             let Some(value) = event.get("value").and_then(Json::as_bool) else {
                 continue;
             };
@@ -748,7 +794,7 @@ fn replay_steps(
             ));
             continue;
         }
-        let (name, elapsed, agent_log) = match summary.match_leaf(&event, &id) {
+        let (name, elapsed, agent_log) = match log {
             Some(log) => (log.name, log.elapsed, log.agent_log),
             None => (format!("Step {count}"), Duration::ZERO, None),
         };
@@ -898,7 +944,7 @@ mod tests {
         let mut summary = StepSummary::default();
         for end in [9, 15, 19] {
             summary
-                .steps
+                .legacy_steps
                 .entry("root/stmt:0".into())
                 .or_default()
                 .push_back(LoggedStep {
@@ -931,6 +977,187 @@ mod tests {
             .any(|line| line.contains("same as output 1")));
         assert_eq!(steps[2].2.status, "failed");
         assert_eq!(steps[2].2.elapsed, Duration::ZERO);
+    }
+
+    fn logged_journal(run_log: &str) -> (PathBuf, Journal) {
+        let (base, journal) = history_journal();
+        let logs = journal.path().parent().unwrap().join("logs");
+        fs::create_dir(&logs).unwrap();
+        fs::write(logs.join("run.jsonl"), run_log).unwrap();
+        (base, journal)
+    }
+
+    fn replay_attempts(run_log: &str, raw: &str) -> Vec<console::LiveStep> {
+        let (base, journal) = logged_journal(run_log);
+        let mut summary = step_summary(journal.path().parent().unwrap(), &journal).unwrap();
+        let steps = replay_steps(raw, &mut summary, &mut Vec::new());
+        fs::remove_dir_all(base).unwrap();
+        steps.into_iter().map(|(_, _, step)| step).collect()
+    }
+
+    // Both adapters succeeded, but only the resumed attempt created the required file.
+    const RESUMED_LOG: &str = r#"{"type":"run_start","run_id":"run-1","ts":1}
+{"type":"step_start","run_id":"run-1","ts":2,"step":1,"step_id":"root/stmt:0","step_addr":"root/6:stmt:0","kind":"agent","agent":"writer","writes":["out.md"],"step_log":"001-agent.jsonl"}
+{"type":"step_end","run_id":"run-1","ts":1002,"step":1,"kind":"agent","ok":true,"duration_ms":1000,"step_log":"001-agent.jsonl"}
+{"type":"run_resume","run_id":"run-1","ts":2001}
+{"type":"step_start","run_id":"run-1","ts":2002,"step":1,"step_id":"root/stmt:0","step_addr":"root/6:stmt:0","kind":"agent","agent":"writer","writes":["out.md"],"step_log":"002-agent.jsonl"}
+{"type":"step_end","run_id":"run-1","ts":5502,"step":1,"kind":"agent","ok":true,"duration_ms":3500,"step_log":"002-agent.jsonl"}
+"#;
+    const RESUMED_JOURNAL: &str = r#"{"type":"meta","ts":0}
+{"type":"status","status":"failed","ts":1003}
+{"type":"status","status":"running","ts":2000}
+{"type":"leaf","stmt":"root/6:stmt:0","ok":true,"ts":5503,"output":"accepted"}
+"#;
+
+    #[test]
+    fn replay_uses_the_accepted_attempt_after_missing_output() {
+        let steps = replay_attempts(RESUMED_LOG, RESUMED_JOURNAL);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].answer.as_deref(), Some("accepted"));
+        assert!(steps[0]
+            .agent_log
+            .as_ref()
+            .unwrap()
+            .ends_with("logs/002-agent.jsonl"));
+        assert_eq!(steps[0].elapsed, Duration::from_millis(3500));
+    }
+
+    #[test]
+    fn restored_dashboard_shows_the_accepted_attempt_after_missing_output() {
+        let (base, journal) = logged_journal(RESUMED_LOG);
+        let steps = console::with_live_test(|| {
+            restore_logs(&journal, RESUMED_JOURNAL);
+            let guard = console::track_begin("root/6:stmt:0");
+            console::track_end(guard, dfl::backend::TrackOutcome::Done);
+            console::live_steps()
+        });
+        fs::remove_dir_all(base).unwrap();
+        let step = &steps["root/stmt:0"];
+        assert_eq!(step.status, "restored");
+        assert!(step
+            .agent_log
+            .as_ref()
+            .unwrap()
+            .ends_with("logs/002-agent.jsonl"));
+        assert_eq!(step.elapsed, Duration::from_millis(3500));
+        let program =
+            dfl::check_source(r#"(dfl 1) (agent writer) (run writer "write" :writes ("out.md"))"#)
+                .unwrap();
+        let mut pane =
+            crate::tui::view::Live::new(&program, Path::new("."), Path::new("Example.dfl"));
+        let frame = pane.render_with_activity(20, 80, &steps, 0).0.join("\n");
+        assert!(frame.contains("00:03"), "{frame}");
+    }
+
+    #[test]
+    fn torn_utf8_after_an_accepted_retry_preserves_history_before_log_repair() {
+        let (base, journal) = logged_journal(RESUMED_LOG);
+        let dir = journal.path().parent().unwrap();
+        let path = dir.join("logs/run.jsonl");
+        let mut bytes = RESUMED_LOG.as_bytes().to_vec();
+        bytes.extend_from_slice(b"{\"type\":\"step_start\",\"agent\":\"\xe2\x82");
+        fs::write(&path, &bytes).unwrap();
+
+        let mut summary = step_summary(dir, &journal).unwrap();
+        let history = replay_steps(RESUMED_JOURNAL, &mut summary, &mut Vec::new());
+        let restored = console::with_live_test(|| {
+            restore_logs(&journal, RESUMED_JOURNAL);
+            let guard = console::track_begin("root/6:stmt:0");
+            console::track_end(guard, dfl::backend::TrackOutcome::Done);
+            console::live_steps()
+        });
+        for step in [&history[0].2, &restored["root/stmt:0"]] {
+            assert_eq!(
+                step.agent_log.as_ref(),
+                Some(&dir.join("logs/002-agent.jsonl"))
+            );
+            assert_eq!(step.elapsed, Duration::from_millis(3500));
+        }
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn replay_matches_a_resumed_correction_to_the_original_leaf() {
+        let log = r#"{"type":"run_start","run_id":"run-1","ts":1}
+{"type":"step_start","run_id":"run-1","step":1,"step_id":"root/stmt:0","step_addr":"root/6:stmt:0","kind":"agent","agent":"writer","ts":3}
+{"type":"step_end","run_id":"run-1","step":1,"kind":"agent","ok":true,"ts":10,"duration_ms":7,"step_log":"001-agent.jsonl"}
+{"type":"step_start","run_id":"run-1","step":2,"step_id":"root/stmt:0","step_addr":"root/6:stmt:0/12:correction:0","kind":"agent","agent":"writer","ts":12}
+{"type":"step_end","run_id":"run-1","step":2,"kind":"agent","ok":true,"ts":20,"duration_ms":8,"step_log":"002-agent.jsonl"}
+{"type":"run_resume","run_id":"run-1","ts":30}
+{"type":"step_start","run_id":"run-1","step":2,"step_id":"root/stmt:0","step_addr":"root/6:stmt:0/12:correction:0","kind":"agent","agent":"writer","ts":31}
+{"type":"step_end","run_id":"run-1","step":2,"kind":"agent","ok":true,"ts":40,"duration_ms":9,"step_log":"003-agent.jsonl"}
+"#;
+        let raw = r#"{"type":"retry","stmt":"root/6:stmt:0","remaining":1,"feedback":null,"ts":2}
+{"type":"retry","stmt":"root/6:stmt:0","remaining":0,"feedback":"fix","ts":11}
+{"type":"status","status":"interrupted","ts":21}
+{"type":"status","status":"running","ts":29}
+{"type":"leaf","stmt":"root/6:stmt:0","ok":true,"ts":41}
+"#;
+        let steps = replay_attempts(log, raw);
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0]
+            .agent_log
+            .as_ref()
+            .unwrap()
+            .ends_with("logs/003-agent.jsonl"));
+        assert_eq!(steps[0].elapsed, Duration::from_millis(9));
+    }
+
+    #[test]
+    fn replay_never_borrows_a_later_iterations_log_at_the_same_timestamp() {
+        // Only the second iteration's log survived. Both leaves share a static ID.
+        let log = r#"{"type":"step_start","run_id":"run-1","step":2,"step_id":"root/stmt:0/stmt:0","step_addr":"root/6:stmt:0/6:iter:2/6:stmt:0","kind":"agent","agent":"writer","ts":10}
+{"type":"step_end","run_id":"run-1","step":2,"kind":"agent","ok":true,"ts":10,"duration_ms":0,"step_log":"002-agent.jsonl"}
+"#;
+        let raw = r#"{"type":"leaf","stmt":"root/6:stmt:0/6:iter:1/6:stmt:0","ok":true,"ts":10}
+{"type":"leaf","stmt":"root/6:stmt:0/6:iter:2/6:stmt:0","ok":true,"ts":10}
+"#;
+        let steps = replay_attempts(log, raw);
+        assert_eq!(steps.len(), 2);
+        assert!(steps[0].agent_log.is_none());
+        assert!(steps[1]
+            .agent_log
+            .as_ref()
+            .unwrap()
+            .ends_with("logs/002-agent.jsonl"));
+    }
+
+    #[test]
+    fn missing_resume_logs_do_not_reuse_rejected_parallel_attempts() {
+        // Branch 1 finished out of order. Only branch 0 was accepted before resume.
+        let log = r#"{"type":"step_start","run_id":"run-1","step":1,"step_addr":"root/6:stmt:0/8:branch:0","step_id":"root/stmt:0/branch:0","kind":"agent"}
+{"type":"step_start","run_id":"run-1","step":2,"step_addr":"root/6:stmt:0/8:branch:1","step_id":"root/stmt:0/branch:1","kind":"agent"}
+{"type":"step_end","run_id":"run-1","step":2,"kind":"agent","ok":true,"ts":10,"step_log":"002-agent.jsonl"}
+{"type":"step_end","run_id":"run-1","step":1,"kind":"agent","ok":true,"ts":11,"step_log":"001-agent.jsonl"}
+"#;
+        let raw = r#"{"type":"leaf","stmt":"root/6:stmt:0/8:branch:0","ok":true,"ts":12}
+{"type":"status","status":"running","ts":20}
+{"type":"leaf","stmt":"root/6:stmt:0/8:branch:1","ok":true,"ts":21}
+"#;
+        let steps = replay_attempts(log, raw);
+        assert!(steps[0]
+            .agent_log
+            .as_ref()
+            .unwrap()
+            .ends_with("logs/001-agent.jsonl"));
+        assert!(steps[1].agent_log.is_none());
+    }
+
+    #[test]
+    fn replay_keeps_legacy_step_ids_without_addresses() {
+        let log = r#"{"type":"step_start","run_id":"run-1","step":1,"step_id":"root/stmt:0","kind":"agent","agent":"writer","ts":1}
+{"type":"step_end","run_id":"run-1","step":1,"kind":"agent","ok":true,"ts":10,"duration_ms":9,"step_log":"001-agent.jsonl"}
+"#;
+        let raw = "{\"type\":\"leaf\",\"stmt\":\"root/6:stmt:0\",\"ok\":true,\"ts\":11}\n";
+        let steps = replay_attempts(log, raw);
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0]
+            .agent_log
+            .as_ref()
+            .unwrap()
+            .ends_with("logs/001-agent.jsonl"));
+        assert_eq!(steps[0].elapsed, Duration::from_millis(9));
     }
 
     #[test]
@@ -1083,6 +1310,10 @@ mod tests {
         let later = r#"{"type":"turn_end","message":{"usage":{"cost":{"total":2}}}}"#;
         for (tokens, invalid) in [
             (
+                7,
+                r#"{"type":"turn_end","message":{"usage":{"input":18446744073709551616,"totalTokens":3,"cost":{"total":1}}}}"#,
+            ),
+            (
                 0,
                 r#"{"type":"turn_end","message":{"usage":{"input":18446744073709551615,"cacheWrite":1,"cost":{"total":1}}}}"#,
             ),
@@ -1174,7 +1405,10 @@ mod tests {
         )).unwrap();
         let summary = step_summary(&dir, &journal).unwrap();
         assert_eq!(summary.logs.unwrap(), dir.join("logs"));
-        assert!(summary.steps.is_empty(), "legacy log without step IDs");
+        assert!(
+            summary.legacy_steps.is_empty() && summary.addressed.is_empty(),
+            "legacy log without step IDs"
+        );
         fs::remove_dir_all(base).unwrap();
     }
 }

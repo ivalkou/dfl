@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::backend::{backend, StatusUsage, TrackOutcome};
-use crate::error::Result;
+use crate::error::Error;
 
 pub(crate) fn active() -> bool {
     backend().live_active()
@@ -30,14 +30,18 @@ pub(crate) fn failed() {
     backend().live_failed()
 }
 
-pub(crate) fn track<T>(addr: &str, exec: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(crate) fn track<T>(
+    addr: &str,
+    exec: impl FnOnce() -> T,
+    error: impl FnOnce(&T) -> Option<&Error>,
+) -> T {
     let backend = backend();
     let guard = backend.track_begin(addr);
     let result = exec();
-    let outcome = match &result {
-        Ok(_) => TrackOutcome::Done,
-        Err(err) if err.is_interrupted() => TrackOutcome::Interrupted,
-        Err(err) => TrackOutcome::Failed(&err.message),
+    let outcome = match error(&result) {
+        None => TrackOutcome::Done,
+        Some(err) if err.is_interrupted() => TrackOutcome::Interrupted,
+        Some(err) => TrackOutcome::Failed(&err.message),
     };
     backend.track_end(guard, outcome);
     result

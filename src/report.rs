@@ -139,6 +139,37 @@ pub fn emit_wrapped_block(format: OutputFormat, text: &str, event: impl FnOnce()
     }
 }
 
+pub(crate) fn agent_result_label(name: &str, agent: &str) -> String {
+    if name == agent {
+        agent.to_owned()
+    } else {
+        format!("{agent} {name}")
+    }
+}
+
+/// Stream every attempt, but leave dashboard publication to the interpreter.
+pub(crate) fn emit_agent_attempt(
+    format: OutputFormat,
+    text: impl FnOnce() -> ReportBlock,
+    event: impl FnOnce() -> String,
+) {
+    if format.is_text() && backend().live_agent_step().is_some() {
+        return;
+    }
+    emit_unlimited_block(format, text, event);
+}
+
+pub(crate) fn publish_agent_result(text: &str, name: &str, agent: &str) {
+    let backend = backend();
+    if let Some(step) = backend.live_agent_step() {
+        let label = agent_result_label(name, agent);
+        backend.defer_block(
+            final_response_block(text, &line_indent(), step, &label),
+            false,
+        );
+    }
+}
+
 /// Like [`emit_block`], but text-mode lines are not truncated to the terminal
 /// width (used for full agent responses).
 pub fn emit_unlimited_block(

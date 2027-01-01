@@ -411,10 +411,10 @@ on whether the selected adapter has `:models`:
 
 - If `:models` is present, every referenced profile must exist; an unknown
   profile is a runtime error and `dfl check` reports it as an error.
-- If `:models` is absent (no profiles configured), the reference emits a
-  `warning: ...` line on stderr and falls back to the adapter's default model: no
-  `--model` is passed (`DFL_AGENT_MODEL` is unset), while explicit thinking
-  still applies. `dfl check` prints the same warning. This lets portable
+- If `:models` is absent, DFL warns on stderr when a profile is referenced
+  and uses the adapter's default model. DFL omits `--model` and sets
+  `DFL_AGENT_MODEL` to an empty string. An explicit thinking level still
+  applies. `dfl check` prints the same warning. This lets portable
   examples and workflows run without a model configuration.
 
 `dfl check` applies these rules to all agents in the root file and in every
@@ -1074,9 +1074,11 @@ in sequence.
 (return (output "editor"))
 ```
 
-Starts one thread per branch and waits for every branch. Supply at least one
-branch. If several fail, DFL reports the first error in source order, not the
-first to finish. Step numbers can vary between runs.
+Supply at least one branch. DFL starts one thread per branch. If a thread
+cannot start, DFL stops launching branches and counts that branch as failed.
+DFL waits for all started branches and reports the first error in source
+order, not the first to finish. An interruption takes precedence over other
+errors. Step numbers can vary between runs.
 
 Each branch starts with the outputs available before `parallel`. It sees its
 own updates, not updates from siblings. At the join, DFL merges only changed

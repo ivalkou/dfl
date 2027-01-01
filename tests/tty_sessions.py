@@ -914,6 +914,35 @@ with Session(*args, "--verbose") as tty:
     assert b"\x1b[?1049h" not in tty.output and b"[r] rerun" not in tty.output
     tty.finish()
 
+# The same agent corrects one document and exhausts the other call's budget.
+# Freeze execution after both calls so we can inspect Result before and after completion.
+retry_stub = Path("retry-agent")
+retry_stub.write_text(os.environ["DFL_TEST_NATIVE"])
+retry_stub.chmod(0o700)
+for adapter in ("pi", "codex"):
+    Path("corrections.dfl").write_text(f'''(dfl 1)
+(spec review :format markdown :title "Decision" :sections ((section "Verdict" :enum ("PASS" "FAIL"))))
+(agent writer)
+(parallel
+  (run accepted writer "Draft" :writes ((file "{adapter}-draft" :spec review)) :retries 2)
+  (run rejected writer "Draft" :writes ((file "{adapter}-reject" :spec review)) :retries 1
+    :on-fail (log "budget exhausted")))
+(shell "touch {adapter}-ready; until test -f {adapter}-release; do sleep 0.05; done" :timeout "20s")
+''')
+    with Session("run", "corrections.dfl", "--config", "init.dfl", "--adapter", adapter,
+                 f"--{adapter}-command", "./retry-agent") as tty:
+        tty.wait(Path(f"{adapter}-ready").exists, "both correction loops to finish")
+        tty.send(b"2")
+        tty.expect("▶ [2] Result", "Partial", "budget exhausted", "answer3", "[↑/↓] scroll")
+        partial, tty.output = tty.output, b""
+        Path(f"{adapter}-release").touch()
+        tty.expect("▶ [2] Result", "Completed", "budget exhausted", "answer3", "[r] rerun")
+        assert len(Path(f"{adapter}-reject.ids").read_text().splitlines()) == 2
+        for report in (partial, tty.output):
+            assert re.findall(rb"result step \d+ writer (\w+)", report) == [b"accepted"]
+            assert b"answer1" not in report and b"answer2" not in report
+        tty.close_result()
+
 # Even an invalid adapter stream must show stderr once, with a usable path.
 stub.write_text("#!/bin/sh\nprintf '%s\\n' one two three four five six seven >&2\nexit 1\n")
 with Session("run", "outer.dfl", "--config", "init.dfl", "--pi-command", "./fake-pi") as tty:

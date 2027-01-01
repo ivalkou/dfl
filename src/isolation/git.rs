@@ -673,12 +673,20 @@ fn filter_ignored(
 }
 
 pub(super) fn names(
+    run: &Path,
     root: &Path,
     directories: bool,
     mut files: BTreeSet<String>,
-    run: Option<&Path>,
+    private: bool,
     configured: Option<&Path>,
 ) -> Result<BTreeSet<String>> {
+    // Exclude the verified physical runs directory before Git lists the
+    // private store, even when it appears as state/runs rather than .dfl/runs.
+    let linked_runs = run
+        .parent()
+        .and_then(|path| path.strip_prefix(root).ok())
+        .filter(|path| !path.as_os_str().is_empty() && *path != Path::new(".dfl/runs"));
+    let run = private.then_some(run);
     let option = configured.map(|path| {
         let mut value = std::ffi::OsString::from("core.excludesFile=");
         value.push(path);
@@ -711,10 +719,13 @@ pub(super) fn names(
             // rule. In that case defer all filtering to the complete view.
             cmd.arg("--exclude-per-directory=.gitignore");
         }
-        execute(
-            cmd.args(flags).args(["--", pattern]).args(RUN_EXCLUDES),
-            &[],
-        )
+        cmd.args(flags).args(["--", pattern]).args(RUN_EXCLUDES);
+        if let Some(path) = linked_runs {
+            let mut exclude = std::ffi::OsString::from(":(exclude,literal)");
+            exclude.push(path);
+            cmd.arg(exclude);
+        }
+        execute(&mut cmd, &[])
     };
     // Only --directory may supply a trailing slash. Keep file records
     // (including embedded repositories) subject to the full path check.

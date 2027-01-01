@@ -36,12 +36,14 @@ pub use validate::validate;
 
 use ast::Program;
 
-/// Parses and validates a DFL program.
+/// Parses and validates a DFL program without a source path.
+/// As for files, `include` accepts only libraries and allows at most 16 edges
+/// from the root, independently of `run-file` nesting.
 pub fn check_source(source: &str) -> Result<Program> {
     check_source_for_adapter(source, false)
 }
 
-/// Validates a workflow using the selected adapter's option compatibility rules.
+/// Like [`check_source`], but applies the selected adapter's option compatibility rules.
 pub fn check_source_for_adapter(source: &str, codex: bool) -> Result<Program> {
     loader::load(source, None, Some(codex))
 }

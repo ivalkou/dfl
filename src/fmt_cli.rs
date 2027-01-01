@@ -47,7 +47,11 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let width = match width {
         Some(width) => width,
-        None => crate::load_startup_config(config)?.format_width,
+        None => {
+            let config = crate::load_startup_config(config)?;
+            crate::checked_adapter_name(config.adapter.as_deref())?;
+            config.format_width
+        }
     };
     match (mode, files.as_slice()) {
         (Some("--stdin"), []) => {

@@ -9,7 +9,7 @@ use crate::ast::{Dependency, LocatorKind, Program, Stmt, StmtKind};
 use crate::interp::{checked_path, MissingPath};
 use crate::parser::parse_unit;
 use crate::sexp::Span;
-use crate::validate::{has_parent_component, validate_with_origins};
+use crate::validate::{has_parent_component, isolation_requirement, validate_with_origins};
 use crate::{Error, Result};
 
 const MAX_DEPTH: usize = 16;
@@ -109,7 +109,7 @@ pub fn load_preview_in(source: &str, file: &Path, base: &Path, source_root: &Pat
 }
 
 /// Validate one preview node. The viewer expands run-file calls within its own
-/// recursion and statement limits, carrying parallel context across calls.
+/// recursion and statement limits, carrying parallel and isolation context across calls.
 pub fn load_preview_at(
     source: &str,
     file: &Path,
@@ -168,7 +168,8 @@ struct Loader<'a> {
     // Depth, source root and program workspace are part of the key so cached
     // libraries cannot leak a different resolution context.
     libraries: HashMap<(PathBuf, usize, PathBuf, PathBuf), Unit>,
-    stack: Vec<PathBuf>,
+    // A pathless root counts toward include depth but cannot be a cycle target.
+    stack: Vec<Option<PathBuf>>,
     active_run_files: Vec<(PathBuf, Option<bool>)>,
     // Inherit the caller's parallel context through nested run-file resources.
     in_parallel: bool,
@@ -757,19 +758,8 @@ impl Loader<'_> {
             if let Some(file) = file {
                 // A resource child shares the entire call chain's execution mode.
                 let inherited = self.active_run_files.last().and_then(|(_, mode)| *mode);
-                if let (Some(parent), Some(child)) = (inherited, program.isolate) {
-                    if parent != child {
-                        let (required, caller) = if child { ("#t", "#f") } else { ("#f", "#t") };
-                        return Err(Error::validate(
-                            format!(
-                                ":isolate {required} conflicts with caller's :isolate {caller}"
-                            ),
-                            Some(program.span),
-                        ));
-                    }
-                }
-                self.active_run_files
-                    .push((file.to_path_buf(), inherited.or(program.isolate)));
+                let mode = isolation_requirement(&program, inherited)?;
+                self.active_run_files.push((file.to_path_buf(), mode));
                 true
             } else {
                 false
@@ -812,9 +802,7 @@ impl Loader<'_> {
                     spec.span,
                 )?;
             }
-            if let Some(file) = file {
-                self.stack.push(file.to_owned());
-            }
+            self.stack.push(file_owned);
             let mut prefixes = HashMap::new();
             for item in includes {
                 let (dep_path, target, child_source_root) = match &item.target.kind {
@@ -863,7 +851,7 @@ impl Loader<'_> {
                         }
                     }
                 }
-                if self.stack.contains(&target) {
+                if self.stack.iter().flatten().any(|path| path == &target) {
                     return Err(Error::validate(
                         format!("include cycle: {}", dep_path.display()),
                         Some(item.span),
@@ -935,9 +923,7 @@ impl Loader<'_> {
                     }
                 }
             }
-            if file.is_some() {
-                self.stack.pop();
-            }
+            self.stack.pop();
             // A child loses its header and body when imported, so check it even
             // for parse-only callers. Defer Pi-specific compatibility to validate.
             if self.codex.is_some() || in_child {

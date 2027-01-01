@@ -1,10 +1,10 @@
-use crate::tui::console;
+use crate::tui::{console, history::summary_limit};
 use dfl::{
     adapters::pi::ToolReplay,
     json::{parse_json_line, Json},
 };
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 // Keep only the selected step, reflowing from the original log on resize.
@@ -18,6 +18,7 @@ pub(super) struct StepLog {
     pending: Vec<String>,
     replay: ToolReplay,
     committed: usize,
+    limit: u64,
     offset: u64,
     lines: Vec<String>,
     last_message: Option<LastMessage>,
@@ -38,24 +39,28 @@ impl StepLog {
         if !meta.is_file() {
             return None;
         }
+        let limit = summary_limit(path, meta.len())?;
+        let end = meta.len().min(limit);
         if self.path != path
             || self.width != width
             || self.expanded != expanded
-            || self.offset > meta.len()
+            || self.limit != limit
+            || self.offset > end
         {
             *self = Self {
                 path: path.to_owned(),
                 width,
                 expanded,
+                limit,
                 thinking: self.thinking,
                 ..Self::default()
             };
         }
-        if self.offset < meta.len() {
+        if self.offset < end {
             let mut file = File::open(path).ok()?;
             file.seek(SeekFrom::Start(self.offset)).ok()?;
             self.lines.truncate(self.committed);
-            let mut reader = BufReader::new(file);
+            let mut reader = BufReader::new(file.take(end - self.offset));
             let mut line = Vec::new();
             while reader.read_until(b'\n', &mut line).ok()? != 0 {
                 // The live writer may still be appending this record.
@@ -292,6 +297,206 @@ mod tests {
         assert!(block.contains("two") && !block.contains("one"));
         assert_eq!(replay.active().count(), 1);
         assert!(replay.active().next().unwrap().contains("one"));
+    }
+
+    #[test]
+    fn codex_completions_without_starts_show_results_only_when_expanded() {
+        for (event, summary) in [
+            (
+                r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"lookup","result":{"content":[{"type":"text","text":"reply-body"}]}}}"#,
+                "lookup",
+            ),
+            (
+                r#"{"type":"item.completed","item":{"type":"dynamic_tool_call","tool":"inspect","aggregated_output":"reply-body"}}"#,
+                "inspect",
+            ),
+            (
+                r#"{"type":"item.completed","item":{"type":"dynamic_tool_call","tool":"inspect","aggregated_output":null,"result":"reply-body"}}"#,
+                "inspect",
+            ),
+            (
+                r#"{"type":"item.completed","item":{"type":"web_search","query":"needle","result":"reply-body"}}"#,
+                r#"web_search query="needle""#,
+            ),
+            (
+                r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"lookup","arguments":{"result":"input"},"result":"reply-body"}}"#,
+                r#"lookup result="input""#,
+            ),
+            (
+                r#"{"type":"item.completed","item":{"type":"command_execution","command":"cargo check","exit_code":0,"aggregated_output":"reply-body"}}"#,
+                "bash cargo check",
+            ),
+            (
+                r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"read","path":"notes.txt","offset":2,"limit":3,"result":"reply-body"}}"#,
+                "read notes.txt:2-4",
+            ),
+        ] {
+            let event = parse_json_line(event).unwrap();
+            let (_, compact) = ToolReplay::default().event(&event, false).unwrap();
+            assert!(compact.contains(summary), "{compact}");
+            assert!(!compact.contains("reply-body"), "{compact}");
+            let (_, expanded) = ToolReplay::default().event(&event, true).unwrap();
+            assert_eq!(expanded.matches("reply-body").count(), 1, "{expanded}");
+        }
+    }
+
+    #[test]
+    fn codex_item_inputs_keep_structured_fields_without_result_bodies() {
+        for (kind, inputs, expected) in [
+            (
+                "file_change",
+                r#""changes":[{"path":"one.rs","kind":"update","diff":"private-diff"},{"path":"two.rs","kind":"add"}]"#,
+                &["changes", "one.rs", "update", "two.rs", "add"][..],
+            ),
+            (
+                "web_search",
+                r#""query":"needle","action":{"type":"find_in_page","pattern":"phrase","url":"example.org"}"#,
+                &["needle", "find_in_page", "phrase", "example.org"][..],
+            ),
+            (
+                "collab_tool_call",
+                r#""tool":"send_input","receiver_thread_ids":["worker-a","worker-b"],"prompt":"check docs","agents_states":{"worker-a":"private-state"}"#,
+                &["send_input", "worker-a", "worker-b", "check docs"][..],
+            ),
+            (
+                "image_view",
+                r#""arguments":null,"path":"plot.png""#,
+                &["plot.png"][..],
+            ),
+        ] {
+            let event = |phase: &str, fields: &str| {
+                parse_json_line(&format!(
+                    r#"{{"type":"item.{phase}","item":{{"id":"a","type":"{kind}",{fields}}}}}"#
+                ))
+                .unwrap()
+            };
+            let result = r#""result":"reply-body""#;
+            let start = event("started", inputs);
+            let preview = event("started", r#""status":"in_progress""#);
+            let end = event("completed", result);
+            let single = event("completed", &format!("{inputs},{result}"));
+            for expanded in [false, true] {
+                for (initial, completion) in [
+                    (Some(&start), &end),
+                    (Some(&preview), &single),
+                    (None, &single),
+                ] {
+                    let mut replay = ToolReplay::default();
+                    if let Some(initial) = initial {
+                        assert!(replay.event(initial, expanded).is_none());
+                    }
+                    let (_, block) = replay.event(completion, expanded).unwrap();
+                    for field in expected {
+                        assert!(block.contains(*field), "{block}");
+                    }
+                    assert!(!block.contains("private-"), "{block}");
+                    assert_eq!(
+                        block.matches("reply-body").count(),
+                        usize::from(expanded),
+                        "{block}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paired_codex_calls_fill_missing_inputs_without_replacing_start_values() {
+        for (kind, initial, completion, expected) in [
+            (
+                "command_execution",
+                r#""status":"in_progress""#,
+                r#""command":"cargo check","aggregated_output":"reply-body""#,
+                &["bash", "cargo check"][..],
+            ),
+            (
+                "web_search",
+                r#""query":"needle""#,
+                r#""action":{"type":"find_in_page","pattern":"phrase","url":"example.org","result":"private-result"},"result":"reply-body""#,
+                &["needle", "find_in_page", "phrase", "example.org"][..],
+            ),
+            (
+                "mcp_tool_call",
+                r#""tool":"lookup","arguments":{"query":"needle"}"#,
+                r#""tool":"lookup","arguments":{"query":"replacement","limit":5},"result":"reply-body""#,
+                &["lookup", "needle", "limit", "5"][..],
+            ),
+            (
+                "mcp_tool_call",
+                r#""tool":"read","path":"notes.txt","offset":2"#,
+                r#""tool":"read","limit":3,"result":"reply-body""#,
+                &["read", "notes.txt:2-4"][..],
+            ),
+            (
+                "mcp_tool_call",
+                r#""tool":"read","path":"notes.txt","offset":2"#,
+                r#""limit":3,"result":"reply-body""#,
+                &["read", "notes.txt:2-4"][..],
+            ),
+            (
+                "dynamic_tool_call",
+                r#""tool":"read","path":"notes.txt","offset":2"#,
+                r#""limit":3,"result":"reply-body""#,
+                &["read", "notes.txt:2-4"][..],
+            ),
+        ] {
+            let event = |phase: &str, fields: &str| {
+                parse_json_line(&format!(
+                    r#"{{"type":"item.{phase}","item":{{"id":"a","type":"{kind}",{fields}}}}}"#
+                ))
+                .unwrap()
+            };
+            let start = event("started", initial);
+            let end = event("completed", completion);
+            for expanded in [false, true] {
+                let mut replay = ToolReplay::default();
+                assert!(replay.event(&start, expanded).is_none());
+                let (_, block) = replay.event(&end, expanded).unwrap();
+                for field in expected {
+                    assert!(block.contains(*field), "{block}");
+                }
+                assert!(
+                    !block.contains("replacement") && !block.contains("private-result"),
+                    "{block}"
+                );
+                assert_eq!(
+                    block.matches("reply-body").count(),
+                    usize::from(expanded),
+                    "{block}"
+                );
+                assert_eq!(replay.active().count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn unpaired_codex_failure_with_null_result_shows_error_in_both_views() {
+        let event = parse_json_line(
+            r#"{"type":"item.completed","item":{"type":"mcp_tool_call","tool":"lookup","status":"failed","result":null,"error":{"message":"lookup failed"}}}"#,
+        )
+        .unwrap();
+        for expanded in [false, true] {
+            let (_, block) = ToolReplay::default().event(&event, expanded).unwrap();
+            assert_eq!(block.matches("lookup failed").count(), 1, "{block}");
+        }
+    }
+
+    #[test]
+    fn paired_codex_call_keeps_start_arguments_and_error_diagnostic() {
+        let mut replay = ToolReplay::default();
+        let start = parse_json_line(
+            r#"{"type":"item.started","item":{"id":"a","type":"mcp_tool_call","tool":"lookup","arguments":{"query":"needle"}}}"#,
+        )
+        .unwrap();
+        let end = parse_json_line(
+            r#"{"type":"item.completed","item":{"id":"a","type":"mcp_tool_call","tool":"lookup","status":"failed","error":{"message":"lookup failed"}}}"#,
+        )
+        .unwrap();
+        assert!(replay.event(&start, false).is_none());
+        let (_, compact) = replay.event(&end, false).unwrap();
+        assert!(compact.contains(r#"query="needle""#), "{compact}");
+        assert!(compact.contains("lookup failed"), "{compact}");
+        assert_eq!(replay.active().count(), 0);
     }
 
     #[test]
