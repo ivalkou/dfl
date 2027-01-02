@@ -157,10 +157,11 @@ first. Only supply check commands you trust: they run with your permissions.
 | **[3] Changes** | Review file changes since launch. |
 | **[4] Artifacts** | Inspect plans, reports and intermediate files. |
 
-Track elapsed time, token usage and cost when reported by the adapter.
-Interrupt with `Ctrl+C` and [resume](docs/running.md#interrupt-resume-or-inspect-a-run)
-with `dfl resume ID`. DFL retries the interrupted step without undoing partial
-edits. Check for side effects before resuming.
+The [dashboard](docs/runtime.md#interactive-sessions) shows elapsed time,
+token usage and cost when reported. Interrupt with `Ctrl+C`. Check for
+side effects before [resuming](docs/running.md#interrupt-resume-or-inspect-a-run):
+`dfl resume ID` skips completed steps but retries the interrupted step
+without undoing partial edits.
 
 ## Human decisions
 
@@ -220,10 +221,12 @@ You can [reuse agents](docs/writing.md#share-agents-between-workflows),
 
 ## Configuration and files
 
-To use Codex by default, change `:adapter "pi"` to `:adapter "codex"` in
-`init.dfl`. If there is no adapter setting, add `(set :adapter "codex")`
-after the `(dfl 1)` header. [Model profiles](docs/runtime.md#model-profiles-and-defaults) are
-optional. Without a configured model, Pi or Codex chooses its own.
+No config file is required. To use Codex by default, change the existing
+`:adapter` value to `"codex"` in [init.dfl](docs/runtime.md#configuration-initdfl)
+(default: `~/.config/dfl/init.dfl`). If `:adapter` is absent, add
+`(set :adapter "codex")` after the `(dfl 1)` header.
+[Model profiles](docs/runtime.md#model-profiles-and-defaults) are optional.
+Without a model override, Pi or Codex chooses its own model.
 
 | Suggested profile | Use it for |
 | --- | --- |
@@ -243,7 +246,7 @@ None of these names automatically sets the default model.
 | `.dfl/runs/` | Run history, source snapshots, logs and artifacts |
 
 Keep project workflows and tests in Git. Add `.dfl/runs/` to `.gitignore`:
-logs and saved sources can contain sensitive data.
+logs, artifacts and saved sources can contain sensitive data.
 
 ## Automation and CI
 

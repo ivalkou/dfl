@@ -47,9 +47,10 @@ See [diagnosis](debugging.md) before proposing a retry.
   both messages and sound. Otherwise `off` still allows the terminal bell;
   use `:bell #f` to suppress it. Resume reuses both saved settings. Do not
   add CLI flags or workflow keys for either setting.
-- On supported macOS and Linux systems, foreground text `run` and
-  `resume` sessions are interactive when stdin
-  and stdout are terminals and `TERM` is not `dumb`. The header shows
+- On supported macOS and Linux systems, [interactive sessions](runtime.md#interactive-sessions)
+  require foreground text `run` or `resume`, terminal stdin and stdout, and
+  `TERM` other than `dumb`. Dry runs and JSONL have no session controls.
+  `--verbose` streams execution without a result screen. The dashboard shows
   `[1] Workflow`, `[2] Result`, `[3] Changes` and `[4] Artifacts`.
   In Workflow, `[v]` switches between Tree and Graph. The view, selected step
   and follow setting persist across tabs.
@@ -75,14 +76,19 @@ See [diagnosis](debugging.md) before proposing a retry.
   closes Details. A dot marks unread results. `[Ctrl+C]` interrupts work.
   Press `[r]` to resume after interruption or retry after failure. To rerun,
   press `[Ctrl+R]` in either case or `[r]` after success. Confirm a new run
-  with `[Enter]`. Press `[q]` to exit the dashboard. Use `--verbose` for streaming text or `dfl resume` to
-  retry failures without repeating completed steps.
-  `dfl resume` opens a session picker; completed runs show a read-only summary
-  and saved outputs. Otherwise `resume` requires an ID and rejects completed runs.
+  with `[Enter]`. Press `[q]` to exit the dashboard.
+- In an interactive session, [`dfl resume`](runtime.md#dfl-resume) without an
+  ID opens the session picker. Opening a completed run by ID or from the picker
+  starts in read-only Workflow (Tree) with recorded steps and Activity. Press
+  `[2]` for the summary and saved outputs. Nothing runs; retry and rerun are
+  unavailable. Outside interactive sessions, `resume` requires an ID and
+  rejects completed runs.
 
 ## Isolation, publication and recovery
 
-- Only workflows can require a mode in the header: `(dfl 1 :isolate #t)`
+- The default [execution mode](runtime.md#run-isolation) is **unspecified**,
+  not explicitly direct. Automatic publication defaults to off.
+  Only workflows can require a mode in the header: `(dfl 1 :isolate #t)`
   requires a private snapshot; `:isolate #f` requires direct execution.
   Omit the key to allow either. CLI mode overrides config. If neither selects
   a mode, `run` follows the root requirement or defaults to direct execution.
@@ -92,10 +98,9 @@ See [diagnosis](debugging.md) before proposing a retry.
 - Use `dfl run --isolate` for a private Git snapshot or `--no-isolate` to
   work in place. `--isolate` retains the configured publication policy.
   `--auto-apply` or `(set :auto-apply #t)` implies isolation and publishes
-  after success. Both settings default to off. `--no-auto-apply` keeps
-  configured isolation but disables automatic publication without selecting
-  a mode on its own. `--no-isolate`
-  disables both. If either setting enables isolation, `exec` needs explicit
+  after success. `--no-auto-apply` disables automatic publication without
+  selecting a mode or removing configured isolation. `--no-isolate` disables
+  both. If configuration enables isolation, `exec` needs explicit
   `--no-isolate`. Isolation is not a sandbox.
   Inspect the workspace with `dfl workspace ID` and edits with `dfl diff ID`.
   Resume remembers the publication policy, including explicit overrides.

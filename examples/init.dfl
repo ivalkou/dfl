@@ -8,7 +8,8 @@
 ;; Enable dry runs only with the --dry-run CLI flag.
 
 ;; Optional: run in a private Git snapshot.
-;; Override with dfl run --isolate or --no-isolate. Default: #f.
+;; Override with dfl run --isolate or --no-isolate. Default: unspecified.
+;; If no mode is selected, follow the root workflow or run directly if unset.
 ;; (set :isolate #t)
 
 ;; Optional: publish after success. This also enables isolation. Default: #f.

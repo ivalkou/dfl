@@ -176,7 +176,7 @@ If DFL finds no suites, it reports that and exits successfully.
 
 DFL looks for the workflow beside the suite first, then in the project's
 workflow directory, then in `~/.dfl/workflows/`. User suites skip the project
-directory. See [test suites](language.md#test-suites) and [five worked
+directory. See [test suites](language.md#test-suites) and [six worked
 examples](../examples/tests/) for fixtures, Bash errors and parallel branches.
 
 ## Reuse an agent

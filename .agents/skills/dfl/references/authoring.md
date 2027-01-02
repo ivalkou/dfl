@@ -35,9 +35,10 @@ and Codex capture the final answer.
 - Include at least one statement. Use `seq` for ordered steps, `parallel`
   for independent branches, `if` for a choice and `until` with a positive
   `:max` for bounded retries. Use `log` for progress. There is no `generate`.
-- Write each option once. The parser rejects duplicate `:codex-flags` keys,
-  header keys, parameters, `run`, `shell` and `run-script` options. Most other
-  agent options and duplicate `until` options currently take the last value.
+- Write each option once. Duplicate handling depends on the [form](language.md#find-a-form).
+  For [agents](language.md#agent-declarations), repeated `:codex-flags` is a
+  parse error; other options take the last value. Repeated [until](language.md#until)
+  options also take the last value. Do not rely on this for other forms.
 
 ## Share agents and specs
 

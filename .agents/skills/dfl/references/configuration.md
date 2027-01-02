@@ -28,9 +28,8 @@ For example, this `init.dfl` selects Pi and also configures Codex:
   server. Corrections resume the same thread, not a new conversation.
 - Each section can have one `:models` list. Only `fast` and `smart` are
   required. Keep `default` if an agent or global setting references it.
-  Legacy `set` keys `:models`,
-  `:pi-command` and `:pi-flags` configure Pi only. Do not duplicate a field
-  between `set` and the Pi section.
+  Legacy `set` keys `:models`, `:pi-command` and `:pi-flags` populate the
+  Pi section. Do not duplicate a field between `set` and that section.
 - For everyday implementation and tests, prefer `:model worker` only when
   configured for all target adapters. `worker` is optional. For quick tasks
   consider `fast`; for complex planning and review consider `smart`.
@@ -39,11 +38,11 @@ For example, this `init.dfl` selects Pi and also configures Codex:
   chooses the model. `:model default` explicitly requests
   the profile named `default`. Never put concrete IDs in workflows or invent
   names.
-- DFL resolves references against the **selected adapter**. No list means a
-  warning for a reference and no model override; the adapter chooses its model.
-  With a list, an unknown profile is an error. Thinking still applies:
-  agent override (`:model ("smart" "high")`), then profile, then global
-  `:agent-vars` thinking.
+- DFL resolves [model profiles and defaults](runtime.md#model-profiles-and-defaults)
+  against the selected built-in adapter's list. An external `:agent-command`
+  uses **Pi's profiles** for both agent and global model references, but not
+  Pi's command or flags. Without a list, a reference warns and sets no model
+  override. With a list, an unknown profile is an error.
 
 ## Control tools and flags
 
@@ -67,7 +66,7 @@ DFL checks option syntax even when the selected adapter ignores an option.
   `:mcp ()` conflicts with `mcp__` patterns in `:tools`.
   Codex disables listed servers outside `:mcp` (all if omitted or empty).
   Requested servers must be enabled. Only a real run checks the inventory.
-- `:pi-flags` accepts only the narrow allowlist in `language.md`; `--provider`
+- `:pi-flags` accepts only the [allowed flags](language.md#adapter-flags); `--provider`
   requires an effective model. For an external `:agent-command`, Pi flags and
   Pi context controls are not applied.
 

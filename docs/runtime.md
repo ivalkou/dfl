@@ -95,8 +95,10 @@ wrong value types, and empty strings for string-valued keys are errors.
 
 Only interactive foreground sessions of `dfl run`, `dfl gate` and `dfl resume`
 notify you when a gate needs input or the workflow succeeds or fails. DFL
-uses generic messages without prompts, agent output or error details. It
-sends no additional alert for suspension, interruption or a retry.
+includes only the workflow name and a short event label. Suspension,
+interruption, rejection and starting a retry do not trigger alerts.
+DFL skips both messages and the bell when it detects a parent agent or when
+`CI` is set to a nonempty value other than `0` or `false` (case-insensitive).
 
 These are the defaults in `init.dfl`. Use an unquoted symbol for the mode.
 Both settings are saved with the run and reused on resume. Neither has a CLI
@@ -110,14 +112,16 @@ flag.
   Elsewhere, try a local native notification, then fall back to a supported
   terminal if native delivery is unavailable.
 - `native`: Use only the local desktop notifier (`osascript` on macOS or
-  `notify-send` on Linux).
+  `notify-send` on Linux). DFL skips native notifications over SSH.
 - `terminal`: Use only a recognized terminal's notification sequence
-  (OSC 9 or OSC 777).
+  (OSC 9 or OSC 777). DFL skips these sequences when `TERM` starts with
+  `screen` or `tmux`.
 - `off`: Skip DFL notification messages. This does not disable the bell.
 
-Except in `auto` mode under Orca, `:bell #t` sends BEL independently of the
-notification mode. The terminal decides whether to play a sound. To disable
-both DFL messages and BEL, use `(set :notifications off :bell #f)`.
+Except for the suppression rules above and `auto` mode under Orca, `:bell #t`
+sends BEL even with `:notifications off`. The terminal decides whether to play
+a sound. To disable both DFL messages and BEL, use
+`(set :notifications off :bell #f)`.
 
 ### Timeouts
 
@@ -299,7 +303,7 @@ Flag applicability (see [`doctor`](#dfl-doctor) for its separate flag list;
 `check`, `exec`, and `info` require a file argument; `run` accepts a file or
 name and opens the interactive workflow picker if neither is given. `resume` requires a `<run_id>`
 unless it starts the session picker. `exec` works in place only.
-`--output` is supported by `run`, `resume`, `apply`,
+`--output` is supported by `run`, `resume`, `gate`, `apply`,
 `discard` and `doctor`; its default is `text`, and `jsonl` selects
 NDJSON stdout output. `view` accepts `--output tree|graph|json` instead. `--verbose` is supported by `run` (including `--dry-run`)
 and by `resume`. It expands text output and stderr excerpts, but does not
@@ -1098,7 +1102,8 @@ Children generated during execution may not appear in the preview.
 After completion, failure or interruption, a persistent status line replaces
 the running steps above the statistics. A green dot next to Result and a hint
 to press `[2]` appear until you view the final result. If Result is already open,
-it updates without an unread marker. There is no sound or desktop notification.
+it updates without an unread marker. The marker is independent of
+[interactive notifications](#interactive-notifications).
 
 Rerun uses the same workflow path and settings but takes a fresh
 [source snapshot](#source-snapshots). Use Retry to keep the previous sources.
@@ -1218,8 +1223,8 @@ checks](#recover-or-publish-isolated-work) apply as on the command line.
 ### `dfl gate`
 
 ```text
-dfl gate [ID [approve|revise|reject|refresh] [comment]] [--file FILE] [--request RID] [--output jsonl] [--workspace DIR]
-dfl gate ID approve [--select ID ...] [--custom TEXT] [--request RID] [--output jsonl] [--workspace DIR]
+dfl gate [ID [approve|revise|reject|refresh] [comment]] [--file FILE] [--request RID] [--output text|jsonl] [--workspace DIR]
+dfl gate ID approve [--select ID ...] [--custom TEXT] [--request RID] [--output text|jsonl] [--workspace DIR]
 ```
 
 At a [gate](language.md#gate), the workflow engine saves the request, marks
@@ -2036,12 +2041,15 @@ support the title stack.
 
 #### Terminal title
 
+These rules describe ordinary titles. [Orca status](#orca-status) uses an
+activity title instead, and DFL preserves a parent agent's title in Orca.
+
 DFL uses OSC 2 with an ST terminator to show `dfl - workflow` during execution,
 resumption and read-only viewing. The name is the workflow filename without
 its extension, shortened to 35 characters. The
 dashboard adds ` [completed]`, ` [failed]` or ` [interrupted]` while you
-inspect the outcome. A new attempt restores the running title. Steps
-and input values never appear in the title. The session picker shows
+inspect the outcome. A new attempt restores the running title. Ordinary
+titles omit steps and input values. The session picker shows
 `DFL · Resume`. Control characters become spaces.
 When leaving the dashboard or finishing a streaming run, DFL sends an empty OSC 2
 to clear the title. The previous title is not read or restored, tmux/screen

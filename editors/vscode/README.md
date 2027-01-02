@@ -100,8 +100,9 @@ the `[dfl]` settings below instead of replacing the file:
 The ruler is only a visual guide. To change the formatter target from 80 to
 100 columns, add `(set :format-width 100)` to the DFL startup config.
 
-The formatter returns no edits if the command fails, you cancel formatting,
-or the document changes while the command runs.
+If `dfl fmt` fails or returns no text for nonblank input, the formatter
+reports an error to VS Code, using stderr when available. It returns no edits
+if you cancel formatting or close or change the document while the command runs.
 
 ## Scope
 

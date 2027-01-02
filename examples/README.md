@@ -1,6 +1,6 @@
 # DFL examples
 
-Start in the DFL checkout. Each file has a command and comments explaining the important steps. `dfl exec` prints the returned value. Use `dfl run` instead for progress, logs and resumable runs. Pass `--workspace /path/to/project` to work on another checkout. DFL creates a run directory even for examples that do not edit project files.
+Start in the DFL checkout. Each file has a command and comments explaining the important steps. `dfl exec` prints the returned value and still writes logs. Use `dfl run` instead for progress and resumable runs. Pass `--workspace /path/to/project` to work on another checkout. DFL creates a run directory even for examples that do not edit project files.
 
 [Patch checks](param-fail.dfl) and [Review local changes](workflows/review-changes.dfl)
 require direct execution (`:isolate #f`) to compare the original Git index
