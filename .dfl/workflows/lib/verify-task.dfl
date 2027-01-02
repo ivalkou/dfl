@@ -56,7 +56,7 @@
     (starts-with? (output "acceptance") "PASS:"))
   (seq
     (run-script recorded
-      #"fix.py"
+      #"scripts/fix.py"
       :interpreter "python3"
       :args ("complete")
       :env (("REVIEW" "{{output:review}}")

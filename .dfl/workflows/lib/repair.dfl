@@ -9,9 +9,12 @@
   #"fix-agents.dfl"
   #"fix-spec.dfl")
 
-(run-script #"fix.py" :interpreter "python3" :args ("guard"))
+(run-script #"scripts/fix.py" :interpreter "python3" :args ("guard"))
 
-(run-script backup #"task-snapshot.py" :interpreter "python3" :args ("save"))
+(run-script backup
+  #"scripts/task-snapshot.py"
+  :interpreter "python3"
+  :args ("save"))
 
 (run regression engineer
   """
@@ -49,14 +52,14 @@
     (not (equal? (output "verdict") "PASS"))
     (seq
       (run-script budget
-        #"fix.py"
+        #"scripts/fix.py"
         :interpreter "python3"
         :args ("retry")
         :env (("PREVIOUS" "{{output?:budget}}")
               ("FAILURE" "{{output:verdict}}")))
 
       (run-script attempt
-        #"fix.py"
+        #"scripts/fix.py"
         :interpreter "python3"
         :args ("attempt")
         :env (("PRIOR_ATTEMPT" "{{output?:attempt}}")
@@ -69,7 +72,7 @@
         (starts-with? (output "budget") "STOP:")
         (seq
           (run-script restore
-            #"task-snapshot.py"
+            #"scripts/task-snapshot.py"
             :interpreter "python3"
             :args ("restore"))
 
@@ -79,7 +82,7 @@
             :timeout "20m")
 
           (run-script skipped
-            #"fix.py"
+            #"scripts/fix.py"
             :interpreter "python3"
             :args ("skip")
             :env (("REASON" "{{output:budget}}")))

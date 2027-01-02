@@ -1,3 +1,4 @@
+"""Run with python3 -B .dfl/tests/scripts/test_decisions.py."""
 import fcntl
 import json
 import os
@@ -7,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'workflows/lib'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'workflows/lib/scripts'))
 import decisions
 
 

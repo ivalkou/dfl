@@ -1,6 +1,6 @@
 ;; dfl exec .dfl/workflows/script.dfl
 ;; dfl test .dfl/tests/script.test.dfl
-;; A helper script with a resource locator that resolves beside this file.
+;; The resource locator resolves scripts/ relative to this workflow.
 (dfl 1
   :name "Run a helper script"
   :description "Return a helper script's output or a fallback on failure."
@@ -8,7 +8,7 @@
 
 ;; The :on-fail handler returns instead of propagating the script error.
 (run-script greeting
-  #"greet.sh"
+  #"scripts/greet.sh"
   :args ("{{name}}")
   :on-fail (return "Fallback: script failed."))
 

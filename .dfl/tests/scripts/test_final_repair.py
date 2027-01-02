@@ -1,4 +1,4 @@
-"""Final repair actions: python3 -B .dfl/tests/test_final_repair.py (no Git or adapters)."""
+"""Final repair actions: python3 -B .dfl/tests/scripts/test_final_repair.py (no Git or adapters)."""
 
 from contextlib import redirect_stdout
 from io import StringIO
@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'workflows/lib'), *sys.path]):
+with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'workflows/lib/scripts'), *sys.path]):
     import fix
 
 

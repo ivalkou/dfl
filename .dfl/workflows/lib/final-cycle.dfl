@@ -14,7 +14,7 @@
   (not (equal? (param "feedback") ""))
   (seq
     (run-script revise
-      #"fix.py"
+      #"scripts/fix.py"
       :interpreter "python3"
       :args ("revise")
       :env (("FEEDBACK" "{{feedback}}")))
@@ -59,7 +59,7 @@
            finish.")
         (seq
           (run-script final-failure
-            #"fix.py"
+            #"scripts/fix.py"
             :interpreter "python3"
             :args ("failed")
             :env (("FAILURE"
@@ -75,7 +75,7 @@
              changes.")))
 
     (run-script automatic-before
-      #"fix.py"
+      #"scripts/fix.py"
       :interpreter "python3"
       :args ("automatic"))
 
@@ -106,7 +106,7 @@
               "AGENTS.md"))
 
     (run-script final-guard
-      #"fix.py"
+      #"scripts/fix.py"
       :interpreter "python3"
       :args ("guard")
       :env (("CORRECTION" "{{output?:final-fix}}")

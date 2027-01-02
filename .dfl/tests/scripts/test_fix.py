@@ -1,4 +1,4 @@
-"""Run with python3 -B .dfl/tests/test_fix.py. Only temporary Git fixtures are edited."""
+"""Run with python3 -B .dfl/tests/scripts/test_fix.py. Only temporary Git fixtures are edited."""
 
 import json
 from pathlib import Path
@@ -156,9 +156,9 @@ class FixTest(unittest.TestCase):
         other = dict(audit.FINDING, title='Сбой при закрытии файла')
         (self.root / 'fixture.json').write_text(json.dumps([audit.FINDING, other]))
         options = ['--config', 'init.dfl', '--adapter', adapter, f'--{adapter}-command', mock]
-        self.audit = ['run', audit.LIB.parent / 'audit.dfl', *options, '--no-isolate']
+        self.audit = ['run', audit.WORKFLOWS / 'audit.dfl', *options, '--no-isolate']
         self.cli(*self.audit, code=0)
-        self.start = ['run', audit.LIB.parent / 'fix.dfl', *options, '--no-auto-apply']
+        self.start = ['run', audit.WORKFLOWS / 'fix.dfl', *options, '--no-auto-apply']
 
     def cli(self, *args, code=3):
         res = self.command('dfl', *args, '--output', 'jsonl', check=False)

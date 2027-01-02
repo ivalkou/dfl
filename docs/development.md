@@ -22,6 +22,33 @@ throwaway Git project using a simulated Pi session. It makes no model calls.
 Review the images before committing them. The source image `fix.png` is
 maintained separately.
 
+## Release from dev
+
+From the clean repository root on `dev`, choose the next version using the
+[versioning policy](../CHANGELOG.md#versioning-policy). Commit all intended
+changes first. Use Python 3.9+, Git, Cargo, Make, an authenticated `gh` with
+write access and a configured DFL agent. `origin` must be `ivalkou/dfl` on
+GitHub. Local `master` must match remote `master` and not be checked out.
+Local `dev` may be ahead of both remote branches, but must contain both.
+
+```sh
+dfl run release --scope project --no-isolate --param version=X.Y.Z
+```
+
+The [workflow](../.dfl/workflows/release.dfl) works **in place**. One editor
+prepares the changelog and GitHub notes without auditing code. The helpers
+update the four version fields and check the release diff. After `make verify`
+and `make check-versions`, review Changes and the editable `notes.md` artifact.
+Rejecting stops without undoing local edits. Approval authorizes a release
+commit, annotated tag, atomic non-force push of `dev`, `master` and the tag,
+local fast-forward of `master` and a public GitHub release. Stay on `dev`.
+
+On publication failure, inspect local and remote refs before `dfl resume ID`.
+Retry recognizes the reviewed commit and tag and skips an already completed
+atomic push. Do not start a fresh run or move a tag to recover. If refs diverge
+or a draft exists, reconcile manually. After success, follow the installation
+checks in [AGENTS.md](../AGENTS.md#development-rules).
+
 ## Verify the build
 
 Run `make` at the repository root to list the targets. `make verify` runs

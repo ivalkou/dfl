@@ -1,5 +1,6 @@
 ;; dfl test .dfl/tests/fix.test.dfl
-;; Add --integration for the real retry budget. test_fix.py covers publication.
+;; Add --integration for the real retry budget.
+;; For publication tests, run python3 -B .dfl/tests/scripts/test_fix.py.
 (dfl 1 :type test)
 
 (test

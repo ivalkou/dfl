@@ -35,7 +35,7 @@
     :reads ((artifact "audit.md" :spec audit-report) "AGENTS.md"))
 
   (run-script status
-    #"fix.py"
+    #"scripts/fix.py"
     :interpreter "python3"
     :args ("plan")
     :env (("PLAN" "{{output:analyst}}"))))

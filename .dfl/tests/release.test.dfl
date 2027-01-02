@@ -1,0 +1,167 @@
+;; Mock every external command, including publication. No credentials required.
+(dfl 1 :type test)
+
+(test
+  "publish the reviewed release once with the original base and notes path"
+  :workflow "release.dfl"
+  :params ((version "0.11.0"))
+  (fixture "CHANGELOG.md" "## Unreleased")
+  (mock-script preflight :output "abc123")
+  (mock
+    editor
+    :output "Use `dfl run` with $HOME."
+    :writes (("CHANGELOG.md"
+              """
+              ## Unreleased
+
+              ## 0.11.0 — 2027-01-02
+              """)))
+  (mock-shell
+    notes
+    :output "/run files/notes.md"
+    :writes (((artifact "notes.md") "Use `dfl run` with $HOME.\n")))
+  (mock-script
+    prepare
+    :output "ready"
+    :writes (("Cargo.toml" "0.11.0")
+             ("Cargo.lock" "0.11.0")
+             (".agents/skills/dfl/SKILL.md" "0.11.0")
+             ("editors/vscode/package.json" "0.11.0")))
+  (mock-shell verify :output "ok")
+  (mock-shell versions :output "ok")
+  (mock-script inspect :output "Five files changed")
+  (mock-gate release :decision approve)
+  (mock-script publish :output "Published v0.11.0")
+  (expect
+    :order ("run-script:preflight"
+            editor
+            "shell:notes"
+            "run-script:prepare"
+            "shell:verify"
+            "shell:versions"
+            "run-script:inspect"
+            "gate:release"
+            "run-script:publish"))
+  (expect :args "run-script:preflight" ("preflight" "0.11.0"))
+  (expect :prompt-contains editor "## 0.11.0")
+  (expect :env "shell:notes" "NOTES" "Use `dfl run` with $HOME.")
+  (expect :artifact "notes.md" "Use `dfl run` with $HOME.\n")
+  (expect :args "run-script:prepare" ("prepare" "0.11.0" "abc123"))
+  (expect :args "run-script:inspect" ("inspect" "0.11.0" "abc123" "ready"))
+  (expect :prompt-contains "gate:release" "Five files changed")
+  (expect :prompt-contains "gate:release" "dev, master and v0.11.0")
+  (expect
+    :args "run-script:publish"
+    ("publish" "0.11.0" "abc123" "Five files changed" "/run files/notes.md"))
+  (expect :return "Published v0.11.0"))
+
+(test
+  "dirty checkout stops before editing"
+  :workflow "release.dfl"
+  :params ((version "0.11.0"))
+  (mock-script preflight :error "dirty checkout")
+  (expect :error "dirty checkout")
+  (expect :order ("run-script:preflight")))
+
+(test
+  "existing tag for a different requested version stops before editing"
+  :workflow "release.dfl"
+  :params ((version "1.2.3"))
+  (mock-script preflight :error "tag v1.2.3 already exists")
+  (expect :error "tag v1.2.3 already exists")
+  (expect :args "run-script:preflight" ("preflight" "1.2.3"))
+  (expect :order ("run-script:preflight")))
+
+(test
+  "invalid version reaches preflight as one literal argument"
+  :workflow "release.dfl"
+  :params ((version "0.11.0; echo invalid"))
+  (mock-script preflight :error "invalid version")
+  (expect :error "invalid version")
+  (expect :args "run-script:preflight" ("preflight" "0.11.0; echo invalid"))
+  (expect :calls editor 0))
+
+(test
+  "failed verification stops before version checks and approval"
+  :workflow "release.dfl"
+  :params ((version "0.11.0"))
+  (fixture "CHANGELOG.md" "## Unreleased")
+  (mock-script preflight :output "abc123")
+  (mock editor :output "Notes")
+  (mock-shell notes :output "/run/notes.md")
+  (mock-script prepare :output "ready")
+  (mock-shell verify :error "verification failed")
+  (expect :error "verification failed")
+  (expect :calls "shell:versions" 0)
+  (expect :calls "gate:release" 0)
+  (expect :calls "run-script:publish" 0))
+
+(test
+  "version mismatch blocks inspection and publication"
+  :workflow "release.dfl"
+  :params ((version "0.11.0"))
+  (fixture "CHANGELOG.md" "## Unreleased")
+  (mock-script preflight :output "abc123")
+  (mock editor :output "Notes")
+  (mock-shell notes :output "/run/notes.md")
+  (mock-script prepare :output "ready")
+  (mock-shell verify :output "ok")
+  (mock-shell versions :error "version mismatch")
+  (expect :error "version mismatch")
+  (expect :calls "run-script:inspect" 0)
+  (expect :calls "gate:release" 0)
+  (expect :calls "run-script:publish" 0))
+
+(test
+  "rejection preserves local edits and never publishes"
+  :workflow "release.dfl"
+  :params ((version "0.11.0"))
+  (fixture "CHANGELOG.md" "## Unreleased")
+  (mock-script preflight :output "abc123")
+  (mock editor :output "Notes" :writes (("CHANGELOG.md" "Edited")))
+  (mock-shell
+    notes
+    :output "/run/notes.md"
+    :writes (((artifact "notes.md") "Notes")))
+  (mock-script
+    prepare
+    :output "ready"
+    :writes (("Cargo.toml" "0.11.0")
+             ("Cargo.lock" "0.11.0")
+             (".agents/skills/dfl/SKILL.md" "0.11.0")
+             ("editors/vscode/package.json" "0.11.0")))
+  (mock-shell verify :output "ok")
+  (mock-shell versions :output "ok")
+  (mock-script inspect :output "Five files changed")
+  (mock-gate release :decision reject)
+  (expect :status rejected)
+  (expect :file "CHANGELOG.md" "Edited")
+  (expect :calls "run-script:publish" 0))
+
+(test
+  "failure after push propagates for explicit Retry without a second publish"
+  :workflow "release.dfl"
+  :params ((version "0.11.0"))
+  (fixture "CHANGELOG.md" "## Unreleased")
+  (mock-script preflight :output "abc123")
+  (mock editor :output "Notes")
+  (mock-shell
+    notes
+    :output "/run/notes.md"
+    :writes (((artifact "notes.md") "Notes")))
+  (mock-script
+    prepare
+    :output "ready"
+    :writes (("Cargo.toml" "0.11.0")
+             ("Cargo.lock" "0.11.0")
+             (".agents/skills/dfl/SKILL.md" "0.11.0")
+             ("editors/vscode/package.json" "0.11.0")))
+  (mock-shell verify :output "ok")
+  (mock-shell versions :output "ok")
+  (mock-script inspect :output "Five files changed")
+  (mock-gate release :decision approve)
+  (mock-script publish :error "GitHub unavailable after atomic push")
+  (expect :error "GitHub unavailable after atomic push")
+  (expect :calls "gate:release" 1)
+  (expect :calls "run-script:publish" 1)
+  (expect :artifact "notes.md" "Notes"))

@@ -6,6 +6,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- Maintainers can [release from dev](docs/development.md#release-from-dev)
+  with version checks and a single approval before Git and GitHub publication.
+
 - [Examples](examples/README.md) now separates `learn/` lessons from `recipes/`
   and installable `workflows/`. Update old example paths using the index.
   New lessons cover control flow, parallel commands and validated handoffs.

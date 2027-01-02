@@ -21,7 +21,7 @@
 (include #"lib/fix-spec.dfl")
 
 (run-script intake
-  #"lib/fix.py"
+  #"lib/scripts/fix.py"
   :interpreter "python3"
   :args ("init")
   :env (("FIX_REPORT" "{{prompt}}")))
@@ -32,20 +32,20 @@
 
 (run-file #"lib/plan.dfl")
 
-(run-script tasks #"lib/fix.py" :interpreter "python3" :args ("tasks"))
+(run-script tasks #"lib/scripts/fix.py" :interpreter "python3" :args ("tasks"))
 
 ;; Dependencies and workspace snapshots require sequential repairs.
 (for-in task (output "tasks")
 
   (run-script prepare
-    #"lib/fix.py"
+    #"lib/scripts/fix.py"
     :interpreter "python3"
     :args ("prepare")
     :env (("TASK_ID" "{{task}}")))
 
   (if (equal? (output "prepare") "TASK") (run-file #"lib/repair.dfl")))
 
-(run-script #"lib/fix.py" :interpreter "python3" :args ("baseline"))
+(run-script #"lib/scripts/fix.py" :interpreter "python3" :args ("baseline"))
 
 (shell
   "RUST_TEST_THREADS=1 CARGO_TARGET_DIR=\"$DFL_TMP_DIR/target\" make verify"
@@ -53,7 +53,7 @@
   :on-fail
     (seq
       (run-script initial-failure
-        #"lib/fix.py"
+        #"lib/scripts/fix.py"
         :interpreter "python3"
         :args ("failed")
         :env (("FAILURE"
@@ -61,7 +61,7 @@
 
       (fail "Initial verification failed.")))
 
-(run-script #"lib/fix.py" :interpreter "python3" :args ("guard"))
+(run-script #"lib/scripts/fix.py" :interpreter "python3" :args ("guard"))
 
 (run-file #"lib/final-cycle.dfl")
 
@@ -77,7 +77,7 @@
   :on-revise
     (seq
       (run-script decide
-        #"lib/fix.py"
+        #"lib/scripts/fix.py"
         :interpreter "python3"
         :args ("decide")
         :env (("FEEDBACK" "{{output:finish}}")))
@@ -87,7 +87,7 @@
         (equal? (output "decide") "OK")
         (seq
           (run-script feedback
-            #"lib/fix.py"
+            #"lib/scripts/fix.py"
             :interpreter "python3"
             :args ("feedback"))
 
@@ -97,7 +97,7 @@
           (fail "Unexpected decision status.")))))
 
 ;; Save evidence only on approval. Future runs check the actual workspace.
-(run-script #"lib/fix.py" :interpreter "python3" :args ("approved"))
+(run-script #"lib/scripts/fix.py" :interpreter "python3" :args ("approved"))
 
 (validate receipts (artifact "repairs.json"))
 

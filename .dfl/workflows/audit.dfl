@@ -36,7 +36,10 @@
     No patches, fix plans, speculation or style preferences.
     """)
 
-(run-script baseline #"lib/audit.py" :interpreter "python3" :args ("snapshot"))
+(run-script baseline
+  #"lib/scripts/audit.py"
+  :interpreter "python3"
+  :args ("snapshot"))
 
 (parallel
   (run correctness reviewer
@@ -144,7 +147,7 @@
     """)
 
   (run-script status
-    #"lib/audit.py"
+    #"lib/scripts/audit.py"
     :interpreter "python3"
     :args ("render")
     :env (("FINDINGS" "{{output:reporter}}")
@@ -164,11 +167,11 @@
           (artifact "audit-history.md" :spec audit-report))
   :on-revise
     (run-script revise
-      #"lib/audit.py"
+      #"lib/scripts/audit.py"
       :interpreter "python3"
       :args ("revise")
       :env (("FEEDBACK" "{{output:review}}"))))
 
-(run-script #"lib/audit.py" :interpreter "python3" :args ("publish"))
+(run-script #"lib/scripts/audit.py" :interpreter "python3" :args ("publish"))
 
 (return (read-file (artifact "audit-review.md")))

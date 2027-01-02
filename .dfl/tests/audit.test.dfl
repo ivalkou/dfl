@@ -1,5 +1,6 @@
 ;; dfl test .dfl/tests/audit.test.dfl
 ;; Add --integration to run the Python helper with Git in a temporary workspace.
+;; For helper tests, run python3 -B .dfl/tests/scripts/test_audit.py.
 (dfl 1 :type test)
 
 (test

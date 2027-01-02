@@ -1,4 +1,4 @@
-"""Run with python3 .dfl/tests/test_audit.py. Requires Git and dfl, no agents."""
+"""Run with python3 -B .dfl/tests/scripts/test_audit.py. Requires Git and dfl, no agents."""
 
 import json
 import os
@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 
-LIB = Path(__file__).resolve().parents[1] / 'workflows' / 'lib'
+WORKFLOWS = Path(__file__).resolve().parents[2] / 'workflows'
+LIB = WORKFLOWS / 'lib/scripts'
 sys.path.insert(0, str(LIB))
 import audit
 from audit import records
@@ -65,7 +66,7 @@ class AuditTest(unittest.TestCase):
                             FINDINGS=json.dumps(items), VERIFIED=verified).stdout.strip()
 
     def validate(self, valid=True):
-        shutil.copy(LIB / 'audit-spec.dfl', self.root)
+        shutil.copy(LIB.parent / 'audit-spec.dfl', self.root)
         (self.root / 'init.dfl').write_text('(dfl 1)\n')
         (self.root / 'validate.dfl').write_text(
             '(dfl 1)\n(include #"audit-spec.dfl")\n'

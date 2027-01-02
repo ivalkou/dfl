@@ -39,7 +39,7 @@
   :on-limit
     (seq
       (run-script invalid-review
-        #"fix.py"
+        #"scripts/fix.py"
         :interpreter "python3"
         :args ("failed")
         :env (("FAILURE"
@@ -51,7 +51,7 @@
 
   ;; Bind both clean and partial results to the workspace seen by the analyst.
   (run-script review-before
-    #"fix.py"
+    #"scripts/fix.py"
     :interpreter "python3"
     :args ("fingerprint"))
 
@@ -98,7 +98,7 @@
             "AGENTS.md"))
 
   (run-script result-status
-    #"fix.py"
+    #"scripts/fix.py"
     :interpreter "python3"
     :args ("result")
     :env (("REVIEWED_WORKSPACE" "{{output:review-before}}")

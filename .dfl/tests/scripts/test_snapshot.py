@@ -1,4 +1,4 @@
-"""Run with python3 -B .dfl/tests/test_snapshot.py. Only temporary fixtures are changed."""
+"""Run with python3 -B .dfl/tests/scripts/test_snapshot.py. Only temporary fixtures are changed."""
 
 import json
 import os
@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-LIB = Path(__file__).resolve().parents[1] / 'workflows/lib'
+LIB = Path(__file__).resolve().parents[2] / 'workflows/lib/scripts'
 SCRIPT = LIB / 'task-snapshot.py'
 
 

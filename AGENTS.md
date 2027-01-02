@@ -68,7 +68,8 @@ defaults or CLI syntax into this file.
    editor integrations and tests in the same change. Update each affected
    surface. Keep keywords aligned in `editors/emacs/dfl-mode.el`,
    `editors/nvim/` and `editors/vscode/`.
-3. After editing workflows, libraries, suites or config, run `dfl fmt FILE...`,
+3. Keep standalone scripts in `scripts/` subdirectories, separate from `.dfl`
+   files. After editing workflows, libraries, suites or config, run `dfl fmt FILE...`,
    then `dfl check FILE` separately for each. For read-only review use
    `dfl fmt --check FILE...`. Preserve comments, parsed values and formatter
    idempotence. See the [formatter contract](docs/runtime.md#dfl-fmt).
@@ -89,6 +90,7 @@ defaults or CLI syntax into this file.
 
 ## Versioning and releases
 
+- For an explicitly requested release, follow the [release workflow](docs/development.md#release-from-dev). Stop at its gate for explicit publication approval. Never infer approval from a request to prepare a release.
 - Follow the [versioning policy](CHANGELOG.md#versioning-policy). Record
   user-visible changes under `Unreleased` in the same change. Do not bump
   versions, create a release commit, tag or push during ordinary development.
