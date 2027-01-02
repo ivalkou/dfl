@@ -1,0 +1,28 @@
+;; Learn: Mock the reply and the artifact independently.
+;; Run: dfl test examples/learn/agents/handoff.test.dfl
+;; Requires: DFL only; no agents run.
+;; Result: A valid tip reaches the editor; an invalid one does not.
+(dfl 1 :type test)
+
+(test
+  "pass the audience and a valid tip"
+  :workflow "handoff.dfl"
+  (mock
+    writer
+    :output "new students"
+    :writes (((artifact "tip.md")
+              """
+              # Tip
+              ## Advice
+              Take breaks.
+              """)))
+  (mock editor :output "Take a short break between lessons.")
+  (expect :prompt-contains editor "new students")
+  (expect :return "Take a short break between lessons."))
+
+(test
+  "block a tip without the Advice section"
+  :workflow "handoff.dfl"
+  (mock writer :output "new students" :writes (((artifact "tip.md") "# Tip")))
+  (expect :error "Advice")
+  (expect :calls editor 0))

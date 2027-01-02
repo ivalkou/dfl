@@ -29,11 +29,56 @@ while IFS= read -r file; do
   files+=("$file")
 done <<< "$file_list"
 
+# The examples index uses inline Markdown links, sometimes several per line.
+# Keep directories and resources in the existence check, not just DFL files.
+index=examples/README.md
+if [[ -f "$index" ]]; then
+  links=$(awk '
+    /^```/ { fenced = !fenced; next }
+    !fenced {
+      while (match($0, /\]\([^)]+\)/)) {
+        path = substr($0, RSTART + 2, RLENGTH - 3)
+        $0 = substr($0, RSTART + RLENGTH)
+        if (path ~ /^([[:alpha:]][[:alnum:]+.-]*:|\/\/)/) continue
+        sub(/[?#].*$/, "", path)
+        sub(/^\.\//, "", path)
+        if (path != "") print path
+      }
+    }
+  ' "$index")
+  while IFS= read -r path; do
+    if [[ -n "$path" && ! -e "examples/$path" ]]; then
+      printf '%s: broken local link: %s\n' "$index" "$path" >&2
+      exit 1
+    fi
+  done <<< "$links"
+
+  for file in "${files[@]}"; do
+    [[ "$file" == ./examples/* ]] || continue
+    path=${file#./examples/}
+    case "$path" in
+      */lib/*) continue ;;
+      learn/*|recipes/*|workflows/*) ;;
+      */*) continue ;;
+    esac
+    if ! grep -Fxq -- "$path" <<< "$links"; then
+      printf '%s: missing link to %s\n' "$index" "$path" >&2
+      exit 1
+    fi
+  done
+fi
+
 printf 'Checking formatting of %d DFL files.\n' "${#files[@]}"
 dfl fmt --config examples/init.dfl --check "${files[@]}"
 
 for file in "${files[@]}"; do
-  dfl check "$file" --config examples/init.dfl
+  if [[ "$file" == ./examples/* ]]; then
+    for adapter in pi codex; do
+      dfl check "$file" --config examples/init.dfl --adapter "$adapter"
+    done
+  else
+    dfl check "$file" --config examples/init.dfl
+  fi
 done
 
 # Let DFL discover project suites by header as well as by suffix.

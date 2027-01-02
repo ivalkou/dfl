@@ -1,0 +1,26 @@
+;; Run: dfl run examples/learn/gates/approval.dfl --workspace /path/with/proposal
+;; Revision calls an agent that can edit proposal.md. Approval needs no agent.
+(dfl 1
+  :name "Proposal approval"
+  :description "Review proposal.md, request changes or approve the document.")
+
+;; Prepare proposal.md first. Use dfl gate ID to inspect the pending review.
+(spec proposal
+  :format markdown
+  :title "Proposal"
+  :sections ((section "Why" :nonempty #t) (section "Impact" :nonempty #t)))
+
+(agent editor :restrictions "Edit only proposal.md.")
+
+(gate review
+  "Review the scope and impact. Edit proposal.md if needed."
+  :reads ((file "proposal.md" :spec proposal))
+  :writes ((file "proposal.md" :spec proposal))
+  :on-revise
+    (run editor
+      "Revise proposal.md to address this feedback: {{output:review}}"
+      :reads ("proposal.md")
+      :writes ((file "proposal.md" :spec proposal)))
+  :on-reject (log "Proposal rejected."))
+
+(return "Proposal approved.")

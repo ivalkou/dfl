@@ -1,0 +1,30 @@
+;; dfl test examples/learn/contracts/json.test.dfl
+(dfl 1 :type test)
+
+(test
+  "Correct a missing field before handing the review to the editor"
+  :workflow "json.dfl"
+  (fixture "brief.md" "Reject empty input with status 400.")
+  (mock
+    reviewer
+    :responses ((:output "Draft"
+                 :writes (("review.json" "{\"verdict\":\"PASS\"}")))
+                (:output "Corrected"
+                 :writes (("review.json"
+                           "{\"verdict\":\"PASS\",\"questions\":[]}")))))
+  (mock editor :output "PASS: ready to implement.")
+  (expect :calls reviewer 2)
+  (expect :calls editor 1)
+  (expect :return "PASS: ready to implement."))
+
+(test
+  "Stop before editing if the verdict remains invalid"
+  :workflow "json.dfl"
+  (fixture "brief.md" "Handle empty input.")
+  (mock
+    reviewer
+    :output "Draft"
+    :writes (("review.json" "{\"verdict\":\"MAYBE\",\"questions\":[]}")))
+  (expect :error "review.json")
+  (expect :calls reviewer 2)
+  (expect :calls editor 0))

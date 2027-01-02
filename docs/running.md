@@ -67,9 +67,9 @@ Redirected output defaults to a tree. Use `--output tree`, `--output graph`
 or `--output json` to print once and exit, even in a terminal.
 
 ```sh
-dfl view examples/parallel.dfl
-dfl view examples/feature-with-review.dfl --output graph
-dfl view examples/parallel.dfl > workflow.txt
+dfl view examples/learn/parallel/agents.dfl
+dfl view examples/recipes/review-feature/feature-with-review.dfl --output graph
+dfl view examples/learn/parallel/agents.dfl > workflow.txt
 ```
 
 For scripts, export the [workflow structure](runtime.md#workflow-json-schema)
@@ -78,11 +78,11 @@ with a Draft 2020-12 validator. The optional `jq` example lists all agent calls,
 those in nested workflows:
 
 ```sh
-dfl view examples/parallel.dfl --output json > workflow.json
+dfl view examples/learn/parallel/agents.dfl --output json > workflow.json
 jq '.. | objects | select(.type == "run") | {step_id, agent}' workflow.json
 ```
 
-Match `step_id` with agent and shell events from `dfl run examples/parallel.dfl --output jsonl`.
+Match `step_id` with agent events from `dfl run examples/learn/parallel/agents.dfl --output jsonl`.
 The export includes prompts and declared environment values. Treat it as
 sensitive source code. See [workflow preview](runtime.md#dfl-view) for
 navigation and path rules.

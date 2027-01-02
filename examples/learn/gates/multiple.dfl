@@ -1,0 +1,17 @@
+;; Run: dfl run examples/learn/gates/multiple.dfl
+;; No agent. Choose more than one check to inspect the combined result.
+(dfl 1
+  :name "Release checklist"
+  :description "Select multiple release checks and optionally add another one.")
+
+;; Toggle checks with Space and confirm the selection with Enter.
+(gate checks
+  "Choose checks for the release checklist or add your own."
+  :choices ((unit "Unit tests" :recommended #t)
+            (docs "Documentation")
+            (links "Broken links"))
+  :multiple #t
+  :custom #t)
+
+; The checklist follows declaration order, with custom text last.
+(return (output "checks"))

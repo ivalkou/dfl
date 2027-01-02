@@ -1,0 +1,39 @@
+;; From the repository root: dfl exec examples/learn/agents/agent-output.dfl
+;; Replace the sample incident with --param 'report=Your observations'.
+(dfl 1
+  :name "Bug report editor"
+  :description
+    "Turn rough observations into a reproducible issue without a handoff file."
+  :params ((report
+             :default
+               "On macOS, exporting a table to a path with spaces creates an \
+                empty CSV. The same table exports correctly to /tmp/test.csv."
+             :description
+               "Observed behavior, environment and any steps already tried.")))
+
+(agent triage
+  :instructions "Separate observations from hypotheses and missing evidence."
+  :restrictions "Use only the supplied text. Do not use tools."
+  :tools ())
+
+(agent editor
+  :instructions
+    "Keep reproduction steps precise. Mark unknown details explicitly."
+  :restrictions "Do not use tools or invent results."
+  :tools ())
+
+(run triage
+  "Extract facts, controls and open questions from this report: {{report}}")
+
+;; Pass the previous answer as text. It is not a filename or a second template.
+(run editor
+  """
+  Write a Markdown issue with a title, environment, steps, expected and actual
+  results, and one question that would help reproduce the problem.
+  Check the triage notes against the original before using them.
+
+  Original: {{report}}
+  Triage: {{output:triage}}
+  """)
+
+(return (output "editor"))

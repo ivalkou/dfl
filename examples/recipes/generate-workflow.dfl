@@ -1,0 +1,58 @@
+;; From the DFL repository root: dfl exec examples/recipes/generate-workflow.dfl
+;; Requires the bundled DFL skill and dfl on PATH. Inspect the returned file
+;; yourself: static checks do not establish that a workflow is safe to run.
+(dfl 1
+  :name "Workflow draft for review"
+  :description
+    "Generate and check a workflow in this run's artifacts. Return its path \
+     without running it."
+  :params ((topic
+             :default
+               "turn meeting notes into decisions, owners and open questions"
+             :description "Text processing task for the proposed workflow.")))
+
+(agent generator
+  :instructions
+    "Use the DFL skill as a syntax reference. Return source text only."
+  :restrictions
+    "Do not write files, execute commands or run workflows. The caller handles \
+     formatting and validation."
+  :skills ("skill:dfl")
+  :tools ("read"))
+
+(run generator
+  """
+  Draft a self-contained DFL workflow to {{topic}}.
+  Declare a required prompt parameter for the input text. Pass it to a single
+  agent with no tools. Return the agent's answer. Give the workflow a name
+  and description. No shell steps, imports, file access or child workflows.
+  Return raw DFL without Markdown fences.
+  """)
+
+;; Pass generated text as data, never as shell source. Validation is not a
+;; safety review. Keep the draft in this run rather than the project tree.
+(shell
+  """
+  set -eC -o pipefail
+  draft="$DFL_ARTIFACTS_DIR/draft.dfl"
+  dir=$(mktemp -d "$DFL_ARTIFACTS_DIR/.draft.XXXXXXXX")
+  candidate="$dir/draft.dfl"
+  trap 'rm -f "$candidate"; rmdir "$dir"' EXIT
+  printf '%s\n' "$SOURCE" > "$candidate"
+  dfl fmt "$candidate"
+  dfl check "$candidate"
+  dfl info "$candidate" | grep -Fx 'type: workflow'
+
+  # Resume may repeat this step after publication. Never replace a draft.
+  if [[ -e "$draft" || -L "$draft" ]]; then
+    if [[ -L "$draft" || ! -f "$draft" ]] || ! cmp -s "$candidate" "$draft"; then
+      echo "Refusing to reuse a different file or link: $draft" >&2
+      exit 1
+    fi
+  else
+    link "$candidate" "$draft"
+  fi
+  """
+  :env (("SOURCE" "{{output:generator}}")))
+
+(return (artifact "draft.dfl"))

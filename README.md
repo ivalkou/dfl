@@ -215,7 +215,7 @@ dfl run review                     # Start the real review
 ```
 
 You can [reuse agents](docs/writing.md#share-agents-between-workflows),
-[run child workflows](examples/run-file.dfl) and validate handoffs against
+[run child workflows](examples/learn/composition/run-file.dfl) and validate handoffs against
 [Markdown requirements](docs/writing.md#check-a-markdown-handoff) or
 [JSON schemas](docs/language.md#json-schemas).
 

@@ -1,0 +1,22 @@
+;; No agent required. From the DFL checkout: dfl run examples/learn/control-flow/nested-loops.dfl
+(dfl 1
+  :name "Check project files"
+  :description "Check that each listed file exists and is nonempty."
+  :params ())
+
+;; A producer can supply the paths as a JSON array of strings.
+(shell plan
+  "printf '%s' '[\"README.md\",\"docs/language.md\",\"docs/runtime.md\"]'")
+
+;; Check up to two files at once. Each file gets both checks in order.
+;; path and flag are local loop bindings, not workflow parameters.
+(for-in path (output "plan")
+  :parallel 2
+
+  (for-in flag ("-f" "-s")
+
+    (shell
+      "test \"$FLAG\" \"$TARGET\""
+      :env (("FLAG" "{{flag}}") ("TARGET" "{{path}}")))))
+
+(return "All listed files passed.")

@@ -187,7 +187,7 @@ fn discounted_price() {
             raise RuntimeError('The graph is missing the left edge of the review loop')
         shot(56, 54).save(home / 'fix-graph.png')
         tmux('kill-session')
-        start(104, 26, 'Add CSV export', 'run', str(ROOT / 'examples/gate-demo.dfl'), '--no-isolate', *config)
+        start(104, 26, 'Add CSV export', 'run', str(ROOT / 'examples/learn/gates/revision.dfl'), '--no-isolate', *config)
         shot(104, 26).save(home / 'gate.png')
         tmux('kill-session')
         start(104, 32, 'Fix and review', 'run', 'examples/fix.dfl', '--isolate', '--no-auto-apply', *config)

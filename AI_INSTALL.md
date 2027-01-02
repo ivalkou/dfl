@@ -85,10 +85,10 @@ live scripts and children not yet loaded. Older runs may need original sources.
 For model-free smoke tests, run these from the checkout root:
 
 ```sh
-dfl check examples/for-in.dfl
-dfl test examples/feature.test.dfl
+dfl check examples/learn/control-flow/nested-loops.dfl
+dfl test examples/recipes/review-feature/feature.test.dfl
 dfl test examples/steps.test.dfl
-dfl test examples/gate-choices.test.dfl
+dfl test examples/learn/gates/choices.test.dfl
 dfl help gate
 ```
 

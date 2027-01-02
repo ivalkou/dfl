@@ -1,0 +1,13 @@
+;; Run: dfl run examples/learn/execution/isolated.dfl --no-auto-apply
+;; Requires: Bash and a Git checkout without draft.txt. No agent runs.
+;; Review: dfl diff ID. Choose dfl apply ID to publish or dfl discard ID to drop it.
+(dfl 1
+  :name "Private draft"
+  :description "Write a draft in a private snapshot."
+  :isolate #t)
+
+(if (exists? "draft.txt") (fail "Choose a workspace without draft.txt."))
+
+(shell "echo 'Draft for review.' > draft.txt")
+
+(return "Review draft.txt with dfl diff before publishing.")

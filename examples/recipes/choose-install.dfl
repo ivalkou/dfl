@@ -1,0 +1,44 @@
+;; Run: dfl exec examples/recipes/choose-install.dfl --workspace /path/to/js-project
+;; Requires package.json and a lockfile. No agent or project code runs.
+;; Try the fixtures instead: dfl test examples/recipes/choose-install.test.dfl
+(dfl 1
+  :name "Choose a JavaScript install command"
+  :description
+    "Check lockfiles and recommend a reproducible install without running it.")
+
+(if
+  (not (exists? "package.json"))
+  (return "No package.json in this directory."))
+
+;; Do not choose a tool by branch order if more than one lockfile exists.
+(if
+  (or
+    (and
+      (exists? "npm-shrinkwrap.json")
+      (or
+        (exists? "package-lock.json")
+        (exists? "pnpm-lock.yaml")
+        (exists? "yarn.lock")))
+    (and (exists? "pnpm-lock.yaml") (exists? "yarn.lock"))
+    (and
+      (exists? "package-lock.json")
+      (or (exists? "pnpm-lock.yaml") (exists? "yarn.lock"))))
+  (fail
+    "Multiple lockfiles. Verify which package manager CI uses before \
+     installing."))
+
+(if (exists? "pnpm-lock.yaml") (return "pnpm install --frozen-lockfile"))
+
+;; npm ci accepts either npm lockfile format.
+(if
+  (or (exists? "package-lock.json") (exists? "npm-shrinkwrap.json"))
+  (return "npm ci"))
+
+(if
+  (exists? "yarn.lock")
+  (if
+    (contains? (read-file "yarn.lock") "# yarn lockfile v1")
+    (return "yarn install --frozen-lockfile")
+    (return "yarn install --immutable")))
+
+(return "No npm, pnpm or Yarn lockfile found. Check the project setup guide.")

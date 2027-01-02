@@ -866,6 +866,9 @@ fn check_workflows_runs_project_and_example_suites_once_without_integration() {
             .output()
             .unwrap()
     };
+    let index = examples.join("README.md");
+    let valid = "[Config](init.dfl) [Flow](flow.dfl) [Tests](demo.test.dfl)";
+    fs::write(&index, valid).unwrap();
     let output = run();
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -878,6 +881,26 @@ fn check_workflows_runs_project_and_example_suites_once_without_integration() {
     ] {
         assert_eq!(stdout.matches(marker).count(), 1, "{marker}: {stdout}");
     }
+
+    for (markdown, message) in [
+        (
+            valid.replace("[Flow](flow.dfl)", ""),
+            "missing link to flow.dfl",
+        ),
+        (
+            format!("{valid} [Schema](missing.json)"),
+            "broken local link",
+        ),
+    ] {
+        fs::write(&index, markdown).unwrap();
+        let output = run();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{output:?}"
+        );
+    }
+    fs::write(index, valid).unwrap();
 
     // This passes workflow validation but the suffix requires a suite.
     fs::copy(nested.join("flow.dfl"), nested.join("bad.test.dfl")).unwrap();
@@ -1093,7 +1116,8 @@ fn dynamic_workflow_resumes_draft_without_rerunning_the_generator() {
     use run_isolation::{jsonl, read};
     use std::os::unix::fs::symlink;
 
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/dynamic-workflow.dfl");
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/recipes/generate-workflow.dfl");
     let source = r#"(dfl   1) (shell "touch executed") (return "$(touch expanded)")"#;
     let formatted = dfl::format::format_source(source).unwrap();
     for stage in ["write", "fmt", "check", "info"] {
@@ -6514,7 +6538,7 @@ fn interactive_view_guides_name_the_graph_tree_shortcut() {
         "editors/nvim/README.md",
         "editors/vscode/README.md",
         "editors/emacs/dfl-mode.el",
-        "examples/parallel.dfl",
+        "examples/learn/parallel/agents.dfl",
     ] {
         let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap();
         let words: Vec<_> = text
@@ -8220,7 +8244,7 @@ printf '%s:%s\n' "$DFL_AGENT_NAME" "$DFL_AGENT_INSTRUCTIONS" >> calls
 
 #[test]
 fn cli_info_prints_metadata_and_declared_params() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/params.dfl");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/learn/basics/params.dfl");
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
         .arg("info")
         .arg(&path)
@@ -8715,7 +8739,7 @@ fn cli_check_validates_workflows_and_configs() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_dfl"))
         .arg("check")
-        .arg(examples.join("params.dfl"))
+        .arg(examples.join("learn/basics/params.dfl"))
         .arg("--config")
         .arg(&empty_config)
         .output()
@@ -12018,7 +12042,8 @@ fn cli_view_gate_exports_match_v1_schema() {
         assert!(out.status.success(), "{out:?}");
         TestJson::parse(std::str::from_utf8(&out.stdout).unwrap())
     };
-    let demo = export(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/gate-demo.dfl"));
+    let demo =
+        export(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/learn/gates/revision.dfl"));
     let file = t.path.join("gates.dfl");
     fs::write(
         &file,
@@ -13195,10 +13220,11 @@ fn bundled_line_counter_treats_a_lone_dash_as_a_file_name() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let config = root.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
-    fs::create_dir_all(root.join("examples/scripts")).unwrap();
+    let examples = examples.join("learn/composition");
+    fs::create_dir_all(root.join("examples/learn/composition/scripts")).unwrap();
     fs::copy(
         examples.join("scripts/count-lines.sh"),
-        root.join("examples/scripts/count-lines.sh"),
+        root.join("examples/learn/composition/scripts/count-lines.sh"),
     )
     .unwrap();
     fs::write(root.join("-"), "one\n \t\ntwo\n").unwrap();
@@ -13218,7 +13244,8 @@ fn bundled_line_counter_treats_a_lone_dash_as_a_file_name() {
 #[test]
 fn bundled_line_counter_returns_zero_for_empty_and_whitespace_only_files() {
     let temp = TempDir::new("count-lines-zero");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/scripts/count-lines.sh");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/learn/composition/scripts/count-lines.sh");
     let input = temp.path.join("notes.txt");
     for contents in ["", "  \n\t\n \t \n"] {
         fs::write(&input, contents).unwrap();
@@ -13237,7 +13264,8 @@ fn bundled_line_counter_returns_zero_for_empty_and_whitespace_only_files() {
 fn bundled_line_counter_propagates_read_errors_to_on_fail() {
     let temp = TempDir::new("count-lines-error");
     let root = &temp.path;
-    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/run-script.dfl");
+    let program =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/learn/composition/run-script.dfl");
     let config = root.join("init.dfl");
     fs::write(&config, "(dfl 1)\n").unwrap();
     fs::write(root.join("notes.txt"), "one\n").unwrap();
@@ -17731,9 +17759,10 @@ echo edited >>draft"#,
         write_executable(&root.join("git"), "#!/bin/sh\n: > \"$MARKER\"\nexit 1\n");
         for (file, settings, flags) in [
             ("workflows/review-changes.dfl", "", &["--isolate"][..]),
-            ("param-fail.dfl", "", &["--isolate"]),
-            ("shell.dfl", "", &["--isolate"]),
-            ("shell.dfl", "(set :isolate #t)", &[]),
+            ("recipes/check-patch.dfl", "", &["--isolate"]),
+            ("learn/composition/include.dfl", "", &["--isolate"]),
+            ("learn/basics/shell.dfl", "", &["--isolate"]),
+            ("learn/basics/shell.dfl", "(set :isolate #t)", &[]),
         ] {
             fs::write(&config, format!("(dfl 1)\n{settings}\n")).unwrap();
             let source = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -17768,7 +17797,7 @@ echo edited >>draft"#,
                 &["commit", "--no-gpg-sign", "-qm", subject, "--", path],
             );
         }
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/shell.dfl");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/learn/basics/shell.dfl");
         let config = root.join("init.dfl");
         for (settings, flags) in [("", &[][..]), ("(set :isolate #t)", &["--no-isolate"])] {
             fs::write(&config, format!("(dfl 1)\n{settings}\n")).unwrap();
@@ -17798,7 +17827,7 @@ echo edited >>draft"#,
         let root = &temp.path;
         let config = root.join("init.dfl");
         fs::write(&config, "(dfl 1)\n").unwrap();
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/param-fail.dfl");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/recipes/check-patch.dfl");
         let check = |scope: &str| {
             let mut cmd = cli_exec(&source, root, &config);
             cmd.env_clear()

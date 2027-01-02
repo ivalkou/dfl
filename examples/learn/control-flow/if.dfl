@@ -1,0 +1,10 @@
+;; Learn: Choose a branch using a parameter.
+;; Run: dfl exec examples/learn/control-flow/if.dfl
+;; Requires: DFL only.
+;; Result: Prints Hello! by default or Hi! with --param style=short.
+(dfl 1
+  :name "Greeting style"
+  :description "Choose a greeting by style."
+  :params ((style :default "normal" :description "Greeting length")))
+
+(if (equal? (param "style") "short") (return "Hi!") (return "Hello!"))

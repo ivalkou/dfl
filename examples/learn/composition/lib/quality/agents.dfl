@@ -1,0 +1,17 @@
+(dfl 1 :type library :name "Evidence review")
+
+;; Check with: dfl check examples/learn/composition/lib/quality/agents.dfl
+;; The resource locator #"reviewer.md" reads reviewer.md beside this library,
+;; regardless of --workspace.
+;; concat adds no separator, so supply the newline explicitly.
+(agent reviewer
+  :instructions
+    (concat
+      #"reviewer.md"
+      """
+
+      Prioritize the highest impact finding first.
+      """)
+  :restrictions
+    "Do not edit files, run project code, contact external services or \
+     disclose secrets.")

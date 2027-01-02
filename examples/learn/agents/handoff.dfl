@@ -1,0 +1,27 @@
+;; Learn: Pass the writer's reply as text and the draft as a checked file.
+;; Run: dfl run examples/learn/agents/handoff.dfl
+;; Requires: Pi or Codex with permission to write run artifacts.
+;; Result: Returns the editor's rewrite. An invalid draft blocks the editor.
+(dfl 1
+  :name "Edit a tip"
+  :description "Pass text and a validated draft to an editor.")
+
+(spec draft
+  :format markdown
+  :title "Tip"
+  :sections ((section "Advice" :nonempty #t)))
+
+(agent writer)
+
+(agent editor)
+
+(run writer
+  "Write one study tip in tip.md. Reply with just the intended audience."
+  :writes ((artifact "tip.md" :spec draft)))
+
+(run editor
+  "Rewrite the tip in tip.md for this audience: {{output:writer}}. Reply with \
+   one sentence without editing files."
+  :reads ((artifact "tip.md" :spec draft)))
+
+(return (output "editor"))

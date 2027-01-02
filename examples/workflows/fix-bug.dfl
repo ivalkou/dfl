@@ -97,6 +97,8 @@
     :env (("CHECK" "{{check}}"))
     :timeout "10m")
 
+  ;; Keep the review and freshness check under the same journal branch.
+  ;; Adding a sibling could interleave logs and break the lookup below.
   (parallel
     (seq
       (run reviewer

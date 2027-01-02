@@ -1,12 +1,13 @@
 ;; From the repository root: dfl test examples/steps.test.dfl
-;; Before adding --integration, inspect gate-demo.dfl, run-script.dfl and
-;; scripts/count-lines.sh. The last two cases execute real commands.
+;; The last two cases execute real commands. Before adding --integration,
+;; inspect learn/gates/revision.dfl, learn/composition/run-script.dfl and
+;; learn/composition/scripts/count-lines.sh.
 (dfl 1 :type test)
 
 ;; The named mock overrides the agent mock only for the last call.
 (test
   "pass review feedback to the final draft"
-  :workflow "include.dfl"
+  :workflow "learn/composition/include.dfl"
   (mock-shell scope :output "READY" :writes (((artifact "patch.diff") "+ok")))
   (mock team.writer :output "First draft")
   (mock team.qa.reviewer :output "Mention tests")
@@ -19,17 +20,19 @@
 ;; Stub the workspace child. The resource child runs with a mock reviewer.
 (test
   "forward the plan to the compatibility check"
-  :workflow "run-file.dfl"
+  :workflow "learn/composition/run-file.dfl"
   :params ((prompt "Support JSON"))
-  (mock-file "examples/external-prompt.dfl" :output "Keep text by default")
+  (mock-file
+    "examples/learn/agents/external-prompt.dfl"
+    :output "Keep text by default")
   (mock qa.reviewer :output "Test both modes")
-  (expect :calls "run-file:examples/external-prompt.dfl" 1)
+  (expect :calls "run-file:examples/learn/agents/external-prompt.dfl" 1)
   (expect :prompt-contains qa.reviewer "Plan: Keep text by default"))
 
 ;; Both shell steps are unnamed. Each response supplies a different file.
 (test
   "record rejection without asking a reviewer"
-  :workflow "gate-demo.dfl"
+  :workflow "learn/gates/revision.dfl"
   (mock-shell
     :responses ((:output ""
                  :writes (((artifact "proposal.md")
@@ -57,7 +60,7 @@
 ;; Run only the bundled line counter. Mock the other script and shell steps.
 (test
   "pass one path containing spaces to the bundled counter"
-  :workflow "run-script.dfl"
+  :workflow "learn/composition/run-script.dfl"
   :integration #t
   :params ((path "my notes.txt"))
   (fixture
@@ -69,7 +72,7 @@
 
     """)
   (real-script resource-count)
-  (fixture "examples/scripts/count-lines.sh" "exit 1")
+  (fixture "examples/learn/composition/scripts/count-lines.sh" "exit 1")
   (mock-script workspace-count :output "stub")
   (mock-shell seed :output "" :writes (((artifact "echo.sh") "exit 0")))
   (mock-script artifact-echo :output "echo")
@@ -94,7 +97,7 @@
 ;; Run the unnamed shell steps, including the revision handler.
 (test
   "append the revision note and clear it on approval"
-  :workflow "gate-demo.dfl"
+  :workflow "learn/gates/revision.dfl"
   :integration #t
   (real-shell)
   (mock-gate

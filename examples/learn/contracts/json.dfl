@@ -1,0 +1,29 @@
+;; dfl run examples/learn/contracts/json.dfl --workspace /path/with/brief
+;; Requires brief.md. Use Pi or Codex with permission to write review.json.
+(dfl 1
+  :name "JSON contracts"
+  :description "Review a brief and summarize the checked JSON report.")
+
+;; The schema checks shape. The reviewer decides whether questions block work.
+(spec review :format json :schema #"schemas/review.schema.json")
+
+(agent reviewer
+  :instructions "Flag only omissions that prevent implementation or testing.")
+
+(agent editor :restrictions "Do not edit files or introduce new findings.")
+
+(run reviewer
+  """
+  Review brief.md for missing requirements. Write review.json with a verdict
+  and one question per blocking omission. Use PASS with an empty questions
+  list if nothing blocks implementation, otherwise use REVISE.
+  """
+  :reads ("brief.md")
+  :writes ((file "review.json" :spec review))
+  :retries 1)
+
+(run editor
+  "Summarize review.json for the author. Lead with the verdict."
+  :reads ((file "review.json" :spec review)))
+
+(return (output "editor"))

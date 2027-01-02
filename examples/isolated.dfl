@@ -1,7 +1,0 @@
-;; Run with --no-auto-apply to review draft.txt before publication.
-(dfl 1
-  :name "Private draft"
-  :description "Write a draft in a private snapshot."
-  :isolate #t)
-
-(shell "echo 'Draft for review.' > draft.txt")

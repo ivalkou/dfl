@@ -1,0 +1,7 @@
+;; Learn: Return a string to the caller.
+;; Run: dfl exec examples/learn/basics/return.dfl
+;; Requires: DFL only.
+;; Result: Prints Hello, DFL!
+(dfl 1 :name "Hello DFL" :description "Return a greeting without an agent.")
+
+(return "Hello, DFL!")

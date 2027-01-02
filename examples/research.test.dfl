@@ -1,0 +1,30 @@
+;; Run: dfl test examples/research.test.dfl (mock shell and agents).
+(dfl 1 :type test)
+
+(test
+  "Reject a blank question before starting research"
+  :workflow "workflows/research.dfl"
+  :params ((question "   "))
+  (mock-shell :error "blank question")
+  (expect :env shell "QUESTION" "   ")
+  (expect :error "Provide a question about this project.")
+  (expect :calls investigator 0)
+  (expect :calls auditor 0)
+  (expect :calls analyst 0))
+
+(test
+  "Return the analyst's answer after both evidence trails"
+  :workflow "workflows/research.dfl"
+  :params ((question "How is config loaded?"))
+  (mock-shell :output "")
+  (mock
+    investigator
+    :output "done"
+    :writes (((artifact "trace.md") "Reads init.dfl.")))
+  (mock
+    auditor
+    :output "done"
+    :writes (((artifact "contract.md") "Tests cover defaults.")))
+  (mock analyst :output "The loader reads init.dfl.")
+  (expect :env shell "QUESTION" "How is config loaded?")
+  (expect :return "The loader reads init.dfl."))

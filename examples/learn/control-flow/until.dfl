@@ -1,0 +1,19 @@
+;; Learn: Check the result after each attempt and cap the loop.
+;; Run: dfl exec examples/learn/control-flow/until.dfl
+;; Requires: DFL and Bash.
+;; Result: Prints xx after two attempts.
+(dfl 1
+  :name "Bounded loop"
+  :description "Accumulate marks until the target is reached.")
+
+;; The optional previous output starts empty. Append one x per attempt.
+(until
+  (equal? (output "marks") "xx")
+  :max 3
+  :on-limit (fail "Target not reached after three attempts.")
+
+  (shell marks
+    "printf '%sx' \"$PREVIOUS\""
+    :env (("PREVIOUS" "{{output?:marks}}"))))
+
+(return (output "marks"))

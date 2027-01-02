@@ -1,0 +1,11 @@
+;; Learn: Search a list in order and return the first match.
+;; Run: dfl exec examples/learn/control-flow/for-in.dfl
+;; Requires: DFL only.
+;; Result: Prints blue, not brown.
+(dfl 1 :name "First match" :description "Return the first matching color.")
+
+(for-in color ("red" "blue" "brown")
+
+  (if (starts-with? (param "color") "b") (return (param "color"))))
+
+(return "No match")

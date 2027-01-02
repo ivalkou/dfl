@@ -1,0 +1,21 @@
+;; No agent required. From a Git checkout: dfl exec examples/learn/basics/shell.dfl --param path=src
+(dfl 1
+  :isolate #f
+  :name "Recent changes by path"
+  :description "Show the last five commits affecting a file or directory."
+  :params ((path :default "." :description "Path under the Git working tree")))
+
+;; Keep user input out of the shell program and disable Git pathspec magic.
+(shell history
+  """
+  set -e
+  history=$(git --literal-pathspecs log -5 --no-show-signature \
+    --format='%h %as %s' -- "$TARGET")
+  # DFL needs nonblank stdout to create a required output key.
+  printf '%s\n' "${history:-No commits found for that path.}"
+  """
+  :env (("TARGET" "{{path}}"))
+  :timeout "15s"
+  :on-fail (fail "Cannot read Git history. Check the repository and HEAD."))
+
+(return (output "history"))

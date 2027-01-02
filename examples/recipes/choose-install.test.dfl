@@ -1,0 +1,18 @@
+;; Run: dfl test examples/recipes/choose-install.test.dfl
+;; Fixtures stand in for a JavaScript project. No package manager runs.
+(dfl 1 :type test)
+
+(test
+  "recommend npm ci for a locked project"
+  :workflow "choose-install.dfl"
+  (fixture "package.json" "{}")
+  (fixture "package-lock.json" "{}")
+  (expect :return "npm ci"))
+
+(test
+  "do not guess when managers disagree"
+  :workflow "choose-install.dfl"
+  (fixture "package.json" "{}")
+  (fixture "package-lock.json" "{}")
+  (fixture "yarn.lock" "# yarn lockfile v1")
+  (expect :error "Multiple lockfiles"))

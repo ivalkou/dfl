@@ -1,0 +1,7 @@
+;; Learn: Stop a workflow with an explicit reason.
+;; Run: dfl exec examples/learn/basics/failure.dfl
+;; Requires: DFL only.
+;; Result: Intentionally exits nonzero and reports Missing title.
+(dfl 1 :name "Missing title" :description "Report a deliberate failure.")
+
+(fail "Missing title.")

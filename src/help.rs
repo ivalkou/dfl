@@ -87,7 +87,7 @@ Validate a workflow, library, test suite, or config without running steps.
 Use --config to select the startup config and --adapter to check compatibility
 with a specific adapter. To execute test cases, use 'dfl test'.
 
-Example: dfl check examples/feature-with-review.dfl"
+Example: dfl check examples/recipes/review-feature/feature-with-review.dfl"
         }
         "test" => {
             "Usage: dfl test [<file.dfl> | --scope project|user|all] [--integration]
@@ -145,9 +145,9 @@ Interactive controls:
   [Esc]      Go back or quit
 
 Examples:
-  dfl view examples/parallel.dfl
-  dfl view examples/parallel.dfl --output graph > graph.txt
-  dfl view examples/parallel.dfl --output json > workflow.json"
+  dfl view examples/learn/parallel/agents.dfl
+  dfl view examples/learn/parallel/agents.dfl --output graph > graph.txt
+  dfl view examples/learn/parallel/agents.dfl --output json > workflow.json"
         }
         "info" => {
             "Usage: dfl info <file.dfl>
@@ -155,7 +155,7 @@ Examples:
 Show workflow or library metadata, including workflow visibility and declared
 parameters. DFL does not load configuration or run steps.
 
-Example: dfl info examples/feature-with-review.dfl"
+Example: dfl info examples/recipes/review-feature/feature-with-review.dfl"
         }
         "run" => {
             "Usage: dfl run [<file.dfl>] [options]
@@ -317,7 +317,9 @@ press [q] to suspend. Use --output jsonl to run without interactive review.
 
 Example: dfl run examples/hello.dfl --dry-run"
         ),
-        "exec" => println!("\nExample: dfl exec examples/feature-with-review.dfl"),
+        "exec" => {
+            println!("\nExample: dfl exec examples/recipes/review-feature/feature-with-review.dfl")
+        }
         "resume" => println!("\nExample: dfl resume --workspace ./project"),
         _ => (),
     }

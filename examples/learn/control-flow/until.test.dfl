@@ -1,0 +1,20 @@
+;; Learn: Mock changing output and count attempts.
+;; Run: dfl test examples/learn/control-flow/until.test.dfl
+;; Requires: DFL only; no shell commands run.
+;; Result: Both early success and exhaustion pass.
+(dfl 1 :type test)
+
+(test
+  "stop as soon as the target is reached"
+  :workflow "until.dfl"
+  (mock-shell marks :outputs ("x" "xx"))
+  (expect :env "shell:marks" "PREVIOUS" "x")
+  (expect :calls "shell:marks" 2)
+  (expect :return "xx"))
+
+(test
+  "stop after three unsuccessful attempts"
+  :workflow "until.dfl"
+  (mock-shell marks :output "x")
+  (expect :calls "shell:marks" 3)
+  (expect :error "Target not reached after three attempts."))

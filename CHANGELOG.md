@@ -6,6 +6,13 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- [Examples](examples/README.md) now separates `learn/` lessons from `recipes/`
+  and installable `workflows/`. Update old example paths using the index.
+  New lessons cover control flow, parallel commands and validated handoffs.
+  `make verify` checks the index, both adapters and mock suites.
+- The research starter rejects whitespace-only questions before calling agents.
+  The PR draft example requires direct execution to see changes against HEAD.
+
 - Optional `make install-context` and `make uninstall-context` manage
   [global DFL suggestions](docs/installation.md#global-automation-suggestions)
   for Pi, Codex or both. `make install` does not change global instructions.
@@ -135,7 +142,7 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 - VS Code and Neovim no longer treat a quote inside a symbol such as `a"b`
   as the start of a string, so subsequent forms keep their highlighting.
-- [Dynamic workflow](examples/dynamic-workflow.dfl) now publishes `draft.dfl`
+- [Dynamic workflow](examples/recipes/generate-workflow.dfl) now publishes `draft.dfl`
   only after static checks pass. Resuming an interrupted shell step reuses
   the generator's answer without overwriting an existing file or symlink.
 - `dfl resume` now rejects fractional `sources_ready.count` values in the
@@ -227,7 +234,7 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   workspace. Review that file before running the example.
 - `examples/run-script.dfl --param path=-` now counts nonblank lines in the
   file named `-` instead of reading standard input.
-- The [line counter](examples/scripts/count-lines.sh) now preserves `grep`'s
+- The [line counter](examples/learn/composition/scripts/count-lines.sh) now preserves `grep`'s
   exit status on read errors so `:on-fail` runs instead of reporting a count.
 - Corrected the [model profile documentation](docs/language.md#model-profiles):
   without `:models`, DFL omits `--model`, sets `DFL_AGENT_MODEL` to an empty
@@ -238,7 +245,7 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   tests for both patch starters.
 - `dfl resume` now rejects fractional journal versions such as `1.5` instead
   of truncating them to `1`.
-- [Git history](examples/shell.dfl) now requires direct execution so `git log`
+- [Git history](examples/learn/basics/shell.dfl) now requires direct execution so `git log`
   shows project commits instead of the isolated workspace snapshot.
 - `review-changes.dfl` and `param-fail.dfl` now reject isolated runs instead
   of checking a snapshot that hides local changes. If isolation is enabled

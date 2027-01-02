@@ -125,14 +125,14 @@ Each case starts in a fresh temporary workspace. DFL runs the workflow logic
 but uses mock results for agents and gates. It does not load `init.dfl` or
 start agents. By default, shell commands and scripts are mocked too.
 
-Try the [review loop](../examples/feature-with-review.dfl) from the repository root:
+Try the [review loop](../examples/recipes/review-feature/feature-with-review.dfl) from the repository root:
 
 ```sh
-dfl check examples/feature.test.dfl
-dfl test examples/feature.test.dfl
+dfl check examples/recipes/review-feature/feature.test.dfl
+dfl test examples/recipes/review-feature/feature.test.dfl
 ```
 
-`dfl check` validates the [suite](../examples/feature.test.dfl) and loads the
+`dfl check` validates the [suite](../examples/recipes/review-feature/feature.test.dfl) and loads the
 workflow. Only `dfl test` runs the cases. The first case checks that the coder
 revises the code after a rejection and the workflow returns the revised code:
 
@@ -214,10 +214,10 @@ from each declaration to its calls. The old syntax is no longer accepted.
 ## Share agents between workflows
 
 Use [include](language.md#libraries-and-include) to reuse declarations,
-not to run another workflow. In [this example](../examples/include.dfl),
+not to run another workflow. In [this example](../examples/learn/composition/include.dfl),
 `(include (team #"lib/team.dfl"))` imports `team.writer` and
-`team.qa.reviewer`. The [team library](../examples/lib/team.dfl) imports the
-reviewer with the prefix `qa`. Its [instructions](../examples/lib/quality/reviewer.md)
+`team.qa.reviewer`. The [team library](../examples/learn/composition/lib/team.dfl) imports the
+reviewer with the prefix `qa`. Its [instructions](../examples/learn/composition/lib/quality/reviewer.md)
 load from a file next to the declaring library, not from the workspace.
 The writer drafts a pull request, the reviewer checks it against the same
 Git diff, and the writer returns corrected Markdown. Nothing is posted.
@@ -225,15 +225,15 @@ The patch may contain private data. Inspect the diff before sharing it with
 an adapter. Untracked files are not included.
 
 ```sh
-dfl check examples/lib/team.dfl
-dfl check examples/include.dfl
+dfl check examples/learn/composition/lib/team.dfl
+dfl check examples/learn/composition/include.dfl
 # From a checkout with tracked changes against HEAD:
-dfl exec examples/include.dfl --param task="Explain the CLI changes"
+dfl exec examples/learn/composition/include.dfl --no-isolate --param task="Explain the CLI changes"
 ```
 
 Start a library with `(dfl 1 :type library)`. It can contain `agent`, `spec` and
 `include` declarations but no steps. The launch picker skips libraries and
-[workflows with `:hidden #t`](../examples/include-hidden.dfl). You can still
+[workflows with `:hidden #t`](../examples/learn/composition/include-hidden.dfl). You can still
 run a hidden workflow by path or call it with `run-file`.
 
 ## Check a Markdown handoff
@@ -310,12 +310,12 @@ supply `--config`. Editor rulers are independent.
 | If you want to… | Start here |
 | --- | --- |
 | Get a project introduction from README.md | [First agent call](../examples/hello.dfl) |
-| Check a pull request draft with a shared reviewer | [Nested imports](../examples/include.dfl) |
-| Pass inputs and reuse answers | [Parameters](../examples/params.dfl) · [Agent outputs](../examples/agent-output.dfl) |
-| Run a command and use its output | [Shell steps](../examples/shell.dfl) · [Script files](../examples/run-script.dfl) |
-| Run independent tasks together | [Parallel branches](../examples/parallel.dfl) |
-| Repeat work until a reviewer approves it | [Feature with review](../examples/feature-with-review.dfl) |
-| Call another workflow | [Parent and child workflows](../examples/run-file.dfl) |
+| Check a pull request draft with a shared reviewer | [Nested imports](../examples/learn/composition/include.dfl) |
+| Pass inputs and reuse answers | [Parameters](../examples/learn/basics/params.dfl) · [Agent outputs](../examples/learn/agents/agent-output.dfl) |
+| Run a command and use its output | [Shell steps](../examples/learn/basics/shell.dfl) · [Script files](../examples/learn/composition/run-script.dfl) |
+| Run independent tasks together | [Parallel branches](../examples/learn/parallel/agents.dfl) |
+| Repeat work until a reviewer approves it | [Feature with review](../examples/recipes/review-feature/feature-with-review.dfl) |
+| Call another workflow | [Parent and child workflows](../examples/learn/composition/run-file.dfl) |
 
 Browse the [example guide](../examples/README.md) for commands, inputs and results. Read a workflow before running it: shell
 commands and agents can change files. A separate workspace is not a sandbox.

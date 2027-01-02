@@ -1,0 +1,11 @@
+;; Learn: Combine named outputs after both branches finish.
+;; Run: dfl exec examples/learn/parallel/shell.dfl
+;; Requires: DFL and Bash.
+;; Result: Prints red + blue regardless of which command finishes first.
+(dfl 1
+  :name "Parallel colors"
+  :description "Join outputs from two independent commands.")
+
+(parallel (shell left "printf red") (shell right "printf blue"))
+
+(return (concat (output "left") " + " (output "right")))

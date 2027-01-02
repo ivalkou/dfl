@@ -10,11 +10,11 @@ The example below uses document review. A gate does not require a document.
 
 ## Try a review without an agent
 
-From the repository root, run the [CSV proposal demo](../examples/gate-demo.dfl).
+From the repository root, run the [CSV proposal demo](../examples/learn/gates/revision.dfl).
 It uses Bash and needs no model or API key.
 
 ```sh
-dfl run examples/gate-demo.dfl --no-isolate
+dfl run examples/learn/gates/revision.dfl --no-isolate
 ```
 
 In a foreground terminal, `dfl run` and `dfl resume` open the review screen
@@ -41,13 +41,13 @@ DFL keeps the characters you type.
 
 ## Choose an answer
 
-Run `dfl run examples/gate-choice.dfl` to try a [choice gate](language.md#gate-choices).
+Run `dfl run examples/learn/gates/choice.dfl` to try a [choice gate](language.md#gate-choices).
 Use `[↑/↓]` to move and `[Enter]` to confirm. Recommendations are preselected,
-not submitted. For [multiple answers](../examples/gate-multiple.dfl), toggle
+not submitted. For [multiple answers](../examples/learn/gates/multiple.dfl), toggle
 items with `[Space]` before confirming. Press `[Space]` on **Other** to enter
-[multiline text](../examples/gate-custom.dfl). In the field, `[Enter]` inserts
+[multiline text](../examples/learn/gates/custom.dfl). In the field, `[Enter]` inserts
 a newline. Press `[Tab]` to keep the draft, then `[Enter]` to confirm.
-If [choices come from JSON](../examples/gate-dynamic.dfl), `[f]` reloads the list.
+If [choices come from JSON](../examples/learn/gates/dynamic.dfl), `[f]` reloads the list.
 You can still reject or, if offered, request changes instead of answering.
 
 For automation, read `choices.items` in the pending request. Use IDs, not
@@ -59,7 +59,7 @@ dfl gate ID approve --select unit --select docs --custom "Check links" --request
 ```
 
 A choice answer replaces the approval comment. To simulate answers without
-opening a real request, run `dfl test examples/gate-choices.test.dfl`.
+opening a real request, run `dfl test examples/learn/gates/choices.test.dfl`.
 
 ## Decide later
 

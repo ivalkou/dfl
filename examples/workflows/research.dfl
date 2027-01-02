@@ -42,9 +42,10 @@
   :restrictions
     "Do not edit files, run project code or claim that you ran tests.")
 
-(if
-  (equal? (param "question") "")
-  (fail "Provide a question about this project."))
+(shell
+  "[[ \"$QUESTION\" =~ [^[:space:]] ]]"
+  :env (("QUESTION" "{{question}}"))
+  :on-fail (fail "Provide a question about this project."))
 
 (parallel
   (run trace investigator

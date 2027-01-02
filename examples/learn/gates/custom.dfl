@@ -1,0 +1,9 @@
+;; Run: dfl run examples/learn/gates/custom.dfl
+(dfl 1
+  :name "Release headline"
+  :description "Collect a free-form release headline without calling an agent.")
+
+;; Enter a nonblank headline. The answer becomes the gate output.
+(gate headline "Write a headline for the release announcement." :custom #t)
+
+(return (output "headline"))
