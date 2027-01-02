@@ -377,7 +377,7 @@ impl Exchange<'_> {
             }
             _ => {
                 let item = params.get("item").ok_or_else(|| protocol("missing item"))?;
-                if let Some(item) = normalize_item(item)? {
+                if let Some(item) = normalize_item(item, &self.stream.display.workspace)? {
                     let event = if method == "item/started" {
                         "item.started"
                     } else {
@@ -391,9 +391,37 @@ impl Exchange<'_> {
     }
 }
 
-// Project only legacy tool fields, public summaries and assistant messages.
+// A pipeline can have several actions. Never pick just one or copy the raw
+// action (which includes another command and may gain private fields).
+fn command_action(actions: &Json) -> Option<Json> {
+    let [action] = actions.as_array()? else {
+        return None;
+    };
+    let text = |key| string(action, key).filter(|s| !s.trim().is_empty());
+    let kind = text("type")?;
+    let mut fields = vec![("type".into(), Json::String(kind.into()))];
+    let path = match kind {
+        "read" => Some(text("path").or_else(|| text("name"))?),
+        "search" | "listFiles" => {
+            if kind == "search" {
+                fields.push(("query".into(), Json::String(text("query")?.into())));
+            }
+            match action.get("path") {
+                None | Some(Json::Null) => None,
+                _ => Some(text("path")?),
+            }
+        }
+        _ => return None,
+    };
+    if let Some(path) = path {
+        fields.push(("path".into(), Json::String(path.into())));
+    }
+    Some(Json::Object(fields))
+}
+
+// Project only recognized tool fields, public summaries and assistant messages.
 // Never forward user messages, raw reasoning content, or arbitrary metadata.
-fn normalize_item(item: &Json) -> Result<Option<Json>> {
+fn normalize_item(item: &Json, workspace: &Path) -> Result<Option<Json>> {
     let kind = match required(item, "type")? {
         "agentMessage" => "agent_message",
         "reasoning" => "reasoning",
@@ -424,7 +452,15 @@ fn normalize_item(item: &Json) -> Result<Option<Json>> {
             &[]
         }
         "agent_message" => &["text", "phase"],
-        "command_execution" => &["command", "aggregatedOutput", "exitCode", "status"],
+        "command_execution" => {
+            if let Some(actions) = item.get("commandActions") {
+                fields.push((
+                    "command_action".into(),
+                    command_action(actions).unwrap_or(Json::Null),
+                ));
+            }
+            &["command", "aggregatedOutput", "exitCode", "status"]
+        }
         "file_change" => &["changes", "status"],
         "mcp_tool_call" => &["server", "tool", "arguments", "result", "error", "status"],
         "dynamic_tool_call" => &["tool", "arguments", "contentItems", "status"],
@@ -445,7 +481,20 @@ fn normalize_item(item: &Json) -> Result<Option<Json>> {
             fields.push((name.into(), value.clone()));
         }
     }
-    Ok(Some(Json::Object(fields)))
+    let mut normalized = Json::Object(fields);
+    // Replay may run outside the original workspace. Only record a prefix
+    // already present in the tool path, never the caller's current directory.
+    if let Some((_, inputs)) = activity_tool(&normalized) {
+        if let Some(root) = workspace.to_str().filter(|_| {
+            workspace.is_absolute()
+                && string(inputs, "path").is_some_and(|p| Path::new(p).starts_with(workspace))
+        }) {
+            if let Json::Object(fields) = &mut normalized {
+                fields.push(("display_root".into(), Json::String(root.into())));
+            }
+        }
+    }
+    Ok(Some(normalized))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -602,4 +651,112 @@ pub(super) fn run(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(actions: &str) -> Json {
+        let wire = format!(
+            r#"{{"type":"commandExecution","id":"c","command":"raw command","commandActions":{actions}}}"#
+        );
+        normalize_item(&parse_json_line(&wire).unwrap(), Path::new("/repo"))
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn dashboard_projects_only_a_single_useful_command_action() {
+        for (actions, name, key, target) in [
+            (
+                r#"[{"type":"read","command":"private","path":"src/main.rs","name":"main.rs","metadata":"private"}]"#,
+                "read",
+                "path",
+                "src/main.rs",
+            ),
+            (
+                r#"[{"type":"read","name":"notes.md"}]"#,
+                "read",
+                "path",
+                "notes.md",
+            ),
+            (
+                r#"[{"type":"search","query":"needle","path":"src"}]"#,
+                "search",
+                "query",
+                "needle",
+            ),
+            (
+                r#"[{"type":"listFiles","path":"docs"}]"#,
+                "list",
+                "path",
+                "docs",
+            ),
+        ] {
+            let item = command(actions);
+            let (tool, args) = activity_tool(&item).unwrap();
+            assert_eq!(tool, name);
+            assert_eq!(string(args, key), Some(target));
+            if name == "search" {
+                assert_eq!(string(args, "path"), Some("src"));
+            }
+            assert!(!encode(&item).contains("private"));
+            assert_eq!(tool_name(&item, "command_execution"), Some("bash"));
+            assert_eq!(string(&item, "command"), Some("raw command"));
+        }
+        let list = command(r#"[{"type":"listFiles","path":null}]"#);
+        assert_eq!(activity_tool(&list).unwrap().0, "list");
+        let search = command(r#"[{"type":"search","query":"needle"}]"#);
+        assert_eq!(activity_tool(&search).unwrap().0, "search");
+    }
+
+    #[test]
+    fn compact_replay_uses_the_original_workspace_only_for_local_paths() {
+        let local = command(r#"[{"type":"read","path":"/repo/src/main.rs"}]"#);
+        assert_eq!(string(&local, "display_root"), Some("/repo"));
+        let external = command(r#"[{"type":"read","path":"/repo-other/main.rs"}]"#);
+        assert!(external.get("display_root").is_none());
+    }
+
+    #[test]
+    fn ambiguous_or_missing_command_actions_keep_bash() {
+        for actions in [
+            "null",
+            "{}",
+            "[]",
+            "[null]",
+            r#"[{"type":"unknown"}]"#,
+            r#"[{"type":"futureAction"}]"#,
+            r#"[{"type":"read","path":"a"},{"type":"read","path":"b"}]"#,
+            r#"[{"type":"read","path":"a"},{"type":"unknown"}]"#,
+            r#"[{"type":"search","query":null,"path":"src"}]"#,
+            r#"[{"type":"read","path":"  "}]"#,
+            r#"[{"type":"listFiles","path":false}]"#,
+        ] {
+            let item = command(actions);
+            let (tool, args) = activity_tool(&item).unwrap();
+            assert_eq!(tool, "bash", "{actions}");
+            assert_eq!(string(args, "command"), Some("raw command"));
+        }
+        let old =
+            parse_json_line(r#"{"type":"command_execution","command":"cat README.md"}"#).unwrap();
+        assert!(activity_tool(&old).is_none());
+        assert_eq!(tool_name(&old, "command_execution"), Some("bash"));
+    }
+
+    #[test]
+    fn single_file_change_has_an_edit_preview_only() {
+        let item =
+            parse_json_line(r#"{"type":"file_change","changes":[{"path":"file","diff":"body"}]}"#)
+                .unwrap();
+        let (tool, args) = activity_tool(&item).unwrap();
+        assert_eq!(tool, "edit");
+        assert_eq!(string(args, "path"), Some("file"));
+        assert_eq!(tool_name(&item, "file_change"), Some("file_change"));
+        let multi =
+            parse_json_line(r#"{"type":"file_change","changes":[{"path":"a"},{"path":"b"}]}"#)
+                .unwrap();
+        assert!(activity_tool(&multi).is_none());
+    }
 }

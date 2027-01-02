@@ -656,6 +656,30 @@ pub(super) fn tool_name<'a>(item: &'a Json, kind: &'a str) -> Option<&'a str> {
     })
 }
 
+// Activity and compact Details share aliases. Expanded Details uses the original tool.
+pub(super) fn activity_tool(item: &Json) -> Option<(&'static str, &Json)> {
+    match string(item, "type")? {
+        "command_execution" => {
+            let action = item.get("command_action")?;
+            let tool = match string(action, "type") {
+                Some("read") => "read",
+                Some("search") => "search",
+                Some("listFiles") => "list",
+                _ => return Some(("bash", item)),
+            };
+            Some((tool, action))
+        }
+        "file_change" => {
+            let [change] = item.get("changes")?.as_array()? else {
+                return None;
+            };
+            string(change, "path").filter(|p| !p.trim().is_empty())?;
+            Some(("edit", change))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn tool_failed(item: &Json) -> bool {
     matches!(
         string(item, "status"),
@@ -706,16 +730,20 @@ impl CodexStream {
             return Ok(());
         };
         let id = string(item, "id");
+        let activity = crate::progress::active()
+            .then(|| activity_tool(item))
+            .flatten();
         match event {
-            "item.started" => self.display.start_tool(
-                id.ok_or("missing codex tool id")?,
-                tool,
-                item.get("arguments").unwrap_or(item),
-            ),
+            "item.started" => {
+                let (name, args) =
+                    activity.unwrap_or((tool, item.get("arguments").unwrap_or(item)));
+                self.display
+                    .start_tool(id.ok_or("missing codex tool id")?, name, args);
+            }
             "item.completed" => {
                 let failed = tool_failed(item);
                 let result = item.get("aggregated_output").or_else(|| item.get("result"));
-                self.display.end_tool(id, tool, failed, result)?;
+                self.display.end_tool(id, tool, failed, result, activity)?;
             }
             _ => {}
         }

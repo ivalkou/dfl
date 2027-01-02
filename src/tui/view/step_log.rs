@@ -568,6 +568,79 @@ mod tests {
     }
 
     #[test]
+    fn pi_details_shorten_only_workspace_paths_until_expanded() {
+        let dir = std::env::temp_dir().join(format!("dfl-pi-paths-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("001-agent.jsonl");
+        fs::write(&path, br#"{"type":"session","cwd":"/repo"}
+{"type":"tool_execution_start","toolCallId":"a","toolName":"read","args":{"path":"/repo/src/main.rs"}}
+{"type":"tool_execution_end","toolCallId":"a","toolName":"read"}
+{"type":"tool_execution_start","toolCallId":"b","toolName":"edit","args":{"path":"/repo-other/file.rs"}}
+{"type":"tool_execution_end","toolCallId":"b","toolName":"edit"}
+"#).unwrap();
+        let mut log = StepLog::default();
+        for expanded in [false, true, false] {
+            let text = log.lines(&path, 120, expanded, None).unwrap().join("\n");
+            assert!(text.contains("src/main.rs"), "{text}");
+            assert_eq!(text.contains("/repo/src/main.rs"), expanded, "{text}");
+            assert!(text.contains("/repo-other/file.rs"), "{text}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn codex_compact_replay_keeps_relative_previews_until_completion() {
+        for (fields, label, original) in [
+            (
+                r#""type":"command_execution","command":"cat notes.txt","command_action":{"type":"read","path":"/repo/notes.txt"}"#,
+                "read",
+                "cat notes.txt",
+            ),
+            (
+                r#""type":"file_change","changes":[{"path":"/repo/notes.txt"}]"#,
+                "edit",
+                "/repo/notes.txt",
+            ),
+        ] {
+            let start = parse_json_line(&format!(
+                r#"{{"type":"item.started","item":{{"id":"c","display_root":"/repo",{fields}}}}}"#
+            ))
+            .unwrap();
+            let kind = start
+                .get("item")
+                .unwrap()
+                .get("type")
+                .unwrap()
+                .as_str()
+                .unwrap();
+            let end = parse_json_line(&format!(
+                r#"{{"type":"item.completed","item":{{"id":"c","type":"{kind}"}}}}"#
+            ))
+            .unwrap();
+            for expanded in [false, true] {
+                let mut replay = ToolReplay::default();
+                replay.event(&start, expanded);
+                let active = replay.active().next().unwrap();
+                let (_, done) = replay.event(&end, expanded).unwrap();
+                if expanded {
+                    assert!(done.contains(original), "{done}");
+                } else {
+                    for block in [active, done] {
+                        assert!(
+                            block.contains(label) && block.contains("notes.txt"),
+                            "{block}"
+                        );
+                        assert!(
+                            !block.contains("/repo/") && !block.contains(original),
+                            "{block}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn codex_item_inputs_keep_structured_fields_without_result_bodies() {
         for (kind, inputs, expected) in [
             (

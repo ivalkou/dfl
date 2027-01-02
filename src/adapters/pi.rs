@@ -692,7 +692,7 @@ pub(super) struct PiStreamSummary {
     agent: String,
     final_label: String,
     run_id: String,
-    workspace: PathBuf,
+    pub(super) workspace: PathBuf,
     output_format: OutputFormat,
     verbose: bool,
     live_output: bool,
@@ -775,6 +775,7 @@ impl PiStreamSummary {
         tool: &str,
         is_error: bool,
         result: Option<&Json>,
+        activity: Option<(&str, &Json)>,
     ) -> std::result::Result<(), String> {
         self.stats.merge(&PiStats {
             tools: 1,
@@ -785,7 +786,13 @@ impl PiStreamSummary {
 
         let result_text = result.map(extract_tool_result_text).unwrap_or_default();
         if self.live_output {
-            let call = entry.as_ref().map(|entry| &entry.call);
+            // Codex can supply its action for the first time at completion.
+            let completed = activity.map(|(name, args)| {
+                build_tool_call(name, args, &self.workspace, &self.run_id, self.verbose)
+            });
+            let call = completed
+                .as_ref()
+                .or_else(|| entry.as_ref().map(|entry| &entry.call));
             let result_details = result.and_then(|result| result.get("details"));
             let text = render_tool_event(
                 self.step,
@@ -797,9 +804,15 @@ impl PiStreamSummary {
                 result_details,
                 self.verbose,
             );
-            match entry.as_ref().and_then(|entry| entry.live_key.as_deref()) {
-                Some(key) => report::finish_tool_line(key, &text),
-                None => report::stdout_wrapped_block(&text),
+            match (
+                entry.as_ref().and_then(|entry| entry.live_key.as_deref()),
+                id,
+            ) {
+                (Some(key), _) => report::finish_tool_line(key, &text),
+                (None, Some(id)) if activity.is_some() => {
+                    report::finish_tool_line(&self.live_key(id), &text);
+                }
+                _ => report::stdout_wrapped_block(&text),
             }
         } else {
             let detail_event = entry
@@ -904,6 +917,7 @@ impl Stream for PiStreamSummary {
                     tool,
                     is_error,
                     value.get("result"),
+                    None,
                 )?;
             }
             "turn_end" => {
@@ -1901,6 +1915,7 @@ struct PendingTool {
     id: String,
     call: ToolCall,
     codex_inputs: Option<Json>,
+    compact: Option<ToolCall>,
 }
 
 // Replay only visible messages and tool events, without adapter side effects.
@@ -1908,6 +1923,7 @@ struct PendingTool {
 #[derive(Default)]
 pub struct ToolReplay {
     pending: Vec<PendingTool>,
+    pi_workspace: PathBuf,
 }
 
 impl ToolReplay {
@@ -1917,9 +1933,10 @@ impl ToolReplay {
 
     pub fn active_with_ids(&self) -> impl Iterator<Item = (&str, String)> + '_ {
         self.pending.iter().map(|pending| {
+            let call = pending.compact.as_ref().unwrap_or(&pending.call);
             (
                 pending.id.as_str(),
-                render_active_tool_line(0, "", Some(&pending.call), &pending.call.tool),
+                render_active_tool_line(0, "", Some(call), &call.tool),
             )
         })
     }
@@ -1928,6 +1945,16 @@ impl ToolReplay {
         let kind = event.get("type")?.as_str()?;
         let mut codex_item = None;
         let (id, tool, args, result, failed, start) = match kind {
+            "session" => {
+                // Replays may run from a different directory long after the session ended.
+                self.pi_workspace = event
+                    .get("cwd")
+                    .and_then(Json::as_str)
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .unwrap_or_default();
+                return None;
+            }
             "message_end" if expanded => {
                 let message = event.get("message")?;
                 if message.get("role")?.as_str()? != "assistant" {
@@ -1968,7 +1995,11 @@ impl ToolReplay {
         let id = id.and_then(Json::as_str).unwrap_or(tool);
         let is_codex = codex_item.is_some();
         let build = |name: &str, inputs: &Json| {
-            let workspace = Path::new("");
+            let workspace = if !expanded && !is_codex {
+                self.pi_workspace.as_path()
+            } else {
+                Path::new("")
+            };
             if is_codex && matches!(inputs, Json::Null) {
                 return ToolCall {
                     tool: name.to_owned(),
@@ -1982,12 +2013,24 @@ impl ToolReplay {
             }
             build_tool_call(name, inputs, workspace, "", expanded)
         };
+        let compact = codex_item.filter(|_| !expanded).and_then(|item| {
+            let (name, inputs) = super::codex::activity_tool(item)?;
+            if name == "bash" {
+                return None;
+            }
+            let root = item
+                .get("display_root")
+                .and_then(Json::as_str)
+                .unwrap_or("");
+            Some(build_tool_call(name, inputs, Path::new(root), "", false))
+        });
         if start {
             let codex_inputs = codex_item.map(|item| codex_item_inputs(item, tool));
             self.pending.push(PendingTool {
                 id: id.to_owned(),
                 call: build(tool, codex_inputs.as_ref().or(args)?),
                 codex_inputs,
+                compact,
             });
             return None;
         }
@@ -1997,6 +2040,15 @@ impl ToolReplay {
             .position(|p| p.id == id && p.codex_inputs.is_some() == is_codex)
             .map(|index| self.pending.remove(index));
         let call = match (pending, codex_item) {
+            _ if compact.is_some() => compact,
+            (Some(pending), Some(item))
+                if !expanded
+                    && pending.compact.is_some()
+                    && item.get("changes").is_none()
+                    && item.get("command_action").is_none() =>
+            {
+                pending.compact
+            }
             (Some(pending), Some(item)) => {
                 // A completion can omit the tool name needed to select its inputs.
                 let name = match pending.call.tool.as_str() {

@@ -1052,7 +1052,10 @@ back to the end with `[↓]` to resume following. Activity shows the branch for
 `if`, the iteration number, limit and condition result for `until`, and progress
 for sequences and parallel branches. Unvisited steps show `Not visited`.
 Details shows compact tool calls before the full answer, using the same
-format as Activity. Expand the log to see formatted arguments, text results,
+[Codex labels](#codex-events-and-usage) as Activity. For Pi, compact Details
+shows paths inside the recorded session directory relative to that directory.
+External paths stay absolute. Press `[l]` to see the original paths,
+shell commands, formatted arguments, text results,
 diffs, errors and intermediate Markdown messages. For Pi and Codex, DFL reads
 the attempt's agent log when you open Details. If a Codex tool completion
 has no matching start, Details uses the recorded arguments or known input
@@ -2682,6 +2685,12 @@ It also recognizes `file_change`, `web_search`, `collab_tool_call` and
 `tools`. A status of `failed`, `declined` or `cancelled`, or a non-zero
 numeric `exit_code`, also increments `tool_errors` and sets `tool.ok` to
 `false`. This alone does not fail the turn.
+
+In Activity and compact Details, DFL labels a command `read`, `search` or `list` when
+Codex reports a single usable `commandActions` entry of type `read`,
+`search` or `listFiles`. Missing, ambiguous or unknown actions stay `bash`.
+A `file_change` with one file path appears as `edit`. These labels do not
+change tool counts, JSONL tool events or the original commands in expanded Details.
 
 **Usage.** DFL takes the latest cumulative `thread/tokenUsage/updated` totals
 and subtracts the last historical turn's total once on resume. If Codex

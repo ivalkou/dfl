@@ -80,6 +80,13 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
+- Compact Pi Details now shows workspace-relative paths like Activity.
+  Press `[l]` to see the original paths.
+
+- [Codex Activity](docs/runtime.md#codex-events-and-usage) now labels recognized
+  commands as `read`, `search` or `list` and single-file changes as `edit`.
+  Details uses the same labels. Press `[l]` to see the original commands.
+
 - The [DFL skill](.agents/skills/dfl/SKILL.md) now guides workflow design,
   testing and diagnosis, favors native DFL over scripts, and explains changes
   with short examples. It can suggest improvements from available evidence

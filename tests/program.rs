@@ -4256,6 +4256,44 @@ fn codex_app_server_hands_off_output_and_records_jsonl_and_usage() {
 
 #[cfg(unix)]
 #[test]
+fn codex_compact_aliases_preserve_commands_in_jsonl_and_expanded_details() {
+    let temp = TempDir::new("codex-activity");
+    let output = codex_program_with_script(
+        &temp.path,
+        "(dfl 1) (agent writer :model smart) (run writer \"read\")",
+        codex_stub!(r#"
+if [ "$*" = 'mcp list --json' ]; then echo '[]'; exit 0; fi
+start_turn true
+for phase in started completed; do
+  printf '{"method":"item/%s","params":{"threadId":"%s","turnId":"t","item":{"id":"c","type":"commandExecution","command":"cat notes.md","commandActions":[{"type":"read","name":"notes.md","path":"notes.md","command":"private-action-command"}],"exitCode":0}}}\n' "$phase" "$id"
+done
+finish_turn done
+"#),
+    ).args(["--output", "jsonl"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let events = parse_jsonl_stdout(&stdout);
+    let tool = events.iter().find(|event| event.kind() == "tool").unwrap();
+    assert_eq!(tool.str_field("tool"), "bash");
+    assert_eq!(tool.str_field("detail"), "\"cat notes.md\"");
+    let log = fs::read_to_string(only_run_dir(&temp.path).join("logs/001-agent.jsonl")).unwrap();
+    assert!(log.contains("command_action"));
+    assert!(!log.contains("private-action-command"));
+    for expanded in [false, true] {
+        let mut replay = dfl::adapters::pi::ToolReplay::default();
+        let (_, block) = log
+            .lines()
+            .find_map(|line| replay.event(&dfl::json::parse_json_line(line).unwrap(), expanded))
+            .unwrap();
+        assert_eq!(block.contains("cat notes.md"), expanded, "{block}");
+        assert_eq!(block.contains("bash"), expanded, "{block}");
+        assert_eq!(block.contains("read"), !expanded, "{block}");
+        assert!(block.contains("notes.md"), "{block}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn codex_checks_combined_usage_and_preserves_execution_errors() {
     for (tokens, exit, expected_error) in [
         (1, 0, None),
