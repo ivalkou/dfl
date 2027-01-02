@@ -303,6 +303,101 @@ fn doctor_resolves_workspace_and_rejects_bad_defaults_and_flags() {
 }
 
 #[test]
+fn global_context_is_opt_in_reversible_and_conflict_safe() {
+    let home = TempDir::new("context");
+    let bin = home.path.join("context");
+    assert!(Command::new("rustc")
+        .args(["--edition", "2021", "scripts/context.rs", "-o"])
+        .arg(&bin)
+        .status()
+        .unwrap()
+        .success());
+    let pi = home.path.join(".pi/agent/AGENTS.md");
+    let codex = home.path.join("custom codex/AGENTS.md");
+    let run = |action: &str, agent: &str, success: bool| {
+        let output = Command::new(&bin)
+            .env("HOME", &home.path)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env("CODEX_HOME", codex.parent().unwrap())
+            .env("AGENT", agent)
+            .arg(action)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), success, "{output:?}");
+    };
+    fs::create_dir_all(pi.parent().unwrap()).unwrap();
+    let original = "# Local rules\r\nKeep this line";
+    fs::write(&pi, original).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&pi, fs::Permissions::from_mode(0o600)).unwrap();
+    run("install-context", "unknown", false);
+    run("install-context", "pi", true);
+    assert!(!codex.exists());
+    let managed = fs::read_to_string(&pi).unwrap();
+    assert!(managed.starts_with(original));
+    assert_eq!(pi.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(managed.contains(include_str!(
+        "../.agents/skills/dfl/assets/global-instructions.md"
+    )));
+    run("install-context", "all", true);
+    assert_eq!(fs::read_to_string(&pi).unwrap(), managed);
+    let clean = fs::read_to_string(&codex).unwrap();
+    let edited = clean.replace("DFL automation", "Local automation");
+    for conflict in [edited, clean.repeat(2), "<!-- dfl:begin -->".into()] {
+        fs::write(&codex, &conflict).unwrap();
+        run("install-context", "all", false);
+        run("uninstall-context", "all", false);
+        assert_eq!(fs::read_to_string(&codex).unwrap(), conflict);
+        assert_eq!(fs::read_to_string(&pi).unwrap(), managed);
+    }
+    fs::write(&codex, clean).unwrap();
+    fs::write(&pi, format!("{managed}\nNew rules\n")).unwrap();
+    run("uninstall-context", "all", true);
+    run("uninstall-context", "all", true);
+    assert_eq!(
+        fs::read_to_string(&pi).unwrap(),
+        format!("{original}\nNew rules\n")
+    );
+    assert!(!codex.exists());
+    let overrides = codex.with_file_name("AGENTS.override.md");
+    fs::write(&overrides, "override").unwrap();
+    run("install-context", "all", false);
+    assert!(!codex.exists());
+    assert_eq!(
+        fs::read_to_string(&pi).unwrap(),
+        format!("{original}\nNew rules\n")
+    );
+    fs::remove_file(overrides).unwrap();
+    fs::write(
+        &codex,
+        include_str!("../.agents/skills/dfl/assets/global-instructions.md"),
+    )
+    .unwrap();
+    run("install-context", "codex", true);
+    assert_eq!(
+        fs::read_to_string(&codex)
+            .unwrap()
+            .matches("# DFL automation suggestions")
+            .count(),
+        1
+    );
+    run("uninstall-context", "codex", true);
+    std::os::unix::fs::symlink(&pi, &codex).unwrap();
+    run("install-context", "codex", false);
+    assert!(codex.is_symlink());
+    let alias = home.path.join("redirect");
+    std::os::unix::fs::symlink(&home.path, &alias).unwrap();
+    let output = Command::new(&bin)
+        .env("AGENT", "pi")
+        .env("PI_CODING_AGENT_DIR", alias.join("agent"))
+        .arg("install-context")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!home.path.join("agent").exists());
+}
+
+#[test]
 fn bundled_versions_match_cargo() {
     let version = env!("CARGO_PKG_VERSION");
     let skill = include_str!("../.agents/skills/dfl/SKILL.md");

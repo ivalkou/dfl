@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
 VSCODE_EXTENSIONS ?= $(if $(wildcard $(HOME)/.vscode-oss),$(HOME)/.vscode-oss/extensions,$(HOME)/.vscode/extensions)
 
-.PHONY: help verify check-repo check-versions check-workflows sync-docs install install-cli install-skill install-workflows install-vscode
+.PHONY: help verify check-repo check-versions check-workflows sync-docs install install-cli install-skill install-context uninstall-context install-workflows install-vscode
 
 help:
 	@printf '%s\n' 'DFL development' '' \
@@ -14,6 +14,8 @@ help:
 	  '  install            Install the CLI and link the DFL authoring skill' \
 	  '  install-cli        Install only the CLI under PREFIX (default: ~/.local)' \
 	  '  install-skill      Link the skill to ~/.agents/skills/dfl' \
+	  '  install-context    Add global DFL suggestions (AGENT=pi|codex|all, default all)' \
+	  '  uninstall-context  Remove managed suggestions for the selected agents' \
 	  '  install-workflows  Copy starter workflows and library to ~/.dfl/workflows' \
 	  '  install-vscode     Link the extension under VSCODE_EXTENSIONS'
 
@@ -52,6 +54,12 @@ install-skill:
 	    ln -s "$$src" "$$dest"; \
 	    echo "Linked: $$dest -> $$src"; \
 	  fi
+
+install-context uninstall-context:
+	@set -eu; \
+	  tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	  rustc --edition 2021 scripts/context.rs -o "$$tmp/context"; \
+	  "$$tmp/context" "$@"
 
 install-workflows:
 	@set -eu; \

@@ -1,0 +1,8 @@
+# Improve an existing workflow
+
+After the requested work, offer at most one evidence-backed improvement in Suggest mode (default). In Reactive mode, wait for a request. Run a broader read-only Audit only on explicit request. Never monitor usage or make unsolicited changes.
+
+1. **Identify the exact workflow.** Distinguish project and user copies. Compare the authorized definition with what the user actually did: inputs supplied, manual steps around the run, decisions, retries and final checks. A current file may differ from the version used in an earlier run.
+2. **Check the evidence.** Use direct observations, user reports or authorized metadata such as step status and counts. Do not mine prompts, raw logs, journals, artifacts or credentials. Distinguish an observed failure from a suspected cause. Without usage evidence, label a finding as static; do not claim frequency or savings.
+3. **Choose the smallest fix.** Check existing options before adding steps. Prefer native DFL: `:reads` for required inputs, `:writes` for expected files, `spec` for content checks, `gate` for decisions and `for-in` for repeated work. Use `shell` for a short external command and `run-script` only for logic that warrants a separate script. Preserve human approvals and publication policy.
+4. **Propose a test.** Name the file and step, evidence, change, trade-off and observable success criterion. For example, a missing required input should stop the call before the agent starts. Ask before editing or running anything. If approved, follow the [authoring checklist](authoring.md) and report only checks actually performed.

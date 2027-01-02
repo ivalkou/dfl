@@ -6,6 +6,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- Optional `make install-context` and `make uninstall-context` manage
+  [global DFL suggestions](docs/installation.md#global-automation-suggestions)
+  for Pi, Codex or both. `make install` does not change global instructions.
 - Live `stats` and the console footer show input, output and cached tokens
   for Pi and Codex when space permits. Codex updates counts during a turn.
 
@@ -67,6 +70,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Changed
 
+- The [DFL skill](.agents/skills/dfl/SKILL.md) now guides workflow design,
+  testing and diagnosis, favors native DFL over scripts, and explains changes
+  with short examples. It can suggest improvements from available evidence
+  and use permitted host memory without requiring a memory service.
 - The live dashboard shows `stats` above the active steps and draws separators
   within the `Activity` and `stats` headings when space permits.
 - The [Codex adapter](docs/runtime.md#built-in-codex-adapter) now requires

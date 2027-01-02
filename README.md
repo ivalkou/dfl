@@ -51,6 +51,10 @@ Keep the checkout: the authoring skill links to it. Without Make, install
 [the CLI and skill](docs/installation.md#install-manually) and then
 [the starter workflows](AI_INSTALL.md#install-the-starter-workflows).
 
+Optional: [enable automation suggestions](docs/installation.md#global-automation-suggestions)
+with `make install-context AGENT=pi` or `AGENT=codex`. Regular installation
+leaves global agent instructions alone.
+
 [Set PATH permanently](docs/installation.md#configure-path) · [Editor support](docs/installation.md#editor-support) · [Update DFL](docs/installation.md#update-dfl)
 
 ## First run
@@ -188,7 +192,10 @@ the workspace or contact external services.
 
 ## Create your own workflows
 
-With the [DFL skill](.agents/skills/dfl/SKILL.md) installed, ask your coding agent:
+The [DFL skill](.agents/skills/dfl/SKILL.md) helps your coding agent turn
+recurring work into workflows, review existing ones and explain changes with
+short DFL examples. It favors native DFL over scripts. You can ask for a
+read-only design or audit before making changes. For example, to build one:
 
 ```text
 Use the DFL skill to create a workflow that reviews my local Git changes.

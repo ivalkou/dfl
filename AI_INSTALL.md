@@ -33,6 +33,9 @@ See [workflow examples](examples/), the [language](docs/language.md), and
    If the shell is unknown, ask before suggesting a command. Do not edit
    shell startup files without permission.
 
+4. On first installation with the skill, [offer automation suggestions](#optional-automation-suggestions)
+   unless the user already chose or declined them. Never enable them silently.
+
 ## Update an existing installation
 
 1. In the DFL checkout, run `git status --short --branch`. Stop if there are
@@ -217,10 +220,25 @@ are present for a new installation.
 
 Without Make or for a standalone copy, copy the entire [dfl skill directory](.agents/skills/dfl/) to
 `~/.agents/skills/dfl/` or to `.agents/skills/dfl/` in the target project.
-Keep `SKILL.md` and the `references/` directory together. The skill includes the
-authoring checklist, language reference and runtime reference. A standalone
+Keep `SKILL.md`, `assets/` and `references/` together. The skill includes the
+task guides, language reference and runtime reference. A standalone
 copy needs no checkout after installation. Do not overwrite an existing installation or
 follow an existing destination symlink without checking with the user.
+
+### Optional automation suggestions
+
+Ask once: “Should your coding agent suggest DFL automation when it notices
+repeated work? This adds a short instruction to global `AGENTS.md` across
+projects. Choose Pi, Codex, both, or skip.” The skill runs no background
+monitor and needs no memory service. If unanswered, skip this step.
+
+Show the [instruction](.agents/skills/dfl/assets/global-instructions.md) and
+resolved destinations if requested. Only after explicit consent, run
+`make install-context AGENT=pi`, `AGENT=codex` or `AGENT=all` as selected.
+Without Make use the [standalone installer](docs/installation.md#global-automation-suggestions).
+Check the reported paths. On conflict, stop and ask before any manual merge.
+Do not replace unrelated instructions, links or overrides. Explain how to
+reload and remove the block. On upgrades only refresh it if requested.
 
 ## Install editor support
 

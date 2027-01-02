@@ -3,6 +3,10 @@
 Use the [language reference](language.md) for syntax and examples. See the
 [runtime reference](runtime.md) for CLI flags, config, logs and adapter contracts.
 
+Keep [roles and assignments](prompts.md) separate. See [configuration](configuration.md)
+for adapter differences, [testing](testing.md) for mock suites and
+[operations](operations.md) for launching and recovery.
+
 ## Start a workflow
 
 This example passes text between agents without a handoff file. Both Pi
@@ -66,23 +70,6 @@ and Codex capture the final answer.
   bundled script with the workflow. Workspace and artifact scripts remain
   live and must pass the original content and canonical target checks on resume.
 
-## Separate the role from the assignment
-
-Read each declaration without its calls. Can you tell how the agent works?
-Put the method and evidence requirements in `:instructions`. Put persistent
-prohibitions in `:restrictions`. Both take nonblank static text. Use either,
-both or neither. DFL adds a `Restrictions:` section to the instructions for
-Pi and Codex. This guides the model but does not restrict tools or file access.
-
-Then read each prompt. Keep the specific request, parameters, previous results,
-file destinations and workflow decisions there. For example, “Verify each finding
-against the source” belongs to a reviewer. “Start review.md with APPROVED or
-REVISE” belongs to the call if the workflow branches on that line. DFL does not
-expand placeholders in `:instructions` or `:restrictions`.
-
-If two roles differ only in the question or output file, use two named calls
-of one agent. Use separate agents when their methods or permissions differ.
-
 ## Write multiline prompts
 
 Use [block strings](language.md#block-strings) to keep paragraphs and lists
@@ -95,10 +82,9 @@ a line of text would close the block. The same template rules apply to both.
 
 ## Declare inputs
 
-- Prefer `:params`. Declare every external parameter used in prompts, `shell` and
-  `run-script` commands/arguments/`:env` values, child arguments and `param`
-  expressions. Without a
-  `:default`, a declared parameter is required. Pass `--param topic=DFL` or
+- Prefer `:params`. Declare every external parameter used in prompts, gate
+  instructions, `shell` commands, script arguments, `:env` values, child
+  arguments and `param` expressions. Without a `:default`, a declared parameter is required. Pass `--param topic=DFL` or
   use `--prompt TEXT` for `prompt`. An empty `:params ()` rejects all inputs.
   Omit `:params` for open mode; a missing value fails when used.
 - Parameter names use `[A-Za-z_][A-Za-z0-9_-]*`; `on-fail` is reserved.
@@ -252,7 +238,8 @@ Place a [gate](language.md#gate) before the work that requires approval:
 - Check the header for direct or isolated execution and, if isolated, manual
   or automatic publication. **[3] Changes** opens a read-only workspace diff.
   Scroll with `[↑/↓]`; press `[Esc]` or `[3]` to return. Gate review has no
-  apply or discard actions.
+  apply or discard actions. **[4] Artifacts** lets you inspect run files;
+  only files declared writable by the current gate may be edited.
 - For [gate choices](language.md#gate-choices), use stable IDs, for example
   `:choices ((unit "Unit tests" :recommended #t) (docs "Documentation"))`.
   Alternatively use a workspace string or `(artifact "checks.json")` for a
@@ -285,13 +272,18 @@ Place a [gate](language.md#gate) before the work that requires approval:
 
 ## Run a shell command or script
 
-Use `shell` only for deterministic host commands. They are not sandboxed.
+Check [native forms](language.md#find-a-form) first. Use `if` and `exists?`
+for presence, `spec` and `validate` for supported document checks, `for-in`
+for iteration and `until` for bounded review. Do not implement those in a
+shell loop, Python driver or agent prompt. Use `shell` for an external
+operation such as `(shell "cargo test")`. Commands are not sandboxed.
 Put input in the environment, not directly in the command string:
 
 ```scheme
-(dfl 1 :params ((topic :default "DFL")))
-(shell label "printf '%s' \"$TOPIC\"" :env (("TOPIC" "{{topic}}")))
-(return (output "label"))
+(dfl 1 :params ((revision :default "HEAD")))
+(shell commit "git rev-parse --verify --end-of-options \"$REVISION\""
+  :env (("REVISION" "{{revision}}")))
+(return (output "commit"))
 ```
 
 - A shell step is written inline where a statement is allowed:
@@ -310,8 +302,12 @@ Put input in the environment, not directly in the command string:
   reuses the legacy Bash log naming (`NNN-bash.stdout.log`/`.stderr.log` may
   remain), and the named output is saved in the journal for resume.
 
-Use `run-script` to execute a script file directly, without shell parsing of
-its arguments or contents:
+Only introduce a script when native forms and existing commands do not
+suffice. Explain the missing operation, keep its interface small and test
+its failure path. For example, a helper can extract a JSON string array
+from a proprietary format; DFL should still iterate over it. `run-script`
+passes arguments directly. The following illustrates argument passing to
+an existing bundled script, not a reason to create a greeting script:
 
 ```scheme
 (dfl 1 :params ((name :default "world")))
@@ -368,120 +364,6 @@ outputs. Recursion is forbidden; nesting is limited to 16 levels.
   at runtime, optional ones expand empty). `return` is not allowed inside
   `parallel` or a concurrent `for-in` body; it is valid in `if`, `seq`,
   `until`, sequential `for-in` and `:on-fail` fallbacks outside those contexts.
-
-## Select an adapter and model
-
-Put only `set` and `adapter` forms after the bare `(dfl 1)` config header.
-For example, this `init.dfl` selects Pi and also configures Codex:
-
-```scheme
-(dfl 1)
-(set :adapter "pi")
-(adapter pi :command "pi" :flags ("--offline"))
-(adapter codex :command "codex")
-```
-
-- Selection order: `--adapter`, `$DFL_ADAPTER`, `:adapter`, external command
-  if configured, otherwise Pi. Sections alone do not select an adapter.
-  Codex takes one executable without arguments or whitespace. It must support
-  `mcp list --json` and `app-server --stdio`. Each attempt starts its own
-  server. Corrections resume the same thread, not a new conversation.
-- Each section can have one `:models` list. Only `fast` and `smart` are
-  required. Keep `default` if an agent or global setting references it.
-  Legacy `set` keys `:models`,
-  `:pi-command` and `:pi-flags` configure Pi only. Do not duplicate a field
-  between `set` and the Pi section.
-- For everyday implementation and tests, prefer `:model worker` only when
-  configured for all target adapters. `worker` is optional. For quick tasks
-  consider `fast`; for complex planning and review consider `smart`.
-  Otherwise omit `:model` to inherit the global `:agent-vars` model,
-  including in child workflows. Without either setting, Pi or Codex
-  chooses the model. `:model default` explicitly requests
-  the profile named `default`. Never put concrete IDs in workflows or invent
-  names.
-- DFL resolves references against the **selected adapter**. No list means a
-  warning for a reference and no model override; the adapter chooses its model.
-  With a list, an unknown profile is an error. Thinking still applies:
-  agent override (`:model ("smart" "high")`), then profile, then global
-  `:agent-vars` thinking.
-
-## Control tools and flags
-
-DFL checks option syntax even when the selected adapter ignores an option.
-
-- Use `:codex-flags ("--no-subagents" "--strict-config")` on an agent only.
-  These flags and `--subagents` also work in Codex config `:flags`. Never repeat
-  a flag or combine opposing switches, even across the two lists.
-  For unattended runs, ask before disabling approvals and sandboxing for
-  every Codex agent using the config. Only with explicit consent, merge
-  `"--yolo"` into the Codex config flags, e.g. `(adapter codex :flags ("--yolo"))`.
-  Never add it to an agent. DFL `--isolate` is not a sandbox.
-- Pi ignores `:codex-flags`. Codex ignores `:tools`, `:exclude-tools` and
-  `:pi-flags`. Even `:tools ()` leaves Codex tools available. Both adapters
-  support `:mcp` and `:skills`.
-- For Pi, `:tools ()` means no tools. Omit `:tools` for Pi defaults.
-  Tool entries must not use Pi `+`/`-` modifiers.
-- `:mcp` names allow `[A-Za-z0-9_-]` and must be unique after normalizing
-  `-` to `_`. For Pi, do not combine MCP (`:mcp` or `mcp__...` tool patterns) with
-  `--no-extensions`/`-ne`. Non-empty `:mcp` conflicts with `:tools ()`, and
-  `:mcp ()` conflicts with `mcp__` patterns in `:tools`.
-  Codex disables listed servers outside `:mcp` (all if omitted or empty).
-  Requested servers must be enabled. Only a real run checks the inventory.
-- `:pi-flags` accepts only the narrow allowlist in `language.md`; `--provider`
-  requires an effective model. For an external `:agent-command`, Pi flags and
-  Pi context controls are not applied.
-
-## Choose skills
-
-Omit `:skills` for default discovery. Use `:skills ()` to suppress the automatic
-catalog or `:skills ("skill:dfl" "skills/writer")` to specify entries.
-
-- Resolve paths from the agent workspace. They must exist and stay inside
-  it. Write `./skill:...` for a literal path starting with `skill:`.
-- Names use lowercase ASCII letters, digits and hyphens, at most 64 characters,
-  with no leading, trailing or consecutive hyphens. DFL matches `name:` in
-  `SKILL.md` frontmatter under `<agent_workspace>/.agents/skills` first,
-  then `~/.agents/skills`. A missing or ambiguous match in the search fails
-  the step. Workspace matches take precedence over global ones.
-- With an explicit list, Pi receives `--no-skills` and one `--skill` per
-  entry. Codex gets the selected names, descriptions and absolute paths for
-  on-demand reading. Use UTF-8 files and put `SKILL.md` in each skill directory.
-  Skill selection does not enforce reading or restrict tools or file access.
-  Inspect resolved paths in dry-run output or `step_start` logs.
-
-## Test workflow behavior
-
-- Save a [test suite](language.md#test-suites) beside the workflow or in the
-  corresponding `.dfl/tests/` directory. Start with
-  `(dfl 1 :type test)`. Give each case a unique name and a relative `:workflow`.
-- Prepare inputs with `fixture`. Use `mock` for an agent, `mock-shell` for
-  shell steps and `mock-script` for scripts. `mock-run` takes precedence for a
-  named run without changing agent counts or order. Use `"run:draft"` to check
-  just the alias. Children run with the case's mocks unless you replace one
-  with `(mock-file "plan.dfl" :output "...")`; count `"run-file:plan.dfl"`.
-- Drive loops with `:outputs` or use `:responses` for per-call `:output` and
-  `:writes` or `:error`. Missing or exhausted required mocks always fail.
-  For gates use `(mock-gate review :decision reject :comment "Wait")` with
-  `(expect :status rejected)`, or a sequence of `revise` with a comment then
-  `approve`. Count `"gate:review"` to check rounds. Mock choice approval with
-  `(mock-gate checks :decision approve :select (unit docs) :custom "Check links")`
-  when the gate permits both multiple answers and custom text.
-- Include at least one `expect` per case. Check zero calls for a skipped branch
-  or an error substring for an expected failure. Use `:args`, `:env` and
-  `:prompt-contains` to match any call. Check final files with `:file`,
-  `:file-contains`, `:artifact` or `:artifact-contains`. Use `:exists` or
-  `:absent` with a case-base path or an artifact locator.
-- Bare `dfl test` runs project suites. Use `--scope user` or `--scope all` for
-  user suites or both. DFL looks beside the suite, then in project and user
-  workflow directories. User suites skip the project directory. Check counts:
-  no suites also gives exit status zero.
-- Format and check the suite, then run `dfl test FILE`. Report case failures
-  separately from syntax errors. Mocks do not verify adapter behavior.
-- Ordinary runs skip `:integration #t` cases. Only those cases may use
-  `(real-script build)` or `(real-shell check)`; omit a name to allow unnamed
-  steps of that kind. `--integration` includes ordinary cases too. Get approval
-  and review trusted workflows and scripts first. The temporary workspace is
-  not a sandbox. Never enable real commands to work around missing mocks.
 
 ## Validate changes
 
@@ -547,120 +429,3 @@ dfl run brief.dfl --config init.dfl --adapter codex --dry-run \
   Codex argv excludes RPC fields and dynamic MCP overrides. With `--output jsonl`, `dry_run.argv`
   excludes the prompt for either built-in adapter and is `null` for external
   commands. A preview cannot verify executable or model availability.
-
-## Launch or resume when requested
-
-- For static analysis, `dfl view brief.dfl --output json` exports one document.
-  Match `step_id` with agent, shell and script events in JSONL. See the [schema](runtime.md#workflow-json-schema).
-- `dfl run brief --scope project` selects `<cwd>/.dfl/workflows/brief.dfl`;
-  `--scope user` selects `~/.dfl/workflows/brief.dfl`. Use the filename stem,
-  not `:name`. `--workspace` changes the execution base, not the lookup root.
-  Without a scope, two matches require a terminal choice or fail in scripts.
-  Pass required inputs explicitly, just as for a file path.
-- For scripts, `dfl run brief.dfl --param topic=DFL --output jsonl` emits
-  one event per stdout line. Interactive `dfl run` without a target lists
-  workflows from `<cwd>/.dfl/workflows` and `~/.dfl/workflows` on stderr.
-  It requires terminal stdin and stderr, asks for a number and missing
-  parameters, and cancels on `q` or EOF.
-- `dfl exec <file.dfl> [launch flags]` runs a workflow as a script: stdout
-  contains only the root `return` value (or nothing when no value is
-  returned), ordinary console output is suppressed, logs and artifacts are
-  still written, and no resumable journal is created. `--output`,
-  `--verbose`, and `--dry-run` are rejected; external `:agent-command` stdout
-  is routed to stderr.
-- `init.dfl` may set `:agent-timeout` and `:bash-timeout` as positive integer
-  durations with a lowercase `s`, `m`, or `h` suffix (for example `"30m"`);
-  defaults are 30 minutes for agents and 5 minutes for shells and scripts,
-  with no CLI/env override. `:bash-timeout` keeps its legacy name and applies
-  to both `shell` and `run-script`. A `shell` or `run-script` statement may
-  override the global timeout with `:timeout "<duration>"` (same syntax;
-  `:timeout` is validated by `dfl check`). Unhandled timeouts fail the run.
-  Execution exits with code 0 on success, 1 on failure, 3 while waiting for
-  a gate, 4 on rejection or 130 on interruption.
-- [Notifications](runtime.md#interactive-notifications) are for interactive
-  foreground `run`, `gate` and `resume` only. In `init.dfl`, use an unquoted
-  symbol for `:notifications` (`auto`, `native`, `terminal` or `off`) and a
-  boolean for `:bell`. Defaults: `auto` and `#t`. In Orca, `auto` delegates
-  both messages and sound. Otherwise `off` still allows the terminal bell;
-  use `:bell #f` to suppress it. Resume reuses both saved settings. Do not
-  add CLI flags or workflow keys for either setting.
-- On supported macOS and Linux systems, foreground text `run` and
-  `resume` sessions are interactive when stdin
-  and stdout are terminals and `TERM` is not `dumb`. The header shows
-  `[1] Workflow`, `[2] Result`, `[3] Changes` and `[4] Artifacts`.
-  In Workflow, `[v]` switches between Tree and Graph. The view, selected step
-  and follow setting persist across tabs.
-  Press a number to select a tab. `[Tab]` cycles forward and `[Shift+Tab]` backward.
-  Letter commands accept either case on English and Russian layouts. In search,
-  comments and rerun inputs, DFL preserves typed text. Ctrl shortcuts depend
-  on the terminal sending the corresponding control code.
-  In [Changes](runtime.md#changes-tab), use `[↑/↓]` to browse files changed
-  since launch in either execution mode.
-  `[Enter]` on a file opens its diff full screen. `[Esc]` returns to the list.
-  To enable `[o] Open external` in either view on the dashboard and at gates,
-  configure a GUI file comparison tool in `init.dfl` only. Example for macOS:
-  `(set :diff-command ("opendiff" "{{before}}" "{{after}}"))`.
-  Both placeholders must be standalone arguments. There is no default or shell.
-  Each press opens fresh snapshots of the selected file only, with an empty
-  file for a missing side. DFL never waits for the viewer or writes edits back.
-  Each export removes private snapshots older than 24 hours.
-  After an isolated run stops, Apply and Discard affect the whole run, not
-  just the selected file. History stays read-only.
-  In the other tabs, `[Enter]` opens Details at the end.
-  The log starts collapsed. Press `[l]` to expand or collapse it.
-  Scroll up to read older lines or back to the end to resume following. `[Esc]`
-  closes Details. A dot marks unread results. `[Ctrl+C]` interrupts work.
-  Press `[r]` to resume after interruption or retry after failure. To rerun,
-  press `[Ctrl+R]` in either case or `[r]` after success. Confirm a new run
-  with `[Enter]`. Press `[q]` to exit the dashboard. Use `--verbose` for streaming text or `dfl resume` to
-  retry failures without repeating completed steps.
-  `dfl resume` opens a session picker; completed runs show a read-only summary
-  and saved outputs. Otherwise `resume` requires an ID and rejects completed runs.
-- Only workflows can require a mode in the header: `(dfl 1 :isolate #t)`
-  requires a private snapshot; `:isolate #f` requires direct execution.
-  Omit the key to allow either. CLI mode overrides config. If neither selects
-  a mode, `run` follows the root requirement or defaults to direct execution.
-  Conflicts fail before execution. Each `run-file` child inherits the mode
-  and must accept it when loaded. `exec` cannot run an isolation-only workflow.
-  Keep `:auto-apply` out of workflow headers.
-- Use `dfl run --isolate` for a private Git snapshot or `--no-isolate` to
-  work in place. `--isolate` retains the configured publication policy.
-  `--auto-apply` or `(set :auto-apply #t)` implies isolation and publishes
-  after success. Both settings default to off. `--no-auto-apply` keeps
-  configured isolation but disables automatic publication without selecting
-  a mode on its own. `--no-isolate`
-  disables both. If either setting enables isolation, `exec` needs explicit
-  `--no-isolate`. Isolation is not a sandbox.
-  Inspect the workspace with `dfl workspace ID` and edits with `dfl diff ID`.
-  Resume remembers the publication policy, including explicit overrides.
-  If automatic publication fails, execution is complete. Retry `dfl apply ID`
-  only if publication is still
-  `pending` and the cause has been addressed.
-- Manual or automatic apply merges the isolated result with the current
-  worktree on the original branch, using the launch snapshot as the base.
-  Clean merges leave the Git index untouched. A run can publish only once.
-  If publication is `conflicted`, all changes were published despite a nonzero
-  exit. Ask before
-  [resolving unmerged paths in Git](runtime.md#resolve-a-published-conflict).
-  Even after `git add` or `git rm`, the status stays `conflicted`; do not
-  retry publication or resume.
-- In the foreground dashboard or exit warning, `[p]` (з) opens **Apply to
-  workspace**. `dfl discard ID` removes the private workspace, prevents resume
-  and leaves published edits in place. Only [publish or discard](runtime.md#recover-or-publish-isolated-work)
-  on request.
-- `dfl resume <run_id>` resumes an interrupted/failed real run from
-  `.dfl/runs/<run_id>/journal.jsonl` without taking workflow or parameter
-  flags; completed statements (including branches, loop iterations, and
-  `run-file`, `shell` and `run-script` steps) are skipped and the interrupted
-  step runs again. Direct and isolated runs save the root workflow and all
-  static dependencies recursively at startup, including resource scripts and
-  children. Workspace and artifact `run-file` children and their dependencies
-  are saved on first load. Resume, gate and Retry reuse the
-  [saved sources](runtime.md#source-snapshots); Rerun reads current sources.
-  Launches under `.dfl/workflows/` capture the whole workflow directory,
-  including Git-ignored files. Keep secrets elsewhere. For standalone workflows,
-  put resource scripts and their helpers in a dedicated subdirectory.
-  Older journals still check the originals. Steps should tolerate being re-run
-  because workspace/artifacts files are not rolled back. Dry-runs are not
-  resumable. Full CLI/journal details are in
-  [the runtime reference](runtime.md#dfl-resume).

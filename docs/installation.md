@@ -124,13 +124,56 @@ check workflows. `make install` includes it by default. To add it to an
 existing CLI installation, run `make install-skill` from the repository root.
 
 Both targets link the entire `.agents/skills/dfl/` directory, including
-`references/`, to `~/.agents/skills/dfl`. `PREFIX` affects only the CLI.
+`references/` and `assets/`, to `~/.agents/skills/dfl`. `PREFIX` affects only the CLI.
 If the destination already exists, Make leaves it untouched. If Make reports
 a skipped path, check the existing skill before replacing it.
 
 Without Make, or if you plan to remove the checkout, copy the entire
 `.agents/skills/dfl/` directory to `~/.agents/skills/dfl/` instead. Do not
 copy into an existing symlink.
+
+### Global automation suggestions
+
+With the skill installed, you can ask Pi or Codex to notice repeated work
+and suggest DFL workflows even when you do not mention DFL. This adds a
+[short instruction](../.agents/skills/dfl/assets/global-instructions.md) across
+projects. It does not start a monitor. Ordinary `make install` never changes
+global instructions.
+
+```sh
+make install-context AGENT=pi        # Pi only
+make install-context AGENT=codex     # Codex only
+make install-context                 # Both (AGENT=all)
+make uninstall-context AGENT=pi      # Remove only Pi's managed block
+make uninstall-context               # Remove both managed blocks
+```
+
+The targets use `rustc` and write `AGENTS.md` in `~/.pi/agent` and
+`~/.codex`, respecting absolute `PI_CODING_AGENT_DIR` and `CODEX_HOME`
+overrides. Without Make, from the checkout run:
+
+```sh
+(
+  set -e
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  rustc --edition 2021 scripts/context.rs -o "$tmp/context"
+  AGENT=pi "$tmp/context" install-context
+)
+```
+
+Choose `pi`, `codex` or `all`; use `uninstall-context` to remove instead.
+Reload Pi with `/reload` and start a new Codex session.
+
+Avoid concurrent edits during installation or removal. Each file is updated
+separately, not as a transaction across both agents. The installer uses
+system `cp` to preserve metadata on replacement (`--preserve=all` on Linux).
+Rerun installation to refresh an unchanged managed block. An exact standalone
+copy of the instruction is adopted without duplication. Other content is
+preserved. Edited or ambiguous blocks, linked files and conflicting
+`AGENTS.override.md` files require manual review before installation. If
+removal leaves no content, the installer removes the file. Uninstall before
+editing the managed block if you want to maintain your own copy.
 
 ## Editor support
 
