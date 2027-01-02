@@ -6,6 +6,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Added
 
+- [Bugfix and feature benchmarks](benchmarks/README.md) compare Pi and Codex
+  with and without DFL, reporting model IDs, elapsed time, token usage and test results.
 - Maintainers can [release from dev](docs/development.md#release-from-dev)
   with version checks and a single approval before Git and GitHub publication.
 

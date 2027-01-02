@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="848" height="435" viewBox="0 0 848 435" role="img" aria-labelledby="title desc">
+<title id="title">Total tokens — lower is better</title>
+<desc id="desc">Means of three runs. Bugfix Pi, Direct: 28,991. Bugfix Pi, DFL: 18,227 (-37.1% vs direct). Bugfix Codex, Direct: 50,972. Bugfix Codex, DFL: 43,370 (-14.9% vs direct). Feature Pi, Direct: 52,775. Feature Pi, DFL Lite: 35,504 (-32.7% vs direct). Feature Pi, DFL Full: 75,580 (+43.2% vs direct). Feature Codex, Direct: 70,772. Feature Codex, DFL Lite: 71,622 (+1.2% vs direct). Feature Codex, DFL Full: 147,755 (+108.8% vs direct).</desc>
+<rect width="100%" height="100%" rx="14" fill="#ffffff"/>
+<g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="24" y="35" font-size="23" fill="#17263b" font-weight="700" text-anchor="start">Total tokens</text>
+<text x="824" y="34" font-size="14" fill="#475569" font-weight="500" text-anchor="end">3 runs per variant · lower is better</text>
+<text x="24" y="65" font-size="12" fill="#52647a" font-weight="700" text-anchor="start">TASK / AGENT</text>
+<text x="158" y="65" font-size="12" fill="#52647a" font-weight="700" text-anchor="start">VARIANT</text>
+<text x="708" y="65" font-size="12" fill="#52647a" font-weight="700" text-anchor="end">MEAN</text>
+<text x="824" y="65" font-size="12" fill="#52647a" font-weight="700" text-anchor="end">VS DIRECT</text>
+<path d="M24 73H824" stroke="#dde4ed"/>
+<text x="24" y="99" font-size="15" fill="#17263b" font-weight="700" text-anchor="start">Bugfix Pi</text>
+<text x="158" y="99" font-size="15" fill="#17263b" font-weight="500" text-anchor="start">Direct</text>
+<rect x="254" y="86" width="348.000" height="14" rx="3" fill="#edf1f7"/>
+<rect x="254" y="86" width="68.282" height="14" rx="3" fill="#64748b"/>
+<text x="708" y="99" font-size="16" fill="#17263b" font-weight="600" text-anchor="end">28,991</text>
+<text x="824" y="99" font-size="16" fill="#52647a" font-weight="700" text-anchor="end">—</text>
+<text x="158" y="129" font-size="15" fill="#17263b" font-weight="500" text-anchor="start">DFL</text>
+<rect x="254" y="116" width="348.000" height="14" rx="3" fill="#edf1f7"/>
+<rect x="254" y="116" width="42.928" height="14" rx="3" fill="#2563eb"/>
+<text x="708" y="129" font-size="16" fill="#17263b" font-weight="600" text-anchor="end">18,227</text>
+<text x="824" y="129" font-size="16" fill="#08745b" font-weight="700" text-anchor="end">-37.1%</text>
+<path d="M24 147H824" stroke="#dde4ed"/>
+<text x="24" y="173" font-size="15" fill="#17263b" font-weight="700" text-anchor="start">Bugfix Codex</text>
+<text x="158" y="173" font-size="15" fill="#17263b" font-weight="500" text-anchor="start">Direct</text>
+<rect x="254" y="160" width="348.000" height="14" rx="3" fill="#edf1f7"/>
+<rect x="254" y="160" width="120.052" height="14" rx="3" fill="#64748b"/>
+<text x="708" y="173" font-size="16" fill="#17263b" font-weight="600" text-anchor="end">50,972</text>
+<text x="824" y="173" font-size="16" fill="#52647a" font-weight="700" text-anchor="end">—</text>
+<text x="158" y="203" font-size="15" fill="#17263b" font-weight="500" text-anchor="start">DFL</text>
+<rect x="254" y="190" width="348.000" height="14" rx="3" fill="#edf1f7"/>
+<rect x="254" y="190" width="102.147" height="14" rx="3" fill="#2563eb"/>
+<text x="708" y="203" font-size="16" fill="#17263b" font-weight="600" text-anchor="end">43,370</text>
+<text x="824" y="203" font-size="16" fill="#08745b" font-weight="700" text-anchor="end">-14.9%</text>
+<path d="M24 221H824" stroke="#dde4ed"/>
+<text x="24" y="247" font-size="15" fill="#17263b" font-weight="700" text-anchor="start">Feature Pi</text>
+<text x="158" y="247" font-size="15" fill="#17263b" font-weight="500" text-anchor="start">Direct</text>
+<rect x="254" y="234" width="348.000" height="14" rx="3" fill="#edf1f7"/>
+<rect x="254" y="234" width="124.298" height="14" rx="3" fill="#64748b"/>
+<text x="708" y="247" font-size="16" fill="#17263b" font-weight="600" text-anchor="end">52,775</text>
+<text x="824" y="247" font-size="16" fill="#52647a" font-weight="700" text-anchor="end">—</text>
+<text x="158" y="277" font-size="15" fill="#17263b" font-weight="500" text-anchor="start">DFL Lite</text>
+<rect x="254" y="264" width="348.000" height="14" rx="3" fill="#edf1f7"/>
+<rect x="254" y="264" width="83.621" height="14" rx="3" fill="#008578"/>
+<text x="708" y="277" font-size="16" fill="#17263b" font-weight="600" text-anchor="end">35,504</text>
+<text x="824" y="277" font-size="16" fill="#08745b" font-weight="700" text-anchor="end">-32.7%</text>
+<text x="158" y="307" font-size="15" fill="#17263b" font-weight="500" text-anchor="start">DFL Full</text>
+<rect x="254" y="294" width="348.000" height="14" rx="3" fill="#edf1f7"/>
+<rect x="254" y="294" width="178.010" height="14" rx="3" fill="#2563eb"/>
+<text x="708" y="307" font-size="16" fill="#17263b" font-weight="600" text-anchor="end">75,580</text>
+<text x="824" y="307" font-size="16" fill="#b42318" font-weight="700" text-anchor="end">+43.2%</text>
+<path d="M24 325H824" stroke="#dde4ed"/>
+<text x="24" y="351" font-size="15" fill="#17263b" font-weight="700" text-anchor="start">Feature Codex</text>
+<text x="158" y="351" font-size="15" fill="#17263b" font-weight="500" text-anchor="start">Direct</text>
+<rect x="254" y="338" width="348.000" height="14" rx="3" fill="#edf1f7"/>
+<rect x="254" y="338" width="166.685" height="14" rx="3" fill="#64748b"/>
+<text x="708" y="351" font-size="16" fill="#17263b" font-weight="600" text-anchor="end">70,772</text>
+<text x="824" y="351" font-size="16" fill="#52647a" font-weight="700" text-anchor="end">—</text>
+<text x="158" y="381" font-size="15" fill="#17263b" font-weight="500" text-anchor="start">DFL Lite</text>
+<rect x="254" y="368" width="348.000" height="14" rx="3" fill="#edf1f7"/>
+<rect x="254" y="368" width="168.687" height="14" rx="3" fill="#008578"/>
+<text x="708" y="381" font-size="16" fill="#17263b" font-weight="600" text-anchor="end">71,622</text>
+<text x="824" y="381" font-size="16" fill="#b42318" font-weight="700" text-anchor="end">+1.2%</text>
+<text x="158" y="411" font-size="15" fill="#17263b" font-weight="500" text-anchor="start">DFL Full</text>
+<rect x="254" y="398" width="348.000" height="14" rx="3" fill="#edf1f7"/>
+<rect x="254" y="398" width="348.000" height="14" rx="3" fill="#2563eb"/>
+<text x="708" y="411" font-size="16" fill="#17263b" font-weight="600" text-anchor="end">147,755</text>
+<text x="824" y="411" font-size="16" fill="#b42318" font-weight="700" text-anchor="end">+108.8%</text>
+</g>
+</svg>
