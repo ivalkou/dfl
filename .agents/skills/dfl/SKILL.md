@@ -3,7 +3,7 @@ name: dfl
 description: "Design, write, test, review, debug and run DFL (Dark Factory Language) workflows and configure init.dfl. Use for .dfl files, automating recurring multi-step work, coordinating AI agents, or improving existing DFL workflows based on observed use. Teach DFL through actual changes."
 compatibility: "Formatting, validation and execution require the dfl CLI (or cargo run -- in the DFL repository). Memory tools are optional."
 metadata:
-  version: "0.10.0"
+  version: "0.11.0"
 ---
 
 # Help the user build and improve DFL workflows

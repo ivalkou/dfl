@@ -4,26 +4,59 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ## Unreleased
 
-### Added
+## 0.11.0 — 2027-01-02
+
+### Breaking changes
+
+- **Publication is final for each run.** `dfl apply ID` and automatic
+  publication now use a three-way merge into the current worktree on the
+  original branch, with the launch snapshot as the base. Clean merges leave
+  the Git index untouched. **A nonzero exit no longer guarantees that nothing
+  was published.** If the state is `conflicted` (`apply_conflict`), DFL has
+  published all changes. [Resolve unmerged paths in Git](docs/runtime.md#resolve-a-published-conflict);
+  do not retry. You cannot resume a conflicted run or reapply a previously
+  rolled-back run, even one created before this release. Older isolated runs
+  without a recorded repository and branch can only be reviewed or discarded,
+  not published manually or automatically.
+- **Per-step checkpoints are gone.** Remove `dfl fork`, `dfl rollback`,
+  `dfl diff --step` and `dfl diff --applied` from scripts. Event consumers
+  should no longer expect checkpoint or rollback events. Use `dfl diff ID` or
+  **[3] Changes** to review edits since launch. Use `dfl resume ID` or Retry
+  to continue with partial edits, or start a new run for a fresh attempt.
+  Manage published changes in Git.
+- **Bare names now select workflows.** `dfl run review` looks up `review.dfl`.
+  Use `dfl run ./review` for a local extensionless file. Pass `--prompt` only
+  once; repeated flags now fail instead of using the last value.
+- **Codex requires `app-server --stdio`.** Use a compatible CLI (verified
+  with Codex 0.180.0). Update log readers to expect normalized events and
+  dry-run consumers to expect static server arguments in argv.
+- **Update external reviewers** for the feature and bug-fix starters. Put the
+  current attempt's `DFL_STEP_LOG` on [line two of `review.md`](docs/running.md#ready-to-run-developer-workflows).
+  Resume no longer accepts approval from an interrupted attempt.
+- **Update shortcuts.** Discard moved from `[x]` to `[d]`. Use `[3]` for
+  Changes and `[4]` for Artifacts. In interactive `dfl view`, use `[v]`
+  instead of `[Tab]` to switch between Tree and Graph.
+
+### Examples, installation and development
 
 - [Bugfix and feature benchmarks](benchmarks/README.md) compare Pi and Codex
   with and without DFL, reporting model IDs, elapsed time, token usage and test results.
 - Maintainers can [release from dev](docs/development.md#release-from-dev)
   with version checks and a single approval before Git and GitHub publication.
-
-- [Examples](examples/README.md) now separates `learn/` lessons from `recipes/`
+- The [examples index](examples/README.md) now separates `learn/` lessons from `recipes/`
   and installable `workflows/`. Update old example paths using the index.
   New lessons cover control flow, parallel commands and validated handoffs.
   `make verify` checks the index, both adapters and mock suites.
 - The research starter rejects whitespace-only questions before calling agents.
   The PR draft example requires direct execution to see changes against HEAD.
-
 - Optional `make install-context` and `make uninstall-context` manage
   [global DFL suggestions](docs/installation.md#global-automation-suggestions)
   for Pi, Codex or both. `make install` does not change global instructions.
+
+### Dashboard and notifications
+
 - Live `stats` and the console footer show input, output and cached tokens
   for Pi and Codex when space permits. Codex updates counts during a turn.
-
 - Interactive foreground runs now [notify you](docs/runtime.md#interactive-notifications)
   when a gate needs input or a workflow succeeds or fails. Configure
   `:notifications` and `:bell` in `init.dfl`. By default, Orca handles its
@@ -35,22 +68,24 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   `[o]` in [Changes](docs/runtime.md#changes-tab) on the dashboard or at a gate.
   Each press opens fresh copies in a detached GUI viewer. DFL never writes
   edits back and removes copies older than 24 hours on the next export.
-- [Run a workflow by filename stem](docs/runtime.md#dfl-run) with `dfl run NAME`.
-  Use `--scope project` or `--scope user` to select a specific workflow directory.
-  **Compatibility:** to run a local extensionless file, use `dfl run ./review`
-  instead of `dfl run review`, which now looks up `review.dfl`.
-- Codex now receives names and descriptions alongside explicit skill paths
-  so it can choose which files to read on demand. DFL checks that selected
-  Codex skill files are readable UTF-8, including during dry runs.
-- DFL 1 [for-in](docs/language.md#for-in) runs steps for each string in a
-  literal list or JSON array, in sequence or with bounded `:parallel` concurrency.
-  Resume and Retry reuse the original list and completed work by position.
-- Artifacts now indents valid `.json` files up to 64 KiB and displays escaped
+- The Artifacts tab indents valid `.json` files up to 64 KiB and displays escaped
   Unicode as readable text in both the preview and full-width reader.
 - Details previews Pi and Codex assistant text as it arrives. Expand the log
   with `l` to see live Pi tool results and Codex command output.
 - Press `t` in Details to show or hide available Pi thinking blocks and Codex
   reasoning summaries independently of the expanded log.
+- The live dashboard leaves a run report in terminal scrollback on exit,
+  including per-agent calls, time, reported usage and recovery commands.
+- Press `[r]` after a failure to retry unfinished work in the dashboard.
+  Completed steps appear as `restored`. Press `[Ctrl+R]` for a fresh run.
+
+### Workflows, recovery and testing
+
+- [Run a workflow by filename stem](docs/runtime.md#dfl-run) with `dfl run NAME`.
+  Use `--scope project` or `--scope user` to select a workflow directory.
+- DFL 1 [for-in](docs/language.md#for-in) runs steps for each string in a
+  literal list or JSON array, sequentially or with bounded `:parallel` concurrency.
+  Resume and Retry reuse the original list and completed work by position.
 - Direct and isolated runs now [save workflow sources](docs/runtime.md#source-snapshots)
   under `sources/`. Resume, gate and Retry reuse saved copies even if
   originals change. Rerun reads fresh sources. Workspace and artifact scripts
@@ -59,14 +94,14 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   selections and custom text. Branch on exact IDs with `selected?`, answer
   with `dfl gate ID approve --select` or `--custom`, and test answers with
   `mock-gate :select` and `:custom`.
-- The live dashboard leaves a run report in terminal scrollback on exit,
-  including per-agent calls, time, reported usage, and recovery commands.
+- Workflows under `.dfl/workflows/` now snapshot the entire workflow tree,
+  including unused and Git-ignored regular files. **Keep secrets outside it.**
+  Resource scripts can use relative imports, helpers and data files in any
+  language after resume. Standalone workflows can use a dedicated script
+  subdirectory without snapshotting the entire project.
 - Workflow headers can require isolated execution (`:isolate #t`) or direct
   execution (`:isolate #f`). Omit the key to allow either. `run-file` children
   must accept the inherited mode. Publication remains an operator choice.
-- Press `[r]` after a workflow failure to retry unfinished work without leaving
-  the dashboard. Completed steps appear as `restored`. Use `[Ctrl+R]` instead
-  to start a new run.
 - [JSON document contracts](docs/language.md#json-schemas) accept an inline
   `:schema` string or a local resource using a strict subset of JSON Schema Draft 2020-12.
   Agents receive the literal schema. DFL rejects duplicate object keys and
@@ -80,48 +115,35 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   ordinary tests. Only commands explicitly selected with `real-shell` or
   `real-script` can run. The temporary workspace is not a sandbox.
 
-### Changed
+### Agents and model profiles
 
+- The [Codex adapter](docs/runtime.md#built-in-codex-adapter) starts a private
+  server for each attempt. Corrections resume the same thread. File-based
+  login uses the original home without a generated profile.
+- Codex receives names and descriptions alongside explicit skill paths so it
+  can choose which files to read. DFL checks that selected Codex skill files
+  are readable UTF-8, including during dry runs.
 - Compact Pi Details now shows workspace-relative paths like Activity.
   Press `[l]` to see the original paths.
-
 - [Codex Activity](docs/runtime.md#codex-events-and-usage) now labels recognized
   commands as `read`, `search` or `list` and single-file changes as `edit`.
   Details uses the same labels. Press `[l]` to see the original commands.
-
 - The [DFL skill](.agents/skills/dfl/SKILL.md) now guides workflow design,
   testing and diagnosis, favors native DFL over scripts, and explains changes
   with short examples. It can suggest improvements from available evidence
   and use permitted host memory without requiring a memory service.
-- The live dashboard shows `stats` above the active steps and draws separators
-  within the `Activity` and `stats` headings when space permits.
-- The [Codex adapter](docs/runtime.md#built-in-codex-adapter) now requires
-  `app-server --stdio` (verified with Codex 0.180.0). Each attempt starts a
-  private server; corrections resume the same thread. File-based login uses
-  the original home without a generated profile. Codex attempt logs contain
-  normalized events, and dry-run argv shows static server arguments.
 - [Model profile lists](docs/runtime.md#model-profiles-and-defaults) now require
   only `fast` and `smart`. Keep `default` if a workflow or `:agent-vars`
   references it. Without either model setting, DFL leaves the choice to Pi
   or Codex.
+
+### Navigation and run reports
+
+- The live dashboard shows `stats` above the active steps and draws separators
+  within the `Activity` and `stats` headings when space permits.
 - The dashboard exit report shows an explicit `(fail ...)` message once as
   **Reason** below the title and labels isolated publication state **Publication**.
   Without a dashboard, the message goes to stderr without a runtime prefix.
-- **Breaking CLI change:** Removed `dfl fork`, `dfl rollback`, `dfl diff --step`
-  and `dfl diff --applied`. Runs no longer save per-step checkpoints or emit
-  checkpoint or rollback events. Use `dfl diff ID` or **[3] Changes** for the
-  overall diff since launch. Use `dfl resume ID` or Retry to continue with
-  partial edits, or start a new run for a fresh attempt. Publication is now
-  one-time only, even for older runs: `dfl apply ID` cannot reapply a run
-  previously rolled back. Review and manage published changes in Git.
-  In the dashboard, Discard moved from `[x]` to `[d]`.
-- `dfl apply ID` and automatic publication now merge isolated edits with the
-  current worktree on the original branch, using the launch snapshot as the
-  base. Clean merges leave the Git index untouched.
-  **A nonzero exit can now mean changes were published.** If publication is
-  `conflicted`, DFL published all changes and reported `apply_conflict`.
-  [Resolve unmerged paths in Git](docs/runtime.md#resolve-a-published-conflict)
-  rather than retrying. That run cannot be resumed.
 - The dashboard now has four tabs: `[1] Workflow`, `[2] Result`,
   `[3] Changes` and `[4] Artifacts`. `[Tab]` cycles through them. In Workflow, `[v]` switches
   between Tree and Graph without changing selection or follow mode. The view
@@ -182,18 +204,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   string argument instead of exposing an arbitrary argument value.
 - Validation now accepts `selected?` after a conditional `gate`. It returns
   false if the gate was skipped and no selection was recorded.
-- Manual and automatic publication now refuse older isolated runs that did
-  not record the original repository and branch at launch. You can still
-  review or discard their changes.
 - DFL requests disambiguated keyboard input during Orca runs and confirms
   the active step after navigation Esc to prevent false interruption reports.
 - Isolated runs stop before the next step if the private `.git` directory
   has been replaced with a symlink or a `gitdir:` file.
-- Resource scripts can use relative imports, helpers and data files in any
-  language after resume. Runs under `.dfl/workflows/` now snapshot
-  the entire workflow tree, including unused and Git-ignored regular files.
-  Keep secrets outside it. Standalone workflows can use a dedicated script
-  subdirectory without snapshotting the entire project.
 - `dfl workspace`, `dfl diff` and **[3] Changes** now recognize direct runs
   when `.dfl` links to a directory inside the program workspace. Git comparisons
   show changes since launch without including run data.
@@ -203,8 +217,6 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   checks the `:agent-vars` model against the adapter's `:models` list, if
   present, before writing files or printing output. `--width` still skips
   the config.
-- DFL now rejects repeated `--prompt` flags instead of silently using the
-  last value.
 - Run history and the restored dashboard now show the log and duration of
   the accepted attempt, even if an earlier attempt exited successfully but
   failed an output check.
@@ -348,9 +360,6 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   file's execute permissions instead of deriving them from read permissions.
 - Workspace snapshots, diffs and new publications now exclude `.dfl/runs`
   directories at any depth, even when Git tracks their contents.
-- The feature and bug-fix starters no longer accept an interrupted reviewer's
-  approval on resume. External reviewers must include the current attempt's
-  `DFL_STEP_LOG` on [line two of `review.md`](docs/running.md#ready-to-run-developer-workflows).
 - DFL now rechecks journal and log files before reopening them for writing,
   so a step cannot redirect later writes through a symlink or a changed
   parent directory. This also covers gate editing and Codex MCP discovery.
