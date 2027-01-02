@@ -28,15 +28,26 @@ if [ "$1" = app-server ]; then
     IFS= read -r line; IFS= read -r request
     printf '{"id":2,"result":{"thread":{"id":"%s"}}}\n' "$id"
     IFS= read -r input
+    usage() {
+        printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"%s","turnId":"%s","tokenUsage":{"total":{"inputTokens":%s,"outputTokens":%s}}}}\n' "$id" "$@"
+    }
     if [ -f history ]; then
         echo "$request" | grep -q 'thread/resume'
         echo "$request" | grep -q "$id"
         echo "$input" | grep -q '"text":"feedback only"'
-        printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"%s","turnId":"old","tokenUsage":{"total":{"inputTokens":50,"outputTokens":3}}}}\n' "$id"
+        usage old 50 3
         printf '%s\n' '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"feedback only"}]}}' >>"$file"
         [ ! -f interrupt ] || exit 9
+        if grep -q '"text":"second"' "$file"; then
+            usage second 60 6
+            usage second 60 6
+            turn=third
+        else
+            turn=second
+        fi
         printf '%s\n' '{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"second"}]}}' >>"$file"
     else
+        turn=old
         echo "$request" | grep -q 'thread/start'
         echo "$request" | grep -q '"ephemeral":false'
         echo "$input" | grep -q 'initial task'
@@ -44,9 +55,13 @@ if [ "$1" = app-server ]; then
         printf '%s\n' '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"initial task"}]}}' \
             '{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}}' >>"$file"
     fi
-    echo '{"id":3,"result":{"turn":{"id":"turn"}}}'
-    printf '{"method":"thread/tokenUsage/updated","params":{"threadId":"%s","turnId":"turn","tokenUsage":{"total":{"inputTokens":60,"outputTokens":6}}}}\n' "$id"
-    printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn","status":"completed"}}}\n' "$id"
+    printf '{"id":3,"result":{"turn":{"id":"%s"}}}\n' "$turn"
+    case "$turn" in
+        old) usage old 50 3 ;;
+        second) usage second 60 6 ;;
+        third) usage third 75 10 ;;
+    esac
+    printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"%s","status":"completed"}}}\n' "$id" "$turn"
 else
     while [ "$1" != --session ]; do shift; done
     file=$2
@@ -228,6 +243,9 @@ fn exercise(adapter: &str) {
     fs::write(pin, saved).unwrap();
     run(&agent).unwrap();
     if adapter != "pi" {
+        let log = fs::read_to_string(root.join("events")).unwrap();
+        assert_eq!(log.matches(r#""usage""#).count(), 1);
+        assert!(log.contains(r#""input_tokens":15,"cached_input_tokens":0,"output_tokens":4"#));
         let original = root.join("config.toml");
         fs::write(&original, "changed").unwrap();
         assert!(run(&agent).unwrap_err().message.contains("session"));

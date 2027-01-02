@@ -88,6 +88,12 @@ impl Usage {
         }
         Ok(usage)
     }
+    // A cumulative snapshot must cover both cached and uncached input.
+    fn covers(self, earlier: Self) -> bool {
+        self.cached >= earlier.cached
+            && self.input - self.cached >= earlier.input - earlier.cached
+            && self.output >= earlier.output
+    }
     fn since(self, earlier: Self) -> Result<Self> {
         let diff = |a: u64, b| {
             a.checked_sub(b)
@@ -110,6 +116,7 @@ struct Exchange<'a> {
     prompt: &'a str,
     pending: u64,
     history: HashSet<String>,
+    infer_history: bool,
     latest_history: Option<String>,
     turn: Option<String>,
     baseline: Option<Usage>,
@@ -224,6 +231,8 @@ impl Exchange<'_> {
                         } else {
                             self.baseline = Some(Usage::default());
                         }
+                    } else {
+                        self.infer_history = true;
                     }
                 }
                 self.emit(&format!(
@@ -288,15 +297,25 @@ impl Exchange<'_> {
                     .and_then(|u| u.get("total"))
                     .ok_or_else(|| protocol("missing token usage"))?,
             )?;
-            // Replay can arrive even after the new turn's first cumulative update.
-            // Older servers can omit thread.turns on resume.
-            if self.baseline.is_none() && self.history.is_empty() && self.turn.is_none() {
+            // Without thread.turns, learn replay IDs only until the new turn is known.
+            if self.infer_history && self.turn.is_none() {
+                if self.history.is_empty() {
+                    self.baseline = Some(total);
+                }
                 self.history.insert(id.to_owned());
-                self.latest_history = Some(id.to_owned());
             }
+            // Known replay IDs can recur even after the first current-turn update.
             if self.history.contains(id) {
-                // An older turn's subtotal would inflate the live and final delta.
-                if self.latest_history.as_deref() == Some(id)
+                if self.infer_history {
+                    // Without a turn order, only comparable cumulative totals are safe.
+                    if let Some(previous) = self.baseline {
+                        if total.covers(previous) {
+                            self.baseline = Some(total);
+                        } else if !previous.covers(total) {
+                            self.baseline = None;
+                        }
+                    }
+                } else if self.latest_history.as_deref() == Some(id)
                     && total.since(self.baseline.unwrap_or_default()).is_ok()
                 {
                     self.baseline = Some(total);
@@ -476,6 +495,7 @@ pub(super) fn run(
         prompt,
         pending: 1,
         history: HashSet::new(),
+        infer_history: false,
         latest_history: None,
         turn: None,
         baseline: resume.is_none().then(Usage::default),
@@ -483,6 +503,7 @@ pub(super) fn run(
     };
     let mut reader = BufReader::new(&capture.reader);
     let mut exited: Option<std::process::ExitStatus> = None;
+    let mut deadline_stop = false;
     let result = (|| {
         rpc.send(format!(
             r#"{{"id":1,"method":"initialize","params":{{"clientInfo":{{"name":"dfl","version":"{}"}}}}}}"#,
@@ -492,7 +513,10 @@ pub(super) fn run(
         let mut shutdown = None;
         let mut reported = rpc.stream.stats().clone();
         loop {
-            deadline.check()?;
+            if let Err(error) = deadline.check() {
+                deadline_stop = true;
+                return Err(error);
+            }
             if shutdown.is_some_and(|start: Instant| start.elapsed() > Duration::from_secs(3)) {
                 return Err(protocol("server failed to shut down"));
             }
@@ -572,6 +596,10 @@ pub(super) fn run(
             }
         }
         cancel::terminate_and_reap(&mut child, &mut cancel::ChildCancel::new());
+        // Cancellation during shutdown supersedes a timeout, not a protocol error.
+        if deadline_stop {
+            deadline.check()?;
+        }
     }
     result
 }

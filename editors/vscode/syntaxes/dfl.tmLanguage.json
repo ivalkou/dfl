@@ -116,7 +116,7 @@
       "match": "(?<!\\{)(?:\\{\\{)*\\K\\{\\{(?:(?:output\\??:)?(?!on-fail\\}\\})[A-Za-z_][A-Za-z0-9_-]*|output\\??:(?![#:'`\"]|-?[0-9]+\\.)(?:(?!\\{\\{|\\}\\})[^[:space:]();.])+\\.(?![#:'`\"]|-?[0-9]+\\}\\})(?:(?!\\{\\{|\\}\\})[^[:space:]();])+)\\}\\}"
     },
     "test-value": {
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:(:decision)[ \\t]+(approve|reject|revise)|(:status)[ \\t]+(rejected))(?![A-Za-z0-9_?!+*/<>=.-])",
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:(:decision)[ \\t]+(approve|reject|revise)|(:status)[ \\t]+(rejected))(?=[[:space:]();]|$)",
       "captures": {
         "1": { "name": "keyword.other.option.dfl" },
         "2": { "name": "constant.language.dfl" },
@@ -125,14 +125,14 @@
       }
     },
     "spec-format": {
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(:format)[ \\t]+(markdown|json)(?![A-Za-z0-9_?!+*/<>=.-])",
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(:format)[ \\t]+(markdown|json)(?=[[:space:]();]|$)",
       "captures": {
         "1": { "name": "keyword.other.option.dfl" },
         "2": { "name": "constant.language.dfl" }
       }
     },
     "notification-mode": {
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(:notifications)[ \\t]+(auto|native|terminal|off)(?![A-Za-z0-9_?!+*/<>=.-])",
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(:notifications)[ \\t]+(auto|native|terminal|off)(?=[[:space:]();]|$)",
       "captures": {
         "1": { "name": "keyword.other.option.dfl" },
         "2": { "name": "constant.language.dfl" }
@@ -140,7 +140,7 @@
     },
     "keyword": {
       "name": "keyword.other.option.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-]):[A-Za-z_][A-Za-z0-9_-]*"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-]):[^[:space:]();]+"
     },
     "boolean": {
       "name": "constant.language.boolean.dfl",
@@ -148,14 +148,14 @@
     },
     "number": {
       "name": "constant.numeric.integer.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])-?[0-9]+(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])-?[0-9]+(?=[[:space:]();]|$)"
     },
     "builtin": {
       "name": "support.function.builtin.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|selected\\?|not|and|or|concat|artifact|output|param)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:exists\\?|read-file|equal\\?|starts-with\\?|contains\\?|selected\\?|not|and|or|concat|artifact|output|param)(?=[[:space:]();]|$)"
     },
     "named-run": {
-      "match": "(?<=\\()(run)[ \t]+([A-Za-z_][A-Za-z0-9_-]*)[ \t]+([A-Za-z_][A-Za-z0-9_?!+*/<>=.-]*)",
+      "match": "(?<=\\()(run)[ \t]+([A-Za-z_][A-Za-z0-9_-]*)[ \t]+((?!-?[0-9]+(?=[[:space:]();]|$))[^[:space:]();#:'`\"][^[:space:]();]*)",
       "captures": {
         "1": { "name": "keyword.other.dfl" },
         "2": { "name": "variable.other.output.dfl" },
@@ -164,11 +164,12 @@
     },
     "form": {
       "name": "keyword.other.dfl",
-      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|include|spec|section|file|validate|gate|run-file|run-script|run|shell|return|until|for-in|seq|parallel|if|log|fail|set|adapter|optional|test|fixture|mock-shell|mock-script|mock-gate|mock-run|mock-file|mock|real-script|real-shell|expect)(?![A-Za-z0-9_?!+*/<>=.-])"
+      "match": "(?<![A-Za-z0-9_?!+*/<>=.-])(?:dfl|agent|include|spec|section|file|validate|gate|run-file|run-script|run|shell|return|until|for-in|seq|parallel|if|log|fail|set|adapter|optional|test|fixture|mock-shell|mock-script|mock-gate|mock-run|mock-file|mock|real-script|real-shell|expect)(?=[[:space:]();]|$)"
     },
     "symbol": {
       "name": "variable.other.symbol.dfl",
-      "match": "[A-Za-z_][A-Za-z0-9_?!+*/<>=.-]*"
+      "comment": "Only the first character can introduce a string, resource or keyword. Numbers match first.",
+      "match": "[^[:space:]();#:'`\"][^[:space:]();]*"
     },
     "punctuation": {
       "name": "punctuation.parens.dfl",

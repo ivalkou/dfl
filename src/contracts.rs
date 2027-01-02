@@ -267,8 +267,12 @@ fn session_error(message: impl std::fmt::Display) -> Error {
     Error::runtime(format!("private retry session: {message}"), None)
 }
 
-fn session_identity(dir: &Path) -> Result<String> {
-    let meta = fs::symlink_metadata(dir).map_err(session_error)?;
+fn session_identity(dir: &Path) -> Result<Option<String>> {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(session_error(err)),
+    };
     if !meta.is_dir() || fs::canonicalize(dir).map_err(session_error)? != dir {
         return Err(session_error("missing or unsafe session directory"));
     }
@@ -278,7 +282,7 @@ fn session_identity(dir: &Path) -> Result<String> {
         if meta.mode() & 0o077 != 0 {
             return Err(session_error("session directory is not private"));
         }
-        Ok(format!("{}:{}", meta.dev(), meta.ino()))
+        Ok(Some(format!("{}:{}", meta.dev(), meta.ino())))
     }
     #[cfg(not(unix))]
     {
@@ -300,7 +304,8 @@ impl RetryTurn {
         }
         builder.create(&session_dir).map_err(session_error)?;
         let identity = match session_identity(&session_dir) {
-            Ok(value) => value,
+            Ok(Some(value)) => value,
+            Ok(None) => return Err(session_error("missing session directory")),
             Err(err) => {
                 let _ = fs::remove_dir(&session_dir);
                 return Err(err);
@@ -352,7 +357,14 @@ impl RetryTurn {
 
     fn verify_dir(&self, dirs: &RunDirs) -> Result<()> {
         let root = ensure_confined_path(&dirs.workspace, &dirs.run_dir, None, "retry session")?;
-        if self.session_dir.parent() != Some(&root)
+        self.verified_dir_at(&root)?
+            .ok_or_else(|| session_error("missing session directory"))?;
+        Ok(())
+    }
+
+    // Discard can resume after the workspace or session was already removed.
+    pub(crate) fn verified_dir_at(&self, root: &Path) -> Result<Option<&Path>> {
+        if self.session_dir.parent() != Some(root)
             || !self
                 .session_dir
                 .file_name()
@@ -366,13 +378,16 @@ impl RetryTurn {
                         })
                     }) && parts.next().is_none()
                 })
-            || session_identity(&self.session_dir)? != self.identity
         {
-            return Err(session_error(
-                "cannot verify the original session directory",
-            ));
+            return Err(session_error("invalid session directory path"));
         }
-        Ok(())
+        match session_identity(&self.session_dir)? {
+            None => Ok(None),
+            Some(id) if id == self.identity => Ok(Some(&self.session_dir)),
+            Some(_) => Err(session_error(
+                "cannot verify the original session directory",
+            )),
+        }
     }
 
     pub fn remove(&self, dirs: &RunDirs) {

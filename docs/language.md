@@ -490,6 +490,7 @@ For **Pi**:
 - DFL resolves paths relative to the agent workspace. They must exist and
   remain inside it. Write `"./skill:foo"` for a literal path starting with `skill:`.
 - A `skill:<name>` reference matches the `name:` field in `SKILL.md` frontmatter.
+  The frontmatter must open with `---` and close with `---` or `...`.
   DFL searches `<agent_workspace>/.agents/skills` before `~/.agents/skills`.
   A local match wins. No match or multiple matches within the selected root
   fail before launch, including in dry-run. See [path rules](#paths-and-workspaces).
@@ -632,7 +633,10 @@ Use `:schema "true"` to check only JSON syntax and document limits.
 DFL resolves `schemas/review.schema.json` relative to
 the declaring workflow or library and confines it to the source root.
 `dfl check` loads and validates the schema even if the spec is unused. It does
-not open `review.json`. For example, use this schema:
+not open `review.json`. If DFL cannot load the schema resource, the error
+identifies the spec, `:schema` and the resource path.
+
+For example, use this schema:
 
 ```json
 {
@@ -914,6 +918,8 @@ Selecting `docs` then `unit` and adding `Check links` yields
 `unit\ndocs\nCheck links`. Use `(selected? "checks" "unit")` for exact ID
 membership, not a substring search on the output. It returns false when
 no selection is recorded or only the custom text matches the ID.
+Unlike `(output "checks")`, `selected?` can follow an `if` that may skip
+the `checks` gate. The name must still be declared in the file.
 
 ### shell
 
@@ -1422,7 +1428,8 @@ Only the operator can enable automatic publication. `--auto-apply` or
 `--no-auto-apply` alone does not select a mode. `:auto-apply` is not a workflow
 header option. Manual and automatic publication both merge isolated edits
 into the current worktree on the original branch, using the launch snapshot
-as the base. Each run can publish only once. [Published conflicts](runtime.md#resolve-a-published-conflict)
+as the base. Both require the repository and branch identity saved at launch.
+Each run can publish only once. [Published conflicts](runtime.md#resolve-a-published-conflict)
 are resolved in Git, not by resuming the workflow.
 
 Three workspace levels are distinguished:

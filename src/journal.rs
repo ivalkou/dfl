@@ -289,6 +289,8 @@ struct JournalInner {
     leaves: HashMap<String, LeafOutcome>,
     sources: BTreeMap<String, SourceRecord>,
     snapshots: BTreeMap<PathBuf, Snapshot>,
+    // Incidental workspace files belong to the script tree, not the loader.
+    script_files: BTreeMap<PathBuf, Snapshot>,
     sealed_sources: usize,
     // First capture wins if a later child adds an enclosing directory.
     trees: Vec<(PathBuf, HashSet<u64>)>,
@@ -420,6 +422,7 @@ impl Journal {
                 leaves: HashMap::new(),
                 sources,
                 snapshots: BTreeMap::new(),
+                script_files: BTreeMap::new(),
                 sealed_sources: 0,
                 trees: Vec::new(),
                 legacy_bundles: HashMap::new(),
@@ -483,6 +486,7 @@ impl Journal {
             leaves: HashMap::new(),
             sources: BTreeMap::new(),
             snapshots: BTreeMap::new(),
+            script_files: BTreeMap::new(),
             sealed_sources: 0,
             trees: Vec::new(),
             legacy_bundles: HashMap::new(),
@@ -601,12 +605,11 @@ impl Journal {
                     }
                 }
                 "sources_ready" => {
-                    if value.get("count").and_then(Json::as_u64)
-                        != Some(inner.snapshots.len() as u64)
-                    {
+                    let count = inner.snapshot_count();
+                    if value.get("count") != Some(&Json::UInt(count as u64)) {
                         return Err(journal_error(path, index, "incomplete source snapshot"));
                     }
-                    inner.sealed_sources = inner.snapshots.len();
+                    inner.sealed_sources = count;
                 }
                 "auto_apply" if isolated => {
                     auto_apply = value
@@ -619,21 +622,22 @@ impl Journal {
                 "meta" => {
                     return Err(journal_error(path, index, "duplicate meta record"));
                 }
-                "source" => {
+                "source" | "script_file" => {
                     let source_path = required_str(&value, "path")
                         .map_err(|message| journal_error(path, index, &message))?;
                     let fingerprint = required_str(&value, "fingerprint")
                         .map_err(|message| journal_error(path, index, &message))?;
                     let target = optional_path(value.get("target"), "target")
                         .map_err(|message| journal_error(path, index, &message))?;
-                    if value.get("copy").is_some() {
+                    if kind == "script_file" || value.get("copy").is_some() {
                         let snapshot = Snapshot::parse(&value, target, fingerprint)
                             .map_err(|message| journal_error(path, index, message))?;
-                        if inner
-                            .snapshots
-                            .insert(source_path.into(), snapshot)
-                            .is_some()
-                        {
+                        let index_by_path = if kind == "script_file" {
+                            &mut inner.script_files
+                        } else {
+                            &mut inner.snapshots
+                        };
+                        if index_by_path.insert(source_path.into(), snapshot).is_some() {
                             return Err(journal_error(path, index, "duplicate source snapshot"));
                         }
                         continue;
@@ -818,7 +822,7 @@ impl Journal {
                 None,
             )
         })?;
-        if !snapshots && inner.snapshots.is_empty() {
+        if !snapshots && inner.snapshot_count() == 0 {
             inner
                 .sources
                 .entry(meta.root.to_string_lossy().into_owned())
@@ -1160,6 +1164,14 @@ impl Journal {
             .cloned()
     }
 
+    pub(crate) fn into_pending_turns(self) -> impl Iterator<Item = RetryTurn> {
+        self.inner
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner())
+            .turns
+            .into_values()
+    }
+
     pub(crate) fn retry_turn(&self, key: &str) -> Option<RetryTurn> {
         self.inner
             .lock()
@@ -1282,7 +1294,7 @@ impl Journal {
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for snapshot in inner.snapshots.values() {
+            for snapshot in inner.all_snapshots() {
                 snapshot.read(self.dir.canonical())?;
             }
             inner.sources.clone()
@@ -1346,7 +1358,7 @@ impl Journal {
                 self.freeze_script_dir(&input.target)?;
             }
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let count = inner.snapshots.len();
+            let count = inner.snapshot_count();
             if inner.sealed_sources != count {
                 self.append_line(&format!(r#"{{"type":"sources_ready","count":{count}}}"#))?;
                 inner.sealed_sources = count;

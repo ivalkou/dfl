@@ -1,5 +1,6 @@
 ;; No agent required. From a Git checkout: dfl exec examples/shell.dfl --param path=src
 (dfl 1
+  :isolate #f
   :name "Recent changes by path"
   :description "Show the last five commits affecting a file or directory."
   :params ((path :default "." :description "Path under the Git working tree")))

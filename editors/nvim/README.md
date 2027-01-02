@@ -10,7 +10,8 @@ Alternatively, copy `ftdetect/`, `ftplugin/`, `syntax/` and `queries/` into your
 Neovim configuration directory. Restart Neovim and open a `.dfl` file. Native
 syntax highlighting treats raw `"""` blocks and resource locators `#"..."` as
 strings, including embedded quotes and semicolons. You do not need a Scheme
-parser or a plugin manager.
+parser or a plugin manager. In `(agent a"b)` and `(run a"b "Write a summary.")`,
+the quote inside `a"b` belongs to the name and does not start a string.
 
 Ordinary strings and raw blocks highlight both `{{output:qa.review}}` and
 `{{output?:qa.review}}`. Qualified names can contain single braces, as in

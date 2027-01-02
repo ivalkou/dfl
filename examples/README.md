@@ -4,7 +4,10 @@ Start in the DFL checkout. Each file has a command and comments explaining the i
 
 [Patch checks](param-fail.dfl) and [Review local changes](workflows/review-changes.dfl)
 require direct execution (`:isolate #f`) to compare the original Git index
-and working tree. If your configuration enables isolation, pass `--no-isolate`.
+and working tree. [Git history](shell.dfl) also requires direct execution:
+an isolated snapshot has no parent commits, so `git log` cannot show the
+project's history. If your configuration enables isolation, pass `--no-isolate`
+to `dfl run` or `dfl exec`.
 
 ## Test workflows with mocks
 
@@ -31,7 +34,17 @@ dfl exec examples/control-flow.dfl --workspace /path/to/js-project
 ```
 
 - [Git history](shell.dfl) returns the last five commits for a literal path, including paths with spaces. It does not interpret the path as shell code.
-- [Helper scripts](run-script.dfl) runs one script through a resource locator, a workspace locator and an artifact locator. It passes arguments through `:args`, environment values through `:env`, sets a timeout and demonstrates direct execution, `:interpreter` and `:on-fail`. With `--param path=-`, the line counter reads the workspace file named `-`, not standard input. It returns zero for empty or whitespace-only files. A read error in the resource script triggers `:on-fail` instead of returning a count. No model or project code runs.
+- [Helper scripts](run-script.dfl) needs no model, but it executes scripts.
+  It first runs the bundled resource `#"scripts/count-lines.sh"`, then runs
+  `examples/scripts/count-lines.sh` from the selected workspace. **Review the
+  workspace file before running the example and proceed only if you trust it.**
+  With `--workspace`, that file may differ from the bundled script. Finally,
+  the workflow creates `echo.sh` in the run's artifacts and runs it with Bash
+  via `:interpreter`. It passes arguments through `:args`, sets environment
+  values through `:env` and demonstrates a timeout. With `--param path=-`,
+  the bundled line counter reads the workspace file named `-`, not standard
+  input. It returns zero for empty or whitespace-only files. A read error in
+  the resource script triggers `:on-fail` instead of returning a count.
 - [Patch checks](param-fail.dfl) runs `git diff --check` on `staged` or `unstaged` lines. Try `scope=both` to see a validation failure.
 - [Lockfile selection](control-flow.dfl) recommends an install command for npm, pnpm or Yarn. It never runs the command. Multiple recognized lockfiles stop the workflow.
 
@@ -164,7 +177,7 @@ The examples below use Pi or Codex. Instructions describe expected behavior; the
 | [parallel.dfl](parallel.dfl) | Get separate recovery and privacy checklists from `docs/runtime.md`. |
 | [fix.dfl](fix.dfl) | Run in a Rust Git repository with failing tests. The developer gets the reviewer’s feedback on each retry. On `APPROVED`, the workflow returns the developer’s latest summary. It fails after three rounds without approval. |
 | [feature-with-review.dfl](feature-with-review.dfl) | Get a Python function and tests after at most three static review attempts. Inspect the result before running it. |
-| [dynamic-workflow.dfl](dynamic-workflow.dfl) | Generate and validate a draft with `skill:dfl` and `dfl` on PATH. The result is a path. Review the file before any execution. |
+| [dynamic-workflow.dfl](dynamic-workflow.dfl) | Generate and validate a draft with `skill:dfl` and `dfl` on PATH. If interrupted after generation, `dfl resume` rechecks the saved answer and reuses `draft.dfl` only if it is a byte-identical regular file, not a symlink. Review the returned file before running it. |
 | [init.dfl](init.dfl) | Sample configuration, not a workflow. Try `dfl check examples/hello.dfl --config examples/init.dfl`. |
 
 ## Language coverage

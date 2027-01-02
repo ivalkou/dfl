@@ -101,7 +101,11 @@ install-vscode:
 	    printf '%s\n' "$${old##*/}" | grep -Eq '^dfl\.dfl-[0-9]+\.[0-9]+\.[0-9]+$$' || continue; \
 	    set -- "$$@" "$$old"; \
 	  done; \
-	  if test -f "$$root/extensions.json" && command -v python3 >/dev/null 2>&1; then \
+	  if test -f "$$root/extensions.json"; then \
+	    if ! command -v python3 >/dev/null 2>&1; then \
+	      echo 'Warning: Python 3 not found. Skipping extensions.json update and keeping old links.' >&2; \
+	      exit 0; \
+	    fi; \
 	    python3 scripts/update-vscode-registry.py "$$root/extensions.json" "$$version" "$$link" "$$@"; \
 	  fi; \
 	  for old do \

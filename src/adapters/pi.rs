@@ -237,7 +237,7 @@ fn collect_skill_matches(
             let Ok(content) = fs::read_to_string(&path) else {
                 continue;
             };
-            if skill_frontmatter_name(&content).as_deref() != Some(wanted) {
+            if skill_frontmatter(&content).0.as_deref() != Some(wanted) {
                 continue;
             }
             if let Some(skill_dir) = path.parent() {
@@ -2293,15 +2293,6 @@ fn describe_generic(
             return Some(quote_snippet(value, verbose, ellipsis));
         }
     }
-    if let Json::Object(entries) = args {
-        for (_, value) in entries {
-            if let Json::String(value) = value {
-                if !value.trim().is_empty() {
-                    return Some(quote_snippet(value, verbose, ellipsis));
-                }
-            }
-        }
-    }
     None
 }
 
@@ -2381,6 +2372,23 @@ fn truncate_right(text: &str, max_chars: usize, ellipsis: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_lookup_counts_only_closed_headers() {
+        let root = std::env::temp_dir().join(format!("dfl-skills-{}", crate::interp::new_run_id()));
+        fs::create_dir(&root).unwrap();
+        let header = "\u{feff}---\r\nname: \"review\" # comment\r\ndescription: Review files\r\n";
+        for (dir, end) in [("incomplete", ""), ("valid", "...\r\n")] {
+            let path = root.join(dir);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("SKILL.md"), format!("{header}{end}")).unwrap();
+        }
+        let mut matches = Vec::new();
+        collect_skill_matches(&root, "review", &mut matches, &mut HashSet::new());
+        let expected = root.join("valid").canonicalize().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(matches, vec![expected]);
+    }
 
     #[test]
     fn skill_catalog_uses_only_top_level_metadata_in_closed_headers() {
@@ -2642,6 +2650,23 @@ mod tests {
         assert!(detail.ends_with("…\""));
         assert!(detail.chars().count() <= MAX_DETAIL_CHARS + 2);
         assert!(describe("read", "{}").is_none());
+    }
+
+    #[test]
+    fn generic_tool_detail_uses_only_recognized_nonblank_strings() {
+        let describe = |raw: &str| {
+            let args = parse_json_line(raw).unwrap();
+            describe_tool("custom", &args, Path::new("/work"), "run-1", false, "…")
+        };
+        assert_eq!(describe(r#"{"payload":"private-value"}"#), None);
+        assert_eq!(
+            describe(r#"{"path":"  ","query":42,"payload":"private-value"}"#),
+            None
+        );
+        assert_eq!(
+            describe(r#"{"query":"search terms","path":"/work/src/lib.rs"}"#).as_deref(),
+            Some("src/lib.rs")
+        );
     }
 
     #[test]

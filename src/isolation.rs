@@ -208,13 +208,12 @@ pub(crate) fn saved_branch(run: &Path) -> Option<String> {
     guard::saved_branch(text.split_once('\n')?.1)
 }
 
-fn initial_guard(run: &Path) -> Result<String> {
-    let marker = marker(run)?;
-    match marker.split_once('\n') {
-        Some((_, initial)) => Ok(initial.into()),
-        // Pre-guard runs have only the original identity line.
-        None => guard::initial(original(run)?),
-    }
+fn initial_guard(run: &Path) -> Result<Option<String>> {
+    // Pre-guard markers contain only the workspace identity line.
+    Ok(marker(run)?
+        .split_once('\n')
+        .map(|(_, initial)| initial.to_owned())
+        .filter(|initial| !initial.is_empty()))
 }
 
 pub fn ensure_pending(run: &Path) -> Result<()> {

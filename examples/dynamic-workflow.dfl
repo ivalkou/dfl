@@ -35,10 +35,23 @@
   """
   set -eC -o pipefail
   draft="$DFL_ARTIFACTS_DIR/draft.dfl"
-  printf '%s\n' "$SOURCE" > "$draft"
-  dfl fmt "$draft"
-  dfl check "$draft"
-  dfl info "$draft" | grep -Fx 'type: workflow'
+  dir=$(mktemp -d "$DFL_ARTIFACTS_DIR/.draft.XXXXXXXX")
+  candidate="$dir/draft.dfl"
+  trap 'rm -f "$candidate"; rmdir "$dir"' EXIT
+  printf '%s\n' "$SOURCE" > "$candidate"
+  dfl fmt "$candidate"
+  dfl check "$candidate"
+  dfl info "$candidate" | grep -Fx 'type: workflow'
+
+  # Resume may repeat this step after publication. Never replace a draft.
+  if [[ -e "$draft" || -L "$draft" ]]; then
+    if [[ -L "$draft" || ! -f "$draft" ]] || ! cmp -s "$candidate" "$draft"; then
+      echo "Refusing to reuse a different file or link: $draft" >&2
+      exit 1
+    fi
+  else
+    link "$candidate" "$draft"
+  fi
   """
   :env (("SOURCE" "{{output:generator}}")))
 

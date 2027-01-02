@@ -31,6 +31,11 @@ symlinks in the directory path but matches the link name exactly. If
 `relativeLocation` is present, it must agree with that name. Other entries
 are left unchanged.
 
+If `extensions.json` exists but Python 3 is unavailable, the installer warns
+and keeps the old links so the registry paths still work. Rerun
+`make install-vscode` with Python 3 on `PATH` to update the registry and
+remove obsolete links to this checkout.
+
 The default location is `~/.vscode/extensions`, or `~/.vscode-oss/extensions` when
 `~/.vscode-oss` exists. Reload VS Code (`Developer: Reload Window`) and open
 any `.dfl` file.
@@ -107,6 +112,8 @@ functions, forms (`shell`, `run-script`, `mock-shell` and others), symbols, and
 parentheses. It does not provide an LSP, diagnostics, or a Tree-sitter grammar.
 In a named call such as `(run draft writer "Write a summary.")`, the grammar
 distinguishes the result `draft` from the agent `writer`.
+In `(agent a"b)` and `(run a"b "Write a summary.")`, the quote inside `a"b`
+belongs to the name and does not start a string.
 
 Only ordinary strings and raw blocks highlight templates such as
 `{{output:qa.review}}` and `{{output?:qa.review}}`. In `(agent {{output:q{a.x}})`,

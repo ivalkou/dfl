@@ -295,8 +295,8 @@ fn list_mcp(
         .map_err(|e| Error::runtime(format!("failed to start Codex MCP discovery: {e}"), None))?;
     drop(cmd);
     loop {
-        let error = match deadline.check() {
-            Err(error) => error,
+        let (error, deadline_stop) = match deadline.check() {
+            Err(error) => (error, true),
             Ok(()) => match child.try_wait() {
                 Ok(Some(status)) => {
                     deadline.check()?;
@@ -309,12 +309,16 @@ fn list_mcp(
                     std::thread::sleep(Duration::from_millis(10));
                     continue;
                 }
-                Err(e) => {
-                    Error::runtime(format!("failed to wait for Codex MCP discovery: {e}"), None)
-                }
+                Err(e) => (
+                    Error::runtime(format!("failed to wait for Codex MCP discovery: {e}"), None),
+                    false,
+                ),
             },
         };
         cancel::terminate_and_reap(&mut child, &mut cancel::ChildCancel::new());
+        if deadline_stop {
+            deadline.check()?;
+        }
         return Err(error);
     }
     let mut data = String::new();
@@ -1177,15 +1181,26 @@ case "$CASE" in
   *) echo '{"id":2,"result":{"thread":{"id":"t","turns":[{"id":"old"},{"id":"last"}]}}}' ;;
 esac
 read -r start
-if [ "$CASE" = legacy ]; then usage last 20 4 6; fi
+case "$CASE" in
+  legacy|legacy-foreign) usage last 20 4 6 ;;
+  legacy-multi) usage old 10 2 3; usage last 20 4 6; usage last 20 4 6 ;;
+  legacy-reordered) usage last 20 4 6; usage old 10 2 3 ;;
+  legacy-ambiguous) usage old 10 2 7; usage last 20 4 6; usage last 20 4 6 ;;
+  legacy-item)
+    usage old 10 2 3
+    echo '{"method":"item/completed","params":{"threadId":"t","turnId":"old","item":{"id":"m","type":"agentMessage","text":"history"}}}'
+    exit ;;
+esac
 if [ "$CASE" = stale ]; then echo '{"id":3,"result":{"turn":{"id":"old"}}}'; exit; fi
 echo '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"new"}}}'
+if [ "$CASE" = legacy-foreign ]; then usage other 25 6 7; exit; fi
 if [ "$CASE" = mismatch ]; then echo '{"id":3,"result":{"turn":{"id":"other"}}}'; exit; fi
 echo '{"id":3,"result":{"turn":{"id":"new"}}}'
 usage new 30 12 9
 case "$CASE" in
   old-first) usage old 10 2 3; usage last 20 4 6 ;;
   partial) usage old 10 2 3 ;;
+  legacy-multi) usage old 10 2 3; usage last 20 4 6 ;;
   missing|empty|legacy*) ;;
   *) usage last 20 4 6; usage last 20 4 6; usage old 10 2 3 ;;
 esac
@@ -1210,7 +1225,7 @@ echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"new","st
             )?;
             let updates = updates.into_inner();
             match case {
-                "partial" | "missing" | "legacy-missing" => {
+                "partial" | "missing" | "legacy-missing" | "legacy-ambiguous" => {
                     assert_eq!(updates, [(1, 0, 0)], "{case}");
                     assert!(!fs::read_to_string(root.0.join("events"))
                         .unwrap()
@@ -1227,6 +1242,9 @@ echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"new","st
             "missing",
             "empty",
             "legacy",
+            "legacy-multi",
+            "legacy-reordered",
+            "legacy-ambiguous",
             "legacy-missing",
         ] {
             run(case).unwrap();
@@ -1248,6 +1266,8 @@ echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"new","st
             ("large", "JSONL record too large"),
             ("stale", "unexpected turn id"),
             ("mismatch", "unexpected turn id"),
+            ("legacy-foreign", "unexpected turn id"),
+            ("legacy-item", "unexpected turn id"),
         ] {
             let error = run(case).err().unwrap();
             assert_eq!(

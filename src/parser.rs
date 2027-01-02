@@ -264,7 +264,13 @@ fn parse_spec(
         let value = required("schema")?;
         let (text, source) = match &value.kind {
             SexpKind::String(text) => (text.clone(), "inline schema"),
-            SexpKind::ResourcePath(path) => (resource(path, value.span)?, path.as_str()),
+            SexpKind::ResourcePath(path) => {
+                let text = resource(path, value.span).map_err(|mut error| {
+                    error.message = format!("spec '{name}' :schema: {}", error.message);
+                    error
+                })?;
+                (text, path.as_str())
+            }
             _ => {
                 return Err(Error::parse(
                     "spec :schema expects a JSON string or resource locator",

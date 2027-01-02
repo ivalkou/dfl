@@ -15,9 +15,6 @@ fn retain(run: &Path, plan: &mut BTreeMap<String, Vec<u8>>, bytes: Vec<u8>) -> R
 
 // Use Git's line merge without invoking user-defined merge drivers or filters.
 fn text(run: &Path, ours: &[u8], base: Option<&[u8]>, theirs: &[u8]) -> Result<(Vec<u8>, bool)> {
-    if ours.contains(&0) || theirs.contains(&0) || base.is_some_and(|b| b.contains(&0)) {
-        return Ok((ours.to_vec(), true));
-    }
     // For add/add, a synthetic empty base makes Git treat an empty addition
     // as unchanged. Keep both additions visible, including the empty side.
     if base.is_none() && ours.is_empty() != theirs.is_empty() {
@@ -89,12 +86,16 @@ impl Conflict {
         if base.is_some_and(|b| b.hash == ours.hash) {
             merged.hash.clone_from(&theirs.hash);
         } else if ours.hash != theirs.hash && !base.is_some_and(|b| b.hash == theirs.hash) {
-            let (bytes, overlaps) = text(
-                run,
-                &data[&ours.hash],
-                base.map(|b| data[&b.hash].as_slice()),
-                &data[&theirs.hash],
-            )?;
+            let local = &data[&ours.hash];
+            let original = base.map(|b| data[&b.hash].as_slice());
+            let isolated = &data[&theirs.hash];
+            if local.contains(&0)
+                || isolated.contains(&0)
+                || original.is_some_and(|b| b.contains(&0))
+            {
+                return Ok((self.ours.clone(), true));
+            }
+            let (bytes, overlaps) = text(run, local, original, isolated)?;
             merged.hash = retain(run, data, bytes)?;
             conflict |= overlaps || base.is_none();
         }
@@ -152,13 +153,23 @@ mod tests {
 
     #[test]
     fn empty_add_add_keeps_ours_for_binary_content() {
-        assert_eq!(
-            text(Path::new(""), b"", None, b"\0").unwrap(),
-            (Vec::new(), true)
-        );
-        assert_eq!(
-            text(Path::new(""), b"\0", None, b"").unwrap(),
-            (vec![0], true)
-        );
+        let sides = Conflict {
+            name: "data".into(),
+            base: None,
+            ours: Some(Entry {
+                mode: "100644".into(),
+                hash: "ours".into(),
+            }),
+            theirs: Some(Entry {
+                mode: "100755".into(),
+                hash: "theirs".into(),
+            }),
+        };
+        for (ours, theirs) in [(vec![], vec![0]), (vec![0], vec![])] {
+            let mut data = BTreeMap::from([("ours".into(), ours), ("theirs".into(), theirs)]);
+            let (merged, conflict) = sides.merge(Path::new(""), &mut data).unwrap();
+            assert!(conflict);
+            assert!(merged == sides.ours);
+        }
     }
 }

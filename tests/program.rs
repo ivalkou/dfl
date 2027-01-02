@@ -19,9 +19,17 @@ struct TempDir {
 
 impl TempDir {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("dfl-test-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp dir");
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let pid = std::process::id();
+        let path = loop {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("dfl-test-{pid}-{id}-{name}"));
+            match fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("failed to create temp dir {}: {err}", path.display()),
+            }
+        };
         TempDir {
             path: path.canonicalize().expect("resolve temporary workspace"),
         }
@@ -32,6 +40,23 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+#[test]
+fn temp_dirs_with_the_same_name_are_isolated() {
+    let first = TempDir::new("same-name");
+    let marker = first.path.join("marker");
+    fs::write(&marker, "first").unwrap();
+
+    let second = TempDir::new("same-name");
+    assert_ne!(first.path, second.path);
+    assert!(!second.path.join("marker").exists());
+    fs::write(second.path.join("marker"), "second").unwrap();
+    let second_path = second.path.clone();
+    drop(second);
+
+    assert!(!second_path.exists());
+    assert_eq!(fs::read_to_string(marker).unwrap(), "first");
 }
 
 struct MockRunner {
@@ -414,15 +439,154 @@ fn vscode_highlights_only_valid_templates_in_strings_and_blocks() {
     }
 }
 
+const EDITOR_SYMBOL_SAMPLE: &str = r##"(dfl 1)
+(agent a"b)
+(run a"b "plain")
+(run draft a"b """
+raw
+""")
+(run-script #"task.sh") ; "comment
+(log "after")"##;
+
+#[test]
+fn vscode_keeps_embedded_quotes_in_agent_symbols() {
+    // Apply the root rules in grammar order. The sample has no nested escapes or templates.
+    let result = Command::new("ruby")
+        .args(["--disable-gems", "-EUTF-8", "-rjson", "-e"])
+        .arg(
+            r##"
+grammar = JSON.parse(File.read(ARGV[0]))
+rules = grammar.fetch('patterns').map do |entry|
+  key = entry.fetch('include')[1..-1]
+  rule = grammar.fetch('repository').fetch(key)
+  [key, Regexp.new(rule['match'] || rule.fetch('begin')), rule['end']]
+end
+text = ARGV[1]
+pos = 0
+while pos < text.size
+  if text[pos] =~ /\s/
+    pos += 1
+    next
+  end
+  match = nil
+  key, _, stop = rules.find do |_, pattern, _|
+    match = pattern.match(text, pos)
+    match && match.begin(0) == pos
+  end
+  abort "unmatched token at #{pos}" unless key
+  finish = match.end(0)
+  if stop
+    closing = Regexp.new(stop).match(text, finish) or abort "unclosed #{key} at #{pos}"
+    finish = closing.end(0)
+  end
+  abort "empty token at #{pos}" unless finish > pos
+  puts "#{key}:#{key == 'named-run' ? match[3] : text[pos...finish]}" unless key == 'punctuation'
+  pos = finish
+end
+"##,
+        )
+        .args([
+            "editors/vscode/syntaxes/dfl.tmLanguage.json",
+            EDITOR_SYMBOL_SAMPLE,
+        ])
+        .output();
+    let output = match result {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping TextMate regex coverage: ruby not found");
+            return;
+        }
+        other => other.unwrap(),
+    };
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        r##"form:dfl
+number:1
+form:agent
+symbol:a"b
+form:run
+symbol:a"b
+string:"plain"
+named-run:a"b
+block:"""
+raw
+"""
+form:run-script
+resource:#"task.sh"
+comment:; "comment
+form:log
+string:"after"
+"##
+    );
+}
+
+#[cfg(unix)]
+fn nvim_syntax_output(source: &str, samples: &[(&str, &str)]) -> Option<String> {
+    let temp = TempDir::new("nvim-syntax");
+    let script = temp.path.join("syntax.vim");
+    let actual = temp.path.join("matches");
+    fs::write(&script, source).unwrap();
+    for editor in ["nvim", "vim"] {
+        let result = Command::new(editor)
+            .args(["-u", "NONE", "-i", "NONE", "-n", "-es", "-S"])
+            .arg(&script)
+            .envs(samples.iter().copied())
+            .env("MATCHES", &actual)
+            .output();
+        let output = match result {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other.unwrap(),
+        };
+        assert!(output.status.success(), "{editor}: {output:?}");
+        return Some(fs::read_to_string(&actual).unwrap());
+    }
+    eprintln!("skipping Neovim syntax coverage: neither nvim nor vim found");
+    None
+}
+
+#[cfg(unix)]
+#[test]
+fn nvim_keeps_embedded_quotes_in_agent_symbols() {
+    let script = r##"
+call setline(1, split($SYMBOL_SAMPLE, "\n"))
+source editors/nvim/syntax/dfl.vim
+function! Check(lnum, token, expected)
+  let start = stridx(getline(a:lnum), a:token) + 1
+  call assert_true(start > 0, a:token)
+  for col in range(start, start + strlen(a:token) - 1)
+    let group = synIDattr(synID(a:lnum, col, 1), 'name')
+    let where = printf('%d:%d %s', a:lnum, col, a:token)
+    if empty(a:expected)
+      call assert_notmatch('^dfl\(String\|Block\|Resource\)', group, where)
+    else
+      call assert_equal(a:expected, group, where)
+    endif
+  endfor
+endfunction
+for lnum in [2, 3, 4]
+  call Check(lnum, 'a"b', '')
+endfor
+call Check(3, 'run', 'dflForm')
+call Check(3, '"plain"', 'dflString')
+call Check(4, 'run', 'dflForm')
+call Check(5, 'raw', 'dflBlock')
+call Check(7, 'run-script', 'dflForm')
+call Check(7, '#"task.sh"', 'dflResource')
+call Check(7, '; "comment', 'dflComment')
+call Check(8, 'log', 'dflForm')
+call Check(8, '"after"', 'dflString')
+call writefile(v:errors, $MATCHES)
+qa!
+"##;
+    if let Some(errors) = nvim_syntax_output(script, &[("SYMBOL_SAMPLE", EDITOR_SYMBOL_SAMPLE)]) {
+        assert!(errors.is_empty(), "{errors}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn nvim_highlights_only_valid_templates_in_strings_and_blocks() {
-    let temp = TempDir::new("nvim-templates");
-    let script = temp.path.join("templates.vim");
-    let actual = temp.path.join("matches");
-    fs::write(
-        &script,
-        r#"
+    let script = r#"
 set encoding=utf-8
 call setline(1, ['"' . $STRING_SAMPLE . '"', '"""', $BLOCK_SAMPLE, '"""'])
 source editors/nvim/syntax/dfl.vim
@@ -438,31 +602,18 @@ for lnum in [1, 3]
 endfor
 call writefile(matches, $MATCHES)
 qa!
-"#,
-    )
-    .unwrap();
+"#;
     let (string, string_matches) = editor_template_case(false);
     let (block, block_matches) = editor_template_case(true);
-    for editor in ["nvim", "vim"] {
-        let result = Command::new(editor)
-            .args(["-u", "NONE", "-i", "NONE", "-n", "-es", "-S"])
-            .arg(&script)
-            .env("STRING_SAMPLE", &string)
-            .env("BLOCK_SAMPLE", &block)
-            .env("MATCHES", &actual)
-            .output();
-        let output = match result {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            other => other.unwrap(),
-        };
-        assert!(output.status.success(), "{editor}: {output:?}");
+    if let Some(actual) = nvim_syntax_output(
+        script,
+        &[("STRING_SAMPLE", &string), ("BLOCK_SAMPLE", &block)],
+    ) {
         assert_eq!(
-            fs::read_to_string(&actual).unwrap(),
+            actual,
             format!("{}\n{}\n", string_matches.concat(), block_matches.concat())
         );
-        return;
     }
-    eprintln!("skipping Neovim syntax coverage: neither nvim nor vim found");
 }
 
 #[cfg(unix)]
@@ -697,30 +848,62 @@ fn vscode_upgrade_only_replaces_links_to_this_checkout() {
     let initial = entries("0.0.1", &old);
     fs::write(&registry, &initial).unwrap();
     let install = || {
-        Command::new("make")
+        let mut command = Command::new("make");
+        command
             .arg("install-vscode")
-            .arg(format!("VSCODE_EXTENSIONS={}", selected.display()))
-            .output()
-            .unwrap()
+            .arg(format!("VSCODE_EXTENSIONS={}", selected.display()));
+        command
     };
-    assert!(!install().status.success());
+    assert!(!install().output().unwrap().status.success());
     assert_eq!(fs::read_link(&link).unwrap(), temp.path);
     assert!(old.is_symlink());
     assert_eq!(fs::read_to_string(&registry).unwrap(), initial);
     fs::remove_file(&link).unwrap();
-    let expected = if Command::new("python3").arg("--version").output().is_ok() {
-        entries(env!("CARGO_PKG_VERSION"), &link)
-    } else {
-        initial
-    };
-    let expected = dfl::json::parse_json_line(&expected).unwrap();
-    for _ in 0..2 {
-        let output = install();
-        assert!(output.status.success(), "{output:?}");
+
+    // Limit only the recipe's PATH so make can still be found on the host.
+    let bin = temp.path.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    for tool in ["awk", "mkdir", "ln", "grep", "rm"] {
+        let executable = std::env::split_paths(&path)
+            .map(|dir| dir.join(tool))
+            .find(|file| file.is_file())
+            .unwrap();
+        symlink(executable.canonicalize().unwrap(), bin.join(tool)).unwrap();
+    }
+    let check_links = || {
         assert_eq!(fs::read_link(&link).unwrap(), src);
-        assert!(!old.is_symlink());
         assert_eq!(fs::read_link(&other).unwrap(), temp.path);
         assert_eq!(fs::read_link(&custom).unwrap(), src);
+    };
+    for _ in 0..2 {
+        let output = install()
+            .arg(format!("PATH={}", bin.display()))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        check_links();
+        assert_eq!(fs::read_to_string(&registry).unwrap(), initial);
+        assert_eq!(fs::read_link(&old).unwrap(), src);
+        let warning = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+        assert!(
+            warning.contains("python")
+                && (warning.contains("registry") || warning.contains("extensions.json")),
+            "{output:?}"
+        );
+    }
+
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipping VS Code registry migration: python3 not found");
+        return;
+    }
+    let expected = entries(env!("CARGO_PKG_VERSION"), &link);
+    let expected = dfl::json::parse_json_line(&expected).unwrap();
+    for _ in 0..2 {
+        let output = install().output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        check_links();
+        assert!(!old.is_symlink());
         let actual = fs::read_to_string(&registry).unwrap();
         assert_eq!(dfl::json::parse_json_line(&actual).unwrap(), expected);
     }
@@ -805,6 +988,135 @@ fn bundled_examples_are_formatted_valid_and_documented() {
                     assert_described(&program, &label);
                 }
             }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dynamic_workflow_resumes_draft_without_rerunning_the_generator() {
+    use run_isolation::{jsonl, read};
+    use std::os::unix::fs::symlink;
+
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/dynamic-workflow.dfl");
+    let source = r#"(dfl   1) (shell "touch executed") (return "$(touch expanded)")"#;
+    let formatted = dfl::format::format_source(source).unwrap();
+    for stage in ["write", "fmt", "check", "info"] {
+        let temp = TempDir::new("resume-draft");
+        let root = &temp.path;
+        let skill = root.join(".agents/skills/dfl");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: dfl\ndescription: test\n---\n",
+        )
+        .unwrap();
+        write_executable(
+            &root.join("fake-pi"),
+            &r#"#!/bin/sh
+printf '%s\n' "$DFL_AGENT_NAME" >> calls
+printf '%s\n' '{"type":"session","id":"test"}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":SOURCE}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+"#
+            .replace("SOURCE", &dfl::report::json_string(source)),
+        );
+        // Pause at a real CLI boundary, before fmt or after a successful static check.
+        write_executable(
+            &root.join("dfl"),
+            r#"#!/bin/sh
+set -e
+pause() {
+  cp "$1" snapshot
+  touch ready
+  exec sleep 20
+}
+case "$1" in
+  fmt|check|info) ;;
+  *) touch unexpected; exit 1 ;;
+esac
+for file in "$@"; do [ ! -f "$file" ] || break; done
+if [ "$1" = fmt ]; then
+  printf '%s/%s\n' "$(cd "$(dirname "$file")" && pwd -P)" "$(basename "$file")" >> drafts
+  if [ "$STOP_AFTER" = write ]; then pause "$file"; fi
+fi
+"$REAL_DFL" "$@"
+if [ "$STOP_AFTER" = "$1" ]; then pause "$file"; fi
+"#,
+        );
+        let command = || {
+            let mut cmd = suite_cli(&temp);
+            cmd.env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+                .env("REAL_DFL", env!("CARGO_BIN_EXE_dfl"));
+            cmd
+        };
+        let mut child = command()
+            .arg("run")
+            .arg(&example)
+            .args(["--pi-command", "fake-pi"])
+            .env("STOP_AFTER", stage)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let ready = root.join("ready");
+        assert!(
+            wait_for(Duration::from_secs(10), || ready.exists()
+                || child.try_wait().unwrap().is_some())
+                && ready.exists(),
+            "did not reach {stage}"
+        );
+        let run = only_run_dir(root);
+        let draft = run.join("artifacts/draft.dfl");
+        let published_early = draft.exists();
+        assert!(Command::new("kill")
+            .arg("-INT")
+            .arg(child.id().to_string())
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(child.wait().unwrap().code(), Some(130), "{stage}");
+        let snapshot = read(root.join("snapshot"));
+        if stage == "write" {
+            assert_eq!(snapshot.trim_end(), source);
+        } else {
+            assert_eq!(snapshot, formatted, "{stage}");
+        }
+
+        let resume = |code| jsonl(command().arg("resume").arg(run.file_name().unwrap()), code);
+        if stage == "info" {
+            // A foreign file and even a link to identical bytes must be refused.
+            fs::write(&draft, "unrelated").unwrap();
+            resume(1);
+            assert_eq!(read(&draft), "unrelated");
+            fs::remove_file(&draft).unwrap();
+            let target = draft.with_file_name("target.dfl");
+            fs::write(&target, &formatted).unwrap();
+            symlink(&target, &draft).unwrap();
+            resume(1);
+            assert_eq!(fs::read_link(&draft).unwrap(), target);
+            assert_eq!(read(&target), formatted);
+            // Simulate publication just before the shell completion was journaled.
+            fs::remove_file(&draft).unwrap();
+            fs::rename(target, &draft).unwrap();
+        }
+        let events = resume(0);
+        assert_eq!(
+            events_of(&events, "return")[0].str_field("text"),
+            draft.to_str().unwrap()
+        );
+        assert!(!published_early, "draft published before {stage} completed");
+        if stage == "write" {
+            let paths = read(root.join("drafts"));
+            let drafts: Vec<_> = paths.lines().map(Path::new).collect();
+            assert_eq!(drafts.len(), 2);
+            assert_ne!(drafts[0], drafts[1]);
+            assert!(drafts.iter().all(|p| p.starts_with(run.join("artifacts"))));
+        }
+        assert!(draft.symlink_metadata().unwrap().is_file());
+        assert_eq!(read(&draft), formatted);
+        assert_eq!(read(root.join("calls")), "generator\n");
+        for marker in ["executed", "expanded", "unexpected"] {
+            assert!(!root.join(marker).exists(), "{stage}: {marker}");
         }
     }
 }
@@ -5542,6 +5854,52 @@ fn skill_name_resolves_from_home_root() {
 
 #[cfg(unix)]
 #[test]
+fn unterminated_skill_header_neither_shadows_home_nor_duplicates_local_skill() {
+    let temp = TempDir::new("skill-name-unterminated");
+    let workspace = temp.path.join("workspace");
+    let home = temp.path.join("home");
+    let incomplete = workspace.join(".agents/skills/incomplete");
+    fs::create_dir_all(&incomplete).unwrap();
+    let header = "---\nname: review\ndescription: Review files\n";
+    fs::write(incomplete.join("SKILL.md"), header).unwrap();
+    let config = temp.path.join("init.dfl");
+    fs::write(&config, "(dfl 1)\n").unwrap();
+    let program = temp.path.join("task.dfl");
+    fs::write(
+        &program,
+        "(dfl 1)\n(agent a :skills (\"skill:review\"))\n(run a \"x\")\n",
+    )
+    .unwrap();
+
+    for expected in [
+        home.join(".agents/skills/global"),
+        workspace.join(".agents/skills/local"),
+    ] {
+        fs::create_dir_all(&expected).unwrap();
+        fs::write(expected.join("SKILL.md"), format!("{header}---\n")).unwrap();
+        for adapter in ["pi", "codex"] {
+            let output = cli_run(&program, &workspace, None, &config)
+                .env("HOME", &home)
+                .args(["--adapter", adapter, "--dry-run", "--output", "jsonl"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{adapter}: {output:?}");
+            let events = parse_jsonl_stdout(&String::from_utf8_lossy(&output.stdout));
+            let dry_runs = events_of(&events, "dry_run");
+            assert_eq!(dry_runs.len(), 1);
+            assert_eq!(
+                dry_runs[0].get("skills"),
+                Some(&TestJson::Array(vec![TestJson::String(
+                    expected.display().to_string()
+                )])),
+                "{adapter}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn skill_name_errors_are_reported_before_agent_run() {
     let temp = TempDir::new("skill-name-errors");
     let config = temp.path.join("init.dfl");
@@ -5550,6 +5908,9 @@ fn skill_name_errors_are_reported_before_agent_run() {
     fs::create_dir_all(&empty_home).unwrap();
     let workspace = temp.path.join("workspace");
     fs::create_dir_all(workspace.join("skill:foo")).unwrap();
+    let incomplete = workspace.join(".agents/skills/incomplete");
+    fs::create_dir_all(&incomplete).unwrap();
+    fs::write(incomplete.join("SKILL.md"), "---\nname: foo\n").unwrap();
 
     let missing = temp.path.join("missing.dfl");
     fs::write(
@@ -7978,13 +8339,12 @@ fn cli_fmt_width_agrees_across_modes_and_skips_config_when_explicit() {
     }
 }
 
-#[test]
-fn cli_fmt_rejects_unknown_config_adapter_before_formatting_in_every_mode() {
-    let dir = TempDir::new("fmt-unknown-adapter");
+fn assert_fmt_rejects_config_in_every_mode(config: &str, env_adapter: &str, diagnostic: &str) {
+    let dir = TempDir::new("fmt-invalid-config");
     let path = dir.path.join("job");
     let source = "(dfl   1)";
     fs::write(&path, source).unwrap();
-    fs::write(dir.path.join("init"), "(dfl 1)(set :adapter \"bogus\")").unwrap();
+    fs::write(dir.path.join("init"), config).unwrap();
     for args in [
         &["job"][..],
         &["--check", "job"],
@@ -7992,7 +8352,7 @@ fn cli_fmt_rejects_unknown_config_adapter_before_formatting_in_every_mode() {
         &["--stdin"],
     ] {
         let output = fmt_command(&dir)
-            .env("DFL_ADAPTER", "pi")
+            .env("DFL_ADAPTER", env_adapter)
             .args(["--config", "init"])
             .args(args)
             .stdin(fs::File::open(&path).unwrap())
@@ -8000,11 +8360,58 @@ fn cli_fmt_rejects_unknown_config_adapter_before_formatting_in_every_mode() {
             .unwrap();
         assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("unknown agent adapter 'bogus'"),
+            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
             "{args:?}: {output:?}"
         );
         assert!(output.stdout.is_empty(), "{args:?}");
         assert_eq!(fs::read_to_string(&path).unwrap(), source, "{args:?}");
+    }
+}
+
+#[test]
+fn cli_fmt_rejects_unknown_config_adapter_before_formatting_in_every_mode() {
+    assert_fmt_rejects_config_in_every_mode(
+        r#"(dfl 1)(set :adapter "bogus")"#,
+        "pi",
+        "unknown agent adapter 'bogus'",
+    );
+}
+
+#[test]
+fn cli_fmt_validates_agent_vars_against_only_the_configured_adapter() {
+    let dir = TempDir::new("fmt-agent-vars");
+    fs::write(dir.path.join("job"), "(dfl   1)").unwrap();
+    let profiles = r#"
+        (adapter pi :models ((fast "f") (smart "s") (draft "d")))
+        (adapter codex :models ((fast "f") (smart "s") (review "r")))"#;
+    for (selection, env_adapter, valid, invalid) in [
+        ("", "codex", "draft", "review"),
+        (r#"(set :adapter "codex")"#, "pi", "review", "draft"),
+    ] {
+        let config = |model: &str, models: &str| {
+            format!(r#"(dfl 1){selection}(set :agent-vars (model "{model}")){models}"#)
+        };
+        let bad = config(invalid, profiles);
+        assert_fmt_rejects_config_in_every_mode(
+            &bad,
+            env_adapter,
+            &format!(":agent-vars references unknown model profile '{invalid}'"),
+        );
+        for (settings, args) in [
+            (config(valid, profiles), &[][..]),
+            (config(invalid, ""), &[]),
+            (bad, &["--width", "80"]),
+        ] {
+            fs::write(dir.path.join("init"), &settings).unwrap();
+            let output = fmt_command(&dir)
+                .env("DFL_ADAPTER", env_adapter)
+                .args(["--config", "init", "--stdout", "job"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{settings} {args:?}: {output:?}");
+            assert_eq!(output.stdout, b"(dfl 1)\n");
+        }
     }
 }
 
@@ -9112,6 +9519,12 @@ fn cli_jsonl_events_are_unaffected_by_verbose() {
 printf '%s\n' '{{"type":"session","version":3,"id":"test","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/tmp"}}'
 printf '%s\n' '{{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{{"command":"{long_command}"}}}}'
 printf '%s\n' '{{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false}}'
+printf '%s\n' '{{"type":"tool_execution_start","toolCallId":"c2","toolName":"custom","args":{{"payload":"private-payload-marker"}}}}'
+printf '%s\n' '{{"type":"tool_execution_end","toolCallId":"c2","toolName":"custom","isError":false}}'
+printf '%s\n' '{{"type":"tool_execution_start","toolCallId":"c3","toolName":"custom","args":{{"payload":"private-payload-marker","query":"DFL output"}}}}'
+printf '%s\n' '{{"type":"tool_execution_end","toolCallId":"c3","toolName":"custom","isError":false}}'
+printf '%s\n' '{{"type":"tool_execution_start","toolCallId":"c4","toolName":"custom","args":{{"path":"./src/lib.rs"}}}}'
+printf '%s\n' '{{"type":"tool_execution_end","toolCallId":"c4","toolName":"custom","isError":false}}'
 printf 'err1\n' >&2
 printf 'err2\n' >&2
 printf 'err3\n' >&2
@@ -9145,7 +9558,12 @@ printf '%s\n' '{{"type":"agent_settled","aborted":false}}'
         let stdout = String::from_utf8_lossy(&output.stdout);
         let events = parse_jsonl_stdout(&stdout);
         let tools = events_of(&events, "tool");
-        assert_eq!(tools.len(), 1, "stdout: {stdout}");
+        assert_eq!(tools.len(), 4, "stdout: {stdout}");
+        assert_eq!(tools[1].str_field("tool"), "custom");
+        assert!(tools[1].null_field("detail"), "{suffix}: {:?}", tools[1]);
+        assert!(!format!("{tools:?}").contains("private-payload-marker"));
+        assert_eq!(tools[2].str_field("detail"), "\"DFL output\"");
+        assert_eq!(tools[3].str_field("detail"), "src/lib.rs");
         let detail = tools[0].str_field("detail");
         assert!(detail.ends_with("…\""), "detail: {detail}");
         assert!(detail.chars().count() < 100, "detail: {detail}");
@@ -17210,19 +17628,24 @@ echo edited >>draft"#,
     }
 
     #[test]
-    fn git_index_examples_reject_isolation_before_invoking_git() {
-        let temp = TempDir::new("git-index-examples");
+    fn direct_git_examples_reject_isolation_before_invoking_git() {
+        let temp = TempDir::new("direct-git-examples");
         let root = &temp.path;
         let config = root.join("init.dfl");
-        fs::write(&config, "(dfl 1)\n").unwrap();
         let marker = root.join("git-called");
         write_executable(&root.join("git"), "#!/bin/sh\n: > \"$MARKER\"\nexit 1\n");
-        for file in ["workflows/review-changes.dfl", "param-fail.dfl"] {
+        for (file, settings, flags) in [
+            ("workflows/review-changes.dfl", "", &["--isolate"][..]),
+            ("param-fail.dfl", "", &["--isolate"]),
+            ("shell.dfl", "", &["--isolate"]),
+            ("shell.dfl", "(set :isolate #t)", &[]),
+        ] {
+            fs::write(&config, format!("(dfl 1)\n{settings}\n")).unwrap();
             let source = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("examples")
                 .join(file);
             let out = cli_run(&source, root, None, &config)
-                .arg("--isolate")
+                .args(flags)
                 .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
                 .env("MARKER", &marker)
                 .output()
@@ -17234,6 +17657,43 @@ echo edited >>draft"#,
                     .contains(":isolate #f requires direct execution"),
                 "{file}: {out:?}"
             );
+        }
+    }
+
+    #[test]
+    fn shell_example_returns_project_history_for_a_path_with_spaces() {
+        let temp = repo("shell-history");
+        let root = &temp.path;
+        let path = "release notes.txt";
+        for subject in ["Add notes", "Update notes"] {
+            fs::write(root.join(path), subject).unwrap();
+            git(root, &["add", path]);
+            git(
+                root,
+                &["commit", "--no-gpg-sign", "-qm", subject, "--", path],
+            );
+        }
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/shell.dfl");
+        let config = root.join("init.dfl");
+        for (settings, flags) in [("", &[][..]), ("(set :isolate #t)", &["--no-isolate"])] {
+            fs::write(&config, format!("(dfl 1)\n{settings}\n")).unwrap();
+            let mut run = cli_run(&source, root, None, &config);
+            let mut exec = cli_exec(&source, root, &config);
+            for cmd in [&mut run, &mut exec] {
+                cmd.env_clear()
+                    .env("HOME", root)
+                    .env("PATH", std::env::var_os("PATH").unwrap())
+                    .args(flags)
+                    .arg("--param")
+                    .arg(format!("path={path}"));
+            }
+            let events = jsonl(&mut run, 0);
+            let history = events_of(&events, "return")[0].str_field("text");
+            let lines = history.lines().collect::<Vec<_>>();
+            assert_eq!(lines.len(), 2, "{history}");
+            assert!(lines[0].ends_with(" Update notes"), "{history}");
+            assert!(lines[1].ends_with(" Add notes"), "{history}");
+            assert_eq!(success(&mut exec), format!("{history}\n"));
         }
     }
 
@@ -17763,6 +18223,125 @@ mod gates {
     }
 
     #[test]
+    fn resource_script_keeps_siblings_when_its_directory_is_the_program_workspace() {
+        for mode in ["--no-isolate", "--isolate"] {
+            let temp = repo("script-workspace");
+            let root = &temp.path;
+            let lib = root.join("lib");
+            for skipped in [".dfl/runs", "node_modules", ".venv", "__pycache__"] {
+                fs::create_dir_all(lib.join(skipped)).unwrap();
+                fs::write(lib.join(skipped).join("ignored"), "excluded").unwrap();
+            }
+            fs::write(lib.join("input"), "original").unwrap();
+            std::os::unix::fs::symlink("input", lib.join("link")).unwrap();
+            fs::write(
+                lib.join("task.sh"),
+                r#"set -eu
+here=$(dirname "$0")
+test ! -L "$here/link"
+test ! -e "$here/link"
+cat "$here/input" >> result
+"#,
+            )
+            .unwrap();
+            let mut cmd = workflow_with_header(
+                root,
+                "",
+                r#" :workspace "lib""#,
+                r#"(run-script #"lib/task.sh" :interpreter "/bin/sh")
+(gate review "Continue?")
+(run-script #"lib/task.sh" :interpreter "/bin/sh")"#,
+            );
+            let events = jsonl(cmd.arg(mode), 3);
+            let run = only_run_dir(&lib);
+            let copies = source_copies(&run);
+            assert_eq!(copies.len(), 3, "{mode}: only workflow, script and input");
+            assert!(copies.iter().any(|bytes| bytes == b"original"));
+            let work = if mode == "--isolate" {
+                run.join("workspace")
+            } else {
+                lib.clone()
+            };
+            assert_eq!(read(work.join("result")), "original");
+            for name in ["task.sh", "input"] {
+                fs::remove_file(lib.join(name)).unwrap();
+                if work != lib {
+                    fs::remove_file(work.join(name)).unwrap();
+                }
+            }
+            jsonl(&mut decide(root, pending(&events), "approve"), 0);
+            assert_eq!(read(work.join("result")), "originaloriginal");
+        }
+    }
+
+    #[test]
+    fn script_workspace_tree_does_not_freeze_a_child_before_first_load() {
+        for mode in ["--no-isolate", "--isolate"] {
+            let temp = repo("script-workspace-child");
+            let root = &temp.path;
+            let lib = root.join("lib");
+            fs::create_dir_all(lib.join("nested")).unwrap();
+            fs::write(lib.join("child.dfl"), r#"(dfl 1) (fail "stale child")"#).unwrap();
+            fs::write(lib.join("nested/step.sh"), "exit 1").unwrap();
+            fs::write(lib.join("nested/data"), "original").unwrap();
+            fs::write(
+                lib.join("task.sh"),
+                r#"set -eu
+printf '%s' '(dfl 1) (run-script #"nested/step.sh" :interpreter "/bin/sh")' > child.dfl
+printf '%s' 'cat "$(dirname "$0")/data" >> result' > nested/step.sh
+printf updated > nested/data
+cat "$(dirname "$0")/nested/data" >> result
+"#,
+            )
+            .unwrap();
+            let mut cmd = workflow_with_header(
+                root,
+                "",
+                r#" :workspace "lib""#,
+                r#"(run-script #"lib/task.sh" :interpreter "/bin/sh")
+(run-file "child.dfl")
+(gate review "Continue?")
+(run-file "child.dfl")"#,
+            );
+            let events = jsonl(cmd.arg(mode), 3);
+            let work = if mode == "--isolate" {
+                only_run_dir(&lib).join("workspace")
+            } else {
+                lib
+            };
+            assert_eq!(read(work.join("result")), "originalupdated", "{mode}");
+            fs::remove_file(work.join("child.dfl")).unwrap();
+            fs::remove_dir_all(work.join("nested")).unwrap();
+            jsonl(&mut decide(root, pending(&events), "approve"), 0);
+            assert_eq!(
+                read(work.join("result")),
+                "originalupdatedupdated",
+                "{mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn script_workspace_does_not_capture_redirected_run_storage() {
+        let temp = TempDir::new("script-workspace-linked-state");
+        let root = &temp.path;
+        let lib = root.join("lib");
+        fs::create_dir_all(lib.join("state/runs")).unwrap();
+        std::os::unix::fs::symlink("state", lib.join(".dfl")).unwrap();
+        fs::write(lib.join("state/runs/private"), "previous run").unwrap();
+        fs::write(lib.join("task.sh"), "exit 0").unwrap();
+        let mut cmd = workflow_with_header(
+            root,
+            "",
+            r#" :workspace "lib""#,
+            r#"(run-script #"lib/task.sh" :interpreter "/bin/sh")"#,
+        );
+        jsonl(cmd.arg("--no-isolate"), 0);
+        let copies = source_copies(&only_run_dir(&lib));
+        assert_eq!(copies.len(), 2, "only workflow and script");
+    }
+
+    #[test]
     fn gate_resumes_nested_workflow_with_the_complete_workflows_tree() {
         for mode in ["--no-isolate", "--isolate"] {
             let temp = repo("workflow-tree");
@@ -17967,6 +18546,38 @@ if secret.exists() or secret.is_symlink():
         );
         jsonl(&mut cmd, 0);
         assert_eq!(read(root.join("calls")), "originaloriginal");
+    }
+
+    #[test]
+    fn resume_requires_an_exact_unsigned_integer_sources_ready_count() {
+        let temp = TempDir::new("sources-ready-count");
+        let root = &temp.path;
+        let mut cmd = workflow(root, "", r#"(shell "test -f ready && touch continued")"#);
+        jsonl(&mut cmd, 1);
+        let run = only_run_dir(root);
+        let journal = run.join("journal.jsonl");
+        let records = read(&journal);
+        let valid = r#"{"type":"sources_ready","count":1}"#;
+        assert!(records.lines().any(|line| line == valid));
+        fs::write(root.join("ready"), "").unwrap();
+
+        for invalid in [
+            r#"{"type":"sources_ready","count":1.5}"#,
+            r#"{"type":"sources_ready","count":1.0}"#,
+            r#"{"type":"sources_ready","count":-1}"#,
+            r#"{"type":"sources_ready","count":"1"}"#,
+            r#"{"type":"sources_ready"}"#,
+            r#"{"type":"sources_ready","count":2}"#,
+        ] {
+            fs::write(&journal, records.replace(valid, invalid)).unwrap();
+            let out = action(&run, "resume").output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{invalid}: {out:?}");
+            assert!(!root.join("continued").exists(), "{invalid}");
+        }
+
+        fs::write(&journal, records).unwrap();
+        jsonl(&mut action(&run, "resume"), 0);
+        assert!(root.join("continued").exists());
     }
 
     #[test]
@@ -18271,6 +18882,28 @@ if secret.exists() or secret.is_symlink():
         std::os::unix::fs::symlink("state", root.join(".dfl")).unwrap();
         jsonl(&mut gate(root, &[request.str_field("run_id")]), 1);
         jsonl(&mut decide(root, request, "approve"), 1);
+    }
+
+    #[test]
+    fn selected_is_false_for_a_skipped_gate_and_true_for_the_chosen_id() {
+        let temp = TempDir::new("gate-conditional-selection");
+        let root = &temp.path;
+        let steps = r#"
+(if (exists? "ask") (gate checks "Choose checks." :choices ((unit "Unit"))))
+(if (selected? "checks" "unit") (return "selected") (return "skipped"))"#;
+        let skipped = jsonl(&mut workflow(root, "", steps), 0);
+        assert_eq!(
+            events_of(&skipped, "return")[0].str_field("text"),
+            "skipped"
+        );
+
+        fs::write(root.join("ask"), "").unwrap();
+        let started = jsonl(&mut workflow(root, "", steps), 3);
+        let done = jsonl(
+            decide(root, pending(&started), "approve").args(["--select", "unit"]),
+            0,
+        );
+        assert_eq!(events_of(&done, "return")[0].str_field("text"), "selected");
     }
 
     #[test]
@@ -18832,6 +19465,43 @@ if secret.exists() or secret.is_symlink():
     }
 
     #[test]
+    fn legacy_marker_cannot_authorize_manual_or_automatic_publication() {
+        for auto in [false, true] {
+            let temp = repo("legacy-publication");
+            let root = &temp.path;
+            let mut cmd = workflow(
+                root,
+                "",
+                r#"(shell "echo agent >draft; echo private >result")
+(gate review "Review.")"#,
+            );
+            let start = jsonl(cmd.arg("--auto-apply"), 3);
+            let run = only_run_dir(root);
+            let marker = run.join("isolated");
+            let saved = read(&marker);
+            fs::write(&marker, saved.split_once('\n').unwrap().0).unwrap();
+            git(root, &["checkout", "-qb", "other-branch"]);
+            // An add/add conflict would publish both the clean edit and index stages.
+            fs::write(root.join("result"), "mine\n").unwrap();
+            let index = fs::read(root.join(".git/index")).unwrap();
+
+            let events = if auto {
+                let events = jsonl(&mut decide(root, pending(&start), "approve"), 1);
+                assert_eq!(events_of(&events, "done")[0].str_field("status"), "ok");
+                events
+            } else {
+                jsonl(&mut action(&run, "apply"), 1)
+            };
+            assert_eq!(events_of(&events, "apply_start").len(), 1);
+            assert_eq!(dfl::isolation::publication_status(&run), "pending");
+            assert_eq!(read(root.join("draft")), "working\n");
+            assert_eq!(read(root.join("result")), "mine\n");
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+            assert_eq!(read(run.join("workspace/result")), "private\n");
+        }
+    }
+
+    #[test]
     fn manual_partial_apply_requires_the_launch_branch_and_does_not_approve_a_gate() {
         let temp = repo("partial-apply");
         let root = &temp.path;
@@ -18892,7 +19562,9 @@ if secret.exists() or secret.is_symlink():
 
 #[cfg(unix)]
 mod document_contracts {
+    use super::run_isolation::{action, read, repo};
     use super::*;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
     const REVIEW: &str = r#"(spec review :format markdown :title "Decision"
   :sections ((section "Verdict" :enum ("PASS" "FAIL") :instructions "Literal {{prompt}}")
@@ -19003,6 +19675,76 @@ mod document_contracts {
         );
         fs::write(&data, r#"{"a/b~c":[1,2]}"#).unwrap();
         success(&mut cmd);
+    }
+
+    #[test]
+    fn json_contract_check_identifies_missing_schema_resource() {
+        let temp = TempDir::new("json-contract-missing-resource");
+        fs::write(
+            temp.path.join("task.dfl"),
+            r#"(dfl 1)
+(spec invoice :format json
+  :schema #"missing.json")
+(return)"#,
+        )
+        .unwrap();
+        let out = suite_cli(&temp)
+            .args(["check", "task.dfl"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        for field in [
+            "3:11: validate:",
+            "task.dfl:3:11:",
+            "spec 'invoice'",
+            ":schema",
+            "missing.json",
+            "cannot be resolved",
+        ] {
+            assert!(err.contains(field), "missing {field:?} in {err}");
+        }
+    }
+
+    #[test]
+    fn json_contract_check_keeps_include_chain_for_non_utf8_schema_resource() {
+        let temp = TempDir::new("json-contract-invalid-resource");
+        fs::write(
+            temp.path.join("task.dfl"),
+            "(dfl 1)\n(include #\"bundle.dfl\")\n(return)",
+        )
+        .unwrap();
+        fs::write(
+            temp.path.join("bundle.dfl"),
+            "(dfl 1 :type library)\n(include #\"rules.dfl\")",
+        )
+        .unwrap();
+        fs::write(
+            temp.path.join("rules.dfl"),
+            r#"(dfl 1 :type library)
+(spec receipt :format json
+  :schema #"broken.json")"#,
+        )
+        .unwrap();
+        fs::write(temp.path.join("broken.json"), [0xff]).unwrap();
+        let out = suite_cli(&temp)
+            .args(["check", "task.dfl"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        for field in [
+            "2:10: validate:",
+            "task.dfl:2:10: include ",
+            "bundle.dfl:2:10: include ",
+            "rules.dfl:3:11:",
+            "spec 'receipt'",
+            ":schema",
+            "broken.json",
+            "cannot read UTF-8 file",
+        ] {
+            assert!(err.contains(field), "missing {field:?} in {err}");
+        }
     }
 
     #[test]
@@ -19506,6 +20248,96 @@ fi
     }
 
     #[test]
+    fn codex_interrupt_during_app_server_timeout_preserves_correction() {
+        check_codex_correction_timeout("app-server", true);
+    }
+
+    #[test]
+    fn codex_interrupt_during_mcp_timeout_preserves_correction() {
+        check_codex_correction_timeout("mcp", true);
+    }
+
+    #[test]
+    fn codex_correction_timeout_without_interrupt_remains_a_failure() {
+        for phase in ["app-server", "mcp"] {
+            check_codex_correction_timeout(phase, false);
+        }
+    }
+
+    fn check_codex_correction_timeout(phase: &str, interrupt: bool) {
+        let temp = TempDir::new(&format!("codex-timeout-{phase}-{interrupt}"));
+        let root = &temp.path;
+        let mut cmd = native(root, "codex", RETRY);
+        fs::write(
+            root.join("init.dfl"),
+            "(dfl 1)\n(set :agent-timeout \"1s\")\n",
+        )
+        .unwrap();
+        fs::rename(root.join("stub"), root.join("native")).unwrap();
+        // Stall only the first correction. Signal DFL from the TERM handler so
+        // the deadline has already expired and group cleanup is in progress.
+        write_executable(
+            &root.join("stub"),
+            codex_stub!(
+                r#"
+if [ ! -f out.ids ] || [ "$1" != "${DFL_TEST_TIMEOUT_PHASE:-}" ]; then exec ./native "$@"; fi
+if [ "$1" = app-server ]; then
+  start_turn false
+  [ "$id" = "$(cat out.ids)" ]
+fi
+printf '%s' "$DFL_AGENT_PROMPT" > interrupted.prompt
+sleep 30 &
+sleeper=$!
+trap 'echo $$ > stopped.pid; if [ "$DFL_TEST_INTERRUPT" = true ]; then kill -INT "$PPID"; fi; wait "$sleeper" || :; exit 0' TERM
+wait "$sleeper"
+"#
+            ),
+        );
+        cmd.env("DFL_TEST_TIMEOUT_PHASE", phase)
+            .env("DFL_TEST_INTERRUPT", interrupt.to_string());
+        let (out, _) = command_with_deadline(cmd, Duration::from_secs(8));
+        let group = read(root.join("stopped.pid")).trim().parse().unwrap();
+        assert!(!dfl::cancel::process_group_alive(group));
+        let run = only_run_dir(root);
+        let journal = parse_jsonl_stdout(&read(run.join("journal.jsonl")));
+        let status = events_of(&journal, "status")
+            .last()
+            .unwrap()
+            .str_field("status");
+        if !interrupt {
+            assert_eq!(out.status.code(), Some(1), "{phase}: {out:?}");
+            assert_eq!(status, "failed");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("agent 'writer' timed out after 1s")
+            );
+            return;
+        }
+
+        assert_eq!(out.status.code(), Some(130), "{phase}: {out:?}");
+        assert_eq!(status, "interrupted");
+        assert!(events_of(&journal, "leaf").is_empty());
+        let retries = events_of(&journal, "retry");
+        assert_eq!(retries.len(), 2);
+        assert_eq!(retries[1].u64_field("remaining"), 1);
+        let id = read(root.join("out.ids"));
+        let session = Path::new(retries[1].str_field("session_dir"));
+        assert_eq!(read(session.join("session.id")), id.trim());
+        assert!(Path::new(&read(root.join("out.history"))).is_file());
+
+        // The replay still fails validation, leaving exactly one more correction.
+        success(action(&run, "resume").env("CODEX_HOME", root));
+        assert_eq!(
+            read(root.join("out.prompt2")),
+            read(root.join("interrupted.prompt"))
+        );
+        assert_eq!(read(root.join("out.ids")), id.repeat(3));
+        let journal = parse_jsonl_stdout(&read(run.join("journal.jsonl")));
+        let retries = events_of(&journal, "retry");
+        assert_eq!(retries.len(), 3);
+        assert_eq!(retries[2].u64_field("remaining"), 0);
+    }
+
+    #[test]
     fn interrupted_correction_keeps_session_and_budget_when_step_end_logging_fails() {
         for adapter in ["pi", "codex"] {
             let temp = TempDir::new(&format!("contract-step-end-{adapter}"));
@@ -19527,6 +20359,117 @@ fi
             );
             assert_eq!(events_of(&events(root), "contract_error").len(), 3);
         }
+    }
+
+    fn interrupt_isolated_correction(root: &Path, adapter: &str) -> (PathBuf, PathBuf) {
+        fs::write(root.join("pause"), "").unwrap();
+        let mut child = native(root, adapter, RETRY)
+            .arg("--isolate")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let runs = root.join(".dfl/runs");
+        assert!(wait_for(Duration::from_secs(10), || {
+            fs::read_dir(&runs).is_ok_and(|mut dirs| {
+                dirs.any(|d| d.unwrap().path().join("workspace/waiting").exists())
+            })
+        }));
+        success(Command::new("kill").arg("-INT").arg(child.id().to_string()));
+        assert_eq!(child.wait().unwrap().code(), Some(130));
+
+        let run = only_run_dir(root);
+        let journal = parse_jsonl_stdout(&read(run.join("journal.jsonl")));
+        let retries = events_of(&journal, "retry");
+        assert_eq!(retries.len(), 2);
+        let session = PathBuf::from(retries[1].str_field("session_dir"));
+        assert_eq!(session.parent(), Some(run.as_path()));
+        assert!(session.join("session.id").is_file());
+        (run, session)
+    }
+
+    fn check_discard_correction(adapter: &str) {
+        let temp = repo(&format!("discard-correction-{adapter}"));
+        let (run, session) = interrupt_isolated_correction(&temp.path, adapter);
+        let history = PathBuf::from(read(run.join("workspace/out.history")));
+        assert!(history.starts_with(&session) && history.is_file());
+        let journal = read(run.join("journal.jsonl"));
+        let log = read(run.join("logs/run.jsonl"));
+        let unrelated = run.join(".session-1-2-3");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&unrelated)
+            .unwrap();
+        fs::write(unrelated.join("keep"), "unrelated").unwrap();
+
+        success(&mut action(&run, "discard"));
+        assert!(!session.exists(), "{adapter}: {}", session.display());
+        assert_eq!(read(unrelated.join("keep")), "unrelated");
+        // A completed discard must not authorize deletion at a reused path.
+        fs::rename(&unrelated, &session).unwrap();
+        success(&mut action(&run, "discard"));
+        assert_eq!(read(session.join("keep")), "unrelated");
+        assert!(read(run.join("journal.jsonl")).starts_with(&journal));
+        assert!(read(run.join("logs/run.jsonl")).starts_with(&log));
+    }
+
+    #[test]
+    fn discard_removes_interrupted_pi_correction() {
+        check_discard_correction("pi");
+    }
+
+    #[test]
+    fn discard_removes_interrupted_codex_correction() {
+        check_discard_correction("codex");
+    }
+
+    #[test]
+    fn discard_preserves_original_codex_home_and_rollout() {
+        let temp = repo("discard-codex-login");
+        fs::write(temp.path.join("auth.json"), "{}").unwrap();
+        let (run, session) = interrupt_isolated_correction(&temp.path, "codex");
+        assert_eq!(
+            PathBuf::from(read(run.join("workspace/out.home"))),
+            temp.path
+        );
+        let history = PathBuf::from(read(run.join("workspace/out.history")));
+        let rollout = read(&history);
+        success(&mut action(&run, "discard"));
+        assert_eq!(read(temp.path.join("auth.json")), "{}");
+        assert_eq!(read(history), rollout);
+        assert!(!session.exists());
+    }
+
+    #[test]
+    fn discard_resumes_session_cleanup_after_workspace_removal() {
+        let temp = repo("discard-correction-recovery");
+        let (run, session) = interrupt_isolated_correction(&temp.path, "pi");
+        // Reproduce a pending discard after the first Git directory was removed.
+        let marker = read(run.join("isolated"));
+        let header = marker.lines().next().unwrap();
+        let db = fs::metadata(run.join("snapshots.git")).unwrap();
+        let pending = format!("{header} {}:{}", db.dev(), db.ino());
+        fs::write(run.join("discarded"), pending).unwrap();
+        fs::remove_dir_all(run.join("workspace")).unwrap();
+        success(&mut action(&run, "discard"));
+        assert!(!session.exists());
+        assert!(!run.join("snapshots.git").exists());
+        assert!(read(run.join("discarded")).is_empty());
+    }
+
+    #[test]
+    fn discard_does_not_remove_a_substituted_session_directory() {
+        let temp = repo("discard-correction-substitution");
+        let (run, session) = interrupt_isolated_correction(&temp.path, "pi");
+        let saved = run.join("saved");
+        fs::rename(&session, &saved).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&session).unwrap();
+        fs::copy(saved.join("session.id"), session.join("session.id")).unwrap();
+        fs::write(session.join("keep"), "replacement").unwrap();
+        let out = action(&run, "discard").output().unwrap();
+        assert!(matches!(out.status.code(), Some(0 | 1)), "{out:?}");
+        assert_eq!(read(session.join("keep")), "replacement");
+        assert!(saved.join("session.id").is_file());
     }
 
     #[test]

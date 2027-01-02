@@ -126,6 +126,39 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
 
 ### Fixed
 
+- VS Code and Neovim no longer treat a quote inside a symbol such as `a"b`
+  as the start of a string, so subsequent forms keep their highlighting.
+- [Dynamic workflow](examples/dynamic-workflow.dfl) now publishes `draft.dfl`
+  only after static checks pass. Resuming an interrupted shell step reuses
+  the generator's answer without overwriting an existing file or symlink.
+- `dfl resume` now rejects fractional `sources_ready.count` values in the
+  journal instead of truncating them when checking source snapshots.
+- Pi and Codex now ignore unclosed `SKILL.md` frontmatter during `skill:<name>`
+  lookup, so incomplete files no longer hide global skills or cause false
+  duplicate matches.
+- Errors loading a JSON schema resource now identify the `spec` name and
+  `:schema` alongside the resource path and original cause.
+- Codex corrections no longer fail when a server omits `thread.turns` and
+  replays [token totals](docs/runtime.md#codex-events-and-usage) for several
+  past turns. DFL reports only the new turn's usage when it can determine it.
+- Resource scripts now keep their [saved helpers](docs/runtime.md#source-snapshots)
+  when the workflow sets `:workspace` to the script subdirectory. This
+  snapshot does not freeze workspace `run-file` children before first use.
+- Cancelling while DFL stops a timed-out Codex app-server or MCP discovery
+  process now reports `interrupted` (exit `130`). Resume keeps the original
+  thread and remaining correction budget.
+- [Discard](docs/runtime.md#discard) now removes private Pi and Codex session
+  directories left by interrupted corrections. It keeps the journal, logs and
+  history in the original `CODEX_HOME`.
+- Publishing an isolated run now preserves local file permissions as well as
+  contents when binary edits conflict.
+- JSONL `tool.detail` now returns `null` for unknown tools without a recognized
+  string argument instead of exposing an arbitrary argument value.
+- Validation now accepts `selected?` after a conditional `gate`. It returns
+  false if the gate was skipped and no selection was recorded.
+- Manual and automatic publication now refuse older isolated runs that did
+  not record the original repository and branch at launch. You can still
+  review or discard their changes.
 - DFL requests disambiguated keyboard input during Orca runs and confirms
   the active step after navigation Esc to prevent false interruption reports.
 - Isolated runs stop before the next step if the private `.git` directory
@@ -140,8 +173,10 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   show changes since launch without including run data.
 - When a gate handler fails or is interrupted, the live dashboard now marks
   the gate and enclosing steps as `failed` or `interrupted` instead of `done`.
-- `dfl fmt` now rejects unknown `:adapter` names in the startup config before
-  writing files or printing formatted output. `--width` still skips the config.
+- `dfl fmt` now rejects unknown `:adapter` names in the startup config and
+  checks the `:agent-vars` model against the adapter's `:models` list, if
+  present, before writing files or printing output. `--width` still skips
+  the config.
 - DFL now rejects repeated `--prompt` flags instead of silently using the
   last value.
 - Run history and the restored dashboard now show the log and duration of
@@ -180,6 +215,9 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   Unicode whitespace in names. The escapes `\n`, `\t` and `\r` count as
   whitespace in ordinary strings only. VS Code no longer highlights templates
   in unquoted symbols.
+- Corrected the [helper scripts guide](examples/README.md#try-without-a-model):
+  the example executes `examples/scripts/count-lines.sh` from the selected
+  workspace. Review that file before running the example.
 - `examples/run-script.dfl --param path=-` now counts nonblank lines in the
   file named `-` instead of reading standard input.
 - The [line counter](examples/scripts/count-lines.sh) now preserves `grep`'s
@@ -193,6 +231,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   tests for both patch starters.
 - `dfl resume` now rejects fractional journal versions such as `1.5` instead
   of truncating them to `1`.
+- [Git history](examples/shell.dfl) now requires direct execution so `git log`
+  shows project commits instead of the isolated workspace snapshot.
 - `review-changes.dfl` and `param-fail.dfl` now reject isolated runs instead
   of checking a snapshot that hides local changes. If isolation is enabled
   by default, pass `--no-isolate` to inspect the original Git index and working tree.
@@ -201,6 +241,8 @@ See the [versioning policy](#versioning-policy) for release and compatibility ru
   run's logs in a custom directory without hiding neighboring files.
 - `make install-vscode` now updates only registry entries that clearly match
   this checkout's versioned links, leaving other DFL installations untouched.
+  If `extensions.json` exists but Python 3 is missing, the installer warns
+  and keeps old links so registered paths remain valid.
 - DFL now rejects paths that leave the allowed directory, even within a
   chain of symlinks that leads back inside or when the final file does not
   exist. This also applies to imports and resources.

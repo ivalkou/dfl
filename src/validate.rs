@@ -1561,7 +1561,7 @@ fn validate_expr(
                     Some(expr.span),
                 ));
             }
-            if !available.contains(name) {
+            if matches!(&expr.kind, ExprKind::Output(_)) && !available.contains(name) {
                 return Err(Error::validate(
                     format!("{form}: '{name}' has not produced output yet at this point"),
                     Some(expr.span),
@@ -2611,6 +2611,7 @@ mod tests {
         }
         for form in [
             r#"(if (selected? "missing" "a") (log "x"))"#,
+            r#"(if (selected? "g" "") (log "x"))"#,
             r#"(if (selected? "g" " ") (log "x"))"#,
             r#"(return (selected? "g" "a"))"#,
         ] {
@@ -2622,6 +2623,19 @@ mod tests {
                 "{form}"
             );
         }
+    }
+
+    #[test]
+    fn conditional_gate_allows_selection_but_not_required_output() {
+        let source = r#"(dfl 1)
+            (if (exists? "ask") (gate checks "Choose checks." :choices ((unit "Unit"))))"#;
+        validate_source(&format!(
+            r#"{source} (if (selected? "checks" "unit") (log "Unit"))"#
+        ))
+        .unwrap();
+
+        let err = validate_source(&format!(r#"{source} (return (output "checks"))"#)).unwrap_err();
+        assert!(err.message.contains("has not produced output yet"));
     }
 
     #[test]

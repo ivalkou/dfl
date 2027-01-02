@@ -323,7 +323,9 @@ for the width in columns.
   even if you also specify `--config PATH`. The path need not exist.
 - Otherwise, DFL uses the [startup config](#config-lookup-and-precedence).
   Before reading input, `fmt` rejects any configured `:adapter` other than
-  `pi` or `codex`. It ignores `$DFL_ADAPTER`.
+  `pi` or `codex`. If the configured adapter (default: `pi`) defines `:models`,
+  the `model` in `:agent-vars` must name one of its profiles. `fmt` ignores
+  `$DFL_ADAPTER`.
   Add `(set :format-width 100)` to `init.dfl` to target 100 columns. Without
   this setting, the target is 80. Editor rulers do not affect the target.
 
@@ -905,6 +907,11 @@ also applies to older runs: even if an older version reversed a publication,
 DFL cannot publish that run again. Use Git to manage published edits.
 
 Manual and automatic publication require the original repository and branch.
+If an older run did not record them at launch, DFL refuses publication and
+leaves the run `pending`. You can still review it with `dfl diff ID` or
+remove the private workspace with `dfl discard ID`. A saved transaction can
+be used to recover an interrupted publication, not to start a new one.
+
 For each file changed in isolation, DFL performs a three-way merge using the
 **launch snapshot** (base), the **current original worktree** (ours) and the
 **isolated result** (theirs). The base includes local edits at launch; it is
@@ -931,7 +938,7 @@ clean merges, reports `apply_conflict` and exits `1`. Only conflicting paths
 receive unmerged Git index entries: stage 1 is the base, 2 is ours and 3 is
 theirs. A missing side has no entry. In the worktree, text conflicts have
 markers, delete/modify conflicts keep the modified file, and binary conflicts
-keep our version.
+preserve both the local file contents and permissions.
 
 1. Run `git status` in the original repository. Review clean changes too.
 2. Edit each conflicted file or choose the version to keep. Use `git add -- PATH`
@@ -945,9 +952,12 @@ that run.
 
 ##### Discard
 
-`dfl discard ID` removes the private workspace and its comparison data, not
-changes already published. Logs remain. Discard prevents resume and apply.
-The status becomes `discarded`. Discard is not secure erasure.
+`dfl discard ID` removes the private workspace, its comparison data and the
+verified private directories of unfinished [correction sessions](#correction-sessions)
+recorded in the run journal. It keeps the journal, logs, published changes
+and history in the original `CODEX_HOME`. If cleanup is interrupted, repeat
+`dfl discard ID` to finish it. Discard prevents resume and apply. The status
+becomes `discarded`. Discard is not secure erasure.
 
 DFL uses run and project locks for publication. Avoid concurrent edits:
 updates are not atomic across files. After interruption, the next apply,
@@ -1579,7 +1589,11 @@ Installed tools and packages still come from the execution environment.
 
 For standalone workflows DFL does not recursively copy the directory containing
 the workflow. Put scripts and their helper files in a dedicated subdirectory
-such as `lib/`: `run-script #"lib/task.sh"` captures that script directory.
+such as `lib/`: `run-script #"lib/task.sh"` captures that script directory
+even with `:workspace "lib"`, provided `.dfl/runs` is not redirected.
+Files saved only by this workspace scan are private to the script tree.
+A workspace `run-file` still loads a generated or updated child and its
+own dependencies on first use.
 A script beside a standalone root workflow gets only its own saved file. Move
 such scripts and sibling imports into `lib/` together. DFL does not recursively
 capture standalone script directories reached through hidden directories,
@@ -1758,7 +1772,8 @@ other representations such as `1.0`, `1e0` and `"1"`.
 | `auto_apply` | Saved automatic publication policy. A resume override updates the policy. |
 | `source_tree` | `anchor` identifies a saved entry by copy ID, `depth` counts path components from the tree root to that entry, and `files` lists the frozen copy IDs. Older `python_bundle` records remain readable. |
 | `source` | A loaded source (root workflow, child workflow, library, resource or executed script): lexical `path`, canonical `target` and content `fingerprint` (FNV-1a). For [snapshotted sources](#source-snapshots), `copy` identifies the saved file under `sources/` and `executable` records execute permission. Live scripts and older journals retain the original fingerprint and target checks. Older records can omit `target`. |
-| `sources_ready` | `count` is the cumulative number of saved source records after loading a workflow and its dependencies. A mismatch blocks replay. |
+| `script_file` | A workspace file saved only for a script tree. It requires the same `path`, `target`, `fingerprint`, `copy` and `executable` fields as a snapshotted `source`. Unlike `source`, it does not determine which version of the file a workspace `run-file` loads on first use. |
+| `sources_ready` | `count` must be an unsigned integer equal to the cumulative number of `source` records with a `copy` plus all `script_file` records after loading a workflow and its dependencies. A missing, invalid or mismatched count blocks replay. |
 | `for_in` | The ordered list of strings for a loop execution, keyed by its stable execution address. The list can contain sensitive data. |
 | `decision` | A recorded condition result: `stmt` (stable execution address), boolean `value`. Used for `if` and `until` replay. |
 | `retry` | `ts`, `stmt`, `session_dir`, `identity`, `workspace`, `remaining` (additional turns), `feedback` (correction prompt or `null` for the initial turn). |
@@ -2109,8 +2124,10 @@ spinner label share a color chosen by step number. `NO_COLOR` keeps the text.
 
 JSONL `tool.detail` keeps the compact legacy summary independent of
 `--verbose` and TTY detection: path/edit count/quoted command/subagent/
-pattern/generic recognized field, truncated to 72/80 characters with `…`
-(unknown tools fall back to the first recognized non-empty string argument).
+pattern/generic recognized field, truncated to 72/80 characters with `…`.
+For unknown tools, DFL uses the first nonblank string in this order: `path`,
+`file_path`, `file`, `command`, `pattern`, `query`, `url`, `prompt`, `task`,
+`name`, `title`, `description`. If none qualifies, `detail` is `null`.
 
 #### Final response and diagnostics
 
@@ -2553,7 +2570,10 @@ on a fresh server.
 The adapter is noninteractive. It declines command and file approvals and MCP
 elicitation, grants no requested permissions and rejects unsupported requests.
 On cancellation or timeout, DFL attempts `turn/interrupt` for an active turn
-before stopping the server.
+before stopping the server. If you cancel while DFL stops the app-server or
+MCP discovery process group after a timeout, the run ends as `interrupted`
+(exit `130`). Resume retries an interrupted correction on the same thread
+without spending another retry.
 
 ### Codex flags
 
@@ -2584,7 +2604,8 @@ DFL checks the syntax of all options. Both adapters support `:mcp` and `:skills`
 | Non-empty `:skills` | Passes `--no-skills` and one `--skill` per entry. | Suppresses the catalog and lists selected skills in the prompt. |
 
 For either adapter, DFL resolves paths and `skill:<name>` references before
-launch. Dry-run output and `step_start` logs show resolved absolute paths.
+launch. Name lookup skips `SKILL.md` files with unclosed frontmatter.
+Dry-run output and `step_start` logs show resolved absolute paths.
 
 For Codex, any explicit list adds `-c skills.include_instructions=false` and
 `-c skills.bundled.enabled=false`. For each directory, DFL requires
@@ -2655,9 +2676,12 @@ numeric `exit_code`, also increments `tool_errors` and sets `tool.ok` to
 `false`. This alone does not fail the turn.
 
 **Usage.** DFL takes the latest cumulative `thread/tokenUsage/updated` totals
-and subtracts replayed prior usage on resume. If Codex does not replay the
-latest historical total, DFL omits usage for that resumed turn rather than
-counting the whole thread again. A completed turn counts even without `usage`. When present in the normalized `turn.completed` event,
+and subtracts the last historical turn's total once on resume. If Codex
+omits `thread.turns`, DFL learns historical IDs from usage updates until
+Codex identifies the new turn. Repeated or older totals do not add to usage.
+If the historical total is missing or ambiguous, DFL omits usage rather than
+counting prior turns again. A completed turn counts even without `usage`.
+When present in the normalized `turn.completed` event,
 `usage` must contain unsigned integer `input_tokens` and `output_tokens`.
 `cached_input_tokens` defaults to zero and cannot exceed the input count.
 DFL rejects overflow. It reports uncached input and cache reads separately:

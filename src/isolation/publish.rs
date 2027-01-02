@@ -72,7 +72,26 @@ pub fn discard(run: &Path) -> Result<()> {
             return Err(invalid());
         }
     }
+    // Standalone snapshots have no journal. Never infer ownership from a name.
+    let mut sessions = Vec::new();
+    let path = run.join(JOURNAL_FILE);
+    if exists(&path) {
+        let (journal, _) = Journal::inspect_snapshot(&path)?;
+        if !journal.isolated() || !matches_run_dir(&journal, run) {
+            return Err(error("run does not own this journal"));
+        }
+        for turn in journal.into_pending_turns() {
+            if turn.verified_dir_at(run)?.is_some() {
+                sessions.push(turn);
+            }
+        }
+    }
     sync_dir(run)?;
+    for turn in sessions {
+        if let Some(path) = turn.verified_dir_at(run)? {
+            fs::remove_dir_all(path).map_err(error)?;
+        }
+    }
     for (path, expected) in targets {
         if exists(&path) {
             if identity(&path)? != expected {
@@ -288,6 +307,9 @@ fn sync_dir(dir: &Path) -> Result<()> {
 }
 
 fn prepare(run: &Path, root: &Path) -> Result<Plan> {
+    let initial = initial_guard(run)?.ok_or_else(|| {
+        error("cannot publish: the original repository and branch were not recorded at launch")
+    })?;
     let tree = live(run, true)?;
     let base = baseline(run)?;
     let mut plan = plan(run, &base, &tree)?;
@@ -354,7 +376,7 @@ fn prepare(run: &Path, root: &Path) -> Result<Plan> {
         after.write(run, None)?
     );
     plan.changes.retain(|c| !c.skip);
-    let guard = guard::capture(root, &initial_guard(run)?, &plan.paths())?;
+    let guard = guard::capture(root, &initial, &plan.paths())?;
     stage(run, &plan, &Record { manifest, guard })?;
     Ok(plan)
 }
@@ -622,7 +644,16 @@ fn recover(run: &Path) -> Result<()> {
             pending
         };
         if exists(&stage.join("index.new")) || exists(&stage.join("index.commit")) {
-            if guard::initial(root)? != initial_guard(run)? {
+            // The index may already be installed. Check the transaction's checkout
+            // identity before touching it, even for runs without a launch guard.
+            let (expected, _) = record
+                .guard
+                .split_once('/')
+                .filter(|(_, rest)| rest.contains('/'))
+                .ok_or_else(|| error("invalid publication guard; backups retained"))?;
+            if guard::initial(root)? != expected
+                || initial_guard(run)?.is_some_and(|initial| initial != expected)
+            {
                 return Err(error(
                     "repository or branch changed during conflict publication",
                 ));
@@ -976,6 +1007,63 @@ mod tests {
         recover_publication(&run).unwrap();
         assert!(!stage.exists());
         assert_eq!(publication_status(&run), "rolled_back");
+        assert!(apply(&run).is_err());
+    }
+
+    #[test]
+    fn legacy_marker_allows_guarded_recovery_but_not_a_new_apply() {
+        let (p, run, work) = fixture();
+        prepare(&run, &p.0).unwrap();
+        let stage = run.join(STAGE);
+        let dest = p.0.join("file");
+        fs::rename(&dest, stage.join("old0")).unwrap();
+        fs::hard_link(stage.join("new0"), &dest).unwrap();
+        let saved = marker(&run).unwrap();
+        fs::write(run.join("isolated"), saved.lines().next().unwrap()).unwrap();
+
+        // The interrupted transaction has its own guard, valid only for recovery.
+        recover_publication(&run).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(fs::read(&dest).unwrap(), b"original");
+        assert!(apply(&run).is_err());
+        assert_eq!(publication_status(&run), "pending");
+        assert!(!stage.exists());
+        assert_eq!(fs::read(&dest).unwrap(), b"original");
+        assert_eq!(fs::read(work.join("file")).unwrap(), b"published");
+        discard(&run).unwrap();
+        assert_eq!(publication_status(&run), "discarded");
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn legacy_conflict_recovery_requires_the_recorded_branch() {
+        let (p, run, _) = fixture();
+        let dest = p.0.join("file");
+        fs::write(&dest, "local").unwrap();
+        prepare(&run, &p.0).unwrap();
+        let stage = run.join(STAGE);
+        fs::rename(&dest, stage.join("old0")).unwrap();
+        fs::hard_link(stage.join("new0"), &dest).unwrap();
+        index::install(&p.0, &stage).unwrap();
+        let saved = marker(&run).unwrap();
+        fs::write(
+            run.join("isolated"),
+            format!("{}\n", saved.lines().next().unwrap()),
+        )
+        .unwrap();
+
+        let branch = git::execute(git(&p.0).args(["symbolic-ref", "HEAD"]), &[]).unwrap();
+        let switch = |name: &str| {
+            git::execute(git(&p.0).args(["symbolic-ref", "HEAD", name]), &[]).unwrap();
+        };
+        switch("refs/heads/other-branch");
+        assert!(recover_publication(&run).is_err());
+        assert_eq!(fs::read(stage.join("old0")).unwrap(), b"local");
+        assert_eq!(publication_status(&run), "pending");
+        switch(std::str::from_utf8(&branch).unwrap().trim());
+        recover_publication(&run).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(publication_status(&run), "conflicted");
         assert!(apply(&run).is_err());
     }
 

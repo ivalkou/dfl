@@ -114,6 +114,14 @@ impl Drop for ScriptSnapshot {
 }
 
 impl JournalInner {
+    pub(super) fn snapshot_count(&self) -> usize {
+        self.snapshots.len() + self.script_files.len()
+    }
+
+    pub(super) fn all_snapshots(&self) -> impl Iterator<Item = &Snapshot> {
+        self.snapshots.values().chain(self.script_files.values())
+    }
+
     pub(super) fn restore_tree(
         &mut self,
         anchor: u64,
@@ -132,8 +140,7 @@ impl JournalInner {
             .ok_or(())?;
         if depth == 0
             || self
-                .snapshots
-                .values()
+                .all_snapshots()
                 .filter(|s| files.contains(&s.copy))
                 .count()
                 != files.len()
@@ -193,10 +200,15 @@ impl Journal {
         let Some(dir) = script.parent() else {
             return Ok(());
         };
-        if self.dir.canonical().starts_with(dir)
-            || self.meta.program_workspace.starts_with(dir)
-            || self.meta.base_workspace.starts_with(dir)
+        // The loader selected a separate script directory. It can also be the
+        // header workspace if tree::files will skip the physical run directory.
+        let run = self.dir.canonical();
+        let workspace = &self.meta.program_workspace;
+        let script_workspace =
+            dir == workspace && run == dir.join(".dfl/runs").join(&self.meta.run_id);
+        if self.meta.base_workspace.starts_with(dir)
             || self.meta.root.starts_with(dir)
+            || (!script_workspace && (workspace.starts_with(dir) || run.starts_with(dir)))
         {
             return Ok(());
         }
@@ -204,16 +216,24 @@ impl Journal {
     }
 
     pub(super) fn freeze_tree(&self, root: &Path, entry: &Path) -> Result<()> {
-        let covered =
-            |inner: &JournalInner| inner.trees.iter().any(|(base, _)| root.starts_with(base));
+        // A standalone script can share the workspace with generated children.
+        // Its directory scan must not bind their sources or cover their own trees.
+        let script_workspace =
+            |dir: &Path| dir == self.meta.program_workspace && !self.meta.root.starts_with(dir);
+        let covered = |inner: &JournalInner| {
+            inner.trees.iter().any(|(base, _)| {
+                root == base || (root.starts_with(base) && !script_workspace(base))
+            })
+        };
         if covered(&self.inner.lock().unwrap_or_else(|e| e.into_inner())) {
             return Ok(());
         }
+        let tree_only = script_workspace(root);
         let paths = tree::files(root)?;
         for path in &paths {
             if self.snapshot_source(path)?.is_none() {
                 let bytes = tree::read(path)?;
-                self.freeze_source(path, path, &bytes)?;
+                self.save_source(path, path, &bytes, tree_only)?;
             }
         }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -223,6 +243,7 @@ impl Journal {
         let copy = |path: &Path| {
             self.lookup(&inner, path)
                 .map(|s| s.copy)
+                .or_else(|| inner.script_files.get(path).map(|s| s.copy))
                 .ok_or_else(|| failure(path, "missing tree member"))
         };
         let anchor = copy(entry)?;
@@ -285,8 +306,7 @@ impl Journal {
             });
         };
         let files: BTreeMap<_, _> = inner
-            .snapshots
-            .values()
+            .all_snapshots()
             .filter(|s| ids.contains(&s.copy))
             .filter_map(|s| Some((logical(&s.target).strip_prefix(&base).ok()?.to_owned(), s)))
             .collect();
@@ -325,9 +345,18 @@ impl Journal {
     }
 
     pub(crate) fn freeze_source(&self, path: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
+        self.save_source(path, target, bytes, false)
+    }
+
+    fn save_source(&self, path: &Path, target: &Path, bytes: &[u8], tree_only: bool) -> Result<()> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let run = self.dir.canonical();
-        if let Some(previous) = self.lookup(&inner, path) {
+        let previous = if tree_only {
+            inner.script_files.get(path).cloned()
+        } else {
+            self.lookup(&inner, path)
+        };
+        if let Some(previous) = previous {
             if previous.target != target || previous.read(run)? != bytes {
                 return Err(failure(path, "conflicting source versions"));
             }
@@ -357,7 +386,7 @@ impl Journal {
         let mut snapshot = Snapshot {
             target: target.to_owned(),
             fingerprint: fingerprint_bytes(bytes),
-            copy: inner.snapshots.len() as u64,
+            copy: inner.snapshot_count() as u64,
             executable,
         };
         // A crash between writing a blob and appending its record can leave an orphan.
@@ -369,12 +398,17 @@ impl Journal {
             snapshot.copy += 1;
         }
         snapshot.write(run, bytes)?;
+        let (kind, index) = if tree_only {
+            ("script_file", &mut inner.script_files)
+        } else {
+            ("source", &mut inner.snapshots)
+        };
         self.append_line(&format!(
-            r#"{{"type":"source","path":{},"target":{},"fingerprint":{},"copy":{},"executable":{}}}"#,
+            r#"{{"type":"{kind}","path":{},"target":{},"fingerprint":{},"copy":{},"executable":{}}}"#,
             json_string(&path.to_string_lossy()), json_string(&target.to_string_lossy()),
             json_string(&snapshot.fingerprint), snapshot.copy, executable,
         ))?;
-        inner.snapshots.insert(path.to_owned(), snapshot);
+        index.insert(path.to_owned(), snapshot);
         Ok(())
     }
 

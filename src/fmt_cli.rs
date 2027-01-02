@@ -49,8 +49,7 @@ pub fn run(args: &[String]) -> Result<()> {
         Some(width) => width,
         None => {
             let config = crate::load_startup_config(config)?;
-            crate::checked_adapter_name(config.adapter.as_deref())?;
-            config.format_width
+            crate::select_adapter(&config, None)?.format_width
         }
     };
     match (mode, files.as_slice()) {

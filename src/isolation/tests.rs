@@ -902,20 +902,55 @@ fn assert_stage(p: &Project, object: &str, expected: &[u8]) {
 
 #[test]
 fn binary_conflict_keeps_ours_and_records_all_git_stages() {
-    let p = Project::new();
-    let run = p.run("binary");
-    let file = p.0.join("data");
-    fs::write(&file, b"base\0\xff").unwrap();
-    start(&run, &p.0, true).unwrap();
-    fs::write(&file, b"ours\0\xfe").unwrap();
-    fs::write(workspace(&run).unwrap().join("data"), b"theirs\0\xfd").unwrap();
+    for (local, isolated, ours_mode, theirs_mode) in [
+        (0o640, 0o640, "100644", "100644"),
+        (0o640, 0o750, "100644", "100755"),
+        (0o750, 0o640, "100755", "100644"),
+    ] {
+        let p = Project::new();
+        let run = p.run("binary");
+        let file = p.0.join("data");
+        fs::write(&file, b"base\0\xff").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(local)).unwrap();
+        start(&run, &p.0, true).unwrap();
+        fs::write(&file, b"ours\0\xfe").unwrap();
+        let theirs = workspace(&run).unwrap().join("data");
+        fs::write(&theirs, b"theirs\0\xfd").unwrap();
+        fs::set_permissions(theirs, fs::Permissions::from_mode(isolated)).unwrap();
 
-    assert!(apply(&run).unwrap_err().message.contains("conflict"));
-    assert_eq!(publication_status(&run), "conflicted");
-    assert_eq!(fs::read(file).unwrap(), b"ours\0\xfe");
-    assert_stage(&p, ":1:data", b"base\0\xff");
-    assert_stage(&p, ":2:data", b"ours\0\xfe");
-    assert_stage(&p, ":3:data", b"theirs\0\xfd");
+        assert!(apply(&run).unwrap_err().message.contains("conflict"));
+        assert_eq!(publication_status(&run), "conflicted");
+        assert_eq!(fs::read(&file).unwrap(), b"ours\0\xfe");
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o7777, local);
+        assert_stage(&p, ":1:data", b"base\0\xff");
+        assert_stage(&p, ":2:data", b"ours\0\xfe");
+        assert_stage(&p, ":3:data", b"theirs\0\xfd");
+        let raw = git::execute(git(&p.0).args(["ls-files", "-u", "--", "data"]), &[]).unwrap();
+        let stages = String::from_utf8(raw).unwrap();
+        let modes: Vec<_> = stages
+            .lines()
+            .map(|line| line.split_once(' ').unwrap().0)
+            .collect();
+        assert_eq!(modes, [ours_mode, ours_mode, theirs_mode]);
+    }
+}
+
+#[test]
+fn local_binary_edit_merges_with_isolated_mode_change() {
+    let p = Project::new();
+    let run = p.run("binary-mode");
+    let file = p.0.join("data");
+    fs::write(&file, b"base\0").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    start(&run, &p.0, true).unwrap();
+    fs::write(&file, b"ours\0").unwrap();
+    let theirs = workspace(&run).unwrap().join("data");
+    fs::set_permissions(theirs, fs::Permissions::from_mode(0o750)).unwrap();
+
+    apply(&run).unwrap();
+    assert_eq!(publication_status(&run), "applied");
+    assert_eq!(fs::read(&file).unwrap(), b"ours\0");
+    assert_eq!(fs::metadata(file).unwrap().mode() & 0o7777, 0o750);
 }
 
 #[test]
