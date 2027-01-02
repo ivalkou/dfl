@@ -133,6 +133,8 @@ and `[Esc]` to go back. With [`:diff-command`](runtime.md#changes-tab) in
 with its current contents. Each press opens fresh copies in a GUI viewer.
 You can exit DFL without closing the viewer. DFL never writes edits back.
 
+![Changes shows the isolated fix to src/lib.rs, replacing addition with subtraction.](assets/changes.png)
+
 After the run stops, press `[p]` (з) on the dashboard or in its exit warning
 for **Apply to workspace**. Press `[3]` in the warning to review changes instead.
 In **Changes**, press `[d]` to discard the private copy. Apply and discard

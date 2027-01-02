@@ -18,7 +18,11 @@ dfl run examples/gate-demo.dfl --no-isolate
 ```
 
 In a foreground terminal, `dfl run` and `dfl resume` open the review screen
-at a gate. Try one revision before approving:
+at a gate.
+
+![The review gate shows the CSV export proposal and actions to approve, request changes or reject.](assets/gate.png)
+
+Try one revision before approving:
 
 1. Read the proposal. Scroll with `[↑/↓]`. If there are several documents,
    switch with `[←/→]` or `[Tab]`. Press `[d]` to see paths and document requirements.

@@ -391,8 +391,11 @@ For example, this `init.dfl` selects Pi and also configures Codex:
   Legacy `set` keys `:models`,
   `:pi-command` and `:pi-flags` configure Pi only. Do not duplicate a field
   between `set` and the Pi section.
-- Prefer omitting `:model`. Agents then inherit the global `:agent-vars`
-  model, including in child workflows. Without either setting, Pi or Codex
+- For everyday implementation and tests, prefer `:model worker` only when
+  configured for all target adapters. `worker` is optional. For quick tasks
+  consider `fast`; for complex planning and review consider `smart`.
+  Otherwise omit `:model` to inherit the global `:agent-vars` model,
+  including in child workflows. Without either setting, Pi or Codex
   chooses the model. `:model default` explicitly requests
   the profile named `default`. Never put concrete IDs in workflows or invent
   names.

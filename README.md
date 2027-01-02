@@ -1,277 +1,259 @@
 # DFL — Dark Factory Language
 
-**Turn repeatable AI coding tasks into workflows you can test and keep in Git.**
+**Agents do the work. DFL runs the process.**
 
-DFL is a small language for orchestrating AI agents. It uses Lisp-style
-S-expressions. Write a workflow or [ask your coding agent to write it](#you-dont-have-to-write-dfl-yourself).
-Run it from the terminal with [Pi](https://pi.dev/) or [Codex](https://developers.openai.com/codex/).
+DFL is a local workflow engine for AI coding agents. Combine [Pi](https://pi.dev/)
+or [Codex](https://developers.openai.com/codex/) agents, shell commands,
+automated checks and human decisions in a workflow you can test and keep in Git.
 
-**Deterministic control flow · Separate agent contexts · Lower orchestration costs · Testable workflows**
+Follow each step in a terminal dashboard, review edits before applying them
+and resume interrupted work. Start with a ready-made workflow or ask your
+coding agent to write one. You don't need to learn the language first.
 
-## Contents
+DFL runs as a single binary. It needs no orchestration server, database or
+extra model to decide what runs next.
 
-- **Install:** [Install with an agent](#install-with-an-agent) · [Install manually](#install-manually) · [Requirements](docs/installation.md#requirements) · [Install the authoring skill](docs/installation.md#install-the-authoring-skill) · [Editor support](docs/installation.md#editor-support) · [Update DFL](docs/installation.md#update-dfl)
-- **Explore:** [Demo](#demo) · [You don't have to write DFL yourself](#you-dont-have-to-write-dfl-yourself) · [Why DFL?](#why-dfl) · [Philosophy](#philosophy) · [What DFL does not do](#what-dfl-does-not-do)
-- **[Quick start](#quick-start):** [Try DFL without a model](#try-dfl-without-a-model) · [Run your first agent](#run-your-first-agent) · [Ready-to-run developer workflows](#ready-to-run-developer-workflows) · [Share workflows across machines](#share-workflows-across-machines)
-- **Write workflows:** [Worked example](docs/writing.md#example-add-a-cli-command-test-it-and-review-the-diff) · [Reuse an agent](docs/writing.md#reuse-an-agent) · [Share agents between workflows](docs/writing.md#share-agents-between-workflows) · [Check Markdown](docs/writing.md#check-a-markdown-handoff) · [Check JSON](docs/language.md#json-schemas)
-- **Authoring tools:** [Test workflows without agents](docs/writing.md#test-workflows-without-agents) · [Format DFL files](docs/writing.md#format-dfl-files) · [Examples](examples/README.md)
-- **Run workflows:** [Preview a workflow](docs/running.md#preview-a-workflow) · [Save workflows for reuse](docs/running.md#save-workflows-for-reuse) · [Interrupt, resume or inspect a run](docs/running.md#interrupt-resume-or-inspect-a-run)
-- **[Guides and references](#guides-and-references):** [Language](docs/language.md) · [CLI and configuration](docs/runtime.md) · [Model profiles](docs/runtime.md#model-profiles-and-defaults) · [Development](docs/development.md) · [Changelog](CHANGELOG.md)
+[Install](#installation) · [First run](#first-run) · [Demo](#demo) · [Why DFL?](#why-dfl) · [Workflows](#ready-to-use-workflows) · [Documentation](#documentation)
 
-## Demo
+## Installation
 
-**One agent writes code. Another reviews it. DFL decides when they're done.**
+DFL supports **macOS and Linux**. To run AI agents, install and sign in to
+**either Pi or Codex**. You can preview and test workflows without a model.
 
-[![The developer addresses review feedback until approval or a limit of three rounds.](docs/assets/fix.png)](examples/fix.dfl)
+### With an AI agent
 
-<details>
-<summary>Copy the workflow</summary>
-
-```scheme
-(dfl 1)
-
-(agent developer
-  :model smart
-  :instructions "Run cargo test after each fix."
-  :restrictions "Do not edit tests.")
-
-(agent reviewer
-  :model fast
-  :instructions "Reply with APPROVED alone or explain what to fix."
-  :restrictions "Do not edit files.")
-
-(until (equal? (output "reviewer") "APPROVED")
-  :max 3
-  (run developer "Fix the code. Summarize in one line. {{output?:reviewer}}")
-  (run reviewer "Review the git diff for bugs."))
-
-(return (output "developer"))
-```
-
-</details>
-
-![DFL switches between Tree and Graph as the developer fixes a price calculation. The result shows the reviewer’s approval and the developer’s summary.](docs/assets/fix.gif)
-
-*Accelerated replay of two Pi agents. The reviewer approved the first fix.
-If the reviewer requests changes, DFL passes the feedback to the developer.*
-
-[View the source](examples/fix.dfl) · [Preview the graph](docs/running.md#preview-a-workflow)
-
-## You don't have to write DFL yourself
-
-Describe your process to a coding agent. The [DFL skill](.agents/skills/dfl/SKILL.md)
-helps it write a workflow and test the logic with mocks. [Install DFL](#quick-start),
-then try this in Pi:
+Paste this prompt into your coding agent:
 
 ```text
-/skill:dfl Write a workflow for this Rust project. Take a bug report as input.
-Have one agent write a regression test and another fix the bug. Run cargo test
-after each fix. Ask a reviewer to check the diff. Retry with the test log and
-review feedback until both checks pass or three attempts fail. Do not commit.
-
-Save the workflow as .dfl/workflows/fix-bug.dfl. Add a suite in .dfl/tests/
-for immediate success, a successful retry and failure after three attempts.
-Format and check both files. Run only the new suite, not the workflow.
+Clone https://github.com/ivalkou/dfl and follow AI_INSTALL.md.
+Install the CLI, authoring skill and starter workflows. Install DFL
+support for each detected editor (VS Code, Neovim, Emacs).
+Help me choose Pi or Codex. Offer to configure fast, worker and smart
+model aliases using available models. Confirm before saving and leave
+the default model unchanged. Preserve existing settings and workflows.
+Ask before replacing files. Verify with dfl doctor and a dry run using
+the selected adapter. Do not start a paid model run.
 ```
 
-Inspect the result with `dfl view .dfl/workflows/fix-bug.dfl` before you run it.
+### Manually
 
-## Why DFL?
-
-**Keep your skills. Put orchestration in code.**
-
-When a skill describes a process in prose, the agent interprets the instructions
-on each run. With DFL, agents still use their skills to write code or review a
-patch. The runtime evaluates explicit rules to decide what runs next.
-
-In the [worked example](docs/writing.md#example-add-a-cli-command-test-it-and-review-the-diff),
-a reviewer can approve a patch while the tests fail. DFL still retries. Both
-checks must pass on the same attempt. After three unsuccessful attempts, DFL
-stops with an error. Agent answers can vary, but the same sequence of check
-results and verdicts always leads to the same retry decisions.
-
-| What you want to do | How DFL helps |
-| --- | --- |
-| Spend fewer tokens on orchestration | DFL handles branching and retries locally. In long workflows, this can significantly reduce token usage compared with calling an orchestrator agent at each step. |
-| Keep agent contexts focused | Pass selected outputs and files between agents instead of forwarding the entire conversation. |
-| Match model cost to the task | Use [model profiles](#share-workflows-across-machines) to assign a cheaper model to routine work and a stronger one to complex problems. |
-| Verify results directly | Run tests, linters and builds as [shell steps](examples/shell.dfl). Check the outcome instead of relying on an agent's report. |
-| Limit retries | Set a maximum number of attempts and define what happens when the workflow reaches it. |
-| Test the retry rule without spending tokens | [Mock agent replies and shell results](docs/writing.md#test-workflows-without-agents) with `dfl test`. |
-| Repeat checks for each file | Use [for-in](examples/for-in.dfl) with a literal list or a JSON array of strings. Add `:parallel 3` to check up to three files at once. |
-| Get an independent review | Give a separate reviewer the diff and test log without the developer’s conversation history. Run multiple reviews in [parallel](examples/parallel.dfl). |
-| Check a handoff before the next agent starts | Require [Markdown sections](docs/writing.md#check-a-markdown-handoff) or a [JSON schema](docs/language.md#json-schemas) and allow corrections. |
-| Wait for an external decision | A [gate](docs/gates.md) pauses the workflow until a person or an external system approves, requests changes or rejects the step. |
-| See what happened | In **[1] Workflow**, press `[v]` to switch between Tree and Graph. Open **[2] Result** for [saved output](docs/running.md#interrupt-resume-or-inspect-a-run). |
-| Inspect run artifacts | Open **[4] Artifacts** in the [dashboard or gate](docs/runtime.md#artifacts-tab). Press Enter for full-width text or `e` to edit a writable file. |
-| Compare the selected file externally | Configure [`:diff-command`](docs/runtime.md#changes-tab) in `init.dfl`, then press **[o] Open external** in **[3] Changes** on the dashboard or at a gate. DFL never writes viewer edits back. |
-| Review edits before applying them | Use [`dfl run --isolate --no-auto-apply`](docs/running.md#review-isolated-changes) in a Git project. Review the diff since launch in **[3] Changes**, then [apply or discard](docs/runtime.md#changes-tab). |
-| Require an execution mode | Use [`(dfl 1 :isolate #t)`](examples/isolated.dfl) for a private Git snapshot or `:isolate #f` to work in place. Omit the key to allow either. [Conflicting mode choices](docs/runtime.md#run-isolation) stop execution. |
-| Publish on success | Use `dfl run --auto-apply`. DFL [merges private edits once](docs/runtime.md#recover-or-publish-isolated-work). Review the result in Git. |
-| Retry after failure or resume after interruption | Press `[r]` in the dashboard or use [`dfl resume`](docs/runtime.md#dfl-resume) to skip completed steps and reuse [saved workflow sources](docs/runtime.md#source-snapshots). Choose Rerun to pick up source edits. Keep secrets outside `.dfl/workflows/`: runs there save the whole workflow tree. |
-| Version your process | Keep workflows alongside the code, review changes in pull requests and revert them with Git. |
-| Share workflows across tools | Run the same workflow with Pi or Codex using local model settings. Check [adapter differences](docs/runtime.md#agent-options-by-adapter) for tool restrictions. |
-| Get notified at gates and on workflow success or failure | [Interactive notifications](docs/runtime.md#interactive-notifications) default to `auto` and a terminal bell. In Orca, `auto` leaves both to Orca. To silence DFL, add `(set :notifications off :bell #f)` to `init.dfl`. |
-| Track a run in Orca | [Interactive runs](docs/runtime.md#orca-status) automatically report status as one agent and signal when a gate needs input. No DFL configuration is required. |
-| Integrate with CI/CD | Use [`dfl exec`](docs/runtime.md#dfl-exec) for return values and exit codes, or `dfl run FILE --output jsonl` for machine-readable events. |
-| Avoid extra infrastructure | DFL is a single local binary with no external Rust dependencies. It needs no orchestration server or database. |
-
-[Interactive shortcuts](docs/runtime.md#interactive-sessions) work in either case
-on English and Russian layouts. At an ordinary gate, use `[a]` to approve.
-For [gate choices](docs/gates.md#choose-an-answer), confirm with `[Enter]`.
-Use `[c]` to request changes when available or `[r]` to reject.
-DFL leaves typed text unchanged. Shortcuts such as
-`[Ctrl+R]` depend on the terminal sending the corresponding control code.
-
-Try [one choice](examples/gate-choice.dfl), [multiple selections](examples/gate-multiple.dfl),
-[custom text](examples/gate-custom.dfl) or [choices loaded from JSON](examples/gate-dynamic.dfl).
-Use `(selected? "checks" "unit")` to branch on an exact ID. The
-[choice tests](examples/gate-choices.test.dfl) show how to mock answers.
-
-## Philosophy
-
-DFL is deliberately small. It is a language for describing agent workflows, not a
-general-purpose programming language.
-
-Agents do the reasoning. Shell commands do the computation. DFL defines the order
-of work, the conditions for success and what happens when something fails.
-
-The goal is not to express everything in DFL. The goal is to make the workflow
-easy to read, verify and change.
-
-## Quick start
-
-Clone the repository, then [install with an agent](#install-with-an-agent)
-or [install manually](#install-manually).
+With Git, Rust 1.70+, Cargo and Make:
 
 ```sh
 git clone https://github.com/ivalkou/dfl.git
 cd dfl
+make install install-workflows
+export PATH="$HOME/.local/bin:$PATH"
+dfl doctor               # For Codex: dfl doctor --adapter codex
 ```
 
-### Install with an agent
+Keep the checkout: the authoring skill links to it. Without Make, install
+[the CLI and skill](docs/installation.md#install-manually) and then
+[the starter workflows](AI_INSTALL.md#install-the-starter-workflows).
 
-Open the DFL repository in your agent and paste this prompt. It uses the
-local [installation guide](AI_INSTALL.md).
+[Set PATH permanently](docs/installation.md#configure-path) · [Editor support](docs/installation.md#editor-support) · [Update DFL](docs/installation.md#update-dfl)
 
-```text
-Install and configure DFL for me. Follow ./AI_INSTALL.md in the repository root.
-Check which agent CLIs I have installed. Ask which one to use if both are
-available. Use the selected adapter for doctor and the dry run.
-Preserve my existing settings. Install the DFL skill with all its
-references. Install examples/workflows/ including lib/patch.dfl under
-~/.dfl/workflows/ without overwriting existing files. Check each copy and
-preview the setup with a dry run. Do not start a paid model run.
-```
+## First run
 
-### Install manually
-
-With Rust 1.70 or later, Cargo and Make, run the command below.
-[Without Make, use Cargo directly](docs/installation.md#install-manually).
+Open a terminal in **your project's root**. Choose one command:
 
 ```sh
-make install
+dfl run                  # Open the workflow picker (Pi by default)
+dfl run --adapter codex  # Open the picker with Codex instead
 ```
 
-This installs `~/.local/bin/dfl` and links the [authoring skill](docs/installation.md#install-the-authoring-skill)
-to your checkout. Keep the checkout and [add the binary directory to PATH](docs/installation.md#configure-path).
+Select **Research a codebase**, press `Enter` and ask a question such as
+*Where does this project load its configuration?* Agents check the code,
+tests and documentation in parallel. Open **[2] Result** to read the report.
 
-### Try DFL without a model
+## Demo
 
-From the checkout, preview the demo workflow,
-then run two tests for a [separate review loop](examples/feature.test.dfl).
-Neither command starts agents or runs shell steps.
+In [fix.dfl](examples/fix.dfl), one agent fixes a bug and another reviews
+the diff. DFL passes feedback to the developer until the reviewer approves
+or three rounds have failed.
+
+[![Source of fix.dfl showing the developer, reviewer and three-round review loop.](docs/assets/fix.png)](examples/fix.dfl)
+
+To try it in a Rust Git project with a failing test, replace `/path/to/dfl`
+with the path to your DFL checkout. Add `--adapter codex` to `dfl run` for Codex.
 
 ```sh
-dfl view examples/fix.dfl       # Press [Esc] to close the preview
-dfl test examples/feature.test.dfl
+# Preview the graph without running agents. Press Esc to exit.
+dfl view /path/to/dfl/examples/fix.dfl
+
+# Run real agents. By default, the developer edits your working tree directly.
+dfl run /path/to/dfl/examples/fix.dfl
 ```
 
-The [step tests](examples/steps.test.dfl) also show how to mock a gate,
-override one named run and replace a child workflow. Run them with
-`dfl test examples/steps.test.dfl`. By default, DFL skips integration cases.
-[`--integration`](docs/runtime.md#dfl-test) includes them alongside ordinary
-cases and runs explicitly allowed commands. Review the code first: the
-temporary workspace is not a sandbox.
+The recording uses [isolation](#review-changes-before-applying) instead.
+It shows the real dashboard with simulated replies, tool activity and token counts.
 
-### Run your first agent
+![DFL shows the developer and reviewer in Tree and Graph views, the price calculation fix in Changes and the verdict in Result.](docs/assets/fix.gif)
 
-Sign in to Pi or Codex. The [Codex adapter](docs/runtime.md#built-in-codex-adapter)
-requires `mcp list --json` and `app-server --stdio` (tested with Codex 0.180.0).
-Choose one command to ask
-an agent to introduce the project using its README:
+Here the developer is *asked* to run tests. Only the reviewer's verdict
+controls the loop. Agent instructions and restrictions are prompts, not
+permissions. To enforce a test result, run the tests as a workflow step.
 
-```sh
-dfl run examples/hello.dfl                  # Pi (default)
-dfl run examples/hello.dfl --adapter codex  # Codex
-```
+## Why DFL?
 
-In the dashboard, open Details with `[Enter]` to watch assistant text arrive.
-Press `[l]` for live tool output or `[t]` for available Pi thinking blocks or
-Codex reasoning summaries. Only checked answers appear in Result.
+**Same tasks. Different control flow.** On the left, an agent follows a
+skill and decides what to do after each result. On the right, DFL checks
+the test outcome and the review verdict without asking another model what
+to do next.
 
-## Ready-to-run developer workflows
+![A coordinating model chooses between implementation, tests and review. In DFL, failed tests or a rejected review send the workflow back to implementation.](docs/assets/skills-vs-dfl.svg)
 
-If the agent already installed the starters, skip `make install-workflows`.
-Otherwise, run it from the DFL checkout. Then run `dfl run` in your
-project root, or `dfl run --adapter codex` for Codex. Select a workflow and
-answer the prompts. To skip the picker, use the [filename without `.dfl`](docs/runtime.md#dfl-run),
-not the display title. For example, to run the installed user copy:
+| | Agent following a skill | DFL |
+| --- | --- | --- |
+| Process definition | Markdown instructions | Executable `.dfl` workflow |
+| Step order | Interpreted by the model | Defined by steps and branches |
+| Agent context | Managed by the coordinating agent | Fresh conversation per `run` |
+| Retries | Instructions to the agent | Explicit conditions and limits |
+| Verification | Agent interprets results | Shell checks can block progress |
+| Workflow tests | Custom checks or harness | Built-in mocks with `dfl test` |
+| Recovery | Depends on the agent or tooling | `dfl resume` skips completed steps |
+| Coordination cost | Model tokens | Local execution |
+| Version control | Git | Git |
 
-```sh
-dfl run research --scope user --param 'question=How is config loaded?'
-```
+The diagram shows one policy: skip review when tests fail. This
+[worked example](docs/writing.md#example-add-a-cli-command-test-it-and-review-the-diff)
+uses another: collect review feedback even when tests fail, require both
+checks to pass on the same attempt and stop after three attempts.
 
-![Workflow picker with four starters, a description and the parameters for the selected workflow.](docs/assets/picker.png)
+**Use skills and DFL together.** A skill tells the reviewer what to look
+for. DFL decides when to request a review and what to do with the verdict.
+
+## Ready-to-use workflows
+
+![The workflow picker shows four starters and the inputs for the selected workflow.](docs/assets/picker.png)
 
 | Workflow | What it does |
 | --- | --- |
 | [Research a codebase](examples/workflows/research.dfl) | Trace the implementation and compare it with tests and documentation. |
-| [Review local changes](examples/workflows/review-changes.dfl) | Review staged and unstaged changes separately and inspect relevant new files. |
+| [Review local changes](examples/workflows/review-changes.dfl) | Review staged, unstaged and relevant new files. Requires direct execution (`--no-isolate`). |
 | [Investigate and fix a bug](examples/workflows/fix-bug.dfl) | Establish the cause before editing, then independently verify the fix. |
 | [Implement a feature](examples/workflows/implement-feature.dfl) | Research, plan, implement, test and review in up to three rounds. |
 
-Start with **Research a codebase**. For the bug and feature workflows, use a
-clean branch and supply only trusted shell commands. [See inputs and retry rules](docs/running.md).
+To skip the picker, use the filename without `.dfl` and supply required inputs:
 
-## Share workflows across machines
-
-Use model profiles instead of provider-specific model names in workflows:
-
-```scheme
-(agent developer :model smart)
-(agent reviewer :model fast)
+```sh
+dfl run research --param 'question=How is configuration loaded?'
 ```
 
-Each developer can map these profiles to different models in their own
-[`init.dfl`](examples/init.dfl). Each `:models` list requires only `fast` and
-`smart`. A profile named `default` is optional and is never selected implicitly.
-An agent without `:model` inherits the `:agent-vars` model. If neither names a
-profile, Pi or Codex chooses the model. A profile reference
-without a model list produces a warning and the same fallback.
-See [model profiles](docs/runtime.md#model-profiles-and-defaults).
+**The bug and feature workflows edit your working tree by default.** Failure
+does not undo edits. Use [isolation](#review-changes-before-applying) to review
+first. Only supply check commands you trust: they run with your permissions.
 
-## What DFL does not do
+## Monitor and control a run
 
-- **Windows is not yet supported.** Use macOS or Linux.
-- DFL does not replace your coding agent or guarantee that its answers are correct.
-- **Isolation is not a sandbox.** Agents and shell commands can still modify
-  files outside the workspace or call external services.
-- DFL does not automatically undo edits when a step fails. With `--isolate`,
-  those edits stay in the private workspace unless you apply them.
-- Manual and automatic apply merge isolated edits into the current worktree
-  on the original branch, using the launch snapshot as the base. A clean merge
-  leaves the Git index untouched. Publishing partial edits from a stopped run
-  with `dfl apply ID` prevents resume.
-  **`conflicted` means all changes were published despite a nonzero exit.**
-  [Resolve the conflicts in Git](docs/runtime.md#resolve-a-published-conflict).
-  You cannot publish again or resume that run.
+| Dashboard tab | What you can do |
+| --- | --- |
+| **[1] Workflow** | Switch between Tree and Graph with `v`. Press `Enter` for step details and `l` for tool output. |
+| **[2] Result** | Read agent answers and the workflow's final result. |
+| **[3] Changes** | Review file changes since launch. |
+| **[4] Artifacts** | Inspect plans, reports and intermediate files. |
 
-## Guides and references
+Track elapsed time, token usage and cost when reported by the adapter.
+Interrupt with `Ctrl+C` and [resume](docs/running.md#interrupt-resume-or-inspect-a-run)
+with `dfl resume ID`. DFL retries the interrupted step without undoing partial
+edits. Check for side effects before resuming.
 
-- [Install and update DFL](docs/installation.md) · [Installation guide for AI agents](AI_INSTALL.md)
-- [Write and test workflows](docs/writing.md) · [Examples](examples/README.md) · [Authoring skill](.agents/skills/dfl/SKILL.md)
-- [Run and inspect workflows](docs/running.md) · [External decisions with gates](docs/gates.md) · [Controls and recovery](docs/running.md#interrupt-resume-or-inspect-a-run)
-- [Language reference](docs/language.md) · [CLI and configuration](docs/runtime.md) · [Adapter differences](docs/runtime.md#agent-options-by-adapter)
-- Editor support: [VS Code](editors/vscode/README.md) · [Neovim](editors/nvim/README.md) · [Emacs](editors/emacs/README.md)
-- [Development](docs/development.md) · [Changelog](CHANGELOG.md) · [Versioning policy](CHANGELOG.md#versioning-policy) · [MIT license](LICENSE)
+## Human decisions
+
+A [gate](docs/gates.md) pauses a workflow so you can inspect a proposal,
+request changes, approve or reject it. A workflow can also offer choices
+or ask for a custom answer. Run `dfl gate` to return to pending decisions.
+Approving a gate continues execution; it does not apply changes.
+
+![A gate lets you review a CSV export proposal and request revisions.](docs/assets/gate.png)
+
+## Review changes before applying
+
+In a Git project, open the picker in isolated mode with automatic publication
+disabled. All steps work in a private copy of your current files.
+
+```sh
+dfl run --isolate --no-auto-apply
+```
+
+![Changes shows the proposed fix in a private workspace.](docs/assets/changes.png)
+
+Inspect **[3] Changes** or run `dfl diff ID`. After execution stops, choose
+`dfl apply ID` to merge edits into your working tree or `dfl discard ID` to
+remove the private copy. Either choice prevents resume. If applying reports
+`conflicted`, the changes are already published. [Resolve conflicts in Git](docs/runtime.md#resolve-a-published-conflict).
+
+**Isolation is not a sandbox.** Agents and commands can still write outside
+the workspace or contact external services.
+
+## Create your own workflows
+
+With the [DFL skill](.agents/skills/dfl/SKILL.md) installed, ask your coding agent:
+
+```text
+Use the DFL skill to create a workflow that reviews my local Git changes.
+Run three reviewers in parallel: one for correctness and regressions,
+one for security and one for code quality. Have another agent consolidate
+their findings into a report. Do not modify the code under review.
+
+Save the workflow as .dfl/workflows/review.dfl. Add mock tests in .dfl/tests/.
+Format and check both files. Run only the new tests, not the workflow.
+```
+
+```sh
+dfl view .dfl/workflows/review.dfl  # Preview the workflow
+dfl test                           # Run project workflow tests without models
+dfl run review                     # Start the real review
+```
+
+You can [reuse agents](docs/writing.md#share-agents-between-workflows),
+[run child workflows](examples/run-file.dfl) and validate handoffs against
+[Markdown requirements](docs/writing.md#check-a-markdown-handoff) or
+[JSON schemas](docs/language.md#json-schemas).
+
+## Configuration and files
+
+To use Codex by default, change `:adapter "pi"` to `:adapter "codex"` in
+`init.dfl`. If there is no adapter setting, add `(set :adapter "codex")`
+after the `(dfl 1)` header. [Model profiles](docs/runtime.md#model-profiles-and-defaults) are
+optional. Without a configured model, Pi or Codex chooses its own.
+
+| Suggested profile | Use it for |
+| --- | --- |
+| `fast` | Quick checks, extraction and classification |
+| `worker` | Everyday coding and tests |
+| `smart` | Planning, architecture and complex reviews |
+
+Each `:models` list requires `fast` and `smart`. `worker` is optional.
+None of these names automatically sets the default model.
+
+| Default location | Contents |
+| --- | --- |
+| `~/.config/dfl/init.dfl` | Personal settings |
+| `~/.dfl/workflows/` | Personal workflows available across projects |
+| `.dfl/workflows/` | Project workflows |
+| `.dfl/tests/` | Project workflow tests |
+| `.dfl/runs/` | Run history, source snapshots, logs and artifacts |
+
+Keep project workflows and tests in Git. Add `.dfl/runs/` to `.gitignore`:
+logs and saved sources can contain sensitive data.
+
+## Automation and CI
+
+Choose one command depending on what your script needs:
+
+```sh
+dfl exec workflow.dfl                # Print only the return value
+dfl run workflow.dfl --output jsonl  # Stream execution events
+```
+
+[`exec`](docs/runtime.md#dfl-exec) runs in place and cannot be resumed.
+For [automated gate handling](docs/gates.md#review-from-ci-or-another-client),
+use `run` with JSONL and check for exit code `3` (waiting for a decision).
+
+## Documentation
+
+- [Install and update](docs/installation.md) · [Agent installation guide](AI_INSTALL.md) · [Editor support](docs/installation.md#editor-support)
+- [Run and inspect workflows](docs/running.md) · [Human decisions](docs/gates.md) · [Write and test workflows](docs/writing.md) · [Examples](examples/README.md)
+- [Language reference](docs/language.md) · [CLI and configuration](docs/runtime.md) · [Pi and Codex differences](docs/runtime.md#agent-options-by-adapter)
+- [Development](docs/development.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

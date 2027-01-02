@@ -26,8 +26,7 @@ See [workflow examples](examples/), the [language](docs/language.md), and
    For a custom root, pass `PREFIX="$HOME/tools"` to Make or change Cargo’s
    `--root` to `"$HOME/tools"`. Substitute
    `"$HOME/tools/bin/dfl"` in the checks. Bare `make` only prints help.
-   Install [VS Code support](editors/vscode/README.md#install) separately if
-   requested. These checks do not start Pi or Codex. Stop on failure.
+   These checks do not start Pi or Codex. Stop on failure.
 3. If `dfl` is not on `PATH`, use the full path for verification. Suggest a
    session-only command for the user’s shell: `set -gx PATH "$HOME/.local/bin" $PATH`
    for Fish or `export PATH="$HOME/.local/bin:$PATH"` for Bash, Zsh or sh.
@@ -223,6 +222,16 @@ authoring checklist, language reference and runtime reference. A standalone
 copy needs no checkout after installation. Do not overwrite an existing installation or
 follow an existing destination symlink without checking with the user.
 
+## Install editor support
+
+When requested, detect installed editors, including graphical apps not on
+`PATH`. Follow the guides for each one found: [VS Code](editors/vscode/README.md#install),
+[Neovim](editors/nvim/README.md) and [Emacs](editors/emacs/README.md).
+Do not install missing editors. Check for existing DFL support first. Avoid
+duplicate entries and preserve unrelated settings and plugins. Ask before
+replacing files or choosing between multiple configurations. Report which
+integrations were installed or skipped and any restart steps.
+
 ## Select an adapter
 
 For one launch, use `--adapter pi` or `--adapter codex`. For a persistent
@@ -291,33 +300,40 @@ For example, the section above becomes:
 Keep existing models and the selected adapter. Do not duplicate the section
 or put `--yolo` in an agent's `:codex-flags` or on the `dfl run` command line.
 
-## Add model profiles only if requested
+## Offer optional model profiles
+
+During setup, offer aliases for the selected adapter. If the user declines,
+leave model settings untouched. Never change the adapter's default model.
 
 1. Confirm available model IDs with the user or the selected CLI. For Pi,
    use `pi --list-models` and consult `~/.pi/agent/settings.json` for defaults.
    `aliases.json` is extension-specific. For Codex, check its model picker or
    the user's configured model. Do not guess IDs or assume the two CLIs use
    the same names. DFL checks for non-empty IDs, not model availability.
-2. Propose `fast` for quick tasks and `smart` for complex work. Only these
-   two names are required in each `:models` list. Keep any profiles used by
-   existing workflows, such as `default` below. Confirm ambiguous choices.
-   Replace the placeholders and merge into existing adapter sections.
+2. Suggest `fast` for quick, inexpensive tasks, `worker` for everyday coding
+   and tests, and `smart` for planning, complex analysis and review. Only
+   `fast` and `smart` are required in each `:models` list. The same model can
+   serve several roles with different thinking levels. Suggest only levels
+   the model supports; omit the level if unsure. Show the proposed mapping
+   and ask for confirmation before saving. Preserve existing profiles,
+   including `default`, unless the user approves changes. Replace the
+   placeholders and merge into the selected adapter's existing list.
 
    ```scheme
    (dfl 1)
    (adapter pi
      :models ((fast "PI_FAST_ID" "low")
-              (default "PI_DEFAULT_ID" "medium")
+              (worker "PI_WORKER_ID" "medium")
               (smart "PI_SMART_ID" "high")))
    (adapter codex
      :models ((fast "CODEX_FAST_ID" "low")
-              (default "CODEX_DEFAULT_ID" "medium")
+              (worker "CODEX_WORKER_ID" "medium")
               (smart "CODEX_SMART_ID" "high")))
    ```
 
 3. Omit unused adapter sections. Put all profiles for each adapter in one
    list; duplicate names are errors. Only set a global model if requested,
-   for example `(set :agent-vars (model "default"))`. Keep the referenced
+   for example `(set :agent-vars (model "worker"))`. Keep the referenced
    profile in each adapter's list.
 
 Workflow `:model` names a profile, never a concrete ID. DFL uses the selected

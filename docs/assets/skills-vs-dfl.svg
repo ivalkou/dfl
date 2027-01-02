@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="666" viewBox="0 0 1200 666" role="img" aria-labelledby="title desc">
+  <title id="title">Same tasks, different control flow</title>
+  <desc id="desc">On the left, a model reads a skill and chooses the next task after each result. On the right, DFL runs tests after implementation, requests review only if tests pass, and returns to implementation on failure or requested changes. Both approaches use models for implementation and review.</desc>
+  <defs>
+    <style>
+      text { font-family: Menlo, Consolas, monospace; font-size: 21px; fill: #e3ebf7; text-anchor: middle; }
+      .heading { font-size: 25px; font-weight: bold; }
+      .note { fill: #afbed3; font-size: 18px; }
+      .agent { fill: #282137; stroke: #d2a3ff; }
+      .engine { fill: #142c3c; stroke: #6ee2fa; }
+      .shell { fill: #122f2b; stroke: #61e6ae; }
+      .neutral { fill: #1b2334; stroke: #94a6c1; }
+      .edge { stroke: #94a6c1; stroke-width: 2; fill: none; marker-end: url(#arrow); }
+      .retry { fill: #ffcb79; font-size: 18px; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#94a6c1"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="666" rx="16" fill="#101522"/>
+  <path d="M600 26V586M30 603H1170" stroke="#354259" stroke-width="2"/>
+  <text class="heading" x="300" y="49">Agent following a skill</text>
+  <text class="heading" x="900" y="49">DFL workflow</text>
+  <text class="note" x="300" y="81">The model chooses the next step</text>
+  <text class="note" x="900" y="81">The engine follows explicit rules</text>
+
+  <!-- Each task returns its result to the coordinating model. -->
+  <g stroke-width="2">
+    <rect class="neutral" x="155" y="122" width="290" height="54" rx="9"/>
+    <rect class="agent" x="171" y="255" width="258" height="92" rx="12"/>
+    <rect class="neutral" x="482" y="274" width="94" height="54" rx="9"/>
+    <rect class="agent" x="28" y="476" width="168" height="56" rx="9"/>
+    <rect class="shell" x="216" y="476" width="168" height="56" rx="9"/>
+    <rect class="agent" x="404" y="476" width="168" height="56" rx="9"/>
+  </g>
+  <text x="300" y="156">Markdown instructions</text>
+  <text x="300" y="290" style="fill:#d2a3ff;font-weight:bold">LLM</text>
+  <text x="300" y="322">What runs next?</text>
+  <text x="529" y="308">Done</text>
+  <text x="112" y="511">Implement</text>
+  <text x="300" y="511">Run tests</text>
+  <text x="488" y="511">Review</text>
+  <g class="edge">
+    <path d="M300 177V252"/><path d="M430 301H479"/>
+    <path d="M196 348V390H100V473"/><path d="M124 475V414H220V350"/>
+    <path d="M288 348V473"/><path d="M312 475V350"/>
+    <path d="M404 348V390H500V473"/><path d="M476 475V414H380V350"/>
+  </g>
+  <text class="note" x="300" y="574">Each result goes back to the model</text>
+
+  <!-- Both negative branches return to implementation. -->
+  <g stroke-width="2">
+    <rect class="agent" x="788" y="110" width="224" height="48" rx="9"/>
+    <rect class="shell" x="788" y="189" width="224" height="48" rx="9"/>
+    <path class="engine" d="M776 269H1024L1050 295 1024 321H776L750 295Z"/>
+    <rect class="agent" x="788" y="364" width="224" height="48" rx="9"/>
+    <path class="engine" d="M776 444H1024L1050 470 1024 496H776L750 470Z"/>
+    <rect class="neutral" x="844" y="541" width="112" height="46" rx="9"/>
+  </g>
+  <g class="edge">
+    <path d="M900 159V186"/><path d="M900 238V266"/><path d="M900 322V361"/>
+    <path d="M900 413V441"/><path d="M900 497V538"/>
+    <path d="M749 295H662V134H785"/><path d="M1051 470H1138V134H1015"/>
+  </g>
+  <text x="900" y="141">Implement</text>
+  <text x="900" y="220">Run tests</text>
+  <text x="900" y="302">Tests passed?</text>
+  <text x="900" y="395">Review</text>
+  <text x="900" y="477">Approved?</text>
+  <text x="900" y="571">Done</text>
+  <text class="retry" x="705" y="282">No</text>
+  <text class="retry" x="1094" y="457">No</text>
+  <text class="note" x="934" y="349">Yes</text>
+  <text class="note" x="934" y="524">Yes</text>
+
+  <rect class="agent" x="265" y="626" width="17" height="17" rx="3"/>
+  <text x="357" y="642">Model call</text>
+  <rect class="engine" x="475" y="626" width="17" height="17" rx="3"/>
+  <text x="620" y="642">Local DFL decision</text>
+  <rect class="shell" x="783" y="626" width="17" height="17" rx="3"/>
+  <text x="897" y="642">Shell command</text>
+</svg>

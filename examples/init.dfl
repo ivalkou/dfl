@@ -31,15 +31,15 @@
 (set :adapter "pi" :notifications auto :bell #t)
 
 ;; Uncomment the sections you need and select models available to you.
-;; Each :models list requires only fast and smart. Keep the optional default
-;; profile if a workflow uses :model default or you select it below.
+;; Each :models list requires fast and smart. The optional worker profile
+;; is for everyday coding. Keep default if existing workflows reference it.
 
 ;; (adapter pi
 ;;   :command "pi"
 ;;   :flags ("--offline")
 ;;   :models
 ;;   ((fast    "provider/gpt-6.3-astra" "low")
-;;    (default "provider/gpt-6.3-astra" "medium")
+;;    (worker  "provider/gpt-6.3-astra" "medium")
 ;;    (smart   "provider/gpt-6.3-astra" "high")))
 
 ;; Do not repeat these flags in an agent’s :codex-flags.
@@ -49,12 +49,12 @@
 ;;   :flags ("--no-subagents")
 ;;   :models
 ;;   ((fast    "gpt-6.3-astra" "low")
-;;    (default "gpt-6.3-astra" "medium")
+;;    (worker  "gpt-6.3-astra" "medium")
 ;;    (smart   "gpt-6.3-astra" "high")))
 
-;; Uncomment to select the profile named default for agents without :model.
+;; Uncomment to select worker for agents without :model.
 ;; Otherwise DFL omits --model for those agents and Pi or Codex chooses.
-;; (set :agent-vars (model "default"))
+;; (set :agent-vars (model "worker"))
 
 ;; Formatter target in columns (positive integer, default: 80).
 ;; dfl fmt --width N skips this config for one invocation.

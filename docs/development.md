@@ -11,6 +11,17 @@ and fixtures. Run `(cd examples/tests && dfl test)` for the example project.
 - [Check repository invariants](../.dfl/workflows/check-repo.dfl): `dfl exec .dfl/workflows/check-repo.dfl` runs `make check-repo` without an agent. `make check-versions` runs [scripts/check-versions.sh](../scripts/check-versions.sh); `make check-workflows` runs [scripts/check-workflows.sh](../scripts/check-workflows.sh) to format-check, validate and test every DFL file with the working-tree binary.
 - [Review staged changes](../.dfl/workflows/review-staged.dfl): `dfl exec .dfl/workflows/review-staged.dfl` sends the staged Git diff to an agent. Check the patch for secrets first.
 
+## Refresh terminal screenshots and the demo
+
+Run `python3 scripts/capture-docs.py` from the repository root with Git,
+Cargo, tmux and Pillow 10.4+ installed. The script uses Menlo on macOS;
+set `DFL_DOC_FONT` to a monospaced font file on other systems. It builds
+DFL, starts a private tmux server and records the picker, workflow graph,
+gate, Changes tab and `fix.gif` under `docs/assets/`. The demo edits a
+throwaway Git project using a simulated Pi session. It makes no model calls.
+Review the images before committing them. The source image `fix.png` is
+maintained separately.
+
 ## Verify the build
 
 Run `make` at the repository root to list the targets. Use `make verify` to check

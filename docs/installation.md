@@ -19,14 +19,18 @@ Formatting, validation, workflow tests and dry runs do not require a signed-in a
 
 ## Installation
 
-First, clone the repository and enter its directory:
+Use the [installation prompt](../README.md#with-an-ai-agent) to let your agent
+clone the repository and handle setup. If you already have a checkout, use
+[the shorter prompt below](#install-with-an-agent).
+
+For manual installation, clone the repository and enter its directory:
 
 ```sh
 git clone https://github.com/ivalkou/dfl.git
 cd dfl
 ```
 
-Then [install with an agent](#install-with-an-agent) or [install manually](#install-manually).
+Then [install manually](#install-manually).
 
 ### Install with an agent
 
@@ -37,10 +41,11 @@ local [installation guide](../AI_INSTALL.md).
 Install and configure DFL for me. Follow ./AI_INSTALL.md in the repository root.
 Check which agent CLIs I have installed. Ask which one to use if both are
 available. Use the selected adapter for doctor and the dry run.
-Preserve my existing settings. Install the DFL skill with all its
-references. Install examples/workflows/ including lib/patch.dfl under
-~/.dfl/workflows/ without overwriting existing files. Check each copy and
-preview the setup with a dry run. Do not start a paid model run.
+Install the CLI, skill, starter workflows and DFL support for each installed
+editor (VS Code, Neovim, Emacs). Preserve existing settings and files.
+Offer fast, worker and smart model profiles using available models and
+supported thinking levels. Confirm before saving and keep the default model
+unchanged. Do not start a paid model run.
 ```
 
 ### Install manually

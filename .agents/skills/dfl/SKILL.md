@@ -48,7 +48,8 @@ logs, adapter behavior and recovery. No repository checkout is required.
   settings and comments. Use `(set :adapter "pi")` or `(set :adapter "codex")`
   to select a built-in adapter. Put commands, flags and model profiles in
   config-only `adapter` sections. Do not invent model IDs. Each `:models`
-  list requires `fast` and `smart`; `default` is an optional profile, not
+  list requires `fast` and `smart`. Offer `worker` for everyday coding and
+  confirm model IDs and thinking levels before saving. `default` is an optional profile, not
   an automatic selection. Agents without `:model` inherit the `:agent-vars`
   model. Omit both model settings to let Pi or Codex choose the model.
   Set [interactive notifications](references/runtime.md#interactive-notifications)
@@ -86,7 +87,9 @@ Before you write a workflow, separate the role from the assignment:
 - **Agent:** Put reusable methods and quality criteria in `:instructions`.
   Use `:restrictions` for what to avoid. Either can stand alone. Neither
   enforces permissions. A name alone does not define a role.
-  Use a bare declaration only when the defaults are intentional.
+  For implementation and tests, prefer `:model worker` when that profile
+  exists for all intended adapters. Otherwise omit `:model` unless the
+  workflow calls for a specific configured profile.
 - **Run:** Give the current task, inputs, destination and any output format that
   later steps check. Keep placeholders here, not in `:instructions` or
   `:restrictions`. Declare file dependencies with `:reads` and `:writes`.

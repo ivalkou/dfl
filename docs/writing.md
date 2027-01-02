@@ -5,7 +5,7 @@
 For a first workflow, start with the [CLI example](#example-add-a-cli-command-test-it-and-review-the-diff).
 To try DFL without a model, jump to [workflow tests](#test-workflows-without-agents).
 
-See [Philosophy](../README.md#philosophy) for the design principles behind DFL.
+See [Why DFL?](../README.md#why-dfl) for how workflows complement agent skills.
 
 ## Example: add a CLI command, test it and review the diff
 
@@ -31,7 +31,7 @@ If your paths differ, update `:reads`, `:writes` and `git diff` below.
 ;; The developer edits the CLI and integration tests in the working tree.
 ;; The test log and review are absent on the first attempt.
 (agent developer
-  :model (default "medium")
+  :model (worker "medium")
   :tools ("read" "edit" "write")
   :instructions "Keep the patch focused. DFL runs the tests."
   :restrictions "Do not commit.")
@@ -105,15 +105,18 @@ DFL does not roll back changes if an attempt fails.
 
 ```sh
 dfl fmt feature.dfl
-dfl check feature.dfl
+dfl check feature.dfl --adapter pi
 dfl view feature.dfl
 dfl run feature.dfl --adapter pi
 git diff HEAD
 ```
 
-Use `--adapter codex` instead for Codex. **Only Pi enforces the tool lists.**
-The `default` and `smart` profiles come from [your configuration](../examples/init.dfl).
-Without a model list, DFL warns and uses the CLI's default model.
+For Codex, use `--adapter codex` in both `check` and `run`.
+**Only Pi enforces the tool lists.**
+The `worker` and `smart` profiles come from [your configuration](../examples/init.dfl).
+If your list has only `fast` and `smart`, omit the developer's `:model` line
+or choose an existing profile. Without a model list, DFL warns and uses the
+adapter's default model.
 
 ## Test workflows without agents
 
